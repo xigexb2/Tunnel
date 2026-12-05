@@ -25,7 +25,7 @@ A system administrator opens **System → System Settings → Backup**. This fea
 
 The archive contains the logical database export `database.sql`, files from the data and log directories, and an integrity manifest. It skips the backup directory, SQLite database and related files, log locks, and temporary restore files. Store startup configuration, online PKI, and other referenced files outside those directories separately. Store the deployment root certificate and private key in the offline signing environment. [Database tools and storage notes](reference.md#backup-and-restore)
 
-Restoring an archive also returns accounts, two-factor authentication settings, devices, and grants to the backup point. Review and reapply later suspensions and revocations before reopening network endpoints. For a security incident, use controlled recovery in an isolated environment. [Controlled recovery](#controlled-recovery)
+Restoring an archive also returns accounts, two-factor authentication settings, devices, and grants to the backup point. Recovery codes used or revoked after the backup may become valid again. Review and reapply later suspensions and revocations before reopening network endpoints. For a security incident, use controlled recovery in an isolated environment. [Controlled recovery](#controlled-recovery)
 
 ## Controlled recovery
 

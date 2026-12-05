@@ -6,7 +6,7 @@
   注意事项：设置密钥和恢复码由当前组件暂存，下载在浏览器本地生成。
 -->
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { ApiError, api } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -17,8 +17,8 @@ import { validVerificationCode } from './verification'
 type Status = { enabled: boolean; remaining_recovery_codes?: number }
 type Setup = { setup_id: string; secret: string }
 type Enabled = Status & { recovery_codes: string[] }
-/** 启停成功后通知调用方刷新个人资料，当前会话保留。 */
-const emit = defineEmits<{ close: []; changed: [] }>()
+/** 将服务端确认的认证状态同步给个人资料。 */
+const emit = defineEmits<{ close: []; changed: [enabled: boolean] }>()
 // 面板关闭时取消还未结束的请求，阻止结果写入已经销毁的视图。
 const lifetime = new AbortController()
 const enabled = ref<boolean>()
@@ -32,9 +32,25 @@ const verification = ref('')
 const busy = ref(false)
 const error = ref('')
 const hasCodes = computed(() => recoveryCodes.value.length > 0)
+const unsavedCodes = computed(() => hasCodes.value && !savedCodes.value)
 const requiresCode = computed(() => Boolean(enabled.value || setup.value))
 const valid = computed(() => requiresCode.value ? validVerificationCode(verification.value) : Boolean(verification.value))
 const action = computed(() => enabled.value ? '停用双因素认证' : setup.value ? '启用双因素认证' : '获取设置密钥')
+
+/** 应用服务端状态，并释放已经完成绑定的设置密钥。 */
+function applyStatus(status: Status) {
+  enabled.value = status.enabled
+  remainingCodes.value = status.remaining_recovery_codes
+  if (status.enabled) setup.value = undefined
+  emit('changed', status.enabled)
+}
+
+/** 读取服务端当前状态，作为启停结果不确定时的核对依据。 */
+async function readStatus() {
+  const status = await api<Status>('/two-factor', 'GET', undefined, lifetime.signal)
+  applyStatus(status)
+  return status
+}
 
 /** 读取认证状态和剩余恢复码数量，失败时由用户发起重试。 */
 async function read() {
@@ -42,9 +58,7 @@ async function read() {
   busy.value = true
   error.value = ''
   try {
-    const status = await api<Status>('/two-factor', 'GET', undefined, lifetime.signal)
-    enabled.value = status.enabled
-    remainingCodes.value = status.remaining_recovery_codes
+    await readStatus()
   } catch (reason) {
     if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取双因素认证状态失败'
   } finally {
@@ -56,38 +70,53 @@ async function read() {
 async function submit() {
   if (busy.value || enabled.value === undefined || !valid.value || hasCodes.value) return
   const value = verification.value
+  const wasEnabled = enabled.value
+  const pendingSetup = setup.value
   verification.value = ''
   busy.value = true
   error.value = ''
   try {
-    if (enabled.value) {
+    if (wasEnabled) {
       const status = await credentialApi<Status>('/two-factor', 'DELETE', { code: value }, lifetime.signal)
-      enabled.value = status.enabled
-      remainingCodes.value = status.remaining_recovery_codes
-      emit('changed')
+      applyStatus(status)
       message.success('双因素认证已停用')
-    } else if (setup.value) {
+    } else if (pendingSetup) {
       const result = await credentialApi<Enabled>('/two-factor/enable', 'POST', {
-        setup_id: setup.value.setup_id, code: value,
+        setup_id: pendingSetup.setup_id, code: value,
       }, lifetime.signal)
-      setup.value = undefined
-      enabled.value = result.enabled
       recoveryCodes.value = result.recovery_codes
-      remainingCodes.value = result.recovery_codes.length
-      emit('changed')
+      applyStatus({ enabled: result.enabled, remaining_recovery_codes: result.recovery_codes.length })
     } else {
       const { setup_id, secret } = await credentialApi<Setup>('/two-factor/setup', 'POST', { password: value }, lifetime.signal)
       setup.value = { setup_id, secret }
     }
   } catch (reason) {
     if (lifetime.signal.aborted) return
-    // 设置已过期或当前状态发生变化时，重新验证密码并获取设置密钥。
-    if (setup.value && reason instanceof ApiError && reason.status === 409) {
-      setup.value = undefined
-      error.value = '设置密钥已失效，请重新获取。'
-    } else {
-      error.value = reason instanceof Error ? reason.message : '双因素认证设置失败'
+    const conflict = reason instanceof ApiError && reason.status === 409
+    const outcomeUnknown = (wasEnabled || pendingSetup)
+      && (!(reason instanceof ApiError) || reason.status >= 500)
+    if (conflict) setup.value = undefined
+    if (conflict || outcomeUnknown) {
+      // 服务端可能已完成启停并清理会话，核对结果后再允许继续提交。
+      try {
+        const status = await readStatus()
+        if (pendingSetup && status.enabled) {
+          error.value = '双因素认证已启用，本次未收到恢复码。可用认证器验证码停用后重新绑定。'
+          return
+        }
+        if (wasEnabled && !status.enabled) {
+          message.success('双因素认证已停用')
+          return
+        }
+      } catch {
+        if (lifetime.signal.aborted) return
+        enabled.value = undefined
+        error.value = '无法确认双因素认证状态，请重试查询。'
+        return
+      }
     }
+    error.value = pendingSetup && conflict ? '设置密钥已失效，请重新获取。'
+      : reason instanceof Error ? reason.message : '双因素认证设置失败'
   } finally {
     busy.value = false
   }
@@ -116,9 +145,21 @@ function downloadCodes() {
 
 /** 请求结束且恢复码已确认保存后才允许离开。 */
 function close() {
-  if (busy.value || (hasCodes.value && !savedCodes.value)) return
+  if (busy.value || unsavedCodes.value) return
   emit('close')
 }
+
+/** 恢复码尚未确认保存时，交由浏览器提示刷新或关闭页面的后果。 */
+function confirmLeaving(event: BeforeUnloadEvent) {
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(unsavedCodes, (pending, _, onCleanup) => {
+  if (!pending) return
+  window.addEventListener('beforeunload', confirmLeaving)
+  onCleanup(() => window.removeEventListener('beforeunload', confirmLeaving))
+}, { flush: 'sync' })
 
 // 面板打开后加载实时状态，避免使用菜单中可能过期的状态。
 onMounted(() => void read())
@@ -133,7 +174,7 @@ onScopeDispose(() => {
 
 <template>
   <!-- 恢复码只显示一次，在用户确认保存前锁定普通关闭入口。 -->
-  <BusinessDrawer title="双因素认证" :width="480" :busy="busy || (hasCodes && !savedCodes)"
+  <BusinessDrawer title="双因素认证" :width="480" :busy="busy || unsavedCodes"
     :dirty="Boolean(verification) || Boolean(setup)" @close="close">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <template v-if="hasCodes">
@@ -160,6 +201,7 @@ onScopeDispose(() => {
       <template v-else-if="enabled">
         <p>双因素认证已启用。输入认证器中的验证码即可停用。</p>
         <p v-if="remainingCodes !== undefined">剩余 {{ remainingCodes }} 个恢复码。</p>
+        <p>恢复码只在启用时展示。如未妥善保存，可停用后重新绑定生成新码。</p>
       </template>
       <p v-else>输入当前账号密码，获取添加认证器所需的设置密钥。</p>
       <VerificationField id="two-factor-settings-confirmation" :key="requiresCode ? 'code' : 'password'"

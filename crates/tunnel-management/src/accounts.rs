@@ -235,6 +235,11 @@ pub(super) async fn logout(
     Ok(response)
 }
 
+/// 校验当前账号的二次凭据，提交新密码后撤销原会话
+///
+/// # Cancel safety
+///
+/// 校验和散列任务持有并发许可直到完成。取消等待时凭据可能已消费，已开始的写入仍会完成。
 pub(super) async fn change_password(
     AppState(state): AppState<Arc<State>>,
     Extension(policy): Extension<SecurityPolicy>,
@@ -247,21 +252,28 @@ pub(super) async fn change_password(
     let permit = Arc::clone(&state.login_gate)
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "请稍后重试"))?;
-    totp::confirm_sensitive(
-        &state,
-        &account,
-        totp::SensitiveProof {
-            password: input.current,
-            code: input.code,
-        },
-    )
-    .await?;
-    let (permit, new) =
-        tokio::task::spawn_blocking(move || (permit, hash(&input.password).map_err(failure)))
+    let verify_state = Arc::clone(&state);
+    let verify_account = account.clone();
+    let (permit, new) = tokio::spawn(async move {
+        // 请求断开后，后台校验仍持有并发许可，直至凭据校验和散列结束
+        totp::confirm_sensitive(
+            &verify_state,
+            &verify_account,
+            totp::SensitiveProof {
+                password: input.current,
+                code: input.code,
+            },
+        )
+        .await?;
+        let new = tokio::task::spawn_blocking(move || hash(&input.password))
             .await
+            .map_err(failure)?
             .map_err(failure)?;
-    let new = new?;
-    // 密码写入与会话清理一旦开始，就在连接断开后继续完成。
+        Ok::<_, ApiError>((permit, new))
+    })
+    .await
+    .map_err(failure)??;
+    // 已开始写入的改密和会话清理在请求断开后继续完成
     tokio::spawn(async move {
         let _permit = permit;
         let _guard = state.mapping_gate.write().await;

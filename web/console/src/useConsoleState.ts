@@ -76,8 +76,9 @@ export function useConsoleState() {
       mappingDetailPath.value = row?.path
     },
   })
-  watch([panel, () => state.account?.username], () => {
-    dialog.value = null
+  watch([panel, () => state.account?.username], ([, username], [, previousUsername]) => {
+    // 同一账号切换页面时保留双因素设置，以免丢失仅显示一次的恢复码。
+    if (dialog.value !== 'twoFactor' || username !== previousUsername) dialog.value = null
     mappingDetail.value = undefined
     mappingVersionsPath.value = undefined
     disablingMappingPath.value = undefined
@@ -159,6 +160,11 @@ export function useConsoleState() {
     if (reason instanceof FormInputError) {
       void nextTick(() => document.getElementById(reason.inputId)?.focus())
     }
+  }
+
+  /** 同步服务端确认的双因素状态，并重新读取可能已更新的账号版本。 */
+  function updateTwoFactorStatus(enabled: boolean) {
+    if (state.confirmTwoFactorStatus(enabled)) void refresh(true, true).catch(report)
   }
 
   function showConfigurationHistory(filters: ConfigurationFilters) {
@@ -338,7 +344,7 @@ export function useConsoleState() {
 
   return {
     state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, newAccount, ...signIn,
-    newDevice, createdClient, change, passwordVerification, isAdmin, titles, mapping, mappingProvider,
+    newDevice, createdClient, change, passwordVerification, updateTwoFactorStatus, isAdmin, titles, mapping, mappingProvider,
     mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
     source, ingressProtocol, accessMode,
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,

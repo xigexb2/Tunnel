@@ -283,8 +283,11 @@ macro_rules! write_account {
                 let Some(current) = lock_account!($db, tx, owner) else {
                     return Ok(Outcome::Rejected);
                 };
-                if !current.enabled || current.must_change || current.revision != expected_revision
-                {
+                if !current.enabled || current.revision != expected_revision {
+                    return Ok(Outcome::Rejected);
+                }
+                // 待改密账号可用未消费的恢复码紧急解除旧绑定，之后仍须完成改密。
+                if current.must_change && !matches!(&change, TotpChange::Recover { .. }) {
                     return Ok(Outcome::Rejected);
                 }
                 let affected = totp::apply_totp!($db, tx, owner, change);

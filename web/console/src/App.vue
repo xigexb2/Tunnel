@@ -65,7 +65,7 @@ const ActivityOverview = defineAsyncComponent(() => import('./overview/ActivityO
 const {
   state, panel, visiblePanels, rotationDevice, dialog, dialogDirty, canSubmitDialog, error, busy, loginForm, newAccount,
   loginCaptcha, captchaAnswer, captchaRequired, captchaLoading, captchaError, refreshLoginCaptcha, requiresLoginCode,
-  newDevice, createdClient, change, passwordVerification, isAdmin, titles, mapping, mappingProvider,
+  newDevice, createdClient, change, passwordVerification, updateTwoFactorStatus, isAdmin, titles, mapping, mappingProvider,
   mappingTargetAddress, mappingTargetProtocol, mappingTargetIdleMs, mappingTargetAdapter,
   source, ingressProtocol, accessMode,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
@@ -250,7 +250,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         </div>
     </ConsoleShell>
     <TwoFactorSettings v-if="state.phase === 'ready' && dialog === 'twoFactor'"
-      @close="dialog = null" @changed="perform(() => refresh(true, true))" />
+      @close="dialog = null" @changed="updateTwoFactorStatus" />
     <MappingDetailsDrawer v-if="mappingDetail" :key="mappingDetail.path"
       :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="state.devices" :busy="busy"
       :observed-at="state.statusObservedAt" :native="Boolean(native)" :public-port="publicPort"

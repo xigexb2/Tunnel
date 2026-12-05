@@ -47,6 +47,13 @@ export const useConsole = defineStore('console', {
       && permitsPage(state.grants, devicePages) && permitsPage(state.grants, mappingPages),
   },
   actions: {
+    /** 同步当前账号经双因素接口确认的状态，并标记资料快照已经更新。 */
+    confirmTwoFactorStatus(enabled: boolean) {
+      const account = this.account
+      if (!account) return false
+      this.account = { ...account, two_factor_enabled: enabled }
+      return account.two_factor_enabled !== enabled
+    },
     clear() {
       resetConsoleSession()
       this.account = null
@@ -61,6 +68,7 @@ export const useConsole = defineStore('console', {
       this.phase = 'login'
     },
     async refresh(metadataOnly = false): Promise<void> {
+      const initialProfile = this.account
       let scope = consoleSessionSignal()
       try {
         const account = await api<AccountProfile>('/me')
@@ -79,11 +87,19 @@ export const useConsole = defineStore('console', {
         scope.throwIfAborted()
         const grants = new Set(permission.grants)
         const accountsRequest = grants.has('page.accounts') ? api<Account[]>('/accounts') : Promise.resolve([])
+        const preserveConfirmedTwoFactorStatus = () => {
+          const current = this.account
+          // 若刷新期间已确认双因素状态，避免稍后返回的资料快照把它覆盖。
+          if (current !== initialProfile && current?.username === account.username) {
+            account.two_factor_enabled = current.two_factor_enabled
+          }
+        }
         if (metadataOnly && this.phase === 'ready' && this.permissionsReady
           && account.username === this.account?.username && account.role === this.account.role
           && grants.size === this.grants.size && [...grants].every(grant => this.grants.has(grant))) {
           const accounts = await accountsRequest
           scope.throwIfAborted()
+          preserveConfirmedTwoFactorStatus()
           Object.assign(this, { account, accounts })
           return
         }
@@ -100,6 +116,7 @@ export const useConsole = defineStore('console', {
           accountsRequest,
         ])
         scope.throwIfAborted()
+        preserveConfirmedTwoFactorStatus()
         Object.assign(this, {
           account, accounts, ...observed, devices, mappings, grants, permissionsReady: true, phase: 'ready',
           snapshotRevision: this.snapshotRevision + 1,
