@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Checkbox, message, TabPane, Tabs } from 'ant-design-vue'
 import { api, ApiError } from '../api'
 import { formatDuration } from '../display/quantities'
+import TimeZoneSelect from '../display/TimeZoneSelect.vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -26,11 +27,11 @@ const error = ref('')
 const formError = ref('')
 const preview = ref<number[]>()
 const draft = reactive({ enabled: false, cron: '', timezone: '' })
-const scheduleValues = computed(() => ({ cron: draft.cron.trim(), timezone: draft.timezone.trim() }))
+const scheduleValues = computed(() => ({ cron: draft.cron.trim(), timezone: draft.timezone }))
 const dirty = computed(() => {
   const job = editing.value
   return Boolean(job && (draft.enabled !== Boolean(job.enabled) || scheduleValues.value.cron !== job.cron.trim()
-    || scheduleValues.value.timezone !== job.timezone.trim()))
+    || scheduleValues.value.timezone !== job.timezone))
 })
 const keyword = ref('')
 const scheduleStatus = ref<string>()
@@ -75,7 +76,7 @@ function closeSchedule() {
 function schedule() {
   const { cron, timezone } = scheduleValues.value
   if (!cron || !timezone) {
-    formError.value = !cron ? '请输入 Quartz 表达式' : '请输入 IANA 时区，例如 Asia/Shanghai'
+    formError.value = !cron ? '请输入 Quartz 表达式' : '请选择时区'
     return
   }
   return { cron, timezone }
@@ -90,7 +91,7 @@ async function previewSchedule() {
     const submitted = schedule()
     if (!submitted) return
     const result = await api<{ times: number[] }>('/jobs/preview', 'POST', submitted)
-    if (submitted.cron === draft.cron.trim() && submitted.timezone === draft.timezone.trim()) preview.value = result.times
+    if (submitted.cron === draft.cron.trim() && submitted.timezone === draft.timezone) preview.value = result.times
   } catch (reason) {
     formError.value = reason instanceof ApiError ? reason.message : '无法预览任务计划，请稍后重试'
   } finally {
@@ -205,7 +206,7 @@ onMounted(() => perform(refresh))
               <a-input id="job-schedule-cron" v-model:value="draft.cron" maxlength="140" :disabled="busy" @update:value="preview = undefined" />
             </a-form-item>
             <a-form-item label="IANA 时区" html-for="job-schedule-timezone" required>
-              <a-input id="job-schedule-timezone" v-model:value="draft.timezone" placeholder="Asia/Shanghai" maxlength="64"
+              <TimeZoneSelect id="job-schedule-timezone" v-model:value="draft.timezone"
                 :disabled="busy" @update:value="preview = undefined" />
             </a-form-item>
             <a-space wrap>
@@ -219,7 +220,7 @@ onMounted(() => perform(refresh))
           </a-descriptions>
           <div v-if="preview" role="status" class="preview">
             <p v-if="!preview.length">当前表达式没有未来触发时间。</p>
-            <ul v-else><li v-for="time in preview" :key="time">{{ dateTime(time, draft.timezone.trim()) }}</li></ul>
+            <ul v-else><li v-for="time in preview" :key="time">{{ dateTime(time, draft.timezone) }}</li></ul>
           </div>
         </TabPane>
         <TabPane key="runs" tab="执行记录">

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Switch } from 'ant-design-vue'
 import { computed, reactive, watch } from 'vue'
+import TimeZoneSelect from '../../display/TimeZoneSelect.vue'
 import type { Schedule } from './api'
 
 const props = defineProps<{ settings: Schedule; busy: boolean; saving: boolean }>()
@@ -18,7 +19,7 @@ watch(() => props.settings, settings => {
 }, { immediate: true })
 
 const pending = computed<Schedule | undefined>(() => {
-  const timezone = draft.timezone.trim()
+  const timezone = draft.timezone
   const retention = draft.retention
   if (!/^\d{2}:\d{2}$/.test(draft.time) || retention === null || !Number.isInteger(retention)
     || retention < 1 || retention > 365 || !timezone) return
@@ -47,8 +48,7 @@ function save() {
           <a-input id="backup-time" v-model:value="draft.time" type="time" required />
         </a-form-item>
         <a-form-item label="时区" html-for="backup-timezone" required>
-          <a-input id="backup-timezone" v-model:value="draft.timezone" placeholder="Asia/Shanghai"
-            autocomplete="off" :maxlength="64" required />
+          <TimeZoneSelect id="backup-timezone" v-model:value="draft.timezone" />
         </a-form-item>
         <a-form-item label="备份保留天数" html-for="backup-retention" required>
           <a-input-number id="backup-retention" v-model:value="draft.retention" :min="1" :max="365"

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
+import TimeZoneSelect from '../display/TimeZoneSelect.vue'
 import type { EventKind, RulePolicy } from './api'
 import { clockLabel, clockMinute, metricSetting, within } from './rule-policy'
 
 const props = defineProps<{ event: EventKind; fireAfter: number; recoverAfter: number }>()
 const policy = defineModel<RulePolicy>({ required: true })
+const timeZoneId = 'quiet-hours-timezone-' + useId()
 let previousQuietHours: RulePolicy['quiet_hours']
 const metric = computed(() => metricSetting(props.event))
 const recoveryMaximum = computed(() => Math.max(0, (policy.value.metric?.trigger ?? 1) - 1))
@@ -58,8 +60,8 @@ function setQuiet(enabled: boolean) {
     <a-switch :checked="policy.quiet_hours !== null" @change="value => setQuiet(value === true)" />
   </a-form-item>
   <template v-if="policy.quiet_hours">
-    <a-form-item label="静默时区" required>
-      <a-input v-model:value="policy.quiet_hours.timezone" placeholder="Asia/Shanghai" :maxlength="64" />
+    <a-form-item label="静默时区" :html-for="timeZoneId" required>
+      <TimeZoneSelect :id="timeZoneId" v-model:value="policy.quiet_hours.timezone" />
     </a-form-item>
     <div class="fields">
       <a-form-item label="静默开始" required>

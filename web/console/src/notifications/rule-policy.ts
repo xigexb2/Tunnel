@@ -1,4 +1,5 @@
 import type { EventKind, MetricThreshold, RulePolicy } from './api'
+import { isKnownTimeZone } from '../display/time-zones'
 
 type MetricSetting = { label: string; maximum: number; initial: MetricThreshold; hint?: string }
 
@@ -59,10 +60,11 @@ export function policyError(event: EventKind, policy: RulePolicy): string | unde
   if (!hours) return undefined
   if (!within(hours.start_minute, 0, 1439) || !within(hours.end_minute, 0, 1439) ||
     hours.start_minute === hours.end_minute) return '请填写不同的静默开始与结束时间'
+  if (isKnownTimeZone(hours.timezone)) return undefined
   try {
     new Intl.DateTimeFormat('zh-CN', { timeZone: hours.timezone })
   } catch {
-    return '请输入有效的时区，例如 Asia/Shanghai'
+    return '请选择有效的时区'
   }
   return undefined
 }
