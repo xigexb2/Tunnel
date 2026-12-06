@@ -1,0 +1,88 @@
+name: Release images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-image:
+    name: ${{ matrix.role }} / linux/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        role: [server, client]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      ROLE: ${{ matrix.role }}
+      REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build and verify image archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          platform="linux/$ARCH"
+          image="tunnel-release/$ROLE:$REVISION"
+          output="$RUNNER_TEMP/release-image"
+          archive="xigexb-tunnel-image-linux-$ARCH-$ROLE.tar"
+          mkdir -p "$output"
+
+          docker buildx create --name tunnel-release-images --driver docker-container --use
+          docker buildx inspect --bootstrap
+          docker buildx build \
+            --platform "$platform" \
+            --file deploy/Dockerfile \
+            --target "$ROLE" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --tag "$image" \
+            --provenance=false \
+            --output "type=docker,dest=$output/$archive" \
+            .
+
+          docker load --input "$output/$archive"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
+          test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '10001:10001'
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$REVISION"
+          docker run --rm --network none "$image" run --help > "$output/run-help.txt"
+
+          if [[ "$ROLE" == server ]]; then
+            docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
+              test -w /app/backups
+              command -v sqlite3
+              command -v pg_dump
+              command -v mariadb-dump
+              /app/lego --version
+            ' > "$output/runtime-tools.txt"
+          fi
+
+          cd "$output"
+          gzip -n -1 "$archive"
+          gzip --test "$archive.gz"
+          sha256sum "$archive.gz" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          printf 'revision=%s\nplatform=%s\nrole=%s\nimage=%s\nconfig_digest=%s\n' \
+            "$REVISION" "$platform" "$ROLE" "$image" \
+            "$(docker image inspect --format '{{.Id}}' "$image")" > image-provenance.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-image-${{ matrix.role }}-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-image/
+          compression-level: 0
+          if-no-files-found: error
