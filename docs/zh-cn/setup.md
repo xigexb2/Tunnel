@@ -15,23 +15,20 @@
 
 ## 生成根 CA
 
-部署根 CA、Tunnel CA、网关及设备证书使用 ML-DSA-87。先在离线签发环境生成根证书和根私钥，再签发初始 Tunnel CA。
+部署根 CA、Tunnel CA、网关及设备证书使用 ML-DSA-87。在离线签发环境使用 OpenSSL 3.5 或更高版本生成根证书及 PKCS#8 私钥，再用 Tunnel 服务端程序签发初始 Tunnel CA。`offline-root` 和 `pki` 都应使用尚未创建的目录。
 
 ```sh
-server init-pki-root --output ./offline-root
-server init-pki --pki ./pki --offline-root ./offline-root
-```
-
-也可使用 OpenSSL 3.5 或更新版本生成离线根，再执行上述 `server init-pki`。
-
-```sh
-umask 077
-mkdir offline-root
-openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
-  -subj "/CN=Tunnel Root CA" \
-  -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
-  -addext "keyUsage=critical,keyCertSign,cRLSign" \
-  -keyout offline-root/root.key -out offline-root/root.pem
+(
+  umask 077
+  mkdir ./offline-root &&
+  openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
+    -subj '/CN=Tunnel Root CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:1' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -addext 'subjectKeyIdentifier=hash' \
+    -keyout ./offline-root/root.key -out ./offline-root/root.pem &&
+  server init-pki --pki ./pki --offline-root ./offline-root
+)
 ```
 
 将 `pki/` 中的公开根证书 `root.pem`、Tunnel CA 证书 `issuer.pem` 和 Tunnel CA 私钥 `issuer.key` 部署到服务端。离线环境保管 `offline-root/root.key`。通过受信渠道向客户端分发公开根证书。 [ML-DSA 的 X.509 编码](https://www.rfc-editor.org/rfc/rfc9881.html)

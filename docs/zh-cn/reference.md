@@ -189,6 +189,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 - **归档内容**每份 `.tar.gz` 包含专用数据库完整的逻辑导出 `database.sql` 和完整性清单。SQLite 存储文件、日志和备份目录独立于归档。限制归档读取权限，因为托管证书和密钥包含在数据库中。单独保管启动配置及显式引用的外部材料，将根私钥存入离线环境。
 - **备份索引**备份设置和归档索引保存在数据库。覆盖恢复会还原备份设置，并保留现有归档记录。独立工作目录用于任务暂存和恢复检查点，容器内默认为 `/app/backups`，由 `TUNNEL_BACKUP_DIR` 配置。 [从 S3 恢复到新主机](operations.md#从-s3-恢复到新主机)
 - **创建、下载与恢复**点击「手动备份」提交任务，记录显示完成后可下载。服务端校验下载归档的大小和 SHA-256 摘要，恢复前再次验证归档。选择已完成的记录，先确认覆盖范围，再输入管理员的双因素动态码。未启用双因素认证的管理员输入当前密码。恢复要求使用同一数据库引擎和当前数据库结构。归档覆盖数据库，删除备份后新增的业务记录。旧格式归档需使用生成它的软件版本恢复。网关重新可用后，在页面检查恢复结果并核对客户端和映射。
+- **删除归档**从备份记录中删除归档时，网关先向原桶发出 S3 单对象删除请求，再移除数据库记录。存储删除失败时可按原记录重试。 [删除备份](operations.md#删除备份)
 
 原生部署需在服务端进程的 `PATH` 提供当前数据库引擎的工具。仓库服务端镜像内置 SQLite、PostgreSQL 和 MariaDB 命令行工具。自建镜像时也需为所选引擎提供工具。
 
@@ -223,7 +224,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | 命令 | 用途 |
 | --- | --- |
 | `server --config server.yml run` | 启动网关、管理台和已配置的入口。 |
-| `server init-pki-root --output DIR` | 离线生成 ML-DSA-87 根证书和私钥。 |
+| `server init-pki-root --output DIR` | 此命令也可离线生成 ML-DSA-87 根证书和私钥。部署流程使用 OpenSSL。 [生成根 CA](setup.md#生成根-ca) |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 使用离线根签发首次在线 Tunnel CA。 |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
 | `server init-admin` / `server export-openapi` | 初始化本机管理员或导出 API 定义。 |

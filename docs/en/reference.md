@@ -189,6 +189,7 @@ A system administrator can open **System → System Settings → Backup**. Full 
 - **Archive contents.** Each `.tar.gz` contains `database.sql`, a complete logical dump of the dedicated database, and an integrity manifest. SQLite storage files, logs, and the backup directory are separate from the archive. Restrict read access because the database contains managed certificates and keys. Keep separate backups of startup configuration and explicitly referenced external inputs. Store the root private key offline.
 - **Backup catalog.** The database holds the backup settings and archive catalog. An in-place restore reverts the settings and retains the current archive records. The separate working directory holds temporary job files and restore checkpoints. Set `TUNNEL_BACKUP_DIR` to override `/app/backups` in Docker. [Restore from S3 on a new host](operations.md#restore-from-s3-on-a-new-host)
 - **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restore requires an archive from the same database engine and with the current schema. It replaces the database and removes application records created after the backup. Use the software version that created an older archive to restore it. When the gateway returns, check the restore result, client connections, and mappings.
+- **Delete an archive.** The gateway sends an S3 single-object delete request to the original bucket before removing the database record. If remote deletion fails, you can retry from that record. [Delete a backup](operations.md#delete-a-backup)
 
 For native installations, make the tools for the selected database engine available on the server process's `PATH`. The repository's server images include SQLite, PostgreSQL, and MariaDB command-line tools. Include tools for your database engine when building a custom image.
 
@@ -223,7 +224,7 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 | Command | Purpose |
 | --- | --- |
 | `server --config server.yml run` | Start the gateway, console, and configured listeners. |
-| `server init-pki-root --output DIR` | Generate the ML-DSA-87 root certificate and private key in the offline directory. |
+| `server init-pki-root --output DIR` | This command can also generate the ML-DSA-87 root certificate and private key offline. The deployment workflow uses OpenSSL. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
 | `server init-admin` / `server export-openapi` | Initialize the local administrator or export the API schema. |

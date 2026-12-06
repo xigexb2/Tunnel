@@ -50,4 +50,4 @@ Open **System → System Settings** (系统 → 系统设置) and choose a tab.
 - **General** (常用) sets the theme to system, light, or dark. The browser saves this preference.
 - **Appearance** (外观) previews and edits the site name, light and dark logos, and favicon. You can also restore the defaults. Saved changes apply to the console and sign-in page.
 - **System Information** (系统信息) shows the site name and running version.
-- **Backup** (备份) lets system administrators configure S3-compatible object storage and schedule online backups. Administrators can download the archives and restore the complete database. The gateway temporarily closes its listeners during an in-place restore. [Operations and recovery](operations.md#backup-and-restore)
+- **Backup** (备份) lets system administrators configure S3-compatible object storage and schedule online backups. Administrators can download or delete archives and use them to restore the complete database. The gateway temporarily closes its listeners during an in-place restore. [Operations and recovery](operations.md#backup-and-restore)

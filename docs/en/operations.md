@@ -35,6 +35,10 @@ Each `.tar.gz` contains `database.sql`, a complete logical dump of the dedicated
 
 Restoring an archive also returns accounts, two-factor authentication settings, devices, and grants to the backup point. Recovery codes used or revoked after the backup may become valid again. Review and reapply later suspensions and revocations before reopening network endpoints. For a security incident, use controlled recovery in an isolated environment. [Controlled recovery](#controlled-recovery)
 
+### Delete a backup
+
+Select **Delete** on a backup record and confirm. The gateway uses the storage settings associated with that record to delete the object from its original bucket, then removes the database record. It also removes the record if the object is already absent. If object storage rejects the deletion, the record remains available for retry after you check the original bucket credentials and object retention policy. Let any active backup or restore finish before deleting an archive. After each successful backup, the gateway also cleans up archives past the retention period. [Backup API](management-api.md#backup-jobs)
+
 ### Object storage endpoints and addressing
 
 Use the provider's S3 API base URL, required signing region, and bucket credentials. Remote endpoints use HTTPS. For a private CA, add its certificate to the trust store used by the gateway. Path-style addressing puts the bucket in the URL path. Virtual-hosted addressing puts it in the hostname.
@@ -48,7 +52,7 @@ Use the provider's S3 API base URL, required signing region, and bucket credenti
 | Tencent Cloud COS | Use the interface that supports S3 signing, the actual regional endpoint and region, and the full bucket name `<name>-<APPID>` | Bucket hostname. Verify multipart upload and deletion with the credentials for your instance. [COS compatibility settings](https://rclone.org/s3/#tencent-cos) |
 | MinIO, Ceph RGW, Garage | Your S3 API hostname and configured signing region | Path style works without per-bucket DNS. Bucket hostnames require matching DNS and TLS certificates. [MinIO](https://docs.min.io/aistor/developers/s3-api-compatibility/) · [Ceph](https://docs.ceph.com/en/latest/radosgw/s3/commons/) · [Garage](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/) |
 
-The connection test writes, reads back, and deletes a temporary object under the configured prefix. Archives over 8 MiB use multipart uploads, so backup credentials also need permission to upload parts, complete the upload, and abort it. For versioned buckets, use the bucket lifecycle settings to expire older object versions.
+The connection test writes and reads back a temporary object under the configured prefix, then removes it with an S3 single-object delete request. Manual deletion, retention cleanup, and cleanup after failed uploads use the same request. Archives over 8 MiB use multipart uploads, so backup credentials also need permission to upload parts, complete the upload, and abort it. For versioned buckets, use the bucket lifecycle settings to expire older object versions. [S3 storage implementation](../../apps/server/src/backup/s3.rs)
 
 ### Restore from S3 on a new host
 

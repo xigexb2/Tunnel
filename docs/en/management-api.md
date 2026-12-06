@@ -51,7 +51,29 @@ Query runtime status with `GET /api/v1/status`. Subscribe to console snapshots w
 
 ## Backup jobs
 
-The backup API requires a signed-in system administrator. `GET /api/v1/system/backup` returns the policy, archive records, and the latest restore status. `POST /api/v1/system/backup/settings` can save the full configuration or update `schedule` or `storage` separately using `section`. Create and restore requests return `202 Accepted`. Query the backup API to confirm the final job state. Restore verifies the administrator's two-factor code, or the current password if two-factor authentication is off. If a maintenance job interrupts the connection, query again once the gateway returns. [Console workflow](operations.md#backup-and-restore) · [Backup API contract](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+The backup API requires a signed-in system administrator. `GET /api/v1/system/backup` returns the policy, archive records, and latest restore status. `POST /api/v1/system/backup/settings` saves the full configuration or updates `schedule` or `storage` separately using `section`.
+
+| Request | Behavior |
+| --- | --- |
+| `POST /api/v1/system/backup/records` | Submits a manual backup and returns `202 Accepted`. Query the backup state for the final result. |
+| `GET /api/v1/system/backup/records/{id}/download` | Returns the completed `.tar.gz` containing a logical database dump and an integrity manifest. |
+| `DELETE /api/v1/system/backup/records/{id}` | Deletes the object and its record, returning `200` and `{"ok":true}`. Returns `409` during an active job or `503` if object storage rejects the deletion. An object storage error leaves the record in place. |
+| `POST /api/v1/system/backup/records/{id}/restore` | Verifies the authenticator code, or the current password if two-factor authentication is off, and returns `202 Accepted`. Query the job after the gateway comes back. |
+
+[Console workflow](operations.md#backup-and-restore) · [Backup API contract](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+
+## Operations endpoints
+
+| Request | Behavior |
+| --- | --- |
+| `GET /api/v1/active-links` | Lists the current account's active links. Filter by `kind`, `path`, or `keyword`. `sampled_at` uses Unix milliseconds. |
+| `GET /api/v1/active-links/{id}` | Returns the endpoints, state, byte counts, and bandwidth settings for one link. |
+| `PUT /api/v1/active-links/{id}/bandwidth` | Applies additional `ingress` or `egress` limits to one link. Set a direction to `null` to restore its existing policy. |
+| `DELETE /api/v1/active-links/{id}` | Closes the specified link. Its mapping continues to accept new connections. |
+| `POST /api/v1/notification-channels/{id}/test` | Queues a test using the saved channel settings and returns `202` with an `operation_id`. Use `GET /api/v1/notification-deliveries` with `channel_id` and `event_type=channel_test` to check delivery. |
+| `GET /api/v1/login-security/ban-rules/test?ip=<IP>` | Returns the currently effective rules that match the supplied IP in `matches`. Requires a system administrator. |
+
+Public route link changes require `public.manage`. Other link changes require `mappings.edit`. Limits and disconnects apply to the specified connection. [Active link API contract](../../crates/tunnel-management/src/openapi/mappings/activity.rs) · [Notification API contract](../../crates/tunnel-management/src/openapi/notifications.rs) · [Ban-rule API contract](../../crates/tunnel-management/src/openapi/login_security.rs)
 
 ## Recover an expired device certificate
 

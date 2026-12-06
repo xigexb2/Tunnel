@@ -51,7 +51,29 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 ## 备份任务
 
-备份接口要求系统管理员登录会话。`GET /api/v1/system/backup` 返回策略、归档记录和最近一次恢复状态。`POST /api/v1/system/backup/settings` 可提交完整设置，也可指定 `section` 单独更新 `schedule` 或 `storage`。创建或恢复任务返回 `202 Accepted`，随后从查询接口确认任务最终状态。恢复请求须验证管理员的双因素动态码。未启用双因素认证的管理员使用当前密码。维护期间连接会中断，可等网关恢复后重新查询。 [管理台操作](operations.md#备份与恢复) · [备份接口契约](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+备份接口要求系统管理员登录会话。`GET /api/v1/system/backup` 返回策略、归档记录和最近一次恢复状态。`POST /api/v1/system/backup/settings` 可提交完整设置，也可指定 `section` 单独更新 `schedule` 或 `storage`。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /api/v1/system/backup/records` | 提交手动备份，返回 `202 Accepted`。从查询接口确认任务结果。 |
+| `GET /api/v1/system/backup/records/{id}/download` | 返回已完成的 `.tar.gz`，包含数据库逻辑导出与完整性清单。 |
+| `DELETE /api/v1/system/backup/records/{id}` | 删除存储对象及其记录，返回 `200` 和 `{"ok":true}`。任务运行中返回 `409`，对象存储删除失败时返回 `503` 并保留记录。 |
+| `POST /api/v1/system/backup/records/{id}/restore` | 确认身份后提交覆盖恢复，返回 `202 Accepted`。恢复请求须提交动态码，未启用双因素认证时提交当前密码。等网关恢复后重新查询任务。 |
+
+[管理台操作](operations.md#备份与恢复) · [备份接口契约](../../crates/tunnel-management/src/openapi/backup/mod.rs)
+
+## 运维操作
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /api/v1/active-links` | 按 `kind`、`path` 或 `keyword` 分页查询当前账号的活动链路。响应的 `sampled_at` 为 Unix 毫秒。 |
+| `GET /api/v1/active-links/{id}` | 查询单条链路的端点、状态、流量与限速。 |
+| `PUT /api/v1/active-links/{id}/bandwidth` | 设置单条链路的 `ingress`、`egress` 附加限速。对应方向为 `null` 时恢复原有限速策略。 |
+| `DELETE /api/v1/active-links/{id}` | 断开指定链路。对应映射仍接收新连接。 |
+| `POST /api/v1/notification-channels/{id}/test` | 使用已保存的渠道配置排队发送测试通知，返回 `202` 和 `operation_id`。用 `GET /api/v1/notification-deliveries` 按 `channel_id` 和 `event_type=channel_test` 查看投递。 |
+| `GET /api/v1/login-security/ban-rules/test?ip=<IP>` | 由系统管理员查询指定 IP 命中的当前有效规则。结果位于 `matches`。 |
+
+公开业务路由的链路操作要求 `public.manage`，其他链路要求 `mappings.edit`。限速与断开均作用于指定的连接。 [链路接口契约](../../crates/tunnel-management/src/openapi/mappings/activity.rs) · [通知接口契约](../../crates/tunnel-management/src/openapi/notifications.rs) · [封禁规则接口契约](../../crates/tunnel-management/src/openapi/login_security.rs)
 
 ## 恢复过期设备证书
 

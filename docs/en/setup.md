@@ -15,23 +15,20 @@ For the first installation with this cryptographic policy, prepare a dedicated e
 
 ## Generate a root CA
 
-The deployment root, Tunnel CA, gateway, and device certificates use ML-DSA-87. In the offline signing environment, create the root certificate and key, then issue the initial Tunnel CA.
+The deployment root, Tunnel CA, gateway, and device certificates use ML-DSA-87. In an offline signing environment, use OpenSSL 3.5 or later to generate the root certificate and its PKCS#8 private key. Then use the Tunnel server binary to issue the initial Tunnel CA. Use new directories for `offline-root` and `pki`.
 
 ```sh
-server init-pki-root --output ./offline-root
-server init-pki --pki ./pki --offline-root ./offline-root
-```
-
-You can also generate the offline root with OpenSSL 3.5 or later and then run `server init-pki` as shown above.
-
-```sh
-umask 077
-mkdir offline-root
-openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
-  -subj "/CN=Tunnel Root CA" \
-  -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
-  -addext "keyUsage=critical,keyCertSign,cRLSign" \
-  -keyout offline-root/root.key -out offline-root/root.pem
+(
+  umask 077
+  mkdir ./offline-root &&
+  openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
+    -subj '/CN=Tunnel Root CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:1' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -addext 'subjectKeyIdentifier=hash' \
+    -keyout ./offline-root/root.key -out ./offline-root/root.pem &&
+  server init-pki --pki ./pki --offline-root ./offline-root
+)
 ```
 
 Deploy the public root certificate `root.pem`, Tunnel CA certificate `issuer.pem`, and Tunnel CA private key `issuer.key` from `pki/` to the server. Keep `offline-root/root.key` in the offline environment. Distribute the public root certificate to clients through a trusted channel. [ML-DSA in X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
