@@ -38,7 +38,9 @@ Create a **Native Tunnel**, select TCP or UDP ingress, and choose an available p
 
 ## Connect an internal client through an MQTT broker
 
-The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. The broker must present an ML-DSA-87 certificate, support `MLKEM1024` and `TLS_AES_256_GCM_SHA384`, and have its CA explicitly trusted on both sides. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
+The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. Configure the broker with an ML-DSA-87 server certificate and enable pure `MLKEM1024` with `TLS_AES_256_GCM_SHA384`. Both sides explicitly trust the broker CA. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
+
+For Mosquitto built with OpenSSL, use the broker process's `OPENSSL_CONF` to set `Groups = MLKEM1024`, `Ciphersuites = TLS_AES_256_GCM_SHA384`, and `SignatureAlgorithms = mldsa87`. [OpenSSL configuration in the MQTT smoke test](../../deploy/smoke/mqtt.mjs#L90)
 
 1. Create a relay under **Resources → MQTT Relays**. To import a relay when starting with an empty database, set `mqtt_profiles: mqtt-profiles.yml` in `server.yml` and create the following file beside it. Replace the example addresses and accounts. Write a randomly generated password of at least 20 bytes to each broker credential file.
 
@@ -128,7 +130,7 @@ Put `index.html` in `plugin-assets/files/site` under the provider's data directo
 }
 ```
 
-Plugins listen on nonzero loopback ports. Password, TLS CA, certificate, and private-key paths are relative to `plugin-assets/secrets`. TLS termination plugins use ML-DSA-87 certificates. HTTPS upstream plugins also require the TLS server name and trust root. [Built-in plugin types](features.md#managed-extensions-and-virtual-networking)
+Plugins listen on nonzero loopback ports. Password, TLS CA, certificate, and private-key paths are relative to `plugin-assets/secrets`. TLS termination plugins use an ML-DSA-87 certificate chain and matching private key. When connecting to an HTTPS upstream, the plugin checks the TLS server name and ML-DSA-87 trust root. The upstream must provide an ML-DSA-87 certificate and enable TLS 1.3 with `MLKEM1024` and `TLS_AES_256_GCM_SHA384`. [Built-in plugin types](features.md#managed-extensions-and-virtual-networking)
 
 ## Connect two devices over a virtual network
 

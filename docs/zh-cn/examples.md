@@ -38,7 +38,9 @@
 
 ## 通过 MQTT Broker 接入内网客户端
 
-服务端和内网客户端分别连接同一个 Broker。Broker 须支持 MQTT 5、TLS 1.3、ML-DSA-87 证书、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`，两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
+服务端和内网客户端分别连接同一个 Broker。Broker 需提供 MQTT 5 和 TLS 1.3，配置 ML-DSA-87 服务端证书并启用纯 `MLKEM1024` 与 `TLS_AES_256_GCM_SHA384`。两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
+
+OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups = MLKEM1024`、`Ciphersuites = TLS_AES_256_GCM_SHA384` 和 `SignatureAlgorithms = mldsa87`。 [MQTT 验收中的 OpenSSL 配置](../../deploy/smoke/mqtt.mjs#L90)
 
 1. 在「资源 → 中继 MQTT」创建中继。若要在空库首次启动时导入中继，也可以在服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`，在同一目录保存以下示例配置，并将账号和地址替换为实际值。
 
@@ -158,7 +160,7 @@ Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器�
 }
 ```
 
-插件监听非零回环端口。口令、TLS CA、证书和私钥通过相对于 `plugin-assets/secrets` 的文件名读取。TLS 终止插件使用 ML-DSA-87 证书，HTTPS 上游插件还要求指定 TLS 服务名和信任根。 [内置插件类型](features.md#托管扩展和虚拟网络)
+插件监听非零回环端口。口令、TLS CA、证书和私钥通过相对于 `plugin-assets/secrets` 的文件名读取。TLS 终止插件使用 ML-DSA-87 证书链及匹配私钥。连接 HTTPS 上游时，插件校验 TLS 服务名和 ML-DSA-87 信任根，上游须提供 ML-DSA-87 证书并启用 TLS 1.3、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。 [内置插件类型](features.md#托管扩展和虚拟网络)
 
 ## 连接两端虚拟网络
 
