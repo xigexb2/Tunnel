@@ -71,7 +71,34 @@ For Mosquitto built with OpenSSL, use the broker process's `OPENSSL_CONF` to set
 
 After rotating the Tunnel CA, distribute the new public `issuer.pem` from the activated signing material over a trusted channel and replace `tunnel-ca.pem` on the deployed MQTT client. Reload or restart the client and keep its device certificate, private key, and data directory. [Certificate rotation](operations.md#certificate-rotation)
 
-For Docker Compose, mount the server catalogue and its supporting files read-only and point `TUNNEL_MQTT_PROFILES` at the catalogue inside the server container. Mount the extracted ZIP read-only in the client container and pass its `app.yml` to `xtc` with `--config`. Create the host data and log directories before starting the client and mount them at `/app/data` and `/app/logs`. Container UID `10001` needs read access to the ZIP contents and write access to the data and log directories. [Compose example](../zh-cn/examples.md#通过-mqtt-broker-接入内网客户端)
+To import MQTT settings on the first Compose startup with an empty database, put the server catalogue, broker CA, and password files in `./mqtt`. Add `./mqtt:/app/mqtt:ro` to the server template and set `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`. Relays created in the console use the base server template.
+
+Extract the deployment ZIP to `./mqtt-client` in the client deployment directory and replace `RELEASE_TAG` with the actual image tag. Set the bind mount ownership and permissions. When the broker uses mutual TLS, also set `mqtt-client/mqtt-client.key` to mode `0600`.
+
+```sh
+sudo install -d -m 0700 -o 10001 -g 10001 data
+sudo chown -R 10001:10001 ./mqtt-client
+sudo chmod 0700 ./mqtt-client
+sudo chmod 0600 ./mqtt-client/client.key ./mqtt-client/mqtt-password
+```
+
+```yaml
+services:
+  client:
+    image: xigexb/xigexb-tunnelc:RELEASE_TAG
+    command: ["--config", "/app/mqtt-client/app.yml", "run"]
+    network_mode: host
+    restart: always
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    volumes:
+      - ./mqtt-client:/app/mqtt-client:ro
+      - ./data:/app/data
+```
+
+Save the file as `docker-compose.yml`. Run `docker compose up -d client`, then use `docker compose exec -T client /app/xtc --config /app/mqtt-client/app.yml status` to confirm the client is online.
 
 ## Forward a WebSocket path to TCP and UDP targets
 

@@ -5,7 +5,7 @@
 ## 准备安装包或镜像
 
 - **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
-- **Docker 镜像**在 Linux 上使用对应的宿主机网络 Compose 文件。在文件内填写本地镜像标签，服务端还需在 `environment` 设置 `TUNNEL_DATABASE_URL`，连接已准备的 MySQL 专用库。启动前准备服务端证书和独立备份目录，使用 SQLite 时还需准备数据库目录。客户端使用独立的证书、数据和日志目录。确保容器 UID `10001` 具有所需读写权限。 [Compose 部署布局](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
+- **Docker 镜像**在 Linux 使用宿主机网络 Compose 模板。服务端在 `.env` 配置专用 MySQL 库，准备证书和备份工作目录。客户端在 `.env` 配置连接参数，准备证书和身份目录。确保容器 UID `10001` 具有所需读写权限。 [Compose 部署](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
 
 从同一源码提交构建服务端和客户端，使用本页对应的部署模板。 [从源码编译](build.md)
 
@@ -48,7 +48,7 @@ openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
 
 `managed_pki_seed` 仅用于首次导入。之后启动时，服务端从数据库加载当前签发材料。
 
-原生部署执行 `server --config ./server.yml run --managed-pki-seed ./pki`。Compose 将 `pki/` 的三个文件放入部署目录的 `cert/`，再执行 `docker compose up -d --pull never server`。
+原生部署执行 `server --config ./server.yml run --managed-pki-seed ./pki`。使用 Compose 时，按服务端部署步骤准备 `.env` 和挂载目录，将 `pki/` 的三个文件放入部署目录的 `cert/`。 [Compose 服务端](../../deploy/README.md#服务端)
 
 在可信网络使用 `http://服务器地址:9650/`，对外通过前置 Nginx 的 HTTPS 入口访问。用 `admin` 和初始密码登录。后续启动沿用原数据库和启动配置。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口) · [证书轮换](operations.md#证书轮换)
 
@@ -61,7 +61,7 @@ openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
 客户端通过网关的直连 HTTP/3 领证和获取传输口令。该入口使用 ML-DSA-87 服务端证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。放行网关的 `9650/UDP`，并设置 `web_endpoint`，例如 `https://api.tunnel.example.com:9650`。 [入口配置](../../deploy/README.md#https-管理入口) · [ML-KEM 标准](https://csrc.nist.gov/pubs/fips/203/final)
 
 1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。通过「客户端密钥」复制登记密钥。
-2. 通过受信渠道将公开的部署根证书 `root.pem` 放入客户端的 `cert/`，在 `client.yml` 中设置 `root: cert/root.pem`。采用此方式时，从配置中移除 `certificate`、`certificate_key` 和 `tunnel_ca`。使用 Compose 模板时，也可将 `TUNNEL_CLIENT_ROOT` 指向挂载后的 `/app/cert/root.pem`。
+2. 通过受信渠道将公开的部署根证书 `root.pem` 放入客户端的 `cert/`，在 `client.yml` 中设置 `root: cert/root.pem`。采用此方式时，从配置中移除 `certificate`、`certificate_key` 和 `tunnel_ca`。使用 Compose 模板时，在客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。
 3. 在 `client.yml` 设置控制入口 `endpoint`、HTTP/3 领证入口 `web_endpoint` 和登记密钥 `client_key`，或通过 `TUNNEL_CLIENT_KEY` 提供密钥。运行 `client --config ./client.yml run`。
 4. 客户端用预置的根证书验证网关，在本机生成 ML-DSA-87 私钥和 CSR，并通过直连 HTTP/3 领取证书和传输口令。随后通过 `9651/TCP` 建立双向 TLS 控制连接。在管理台确认客户端上线。 [配置参考](reference.md#客户端配置)
 

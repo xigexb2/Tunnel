@@ -1,7 +1,3 @@
-# 直接领证可用部署根 CA 的公开证书。启用 root 时注释下面三个 PEM 配置项。
-# root: /app/cert/root.pem
 certificate: /app/cert/client.pem
 certificate_key: /app/cert/client.key
 tunnel_ca: /app/cert/tunnel-ca.pem
-# 配置部署根 CA 的公开证书后可自动续接同根轮换后的 Tunnel CA。
-# web_ca: /app/cert/root.pem

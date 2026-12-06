@@ -71,9 +71,16 @@ OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups =
 
 轮换 Tunnel CA 后，从已启用的签发链材料获取新公开证书 `issuer.pem`，通过可信渠道分发给已部署的 MQTT 客户端，替换其 `tunnel-ca.pem`，然后重新加载客户端配置或重启客户端。保留客户端的证书、私钥和数据目录。 [证书轮换](operations.md#证书轮换)
 
-用 Docker Compose 部署时，将服务端接入配置、Broker CA 和密码文件放在 `./mqtt`，在现有服务端模板增加只读挂载 `./mqtt:/app/mqtt:ro`，并增加环境变量 `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`。
+用 Docker Compose 在空库首次导入 MQTT 配置时，将接入配置、Broker CA 和密码文件放在服务端部署目录的 `./mqtt`。在服务端模板增加 `./mqtt:/app/mqtt:ro` 和 `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`。通过管理台配置中继时，可直接使用原服务端模板。
 
-在客户端侧使用以下独立的 Compose 服务。将证书 ZIP 解压到 `./mqtt-client`，将 `RELEASE_TAG` 换成实际版本。启动前创建 `./data` 和 `./logs`，让容器的 UID `10001` 读取证书目录并写入数据和日志目录。
+将证书 ZIP 解压到客户端部署目录的 `./mqtt-client`，并将 `RELEASE_TAG` 换成实际镜像标签。设置挂载目录的所有权和权限。启用了 Broker 双向 TLS 时，另将 `mqtt-client/mqtt-client.key` 的权限设为 `0600`。
+
+```sh
+sudo install -d -m 0700 -o 10001 -g 10001 data
+sudo chown -R 10001:10001 ./mqtt-client
+sudo chmod 0700 ./mqtt-client
+sudo chmod 0600 ./mqtt-client/client.key ./mqtt-client/mqtt-password
+```
 
 ```yaml
 services:
@@ -82,26 +89,16 @@ services:
     command: ["--config", "/app/mqtt-client/app.yml", "run"]
     network_mode: host
     restart: always
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     volumes:
-      - type: bind
-        source: ./mqtt-client
-        target: /app/mqtt-client
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./data
-        target: /app/data
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./logs
-        target: /app/logs
-        bind:
-          create_host_path: false
+      - ./mqtt-client:/app/mqtt-client:ro
+      - ./data:/app/data
 ```
+
+保存为 `docker-compose.yml`。运行 `docker compose up -d client`，再用 `docker compose exec -T client /app/xtc --config /app/mqtt-client/app.yml status` 确认客户端上线。
 
 ## 用 TCPMUX 共享 TCP 入口
 

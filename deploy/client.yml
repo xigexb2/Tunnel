@@ -2,23 +2,8 @@
 endpoint: "tls://api.tunnel.example.com:9651"
 # 填写网关 PQC HTTP/3 领证地址。省略端口时使用 9650/UDP。
 web_endpoint: "https://api.tunnel.example.com:9650"
-# 直接领证可用部署根 CA 的公开证书。启用 root 时注释下面三个 PEM 配置项。
-# root: cert/root.pem
 certificate: cert/client.pem
 certificate_key: cert/client.key
 tunnel_ca: cert/tunnel-ca.pem
-# 数据目录默认是客户端程序同级的 data，日志默认写到数据目录同级的 logs。
-# data_path: /srv/tunnel/data
-# log_path: /srv/tunnel/logs
 # 将管理台显示的客户端密钥填入此处，或在启动环境中设置 TUNNEL_CLIENT_KEY。
 # client_key: ""
-# 建议使用部署根 CA 的公开证书，支持同根 Tunnel CA 轮换后自动续接。
-# web_ca: cert/root.pem
-
-# 工作中继默认使用控制地址主机的 9654/UDP。
-# 设置主中继时，从该地址补充 KCP 地址。显式 KCP 地址优先。
-# relay_endpoint: "wss://api.tunnel.example.com:9652"
-# relay_endpoints:
-#   - "tls://api.tunnel.example.com:9652"
-#   - "ws://api.tunnel.example.com:9652"
-#   - "quic://api.tunnel.example.com:9652"

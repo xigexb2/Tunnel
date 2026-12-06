@@ -5,7 +5,7 @@
 ## Prepare binaries or images
 
 - **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
-- **Docker images.** Use the Linux host-network Compose files. Enter the local image tags and set `TUNNEL_DATABASE_URL` under `environment` in the server file for a dedicated MySQL database. Before startup, prepare the server certificate and separate backup directories. SQLite also requires a database directory. Prepare separate certificate, data, and log directories for the client. Give container UID `10001` the required read and write access. [Compose deployment layout](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
+- **Docker images.** Use the Linux host-network Compose templates. Set the dedicated MySQL database URL in the server `.env` and prepare its certificate and backup working directories. Set connection parameters in the client `.env` and prepare its certificate and identity directories. Give container UID `10001` the required read and write access. [Compose deployment](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
 
 Build the server and client from the same source commit and use the matching deployment templates. [Build from source](build.md)
 
@@ -48,7 +48,7 @@ On the first start, the server imports the offline-issued Tunnel CA into the dat
 
 `managed_pki_seed` imports the initial PKI. The server loads active signing material from the database on subsequent starts.
 
-For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, place the three files from `pki/` in the deployment directory's `cert/`, then run `docker compose up -d --pull never server`.
+For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, follow the server deployment steps to prepare `.env` and the bind mount directories. Place the three files from `pki/` in the deployment directory's `cert/`. [Compose server](../../deploy/README.en.md#server)
 
 Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Nginx HTTPS address for public access. Sign in as `admin` with the initial password. Reuse the existing database and startup configuration on subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access) · [Certificate rotation](operations.md#certificate-rotation)
 
@@ -61,7 +61,7 @@ Configure object storage under **System → System Settings → Backup** before 
 Clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens. This listener uses an ML-DSA-87 server certificate, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Allow access to the gateway's `9650/UDP` and set `web_endpoint`, for example to `https://api.tunnel.example.com:9650`. [Listener configuration](../../deploy/README.en.md#https-management-access) · [ML-KEM standard](https://csrc.nist.gov/pubs/fips/203/final)
 
 1. Open **Clients → List**, select **Add Client**, and enter a name. Copy the registration key shown under **Client Key**.
-2. Use a trusted channel to place the public deployment root certificate `root.pem` in the client's `cert/` directory. Set `root: cert/root.pem` in `client.yml`. Remove `certificate`, `certificate_key`, and `tunnel_ca` when using this method. With the Compose template, you can also set `TUNNEL_CLIENT_ROOT` to the mounted `/app/cert/root.pem`.
+2. Use a trusted channel to place the public deployment root certificate `root.pem` in the client's `cert/` directory. Set `root: cert/root.pem` in `client.yml`. Remove `certificate`, `certificate_key`, and `tunnel_ca` when using this method. With the Compose template, add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` to the client service's `environment`.
 3. Set the control `endpoint`, HTTP/3 `web_endpoint`, and registration `client_key` in `client.yml`. You can also provide the key through `TUNNEL_CLIENT_KEY`. Run `client --config ./client.yml run`.
 4. The client verifies the gateway with the provisioned root and generates its own ML-DSA-87 private key and CSR. It obtains its certificate and transport token over direct HTTP/3, then connects to the mutual TLS control listener on `9651/TCP`. Check that the client is online in the console. [Configuration reference](reference.md#client-configuration)
 

@@ -1,7 +1,6 @@
 services:
   server:
     image: xigexb/xigexb-tunnels:RELEASE_TAG
-    container_name: xigexb-tunnel-server
     # 宿主机网络直接使用服务端默认监听，KCP 使用 9654/UDP
     network_mode: host
     restart: always
@@ -11,34 +10,11 @@ services:
       - "no-new-privileges:true"
     environment:
       TUNNEL_HOST: "${TUNNEL_HOST:?请设置客户端使用的网关域名或地址}"
-      TUNNEL_DATABASE: "${TUNNEL_DATABASE:-mysql}"
       TUNNEL_DATABASE_URL:
-      TUNNEL_LOG_PATH:
-      TUNNEL_BACKUP_DIR: /app/backups
       # 仅用于空库安装时创建 admin，初始化成功后可移除。
       TUNNEL_INIT_ADMIN_PASSWORD:
       # 首次安装导入 ML-DSA-87 公开根证书、Tunnel CA 证书和 Tunnel CA 私钥。
       TUNNEL_MANAGED_PKI_SEED: /app/cert
-      # 使用离线签发的后继 Tunnel CA 时启用，并挂载对应目录。
-      # TUNNEL_PKI_SUCCESSOR_DIR: /app/pki-successor
     volumes:
-      # 先准备自定义配置文件，再启用只读挂载。
-      # - ./app.yml:/app/app.yml:ro
-      # 使用管理反代套接字时，先准备共享目录，再启用此挂载。
-      # - ./run:/run/xigexb-tunnel:rw
-      - type: bind
-        source: ./cert
-        target: /app/cert
-        read_only: true
-        bind:
-          create_host_path: false
-      # - ./pki-successor:/app/pki-successor:ro
-      # SQLite 部署须持久挂载这个目录，目录内只保存数据库文件及其锁。
-      # - ./data:/app/data:rw
-      # 需要保留文件日志时预先创建可写的目录并启用挂载。
-      # - ./logs:/app/logs:rw
-      - type: bind
-        source: ./backups
-        target: /app/backups
-        bind:
-          create_host_path: false
+      - ./cert:/app/cert:ro
+      - ./backups:/app/backups

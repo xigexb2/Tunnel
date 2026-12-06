@@ -8,7 +8,7 @@ The server binary includes the web console. Use binaries or images built from th
 
 The server database holds runtime state, including accounts, roles, managed certificates and keys, and state snapshots. SQLite keeps `state.db` and auxiliary files in `data/`, or `/app/data` in a container. MySQL and PostgreSQL servers use a dedicated database. Clients keep their identities locally in `data/`.
 
-Set `--data-path` and `--log-path` to change the directories, or use `TUNNEL_DATA_PATH` and `TUNNEL_LOG_PATH` or the corresponding configuration keys. Files in `logs/` are disposable operational logs. Place SQLite server file logs outside the data directory. If the log path resolves to that directory or a subdirectory, the server logs to the console only. The separate `backups/` directory holds temporary job files and restore checkpoints. The container uses `/app/backups`, which `TUNNEL_BACKUP_DIR` overrides. Completed database archives live in S3-compatible object storage. The binaries read certificate and configuration files from their respective paths. [Configuration reference](../docs/en/reference.md#data-and-log-directories)
+The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain them across container recreation. Place SQLite server file logs outside its data directory. The server stages backups and writes restore checkpoints in `/app/backups` by default. Completed `.tar.gz` archives live in S3-compatible object storage. [Directory settings](../docs/en/reference.md#data-and-log-directories) · [Backup settings](../docs/en/reference.md#backup-and-restore)
 
 ## Start with Docker Compose
 
@@ -16,34 +16,28 @@ Run one gateway instance on Linux. Use separate deployment directories for the g
 
 When switching to the current cryptographic policy, use a dedicated empty database and new CA material for the gateway. Enroll each client again with an empty identity directory. [Fresh installation](../docs/en/setup.md)
 
-Prepare the bind sources for each service. For a MySQL or PostgreSQL server, create `cert/` and `backups/`. A SQLite server also needs a separate `data/` directory mounted at `/app/data`. For a client, create `cert/`, `data/`, and `logs/` and grant the container user access.
-
-```sh
-mkdir -p cert
-# 服务端部署目录。
-sudo install -d -m 0700 -o 10001 -g 10001 backups
-# SQLite 服务端另外创建 data 并启用模板中的对应挂载。
-sudo install -d -m 0700 -o 10001 -g 10001 data
-# 客户端部署目录。
-sudo install -d -m 0700 -o 10001 -g 10001 data logs
-```
-
-Both roles set container privileges using block lists in their Compose service definitions.
-
-```yaml
-cap_drop:
-  - ALL
-security_opt:
-  - "no-new-privileges:true"
-```
-
 ### Server
 
-This example uses `network_mode: host`. With bridge networking, the deployer maps the required TCP and UDP ports through Docker’s `ports` setting.
+1. Create a dedicated empty MySQL database and grant its account schema and write permissions. Put the gateway hostname or IP address that clients connect to, the database URL, and a 12–256 byte initial admin password in `.env` alongside the Compose file. Replace the example values and set the file mode to `0600`.
 
-1. The Compose template requires `TUNNEL_HOST`. Set it to the gateway hostname or IP address clients connect to. The gateway certificate includes this value in its SAN. The server also accepts `--host` or `host` in the configuration file and refuses to start without a value. MySQL is the default and reads its connection string from `TUNNEL_DATABASE_URL`. To use PostgreSQL or SQLite, set `TUNNEL_DATABASE` to `postgres` or `sqlite`. For MySQL or PostgreSQL, create a dedicated database and grant its account schema and write permissions. Startup creates the current schema in an empty database and rejects unsupported database formats.
-2. Generate the ML-DSA-87 root CA and issue the Tunnel CA in the offline environment. Place the resulting `root.pem`, `issuer.pem`, and `issuer.key` in `cert/` under the server deployment directory. Give `issuer.key` mode `0600` and assign it to the container's UID `10001`. Give UID/GID `10001:10001` read access to the three files and write access to the backup directory. SQLite deployments also need a writable database directory. The server imports the files on first startup using `TUNNEL_MANAGED_PKI_SEED`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
-3. Export the 12–256 byte `TUNNEL_INIT_ADMIN_PASSWORD` for the first launch and run `docker compose up -d --pull never server`. A fresh installation creates only `admin`. Use `http://127.0.0.1:9650/` on the server host or the configured Nginx HTTPS site from a remote browser. Sign in as `admin` with the initial password. After initialization, you can remove the environment variable. Later starts use the stored password hash.
+   ```dotenv
+   TUNNEL_HOST=api.tunnel.example.com
+   TUNNEL_DATABASE_URL='mysql://tunnel:REPLACE_ME@127.0.0.1:3306/tunnel'
+   TUNNEL_INIT_ADMIN_PASSWORD='REPLACE_WITH_ADMIN_PASSWORD'
+   ```
+
+2. Run `mkdir -p cert` in the server deployment directory. Generate the ML-DSA-87 root CA and issue the Tunnel CA offline. Place `root.pem`, `issuer.pem`, and `issuer.key` in `cert/`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
+
+   ```sh
+   sudo install -d -m 0700 -o 10001 -g 10001 backups
+   sudo chmod 0644 cert/root.pem cert/issuer.pem
+   sudo chown 10001:10001 cert/issuer.key
+   sudo chmod 0600 cert/issuer.key
+   ```
+
+3. Run `docker compose up -d server`. Open `http://127.0.0.1:9650/` on the server host and sign in as `admin` using the initial password. Use Nginx for HTTPS access from remote browsers. After initialization, you can remove the initial password from `.env`. Later starts use the stored password hash. [Configure HTTPS](#https-management-access)
+
+The template uses Linux host networking. For SQLite, add `TUNNEL_DATABASE: sqlite` under `environment`, remove `TUNNEL_DATABASE_URL`, create a `data/` directory writable by UID `10001`, and add `./data:/app/data`. For PostgreSQL, add `TUNNEL_DATABASE: postgres` and use a PostgreSQL database URL. [Database settings](../docs/en/reference.md#server-configuration)
 
 Tunnel uses the following default listeners.
 
@@ -64,7 +58,7 @@ Run Nginx and Tunnel on the same Linux host. Configure the site hostname and cer
 
 For TCP proxying, set the backend in `tunnel_admin` to Tunnel's `9650/TCP` listener. Tunnel uses the actual TCP peer as the client IP and applies the cleartext HTTP session cookie policy. Use the management socket to preserve browser source addresses and let Tunnel issue cookies with the `Secure` attribute.
 
-For native deployments, create `/run/xigexb-tunnel` owned by the Tunnel service user, with a dedicated shared group the Nginx worker belongs to. Set the directory mode to `2750` so the `0660` socket inherits the directory's group. With Compose, create a `run/` directory with the same permissions in the deployment directory, owned by the container's UID `10001`. Mount `./run:/run/xigexb-tunnel:rw` in Tunnel. Mount the same host directory read-only at `/run/xigexb-tunnel` in an Nginx container on the same host. Make sure the socket group matches the Nginx worker's effective or supplementary group. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
+For native deployments, create `/run/xigexb-tunnel` owned by the Tunnel service user, with a dedicated shared group the Nginx worker belongs to. Set the directory mode to `2750` so the `0660` socket inherits the directory's group. With Compose, create a `run/` directory with the same permissions in the deployment directory, owned by the container's UID `10001`. Mount `./run:/run/xigexb-tunnel` in Tunnel. Mount the same host directory read-only at `/run/xigexb-tunnel` in an Nginx container on the same host. Make sure the socket group matches the Nginx worker's effective or supplementary group. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
 Browsers can reach `9650/TCP` directly over HTTP. Nginx terminates public HTTPS with a site certificate such as one issued by Let’s Encrypt. Restrict the management TCP port to the host, reverse proxy, or trusted management network at the firewall. Allow the UDP port needed by devices.
 
@@ -82,17 +76,26 @@ Configure object storage under **System → System Settings → Backup** to crea
 
 ### Client
 
-Set `TUNNEL_CLIENT_ENDPOINT` to the control address using the configured gateway hostname or IP address. Set the gateway's direct HTTP/3 HTTPS address with `TUNNEL_CLIENT_WEB_ENDPOINT` and the console-issued key with `TUNNEL_CLIENT_KEY`. To configure these in YAML, set `endpoint`, `web_endpoint`, and `client_key` in `app.yml` and enable the `./app.yml:/app/app.yml:ro` mount in Compose.
+1. Add a client in the console and obtain its registration key. Download the certificate ZIP. Run `mkdir -p cert` in the client deployment directory, then extract `client.pem`, `client.key`, and `tunnel-ca.pem` into it.
 
-For direct enrollment, obtain the public root certificate through a trusted channel, place it in `./cert/root.pem`, and set `TUNNEL_CLIENT_ROOT=/app/cert/root.pem`. With a custom `app.yml`, you can set `root: /app/cert/root.pem`. The client generates its private key locally. Initial enrollment applies to clients that have yet to come online. [Client setup](../docs/en/setup.md#add-and-start-a-client)
+   ```sh
+   sudo install -d -m 0700 -o 10001 -g 10001 data
+   chmod 0644 cert/client.pem cert/tunnel-ca.pem
+   sudo chown 10001:10001 cert/client.key
+   sudo chmod 0600 cert/client.key
+   ```
 
-The client defaults to KCP on the control host at `9654/UDP`. Use `relay_endpoint` and `relay_endpoints`, or the corresponding `TUNNEL_CLIENT_RELAY_ENDPOINT` and `TUNNEL_CLIENT_RELAY_ENDPOINTS`, to configure other relays. A configured primary relay supplies the host for the automatic KCP address. An explicit KCP address overrides the automatic KCP address.
+2. Put the control address, direct HTTP/3 enrollment address, and registration key in the client deployment directory's `.env`. Replace the example values and set file mode to `0600`. The address hostnames must match the server's `TUNNEL_HOST`.
 
-For pre-issued certificates, extract the ZIP from the console into `cert/` to obtain `client.pem`, `client.key`, and `tunnel-ca.pem`. Compose mounts `./cert` read-only at `/app/cert`, where the image loads all three files. Assign `client.key` to UID `10001` with mode `0600`. Give the container user read access to the other certificates and write access to `data/` and `logs/`. On first launch, the client verifies the gateway certificate with `tunnel-ca.pem` from the ZIP. To receive a new Tunnel CA issued by the same root automatically, place the deployment root CA's public certificate in the client's `cert/` and set `TUNNEL_CLIENT_WEB_CA` to its PEM path inside the container. With default trust, update the client's `tunnel-ca.pem` after rotation. MQTT connections use the PEM files and broker configuration from their own deployment bundle. [Tunnel CA rotation](../docs/en/setup.md#start-the-server-for-the-first-time)
+   ```dotenv
+   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com:9651
+   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com:9650
+   TUNNEL_CLIENT_KEY='REPLACE_WITH_CLIENT_KEY'
+   ```
 
-To use different paths, set `certificate`, `certificate_key`, and `tunnel_ca` in `app.yml` or use `TUNNEL_CLIENT_CERTIFICATE`, `TUNNEL_CLIENT_CERTIFICATE_KEY`, and `TUNNEL_CLIENT_TUNNEL_CA`. Use paths inside the container.
+3. Run `docker compose up -d client`. Run `docker compose exec -T client /app/xtc status` and confirm the client is online in the console. The default KCP work relay connects to the gateway over `9654/UDP`.
 
-Run `docker compose up -d --pull never client`. The container starts with its default command and reads `/app/app.yml`. Check the connection with `docker compose exec -T client /app/xtc status --config /app/app.yml`. [Client setup](../docs/en/setup.md#add-and-start-a-client)
+For direct enrollment, place the public root certificate at `./cert/root.pem` and add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` under the client service's `environment`. To use custom YAML, add `./app.yml:/app/app.yml:ro` and use paths from inside the container. [Client settings](../docs/en/reference.md#client-configuration) · [MQTT deployment](../docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) · [Certificate rotation](../docs/en/operations.md#certificate-rotation)
 
 ### Redeploy and verify
 
@@ -106,34 +109,24 @@ Reuse the existing database instance when its format matches. If the server repo
 
 ## Start with Docker
 
-Prepare the same server and client directories and bind sources. Before starting the server, export `TUNNEL_HOST` and `TUNNEL_DATABASE_URL` in the current shell. For first startup, export `TUNNEL_INIT_ADMIN_PASSWORD` as well. This example uses an external database. For SQLite, mount `./data` at `/app/data`.
+Use the MySQL deployment directory and certificate files from the Compose steps and build the local images from source. In the server deployment directory, export `TUNNEL_HOST`, `TUNNEL_DATABASE_URL`, and the initial `TUNNEL_INIT_ADMIN_PASSWORD` before the first start.
 
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_HOST -e TUNNEL_DATABASE -e TUNNEL_DATABASE_URL \
-  -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
-  -e TUNNEL_BACKUP_DIR=/app/backups \
-  -e TUNNEL_INIT_ADMIN_PASSWORD \
+  -e TUNNEL_HOST -e TUNNEL_DATABASE_URL -e TUNNEL_INIT_ADMIN_PASSWORD \
   -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
-  --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
-  --mount "type=bind,src=$PWD/backups,dst=/app/backups" \
+  -v "$PWD/cert:/app/cert:ro" -v "$PWD/backups:/app/backups" \
   tunnel-local/server:dev
 ```
 
-Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, `TUNNEL_CLIENT_KEY`, and any optional relay variables needed for your deployment in the shell running the command below.
+In the client deployment directory, prepare the PEM files from the certificate ZIP and the data directory. Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, and `TUNNEL_CLIENT_KEY`.
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
-  -e TUNNEL_DATA_PATH -e TUNNEL_LOG_PATH \
-  -e TUNNEL_CLIENT_CERTIFICATE -e TUNNEL_CLIENT_CERTIFICATE_KEY -e TUNNEL_CLIENT_TUNNEL_CA \
-  -e TUNNEL_CLIENT_ROOT -e TUNNEL_CLIENT_WEB_CA \
-  -e TUNNEL_CLIENT_RELAY_ENDPOINT -e TUNNEL_CLIENT_RELAY_ENDPOINTS \
-  --mount "type=bind,src=$PWD/cert,dst=/app/cert,readonly" \
-  --mount "type=bind,src=$PWD/data,dst=/app/data" \
-  --mount "type=bind,src=$PWD/logs,dst=/app/logs" \
+  -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" \
   tunnel-local/client:dev
 ```
 
