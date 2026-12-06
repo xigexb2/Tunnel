@@ -35,6 +35,21 @@
 
 恢复会将账号、双因素认证配置、设备及授权回到备份点。备份之后使用或废止的恢复码可能重新生效。重新开放入口前，复核并重新执行备份之后发生的停用和撤权。安全事件后的恢复使用隔离环境和受控恢复流程。 [受控恢复](#受控恢复)
 
+### 对象存储端点与寻址
+
+端点填写服务的 S3 API 根地址，区域填写服务要求的签名区域。使用对应存储桶的 S3 Access Key ID 和 Secret Access Key。远程端点使用 HTTPS，自建服务的私有 CA 需要纳入网关运行环境的信任库。路径风格将桶名放在 URL 路径里，桶域名风格将桶名放在主机名里。
+
+| 存储服务 | 端点和区域 | 寻址 |
+| --- | --- | --- |
+| 阿里云 OSS | 例如 `https://oss-cn-chengdu.aliyuncs.com`，区域 `oss-cn-chengdu` | 标准地域端点自动使用桶域名 |
+| AWS S3 通用桶 | `https://s3.<region>.amazonaws.com`，区域为存储桶所在地域 | 按桶与证书条件选择。[AWS 寻址说明](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html) |
+| Cloudflare R2 | 账号的 S3 API 域名 `https://<account-id>.r2.cloudflarestorage.com`，区域 `auto` | 路径风格。[R2 S3 API](https://developers.cloudflare.com/r2/api/s3/api/) |
+| Backblaze B2 | 控制台列出的 S3 端点和实际区域 | 路径风格或桶域名，凭据使用支持 S3 的 Application Key。[B2 S3 API](https://www.backblaze.com/docs/cloud-storage-call-the-s3-compatible-api) |
+| 腾讯云 COS | 使用支持 S3 签名的接口，填写实际地域端点、区域及完整桶名 `<name>-<APPID>` | 桶域名。接入前按实际账号验证分段上传与删除。[COS 兼容配置](https://rclone.org/s3/#tencent-cos) |
+| MinIO、Ceph RGW、Garage | 自建 S3 API 域名及配置的签名区域 | 可用路径风格。桶域名需要配置对应 DNS 和 TLS 证书。[MinIO](https://docs.min.io/aistor/developers/s3-api-compatibility/) · [Ceph](https://docs.ceph.com/en/latest/radosgw/s3/commons/) · [Garage](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/) |
+
+连接测试将临时对象写入指定前缀，读回校验后删除。备份归档超过 8 MiB 时使用分段上传，因此备份凭据还需具备分段写入、完成和取消权限。开启对象版本控制时，历史版本的到期处理由桶生命周期配置负责。
+
 ### 从 S3 恢复到新主机
 
 1. 保持旧网关和新主机业务入口隔离，准备同一数据库引擎的专用空库、已创建的独立可写工作目录，以及只读 S3 凭据。SQLite 的工作目录要求位于数据目录之外。授权只覆盖目标对象或前缀的读取。固定版本的 S3 对象可用 `--version-id` 指定。

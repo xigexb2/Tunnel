@@ -35,6 +35,21 @@ Each `.tar.gz` contains `database.sql`, a complete logical dump of the dedicated
 
 Restoring an archive also returns accounts, two-factor authentication settings, devices, and grants to the backup point. Recovery codes used or revoked after the backup may become valid again. Review and reapply later suspensions and revocations before reopening network endpoints. For a security incident, use controlled recovery in an isolated environment. [Controlled recovery](#controlled-recovery)
 
+### Object storage endpoints and addressing
+
+Use the provider's S3 API base URL, required signing region, and bucket credentials. Remote endpoints use HTTPS. For a private CA, add its certificate to the trust store used by the gateway. Path-style addressing puts the bucket in the URL path. Virtual-hosted addressing puts it in the hostname.
+
+| Storage | Endpoint and region | Addressing |
+| --- | --- | --- |
+| Alibaba Cloud OSS | For example, `https://oss-cn-chengdu.aliyuncs.com` and `oss-cn-chengdu` | Standard regional endpoints automatically use bucket hostnames |
+| AWS S3 general-purpose buckets | `https://s3.<region>.amazonaws.com` and the bucket region | Choose based on the bucket and certificate. [AWS addressing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html) |
+| Cloudflare R2 | The account S3 API endpoint `https://<account-id>.r2.cloudflarestorage.com` and region `auto` | Path style. [R2 S3 API](https://developers.cloudflare.com/r2/api/s3/api/) |
+| Backblaze B2 | The S3 endpoint and region shown in the B2 console | Path style or bucket hostname. Use an S3-compatible Application Key. [B2 S3 API](https://www.backblaze.com/docs/cloud-storage-call-the-s3-compatible-api) |
+| Tencent Cloud COS | Use the interface that supports S3 signing, the actual regional endpoint and region, and the full bucket name `<name>-<APPID>` | Bucket hostname. Verify multipart upload and deletion with the credentials for your instance. [COS compatibility settings](https://rclone.org/s3/#tencent-cos) |
+| MinIO, Ceph RGW, Garage | Your S3 API hostname and configured signing region | Path style works without per-bucket DNS. Bucket hostnames require matching DNS and TLS certificates. [MinIO](https://docs.min.io/aistor/developers/s3-api-compatibility/) · [Ceph](https://docs.ceph.com/en/latest/radosgw/s3/commons/) · [Garage](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/) |
+
+The connection test writes, reads back, and deletes a temporary object under the configured prefix. Archives over 8 MiB use multipart uploads, so backup credentials also need permission to upload parts, complete the upload, and abort it. For versioned buckets, use the bucket lifecycle settings to expire older object versions.
+
 ### Restore from S3 on a new host
 
 1. Isolate the old gateway and the new host's application endpoints. Prepare an empty dedicated database of the same engine, an existing writable working directory, and S3 credentials scoped to reading the archive or its prefix. For SQLite, place the working directory outside the data directory. Select an immutable object version with `--version-id` when available.
