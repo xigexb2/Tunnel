@@ -38,7 +38,13 @@ impl Snapshot {
     /// 从持久目录获取任务状态，通过任务标识匹配本进程的耗时采样。
     pub(crate) async fn read(database: &Database, timing: &Timing) -> anyhow::Result<Self> {
         let catalog = Catalog::load(database).await?;
-        let objects = || catalog.records.iter().rev().filter(|row| row.object_storage().is_some());
+        let objects = || {
+            catalog
+                .records
+                .iter()
+                .rev()
+                .filter(|row| row.object_storage().is_some())
+        };
         let last = objects().find(|row| row.status != Status::Running);
         Ok(Self {
             scheduled: catalog.settings.enabled,
