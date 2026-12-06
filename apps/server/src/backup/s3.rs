@@ -1,5 +1,6 @@
 //! 在指定桶和前缀内流式上传、下载与清理备份。
 
+pub(super) mod addressing;
 mod transfer;
 
 use anyhow::{Result, anyhow, ensure};
@@ -42,7 +43,7 @@ pub(super) struct Store {
 impl Store {
     /// 校验 S3 配置并构造只访问所选服务端点的连接
     pub(super) fn new(config: &Config) -> Result<Self> {
-        let (endpoint, allow_http) = config.endpoint()?;
+        let (endpoint, allow_http, path_style) = config.endpoint()?;
         validate_token(&config.access_key_id, 128, "S3 Access Key ID")?;
         validate_token(&config.secret_access_key, 256, "S3 Secret Access Key")?;
         ensure!(
@@ -60,7 +61,7 @@ impl Store {
             .with_endpoint(endpoint)
             .with_access_key_id(&config.access_key_id)
             .with_secret_access_key(config.secret_access_key.as_str())
-            .with_virtual_hosted_style_request(!config.path_style)
+            .with_virtual_hosted_style_request(!path_style)
             .with_allow_http(allow_http)
             .with_http_connector(DirectConnector { allow_http })
             .with_retry(RetryConfig {
@@ -253,7 +254,7 @@ impl HttpConnector for DirectConnector {
 }
 
 impl Config {
-    fn endpoint(&self) -> Result<(String, bool)> {
+    fn endpoint(&self) -> Result<(String, bool, bool)> {
         validate_bucket(&self.bucket)?;
         let mut endpoint = Url::parse(&self.endpoint).map_err(|_| anyhow!("S3 端点地址无效"))?;
         ensure!(
@@ -269,14 +270,15 @@ impl Config {
             .host_str()
             .ok_or_else(|| anyhow!("S3 端点缺少主机名"))?;
         let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+        let path_style = addressing::path_style(&self.endpoint, &self.bucket, self.path_style);
         let allow_http = endpoint.scheme() == "http"
-            && self.path_style
+            && path_style
             && ip.is_some_and(|address| address.is_loopback());
         ensure!(
             endpoint.scheme() == "https" || allow_http,
             "S3 端点须使用 HTTPS，本机回环 IP 可以使用路径风格 HTTP"
         );
-        if !self.path_style {
+        if !path_style {
             ensure!(ip.is_none(), "S3 IP 端点须启用路径风格");
             let bucket_prefix = format!("{}.", self.bucket);
             if !host.starts_with(&bucket_prefix) {
@@ -289,6 +291,7 @@ impl Config {
         Ok((
             endpoint.as_str().trim_end_matches('/').to_owned(),
             allow_http,
+            path_style,
         ))
     }
 }

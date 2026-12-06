@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 /// 校验远端存储设置，只在同一远端配置下沿用已保存的凭据
 pub(super) fn s3_config(input: S3Settings, saved: Option<&s3::Config>) -> Result<s3::Config> {
+    let path_style = s3::addressing::path_style(&input.endpoint, &input.bucket, input.path_style);
     let secret = input
         .secret_access_key
         .filter(|value| !value.is_empty())
@@ -29,7 +30,8 @@ pub(super) fn s3_config(input: S3Settings, saved: Option<&s3::Config>) -> Result
                         && old.region == input.region
                         && old.bucket == input.bucket
                         && old.access_key_id == input.access_key_id
-                        && old.path_style == input.path_style
+                        && s3::addressing::path_style(&old.endpoint, &old.bucket, old.path_style)
+                            == path_style
                 })
                 .map(|old| old.secret_access_key.clone())
         })
@@ -41,7 +43,7 @@ pub(super) fn s3_config(input: S3Settings, saved: Option<&s3::Config>) -> Result
         prefix: input.prefix,
         access_key_id: input.access_key_id,
         secret_access_key: secret,
-        path_style: input.path_style,
+        path_style,
     };
     s3::Store::new(&config)?;
     Ok(config)

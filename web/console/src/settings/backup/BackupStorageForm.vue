@@ -9,20 +9,33 @@ const secret = ref('')
 const draft = ref<S3Input>({
   endpoint: '', region: '', bucket: '', prefix: '', access_key_id: '', path_style: false,
 })
+// 仅在 HTTPS 标准端口识别 OSS 地域服务域名及当前 Bucket 的域名。
+const bucketDomain = computed(() => {
+  try {
+    const url = new URL(draft.value.endpoint.trim())
+    if (url.protocol !== 'https:' || url.port) return false
+    const prefix = draft.value.bucket.trim() + '.'
+    const host = url.hostname.startsWith(prefix) ? url.hostname.slice(prefix.length) : url.hostname
+    return /^oss-[a-z0-9]+(?:-[a-z0-9]+)+\.aliyuncs\.com$/.test(host)
+  } catch {
+    return false
+  }
+})
 const s3Input = computed<S3Input>(() => ({
   endpoint: draft.value.endpoint.trim(),
   region: draft.value.region.trim(),
   bucket: draft.value.bucket.trim(),
   prefix: draft.value.prefix.trim(),
   access_key_id: draft.value.access_key_id.trim(),
-  path_style: draft.value.path_style,
+  path_style: !bucketDomain.value && draft.value.path_style,
   ...(secret.value ? { secret_access_key: secret.value } : {}),
 }))
 const sameDestination = computed(() => {
   const saved = props.settings
   const input = s3Input.value
   return saved != null && saved.endpoint === input.endpoint && saved.region === input.region
-    && saved.bucket === input.bucket && saved.access_key_id === input.access_key_id && saved.path_style === input.path_style
+    && saved.bucket === input.bucket && saved.access_key_id === input.access_key_id
+    && (bucketDomain.value || saved.path_style === input.path_style)
 })
 const reuseSecret = computed(() => sameDestination.value && props.settings?.secret_configured === true)
 const s3Ready = computed(() => {
@@ -32,7 +45,8 @@ const s3Ready = computed(() => {
 const pending = computed<StorageInput | undefined>(() => {
   if (!s3Ready.value) return
   const input = s3Input.value
-  if (sameDestination.value && props.settings?.prefix === input.prefix && !secret.value) return
+  if (sameDestination.value && props.settings?.prefix === input.prefix
+    && props.settings.path_style === input.path_style && !secret.value) return
   return { storage: 's3', s3: input }
 })
 
@@ -89,8 +103,10 @@ function test() {
             :placeholder="reuseSecret ? '已配置，留空继续使用' : undefined"
             :maxlength="256" :required="!reuseSecret" />
         </a-form-item>
-        <a-form-item label="路径风格寻址" html-for="backup-path-style">
-          <Switch id="backup-path-style" v-model:checked="draft.path_style" />
+        <a-form-item label="路径风格寻址" html-for="backup-path-style"
+          :extra="bucketDomain ? '阿里云 OSS 标准端点自动使用 Bucket 域名寻址。' : undefined">
+          <Switch id="backup-path-style" :checked="s3Input.path_style" :disabled="busy || bucketDomain"
+            @update:checked="draft.path_style = $event === true" />
         </a-form-item>
       </div>
       <a-space wrap>

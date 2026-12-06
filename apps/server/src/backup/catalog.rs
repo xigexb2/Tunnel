@@ -130,7 +130,8 @@ impl Settings {
         let s3 = self.s3.as_ref().filter(|_| self.can_archive()).map(|s3| {
             json!({
                 "endpoint": s3.endpoint, "region": s3.region, "bucket": s3.bucket,
-                "prefix": s3.prefix, "access_key_id": s3.access_key_id, "path_style": s3.path_style,
+                "prefix": s3.prefix, "access_key_id": s3.access_key_id,
+                "path_style": s3::addressing::path_style(&s3.endpoint, &s3.bucket, s3.path_style),
                 "secret_configured": !s3.secret_access_key.is_empty(),
             })
         });
