@@ -26,7 +26,9 @@ impl QuicDialer {
     pub(super) fn new(tls: &ClientConnector, tuning: RelayTransportTuning) -> Result<Self> {
         let mut crypto = (**tls.tls.config()).clone();
         crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
-        let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(crypto)?));
+        let crypto =
+            QuicClientConfig::with_initial(Arc::new(crypto), tunnel_pki::quic_initial_suite())?;
+        let mut config = quinn::ClientConfig::new(Arc::new(crypto));
         config.transport_config(quic_transport(tuning, None));
         Ok(Self {
             config,
@@ -115,8 +117,9 @@ pub fn quic_server_config_with_tuning(
     );
     let mut crypto = tls.clone();
     crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
-    let mut server =
-        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(crypto)?));
+    let crypto =
+        QuicServerConfig::with_initial(Arc::new(crypto), tunnel_pki::quic_initial_suite())?;
+    let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     server.transport_config(quic_transport(tuning, Some(max_streams)));
     Ok(server)
 }
@@ -124,6 +127,7 @@ pub fn quic_server_config_with_tuning(
 fn quic_transport(tuning: RelayTransportTuning, server_limit: Option<u16>) -> Arc<TransportConfig> {
     let idle = Duration::from_secs(u64::from(tuning.quic_idle_timeout_secs));
     let mut config = TransportConfig::default();
+    config.crypto_buffer_size(tunnel_pki::QUIC_CRYPTO_BUFFER_BYTES);
     config
         .max_concurrent_uni_streams(0_u8.into())
         .max_concurrent_bidi_streams(server_limit.unwrap_or(0).into())

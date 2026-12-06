@@ -107,12 +107,13 @@ impl QuicVisitor {
 fn server_config(tls: &Tls) -> Result<quinn::ServerConfig> {
     let mut crypto = tls.authenticated.as_ref().clone();
     crypto.alpn_protocols = vec![visitor_auth::TLS_ALPN.to_vec()];
-    let mut config =
-        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(crypto)?));
+    let crypto = QuicServerConfig::with_initial(Arc::new(crypto), pki::quic_initial_suite())?;
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     // 来源地址参加映射安全组校验，会话需要绑定通过校验的来源。
     config.migration(false);
     let mut transport = TransportConfig::default();
     transport
+        .crypto_buffer_size(pki::QUIC_CRYPTO_BUFFER_BYTES)
         .max_concurrent_bidi_streams(1_u8.into())
         .max_concurrent_uni_streams(0_u8.into())
         .datagram_receive_buffer_size(None);

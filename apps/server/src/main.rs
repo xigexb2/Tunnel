@@ -43,7 +43,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 在离线目录生成 ML-DSA-65 根证书和私钥
+    /// 在离线目录生成 ML-DSA-87 根证书和私钥
     InitPkiRoot {
         #[arg(long)]
         output: PathBuf,

@@ -25,7 +25,7 @@
 
 ## 使用 KCP 工作中继
 
-服务端默认监听 `0.0.0.0:9654`。放行 `9654/UDP` 后，控制地址为 `tls://api.tunnel.example.com:9651` 的客户端默认使用 `kcp://api.tunnel.example.com:9654`。映射沿用默认中继即可。使用其他主中继时，可在映射编辑页选择 KCP。原生工作中继使用 ML-DSA-65 双向 TLS 1.3 和 `X25519MLKEM768`，证书信任沿用设备部署配置。选择 QUIC 中继时，将 `quic://api.tunnel.example.com:9652` 加入提供端 `relay_endpoints`，放行 `9652/UDP`，重启提供端后在映射编辑页选择 QUIC。 [工作中继设置](reference.md#客户端配置)
+服务端默认监听 `0.0.0.0:9654`。放行 `9654/UDP` 后，控制地址为 `tls://api.tunnel.example.com:9651` 的客户端默认使用 `kcp://api.tunnel.example.com:9654`。映射沿用默认中继即可。使用其他主中继时，可在映射编辑页选择 KCP。原生工作中继使用双向 TLS 1.3、ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件，证书信任沿用设备部署配置。选择 QUIC 中继时，将 `quic://api.tunnel.example.com:9652` 加入提供端 `relay_endpoints`，放行 `9652/UDP`，重启提供端后在映射编辑页选择 QUIC。 [工作中继设置](reference.md#客户端配置)
 
 ## 原生跨协议穿透
 
@@ -38,7 +38,7 @@
 
 ## 通过 MQTT Broker 接入内网客户端
 
-服务端和内网客户端分别连接同一个 Broker。Broker 须支持 MQTT 5、TLS 1.3、ML-DSA-65 证书和 `X25519MLKEM768`，两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
+服务端和内网客户端分别连接同一个 Broker。Broker 须支持 MQTT 5、TLS 1.3、ML-DSA-87 证书、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`，两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
 
 1. 在「资源 → 中继 MQTT」创建中继。若要在空库首次启动时导入中继，也可以在服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`，在同一目录保存以下示例配置，并将账号和地址替换为实际值。
 
@@ -61,7 +61,7 @@
          password_file: secrets/mqtt-device-a
    ```
 
-   `owner` 是中继所属的管理账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-65 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。数据库初始化后，请在「资源 → 中继 MQTT」修改中继。如果 Broker 要求双向 TLS，为对应凭据填写 ML-DSA-65 客户端证书链和匹配的未加密 PKCS #8 私钥。
+   `owner` 是中继所属的管理账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-87 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。数据库初始化后，请在「资源 → 中继 MQTT」修改中继。如果 Broker 要求双向 TLS，为对应凭据填写 ML-DSA-87 客户端证书链和匹配的未加密 PKCS #8 私钥。
 
 2. 在管理台添加客户端，接入方式选择「MQTT 桥接」，选择「生产 MQTT」及认证方式。独立认证时填入已配置的凭据引用，例如 `device-a`。两端需要共用账号时，将 `allow_shared` 设为 `true`，创建客户端时选择「共用认证」。共用账号时，两端共享 Broker 为该账号授予的主题权限。
 3. 下载客户端证书 ZIP。在 Broker 上按其中的 `mqtt-topics.txt` 给两端账号配置主题 ACL。固定主题用于建立会话。认证后使用会话主题，控制和业务主题每小时轮换。解压到内网设备，限制私钥和口令文件的读取权限。将同一版本的 `client` 放入 `PATH`，在解压目录执行 `client --config app.yml run`。 [获取客户端](setup.md#准备安装包或镜像)
@@ -109,23 +109,23 @@ services:
 
 ## 将 WebSocket 消息转发到 TCP 或 UDP
 
-在「资源 → 域名与证书」登记域名。使用 Tunnel 的 WSS 监听时，上传对应域名的 ML-DSA-65 证书链和私钥。在端口资源中登记可用的 WS 或 WSS 监听端口。在「穿透映射 → 路由穿透 → WebSocket TCP/UDP」创建入口，打开「详情 → URL 路径」，添加以 `/` 开头的精确路径，选择目标客户端、协议和内网地址。每条路径最多配置八个目标。
+在「资源 → 域名与证书」登记域名。使用 Tunnel 的 WSS 监听时，上传对应域名的 ML-DSA-87 证书链和私钥。在端口资源中登记可用的 WS 或 WSS 监听端口。在「穿透映射 → 路由穿透 → WebSocket TCP/UDP」创建入口，打开「详情 → URL 路径」，添加以 `/` 开头的精确路径，选择目标客户端、协议和内网地址。每条路径最多配置八个目标。
 
 到达路径的 WebSocket 消息会投递给其全部目标。TCP 目标收到原始字节流，UDP 目标每条消息收到一个数据报。各目标收到的原始响应会以 WebSocket 二进制消息返回。不同目标的回复可能交错，TCP 回包的分段取决于目标输出及网络读取。
 
 ## 部署业务证书
 
-由 Tunnel 终止 TLS 时，在「资源 → 域名与证书」手动上传 ML-DSA-65 证书链及私钥。证书和私钥须匹配，证书 SAN 须包含该域名。对端预置信任 CA，并支持 `X25519MLKEM768` 密钥交换。证书更新后重新上传，后续连接使用新证书。
+由 Tunnel 终止 TLS 时，在「资源 → 域名与证书」手动上传 ML-DSA-87 证书链及私钥。证书和私钥须匹配，证书 SAN 须包含该域名。对端预置信任 CA，并支持 `MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。证书更新后重新上传，后续连接使用新证书。
 
 Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器的公网 HTTPS 可由 Nginx 终止，站点证书在 Nginx 部署侧签发和续签，Nginx 使用 HTTP 转发到业务入口。HTTPS 透传用 `https_proxy`，网关根据 SNI 选路，由内网服务持有证书并完成 TLS 握手。 [业务监听说明](reference.md#web-反向代理)
 
 ## 用 Web 反向代理发布内网应用
 
 1. 在「资源 → 端口资源」登记并启用业务端口 `62500`，按需授权给账号或提供端。公网客户端需能访问 `62500/TCP`。
-2. 在「资源 → 域名与证书」登记并分配 `app.example.com`，将 DNS 指向业务入口。由 Tunnel 终止 HTTPS 时，为该域名配置 ML-DSA-65 证书。
+2. 在「资源 → 域名与证书」登记并分配 `app.example.com`，将 DNS 指向业务入口。由 Tunnel 终止 HTTPS 时，为该域名配置 ML-DSA-87 证书。
 3. 在「穿透映射 → 路由穿透 → Web 反向代理」新建路由。从端口池选择 `62500`，选择域名，路径填 `/`，再选择目标客户端，填写内网目的地址 `127.0.0.1`、端口 `3000`。开启 HTTPS 并启用路由后，访问 `https://app.example.com:62500/`。
 
-多条 Web 路由可共用同一个业务端口，按域名和路径分流。HTTP、HTTPS 和普通 WebSocket 共用 TCP 入口。启用 HTTP/3 需要先开启 HTTPS，还要让同号的 `62500/UDP` 可达并空闲。由 Tunnel 终止 HTTPS 或 HTTP/3 时，使用支持 ML-DSA-65 和 `X25519MLKEM768` 的客户端，并预置信任根。Tunnel 管理 Web 使用 `9650/TCP` HTTP，设备领证使用 `9650/UDP` PQC HTTP/3。 [入口配置参考](reference.md#服务端配置)
+多条 Web 路由可共用同一个业务端口，按域名和路径分流。HTTP、HTTPS 和普通 WebSocket 共用 TCP 入口。启用 HTTP/3 需要先开启 HTTPS，还要让同号的 `62500/UDP` 可达并空闲。由 Tunnel 终止 HTTPS 或 HTTP/3 时，使用支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384` 的客户端，并预置信任根。Tunnel 管理 Web 使用 `9650/TCP` HTTP，设备领证使用 `9650/UDP` PQC HTTP/3。 [入口配置参考](reference.md#服务端配置)
 
 ## 仅向指定设备开放服务
 
@@ -158,7 +158,7 @@ Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器�
 }
 ```
 
-插件监听非零回环端口。口令、TLS CA、证书和私钥通过相对于 `plugin-assets/secrets` 的文件名读取。TLS 终止插件使用 ML-DSA-65 证书，HTTPS 上游插件还要求指定 TLS 服务名和信任根。 [内置插件类型](features.md#托管扩展和虚拟网络)
+插件监听非零回环端口。口令、TLS CA、证书和私钥通过相对于 `plugin-assets/secrets` 的文件名读取。TLS 终止插件使用 ML-DSA-87 证书，HTTPS 上游插件还要求指定 TLS 服务名和信任根。 [内置插件类型](features.md#托管扩展和虚拟网络)
 
 ## 连接两端虚拟网络
 

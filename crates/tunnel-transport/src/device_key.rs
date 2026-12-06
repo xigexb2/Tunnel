@@ -134,9 +134,11 @@ fn tls_config(gateway_root: Option<&str>) -> Result<quinn::ClientConfig> {
     let root = gateway_root.context("设备签发需要网关 CA 证书")?;
     let mut tls = tunnel_pki::client_tls(root, None)?;
     tls.alpn_protocols.push(ALPN.to_vec());
-    let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    let crypto = QuicClientConfig::with_initial(Arc::new(tls), tunnel_pki::quic_initial_suite())?;
+    let mut config = quinn::ClientConfig::new(Arc::new(crypto));
     let mut transport = TransportConfig::default();
     transport
+        .crypto_buffer_size(tunnel_pki::QUIC_CRYPTO_BUFFER_BYTES)
         .max_concurrent_bidi_streams(0_u8.into())
         .max_concurrent_uni_streams(8_u8.into())
         .datagram_receive_buffer_size(None);

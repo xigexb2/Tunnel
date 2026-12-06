@@ -36,7 +36,7 @@ impl StoredIdentity {
     ) -> Result<Self> {
         let invalid = || {
             InvalidProfile(
-                "请提供匹配的 ML-DSA-65 Broker 客户端证书链和未加密 PKCS #8 私钥，分别最多 32 KiB 和 16 KiB",
+                "请提供匹配的 ML-DSA-87 Broker 客户端证书链和未加密 PKCS #8 私钥，分别最多 32 KiB 和 16 KiB",
             )
         };
         ensure!(
@@ -70,7 +70,7 @@ impl StoredIdentity {
     ) -> Result<MqttClientTlsIdentity> {
         let key = cipher.open_mqtt_private_key(profile, credential, &self.sealed_key_pem)?;
         MqttClientTlsIdentity::new(self.cert_pem.as_bytes().to_vec(), key).map_err(|_| {
-            InvalidProfile("MQTT Broker 客户端须提供匹配的 ML-DSA-65 证书及私钥").into()
+            InvalidProfile("MQTT Broker 客户端须提供匹配的 ML-DSA-87 证书及私钥").into()
         })
     }
 }

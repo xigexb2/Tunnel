@@ -13,7 +13,9 @@ Probe the HTTP response body or TCP echo from the network that uses the mapping.
 
 ## Certificate rotation
 
-Gateway and device certificates rotate every six hours by default. Open **Resources → Certificate Rotation** to review device certificates, gateway certificates, and keys. Before rotating the Tunnel CA, use `server issue-pki-successor` in the offline signing environment to issue a successor. Point `TUNNEL_PKI_SUCCESSOR_DIR` to that directory and activate the successor under **Gateway and Keys**. [Configuration and CLI reference](reference.md)
+Gateway and device certificates under the current cryptographic policy rotate every six hours by default. Open **Resources → Certificate Rotation** to review device certificates, gateway certificates, and keys. Before rotating the Tunnel CA, use `server issue-pki-successor` in the offline signing environment to issue a successor. Point `TUNNEL_PKI_SUCCESSOR_DIR` to that directory and activate the successor under **Gateway and Keys**. [Configuration and CLI reference](reference.md)
+
+Switching from the previous cryptographic policy requires a fresh installation and new certificate issuance. [Fresh installation](setup.md)
 
 A direct client configured with `root` can receive a new Tunnel CA issued by the same root over HTTP/3. A direct client deployed from a certificate ZIP can use `web_ca` to specify the public deployment root and receive the same updates. For clients that trust the Tunnel CA directly and for MQTT clients, distribute the new `tunnel-ca.pem` over a trusted channel and reload the updated configuration. For a deployment root change, distribute the administrator-verified trust material to clients first, establish overlapping trust, activate the new issuer, verify device connectivity, and retire the old trust. [Certificate setup](setup.md#generate-a-root-ca) · [Rotation implementation](../../crates/tunnel-management/src/gateway_rotation/)
 

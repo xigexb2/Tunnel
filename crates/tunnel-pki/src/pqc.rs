@@ -1,12 +1,12 @@
-//! Tunnel 管理的证书链只接受标准 ML-DSA-65 编码。
+//! Tunnel 管理的证书链只接受标准 ML-DSA-87 编码。
 
 use crate::{certificates, key, parse_certificate};
 use anyhow::{Result, anyhow, ensure};
 use aws_lc_rs::signature::{
-    KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+    KeyPair, ML_DSA_87, ML_DSA_87_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rcgen::{PKCS_ML_DSA_65, PublicKeyData, SignatureAlgorithm, SigningKey};
+use rcgen::{PKCS_ML_DSA_87, PublicKeyData, SignatureAlgorithm, SigningKey};
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer},
@@ -19,15 +19,13 @@ use x509_parser::{
 };
 use zeroize::Zeroizing;
 
-// RFC 9881 的纯 ML-DSA-65 OID 2.16.840.1.101.3.4.3.18。
-const ML_DSA_65_OID: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12];
-const PUBLIC_KEY_BYTES: usize = 1952;
-const SIGNATURE_BYTES: usize = 3309;
+// RFC 9881 的纯 ML-DSA-87 OID 2.16.840.1.101.3.4.3.19。
+const ML_DSA_87_OID: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13];
 
 fn check_algorithm(algorithm: &AlgorithmIdentifier<'_>) -> Result<()> {
     ensure!(
-        algorithm.algorithm.as_bytes() == ML_DSA_65_OID && algorithm.parameters.is_none(),
-        "证书与签名算法须为标准 ML-DSA-65"
+        algorithm.algorithm.as_bytes() == ML_DSA_87_OID && algorithm.parameters.is_none(),
+        "证书与签名算法须为标准 ML-DSA-87"
     );
     Ok(())
 }
@@ -36,8 +34,8 @@ fn check_public_key(key: &ParsedPublicKey<'_>) -> Result<()> {
     check_algorithm(&key.algorithm)?;
     ensure!(
         key.subject_public_key.unused_bits == 0
-            && key.subject_public_key.data.len() == PUBLIC_KEY_BYTES,
-        "ML-DSA-65 公钥编码无效"
+            && key.subject_public_key.data.len() == ML_DSA_87_SIGNING.public_key_len(),
+        "ML-DSA-87 公钥编码无效"
     );
     Ok(())
 }
@@ -53,11 +51,11 @@ impl CertificateKey {
                 matches!(*der, PrivateKeyDer::Pkcs8(_)),
                 "私钥须使用 PKCS #8"
             );
-            PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der.secret_der())
-                .map_err(|_| anyhow!("ML-DSA-65 私钥或算法无效"))?
+            PqdsaKeyPair::from_pkcs8(&ML_DSA_87_SIGNING, der.secret_der())
+                .map_err(|_| anyhow!("ML-DSA-87 私钥或算法无效"))?
         } else {
-            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
-                .map_err(|_| anyhow!("生成 ML-DSA-65 私钥失败"))?
+            PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
+                .map_err(|_| anyhow!("生成 ML-DSA-87 私钥失败"))?
         };
         Ok(Self(key_pair))
     }
@@ -66,7 +64,7 @@ impl CertificateKey {
         let der = self
             .0
             .to_pkcs8v1()
-            .map_err(|_| anyhow!("编码 ML-DSA-65 私钥失败"))?;
+            .map_err(|_| anyhow!("编码 ML-DSA-87 私钥失败"))?;
         Ok(pem_block("PRIVATE KEY", der.as_ref()))
     }
 }
@@ -77,13 +75,13 @@ impl PublicKeyData for CertificateKey {
     }
 
     fn algorithm(&self) -> &'static SignatureAlgorithm {
-        &PKCS_ML_DSA_65
+        &PKCS_ML_DSA_87
     }
 }
 
 impl SigningKey for CertificateKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
-        let mut signature = vec![0; SIGNATURE_BYTES];
+        let mut signature = vec![0; ML_DSA_87_SIGNING.signature_len()];
         let length = self
             .0
             .sign(message, &mut signature)
@@ -112,7 +110,7 @@ impl PublicKeyData for CsrPublicKey {
     }
 
     fn algorithm(&self) -> &'static SignatureAlgorithm {
-        &PKCS_ML_DSA_65
+        &PKCS_ML_DSA_87
     }
 }
 
@@ -149,9 +147,9 @@ pub(crate) fn csr_public_key(input: &str) -> Result<CsrPublicKey> {
 }
 
 fn verify(public_key: &ParsedPublicKey<'_>, message: &[u8], signature: &[u8]) -> Result<()> {
-    UnparsedPublicKey::new(&ML_DSA_65, public_key.subject_public_key.data.as_ref())
+    UnparsedPublicKey::new(&ML_DSA_87, public_key.subject_public_key.data.as_ref())
         .verify(message, signature)
-        .map_err(|_| anyhow!("ML-DSA-65 签名校验失败"))
+        .map_err(|_| anyhow!("ML-DSA-87 签名校验失败"))
 }
 
 pub(crate) fn check_certificate(certificate: &X509Certificate<'_>) -> Result<()> {
@@ -160,8 +158,8 @@ pub(crate) fn check_certificate(certificate: &X509Certificate<'_>) -> Result<()>
     check_algorithm(&certificate.tbs_certificate.signature)?;
     ensure!(
         certificate.signature_value.unused_bits == 0
-            && certificate.signature_value.data.len() == SIGNATURE_BYTES,
-        "ML-DSA-65 证书签名编码无效"
+            && certificate.signature_value.data.len() == ML_DSA_87_SIGNING.signature_len(),
+        "ML-DSA-87 证书签名编码无效"
     );
     Ok(())
 }
@@ -194,7 +192,7 @@ pub fn validate_pqc_chain(chain: &[CertificateDer<'_>]) -> Result<()> {
     chain.iter().try_for_each(validate_pqc_certificate)
 }
 
-/// 验证签发者名称与 ML-DSA-65 签名，由调用方判断有效期、用途及信任关系
+/// 验证签发者名称与 ML-DSA-87 签名，由调用方判断有效期、用途及信任关系
 pub fn verify_pqc_certificate_signature(
     child: &CertificateDer<'_>,
     issuer: &CertificateDer<'_>,
@@ -205,14 +203,14 @@ pub fn verify_pqc_certificate_signature(
     )
 }
 
-/// 按输入顺序提取证书，并逐张验证 ML-DSA-65 公钥与签名编码
+/// 按输入顺序提取证书，并逐张验证 ML-DSA-87 公钥与签名编码
 pub fn pqc_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     let chain = certificates(pem)?;
     validate_pqc_chain(&chain)?;
     Ok(chain)
 }
 
-/// 读取部署材料中显式钉扎的 ML-DSA-65 信任锚。
+/// 读取部署材料中显式钉扎的 ML-DSA-87 信任锚。
 pub fn pqc_roots(pem: &str) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     for certificate in pqc_certificates(pem)? {

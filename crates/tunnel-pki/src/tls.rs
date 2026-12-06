@@ -11,14 +11,18 @@ use rustls::{
 };
 use std::sync::{Arc, LazyLock};
 
+/// 为可能乱序抵达的 ML-DSA-87 证书链和握手签名预留有界重组窗口。
+pub const QUIC_CRYPTO_BUFFER_BYTES: usize = 64 * 1024;
+
 static PQC_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     let mut provider = aws_lc_rs::default_provider();
-    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
+    provider.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
     let mapping = provider.signature_verification_algorithms.mapping;
     let index = mapping
         .iter()
-        .position(|(scheme, _)| *scheme == SignatureScheme::ML_DSA_65)
-        .expect("AWS-LC 后端必须提供 ML-DSA-65");
+        .position(|(scheme, _)| *scheme == SignatureScheme::ML_DSA_87)
+        .expect("AWS-LC 后端必须提供 ML-DSA-87");
     provider.signature_verification_algorithms = WebPkiSupportedAlgorithms {
         all: mapping[index].1,
         mapping: &mapping[index..=index],
@@ -36,16 +40,24 @@ impl KeyProvider for PqcKeyProvider {
         key_der: PrivateKeyDer<'static>,
     ) -> std::result::Result<Arc<dyn SigningKey>, Error> {
         let key = aws_lc_rs::sign::any_supported_type(&key_der)?;
-        if key.choose_scheme(&[SignatureScheme::ML_DSA_65]).is_none() {
-            return Err(Error::General("TLS 身份私钥须为 ML-DSA-65".into()));
+        if key.choose_scheme(&[SignatureScheme::ML_DSA_87]).is_none() {
+            return Err(Error::General("TLS 身份私钥须为 ML-DSA-87".into()));
         }
         Ok(key)
     }
 }
 
-/// 仅支持 X25519MLKEM768 密钥交换和 ML-DSA-65 身份认证。
+/// 仅协商 ML-KEM-1024 密钥交换、ML-DSA-87 身份认证和 AES-256-GCM。
 pub fn pqc_provider() -> Arc<CryptoProvider> {
     PQC_PROVIDER.clone()
+}
+
+/// 提供 RFC 9001 固定的 QUIC Initial 包保护套件。
+pub fn quic_initial_suite() -> rustls::quic::Suite {
+    aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256
+        .tls13()
+        .and_then(rustls::Tls13CipherSuite::quic_suite)
+        .expect("AWS-LC 后端必须提供 QUIC Initial 包保护套件")
 }
 
 /// 构造仅允许 TLS 1.3 的服务端配置，要求客户端提供由信任锚验证的证书

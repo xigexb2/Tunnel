@@ -90,7 +90,7 @@ function payload(): MqttRelayInput {
 
   const ca = value.caMode === 'custom' ? value.ca.trim() : ''
   if (value.enabled && !ca && !(value.caMode === 'keep' && relay?.has_ca)) {
-    throw new Error('启用 MQTT 中继须填写 ML-DSA-65 Broker CA 证书')
+    throw new Error('启用 MQTT 中继须填写 ML-DSA-87 Broker CA 证书')
   }
   if (ca && !ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请输入 PEM 格式的 Broker CA 证书')
   if (new TextEncoder().encode(ca).byteLength > 128 * 1024) throw new Error('Broker CA 证书不能超过 128 KiB')
@@ -168,12 +168,12 @@ async function save() {
       <a-form-item v-if="relay?.has_ca && !readonly" label="Broker CA 信任来源">
         <a-select v-model:value="draft.caMode" aria-label="Broker CA 信任来源" :options="caOptions" />
       </a-form-item>
-      <a-form-item v-if="!readonly && draft.caMode === 'custom'" label="ML-DSA-65 Broker CA 证书" :required="draft.enabled"
-        extra="Broker 须支持 TLS 1.3 和 X25519MLKEM768。">
+      <a-form-item v-if="!readonly && draft.caMode === 'custom'" label="ML-DSA-87 Broker CA 证书" :required="draft.enabled"
+        extra="Broker 须支持 TLS 1.3、ML-KEM-1024 和 AES-256-GCM。">
         <a-textarea v-model:value="draft.ca" aria-label="Broker CA 证书" :rows="5" :maxlength="131072"
           :spellcheck="false" placeholder="粘贴 PEM 格式的 CA 证书" />
       </a-form-item>
-      <p v-if="readonly" class="editor-muted">{{ relay?.has_ca ? '已配置 ML-DSA-65 Broker CA' : '缺少可用的 ML-DSA-65 Broker CA' }}</p>
+      <p v-if="readonly" class="editor-muted">{{ relay?.has_ca ? '已配置 ML-DSA-87 Broker CA' : '缺少可用的 ML-DSA-87 Broker CA' }}</p>
 
       <h3>服务端认证</h3>
       <div class="editor-columns credential-columns">

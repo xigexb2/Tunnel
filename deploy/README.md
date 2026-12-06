@@ -14,6 +14,8 @@
 
 在 Linux 部署一个网关实例，并在网关和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。将模板中的 `RELEASE_TAG` 替换为同一版本的实际镜像标签。在各自的部署目录运行 `docker compose pull server` 或 `docker compose pull client`，也可加载已构建的对应镜像。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
+启用当前密码套件时，为网关准备专用空库和新的 CA 材料，为各客户端准备空的身份目录并重新登记。 [全新安装](../docs/zh-cn/setup.md)
+
 首次启动前分别创建所需挂载。MySQL 或 PostgreSQL 服务端准备 `cert/` 和 `backups/`。SQLite 服务端额外准备独立的 `data/` 并挂载到 `/app/data`。客户端准备 `cert/`、`data/` 和 `logs/`。
 
 ```sh
@@ -40,7 +42,7 @@ security_opt:
 此示例使用 `network_mode: host`。使用桥接网络时，由部署方通过 Docker 的 `ports` 映射所需的 TCP 和 UDP 端口。
 
 1. Compose 模板要求设置 `TUNNEL_HOST`。填写客户端实际连接的网关域名或 IP，网关证书的 SAN 使用这个值。程序也可通过 `--host` 或配置文件中的 `host` 读取该值，缺少时拒绝启动。默认使用 MySQL，连接串由 `TUNNEL_DATABASE_URL` 提供。选择 PostgreSQL 或 SQLite 时将 `TUNNEL_DATABASE` 设为 `postgres` 或 `sqlite`。使用 MySQL 或 PostgreSQL 时，创建专用空库并授予其账号建表和数据写入权限。首次启动直接建立完整的当前结构，遇到不支持的数据库格式会拒绝启动。
-2. 在离线环境生成 ML-DSA-65 根 CA 并签发 Tunnel CA。将生成的 `root.pem`、`issuer.pem` 和 `issuer.key` 放到服务端部署目录的 `cert/`。将 `issuer.key` 的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 能读取这三个文件和写入备份目录。SQLite 部署还需可写的数据库目录。首次启动通过 `TUNNEL_MANAGED_PKI_SEED` 导入材料，根私钥留在离线环境。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
+2. 在离线环境生成 ML-DSA-87 根 CA 并签发 Tunnel CA。将生成的 `root.pem`、`issuer.pem` 和 `issuer.key` 放到服务端部署目录的 `cert/`。将 `issuer.key` 的属主设为容器用户 UID `10001`，权限设为 `0600`。确保 UID/GID `10001:10001` 能读取这三个文件和写入备份目录。SQLite 部署还需可写的数据库目录。首次启动通过 `TUNNEL_MANAGED_PKI_SEED` 导入材料，根私钥留在离线环境。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
 3. 首次启动导出 12–256 字节的 `TUNNEL_INIT_ADMIN_PASSWORD`，再执行 `docker compose up -d --pull never server`。空库安装只创建 `admin`。在服务端本机打开 `http://127.0.0.1:9650/`，远程浏览器使用配置好的 Nginx HTTPS 地址。用 `admin` 和初始密码登录。初始化成功后可移除环境变量，后续启动使用数据库保存的密码哈希。
 
 服务端默认监听下列端口。
@@ -54,7 +56,7 @@ security_opt:
 | `9653/TCP`、`9653/UDP` | 访问者协议（MessagePack）。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。跨主机使用时放行 UDP。 |
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。Tunnel 控制的 TLS 1.3 和 QUIC 入口采用 ML-DSA-65 证书和 `X25519MLKEM768` 密钥交换。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。Tunnel 控制的 TLS 1.3 和 QUIC 入口采用 ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
 
 ### HTTPS 管理入口
 

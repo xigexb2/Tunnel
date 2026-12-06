@@ -18,7 +18,7 @@ impl Renewal {
         };
         if !lego::Lego::SUPPORTS_PQC {
             tracing::warn!(
-                "业务证书要求 ML-DSA-65，内置 Let's Encrypt 签发已停用，请导入 PQC 证书链"
+                "业务证书要求 ML-DSA-87，内置 Let's Encrypt 签发已停用，请导入 PQC 证书链"
             );
             return Ok(Self(None));
         }

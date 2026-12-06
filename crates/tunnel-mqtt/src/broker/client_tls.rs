@@ -43,7 +43,7 @@ pub(super) fn parse(
     private_key: &[u8],
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let chain = CertificateDer::pem_slice_iter(certificate).collect::<Result<Vec<_>, _>>()?;
-    validate_pqc_chain(&chain).context("校验 MQTT 客户端 ML-DSA-65 证书链")?;
+    validate_pqc_chain(&chain).context("校验 MQTT 客户端 ML-DSA-87 证书链")?;
     let key = PrivateKeyDer::from_pem_slice(private_key)
         .context("MQTT 客户端私钥文件中没有受支持的私钥")?;
     Ok((chain, key))

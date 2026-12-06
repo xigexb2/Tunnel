@@ -40,7 +40,7 @@ impl MqttDeploymentProfiles {
                 profile
                     .ca_pem
                     .as_deref()
-                    .context("MQTT 中继缺少 ML-DSA-65 CA")?,
+                    .context("MQTT 中继缺少 ML-DSA-87 CA")?,
             )?,
         };
         broker["ca_pem"] = json!("mqtt-ca.pem");

@@ -61,9 +61,9 @@ function issueBrokerCertificate() {
   const csr = join(work, 'broker.csr')
   const ext = join(work, 'broker.ext')
   writeFileSync(ext, `basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:${host}\n`)
-  command('openssl', ['req', '-x509', '-newkey', 'ML-DSA-65', '-noenc', '-days', '1', '-subj', '/CN=MQTT smoke root',
+  command('openssl', ['req', '-x509', '-newkey', 'ML-DSA-87', '-noenc', '-days', '1', '-subj', '/CN=MQTT smoke root',
     '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-out', root, '-keyout', rootKey])
-  command('openssl', ['req', '-newkey', 'ML-DSA-65', '-noenc', '-subj', `/CN=${host}`, '-out', csr, '-keyout', key])
+  command('openssl', ['req', '-newkey', 'ML-DSA-87', '-noenc', '-subj', `/CN=${host}`, '-out', csr, '-keyout', key])
   command('openssl', ['x509', '-req', '-days', '1', '-in', csr, '-CA', root, '-CAkey', rootKey, '-set_serial', '1',
     '-extfile', ext, '-out', join(directory, 'server.pem')])
   for (const name of ['ca.pem', 'server.pem', 'server.key']) {
@@ -86,8 +86,24 @@ function startBroker(topics) {
   writeBroker('mosquitto.conf', `listener ${port} ${host}\nallow_anonymous false\npassword_file /fixture/passwords\n` +
     'acl_file /fixture/acl\ncertfile /fixture/server.pem\nkeyfile /fixture/server.key\ntls_version tlsv1.3\n' +
     'log_dest stdout\nlog_type all\nconnection_messages false\n')
+  // 仅为本次 Broker 容器显式启用纯 ML-KEM-1024 和对应的签名、加密套件。
+  writeBroker('openssl.cnf', `config_diagnostics = 1
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_configuration
+
+[ssl_configuration]
+system_default = tls_configuration
+
+[tls_configuration]
+Groups = MLKEM1024
+Ciphersuites = TLS_AES_256_GCM_SHA384
+SignatureAlgorithms = mldsa87
+`)
   docker(['run', '-d', '--name', broker, '--network', 'host', '--pull', 'never', '--user', user,
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '-v', mount + ':ro',
+    '-e', 'OPENSSL_CONF=/fixture/openssl.cnf',
     '--entrypoint', 'mosquitto', image, '-c', '/fixture/mosquitto.conf'])
   started = true
 }
@@ -95,13 +111,14 @@ function startBroker(topics) {
 async function verifyBroker(root) {
   await waitFor(() => {
     try {
-      command('openssl', ['s_client', '-brief', '-connect', loopback(port), '-tls1_3', '-groups', 'X25519MLKEM768',
+      command('openssl', ['s_client', '-brief', '-connect', loopback(port), '-tls1_3', '-groups', 'MLKEM1024',
+        '-ciphersuites', 'TLS_AES_256_GCM_SHA384', '-sigalgs', 'mldsa87',
         '-verify_return_error', '-verify_ip', host, '-CAfile', root], { input: '', timeout: 3_000 })
       return true
     } catch {
       return false
     }
-  }, 'Broker 未通过 ML-DSA-65 证书校验及 X25519MLKEM768 TLS 1.3 握手', 15_000)
+  }, 'Broker 未通过 ML-DSA-87 证书校验及 MLKEM1024、AES-256-GCM TLS 1.3 握手', 15_000)
 }
 
 function sessionTopics() {

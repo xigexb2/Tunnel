@@ -43,7 +43,7 @@ pub struct BrokerConfig {
     pub password: Option<String>,
     /// UTF-8 密码文件，读取时移除一个末尾换行
     pub password_file: Option<PathBuf>,
-    /// 用于核验 Broker 证书的 ML-DSA-65 信任根文件
+    /// 用于核验 Broker 证书的 ML-DSA-87 信任根文件
     pub ca_pem: Option<PathBuf>,
     /// 可选的双向 TLS 客户端证书链文件，须与私钥文件成对设置
     pub client_cert_pem: Option<PathBuf>,
@@ -147,7 +147,7 @@ impl BrokerConfig {
             .ca_inline
             .as_deref()
             .or_else(|| ca_file.as_ref().map(|bytes| bytes.as_slice()))
-            .context("MQTT Broker 须配置一份 ML-DSA-65 CA 材料")?;
+            .context("MQTT Broker 须配置一份 ML-DSA-87 CA 材料")?;
         let ca = std::str::from_utf8(ca_bytes).context("MQTT Broker CA 须为 UTF-8 PEM")?;
         let builder = ClientConfig::builder_with_provider(pqc_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?

@@ -29,7 +29,7 @@ pub(super) fn materialize(saved: &Document, cipher: &DeviceKeyCipher) -> Result<
             .as_deref()
             .map(|pem| {
                 export::normalize_pqc_pem(pem).map_err(|_| {
-                    InvalidProfile("请填写有效的 ML-DSA-65 Broker CA 证书，最大 128 KiB")
+                    InvalidProfile("请填写有效的 ML-DSA-87 Broker CA 证书，最大 128 KiB")
                 })
             })
             .transpose()
@@ -37,7 +37,7 @@ pub(super) fn materialize(saved: &Document, cipher: &DeviceKeyCipher) -> Result<
             .map(|pem| Arc::from(pem.as_slice()));
         ensure!(
             !profile.enabled || ca_inline.is_some(),
-            InvalidProfile("启用 MQTT 中继须提供有效的 ML-DSA-65 Broker CA 证书")
+            InvalidProfile("启用 MQTT 中继须提供有效的 ML-DSA-87 Broker CA 证书")
         );
         let server = profile
             .server

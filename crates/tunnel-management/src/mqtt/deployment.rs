@@ -96,7 +96,7 @@ impl MqttDeploymentProfiles {
             } else {
                 ensure!(
                     !profile.enabled,
-                    "启用 MQTT 中继 {id} 须配置 ML-DSA-65 Broker CA"
+                    "启用 MQTT 中继 {id} 须配置 ML-DSA-87 Broker CA"
                 );
             }
             profile.server.resolve(directory)?;

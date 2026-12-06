@@ -1,7 +1,7 @@
 //! 核验 XTCP 签名租约，并在应用数据读写前检查允许期限。
 
 use anyhow::{Context, Result, bail, ensure};
-use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
+use aws_lc_rs::signature::{ML_DSA_87, UnparsedPublicKey};
 use std::{
     io,
     pin::Pin,
@@ -86,7 +86,7 @@ impl Verifier {
             "XTCP 签名租约序号、期限或签名长度无效"
         );
         let content = self.offer.scope.signing_bytes(self.offer.audience, &lease);
-        UnparsedPublicKey::new(&ML_DSA_65, &self.offer.key)
+        UnparsedPublicKey::new(&ML_DSA_87, &self.offer.key)
             .verify(&content, &lease.signature)
             .map_err(|_| anyhow::anyhow!("XTCP 租约签名无效"))?;
         self.sequence = lease.sequence;

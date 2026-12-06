@@ -32,7 +32,7 @@ impl UpstreamTls {
             pem.len() as u64 <= MAX_CA_BYTES,
             "HTTPS 上游 CA 文件超过 256 KiB"
         );
-        let roots = tunnel_pki::pqc_roots(&pem).context("加载 HTTPS 上游的 ML-DSA-65 信任根")?;
+        let roots = tunnel_pki::pqc_roots(&pem).context("加载 HTTPS 上游的 ML-DSA-87 信任根")?;
         let mut config = ClientConfig::builder_with_provider(tunnel_pki::pqc_provider())
             .with_protocol_versions(&[&TLS13])?
             .with_root_certificates(roots)

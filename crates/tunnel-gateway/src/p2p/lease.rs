@@ -2,7 +2,7 @@
 
 use super::signal::ControlIdentity;
 use anyhow::{Context, Result, anyhow, ensure};
-use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
+use aws_lc_rs::signature::{KeyPair, ML_DSA_87_SIGNING, PqdsaKeyPair};
 use tunnel_protocol::{
     Response,
     p2p::{
@@ -36,7 +36,7 @@ impl<'a> PendingScope<'a, '_> {
 impl Authority {
     pub(super) fn new() -> Result<Self> {
         Ok(Self(
-            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+            PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
                 .map_err(|_| anyhow!("无法生成 XTCP 租约签名密钥"))?,
         ))
     }

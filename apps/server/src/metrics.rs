@@ -300,14 +300,14 @@ fn response(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
 
 async fn tls_config(certificate: &Path, key: &Path) -> Result<TlsAcceptor> {
     let chain = read_pem(certificate).await.context("读取指标证书文件")?;
-    let chain = tunnel_pki::pqc_certificates(&chain).context("指标 TLS 需要 ML-DSA-65 证书链")?;
+    let chain = tunnel_pki::pqc_certificates(&chain).context("指标 TLS 需要 ML-DSA-87 证书链")?;
     ensure!(chain.len() <= 8, "指标 TLS 证书链过长");
     let key = zeroize::Zeroizing::new(read_pem(key).await.context("读取指标私钥文件")?);
     let mut pem = key.as_bytes();
     let Some(rustls_pemfile::Item::Pkcs8Key(key)) =
         rustls_pemfile::read_one(&mut pem).context("解析指标私钥")?
     else {
-        anyhow::bail!("指标 TLS 私钥须为 ML-DSA-65 PKCS#8 PEM");
+        anyhow::bail!("指标 TLS 私钥须为 ML-DSA-87 PKCS#8 PEM");
     };
     ensure!(
         rustls_pemfile::read_one(&mut pem)?.is_none(),

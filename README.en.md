@@ -35,11 +35,11 @@ Run `server` on a reachable host and `client` on hosts that provide or access pr
 | `9653/TCP+UDP` | Visitor channel for authorized mappings. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. |
 
-Device control, work relays, and visitor sessions use mutual ML-DSA-65 certificate authentication, TLS 1.3, and `X25519MLKEM768` hybrid key exchange. Initial enrollment uses PQC HTTP/3, a device registration key, and proof of possession in the CSR. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
+Device control, work relays, and visitor sessions use mutual ML-DSA-87 certificate authentication, TLS 1.3, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Initial enrollment uses PQC HTTP/3, a device registration key, and proof of possession in the CSR. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
 
 ## Quick start
 
-Install matching server and client builds into a fresh deployment. Run one gateway instance with a dedicated empty database and a separate backup working directory.
+Install matching server and client builds into a fresh deployment. Run one gateway instance with a dedicated empty database, newly issued ML-DSA-87 CA material, and a separate backup working directory. Start each client with a new identity directory and registration key.
 
 1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the CA material and initial administrator password. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
 2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the root CA, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)

@@ -25,7 +25,7 @@ To publish a UDP service, register its external port, create a UDP mapping, and 
 
 ## Use a KCP work relay
 
-The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com:9651` defaults to `kcp://api.tunnel.example.com:9654`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. Native work carriers use mutual TLS 1.3 with ML-DSA-65 and `X25519MLKEM768`. To use QUIC, add `quic://api.tunnel.example.com:9652` to the provider's `relay_endpoints`, allow `9652/UDP`, restart the provider, and select QUIC in the mapping editor. [Work relay settings](reference.md#client-configuration)
+The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com:9651` defaults to `kcp://api.tunnel.example.com:9654`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. Native work carriers use mutual TLS 1.3 with ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. To use QUIC, add `quic://api.tunnel.example.com:9652` to the provider's `relay_endpoints`, allow `9652/UDP`, restart the provider, and select QUIC in the mapping editor. [Work relay settings](reference.md#client-configuration)
 
 ## Forward between different protocols
 
@@ -38,7 +38,7 @@ Create a **Native Tunnel**, select TCP or UDP ingress, and choose an available p
 
 ## Connect an internal client through an MQTT broker
 
-The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. The broker must present an ML-DSA-65 certificate, support `X25519MLKEM768`, and have its CA explicitly trusted on both sides. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
+The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. The broker must present an ML-DSA-87 certificate, support `MLKEM1024` and `TLS_AES_256_GCM_SHA384`, and have its CA explicitly trusted on both sides. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
 
 1. Create a relay under **Resources → MQTT Relays**. To import a relay when starting with an empty database, set `mqtt_profiles: mqtt-profiles.yml` in `server.yml` and create the following file beside it. Replace the example addresses and accounts. Write a randomly generated password of at least 20 bytes to each broker credential file.
 
@@ -61,7 +61,7 @@ The server and internal client connect to the same broker using MQTT 5 over TLS 
          password_file: secrets/mqtt-device-a
    ```
 
-   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Once the database is initialized, edit the relay under **Resources → MQTT Relays**. If the broker requires mutual TLS, enter the ML-DSA-65 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
+   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Once the database is initialized, edit the relay under **Resources → MQTT Relays**. If the broker requires mutual TLS, enter the ML-DSA-87 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
 
 2. Add the client in the console, select **MQTT Bridge**, and choose the broker profile and authentication mode. With independent authentication, enter the client's credential reference from the catalogue. Shared authentication gives both endpoints the broker topic permissions granted to the shared account.
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device and restrict access to the private key and password. Put the matching `client` binary on your `PATH` and run `client --config app.yml run` from the extracted directory. [Get the client binary](setup.md#prepare-binaries-or-images)
@@ -73,23 +73,23 @@ For Docker Compose, mount the server catalogue and its supporting files read-onl
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-65 certificate chain and private key for the domain. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**, then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
+Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-87 certificate chain and private key for the domain. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**, then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
 ## Deploy business certificates
 
-When Tunnel terminates TLS, upload the ML-DSA-65 certificate chain and private key under **Resources → Domains and Certificates**. The key must match the certificate, and the certificate's SAN must contain the domain. Peers need the trusted CA and `X25519MLKEM768` key exchange support. Upload a replacement chain and key when renewing the certificate. New connections use the replacement.
+When Tunnel terminates TLS, upload the ML-DSA-87 certificate chain and private key under **Resources → Domains and Certificates**. The key must match the certificate, and the certificate's SAN must contain the domain. Peers need the trusted CA and support for `MLKEM1024` key exchange and the `TLS_AES_256_GCM_SHA384` cipher suite. Upload a replacement chain and key when renewing the certificate. New connections use the replacement.
 
 Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. For public browser HTTPS, issue and renew the site certificate at Nginx and forward HTTP to the business listener. Use `https_proxy` for TLS passthrough. Tunnel routes by SNI and the target service holds the certificate and completes TLS. [Web Reverse Proxy](reference.md#web-reverse-proxy)
 
 ## Publish an internal application with Web Reverse Proxy
 
 1. In **Resources → Port Resources**, register and enable port `62500` and grant access to the corresponding account or provider if needed. Allow public access to `62500/TCP`.
-2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-65 certificate when Tunnel terminates HTTPS.
+2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-87 certificate when Tunnel terminates HTTPS.
 3. Create a route under **Mappings → Route Tunnels → Web Reverse Proxy**. Select `62500` from the port pool, choose the domain, and set path `/`. Select the target client, set the internal destination address to `127.0.0.1` and the port to `3000`. Turn on HTTPS, enable the route, and open `https://app.example.com:62500/`.
 
-Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. When Tunnel terminates HTTPS or HTTP/3, the caller needs the issued trust root and support for ML-DSA-65 and `X25519MLKEM768`. Tunnel serves its management Web UI over HTTP on `9650/TCP` and device enrollment over PQC HTTP/3 on `9650/UDP`. [Listener reference](reference.md#server-configuration)
+Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. When Tunnel terminates HTTPS or HTTP/3, the caller needs the issued trust root and support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. Tunnel serves its management Web UI over HTTP on `9650/TCP` and device enrollment over PQC HTTP/3 on `9650/UDP`. [Listener reference](reference.md#server-configuration)
 
 ## Share a TCP entry point with TCPMUX
 
@@ -128,7 +128,7 @@ Put `index.html` in `plugin-assets/files/site` under the provider's data directo
 }
 ```
 
-Plugins listen on nonzero loopback ports. Password, TLS CA, certificate, and private-key paths are relative to `plugin-assets/secrets`. TLS termination plugins use ML-DSA-65 certificates. HTTPS upstream plugins also require the TLS server name and trust root. [Built-in plugin types](features.md#managed-extensions-and-virtual-networking)
+Plugins listen on nonzero loopback ports. Password, TLS CA, certificate, and private-key paths are relative to `plugin-assets/secrets`. TLS termination plugins use ML-DSA-87 certificates. HTTPS upstream plugins also require the TLS server name and trust root. [Built-in plugin types](features.md#managed-extensions-and-virtual-networking)
 
 ## Connect two devices over a virtual network
 

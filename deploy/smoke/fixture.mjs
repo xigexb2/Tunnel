@@ -160,9 +160,9 @@ export async function fixture(work, {
     const state = readIdentity(client)
     const leaf = new X509Certificate(state.chain)
     if (localKey) {
-      assert.equal(leaf.publicKey.asymmetricKeyType, 'ml-dsa-65', '客户端通过 HTTP/3 领到 ML-DSA-65 证书')
+      assert.equal(leaf.publicKey.asymmetricKeyType, 'ml-dsa-87', '客户端通过 HTTP/3 领到 ML-DSA-87 证书')
       assert.equal(new X509Certificate(readFileSync(authorities.root)).publicKey.asymmetricKeyType,
-        'ml-dsa-65', '客户端预置信任根采用 ML-DSA-65')
+        'ml-dsa-87', '客户端预置信任根采用 ML-DSA-87')
     } else {
       assert.equal(leaf.fingerprint256, fingerprint, '控制连接使用下发的测试客户端证书')
     }

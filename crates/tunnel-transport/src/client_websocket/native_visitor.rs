@@ -105,9 +105,12 @@ async fn connect_quic(
         !connector.dialer.uses_proxy_for(host, port),
         "上行代理无法承载 QUIC 访问者连接"
     );
-    let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(crypto)?));
+    let crypto =
+        QuicClientConfig::with_initial(Arc::new(crypto), tunnel_pki::quic_initial_suite())?;
+    let mut config = quinn::ClientConfig::new(Arc::new(crypto));
     let mut transport = TransportConfig::default();
     transport
+        .crypto_buffer_size(tunnel_pki::QUIC_CRYPTO_BUFFER_BYTES)
         .max_concurrent_bidi_streams(0_u8.into())
         .max_concurrent_uni_streams(0_u8.into())
         .datagram_receive_buffer_size(None)

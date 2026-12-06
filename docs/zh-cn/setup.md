@@ -11,9 +11,11 @@
 
 服务端的 SQLite 数据库默认位于 `data/state.db`，Docker 中位于 `/app/data/state.db`。MySQL 和 PostgreSQL 直接保存服务端运行状态。客户端仍在本机 `data/` 保存身份。 [数据和日志目录](reference.md#数据和日志目录)
 
+首次使用当前密码套件时，准备专用空数据库或空 SQLite 数据目录，为网关签发新 CA。各客户端使用空身份目录和新登记密钥。采用 PEM 接入时，下载新签发的部署包。此前的数据库、备份和证书对应原部署。
+
 ## 生成根 CA
 
-部署根 CA、Tunnel CA、网关及设备证书使用 ML-DSA-65。先在离线签发环境生成根证书和根私钥，再签发初始 Tunnel CA。
+部署根 CA、Tunnel CA、网关及设备证书使用 ML-DSA-87。先在离线签发环境生成根证书和根私钥，再签发初始 Tunnel CA。
 
 ```sh
 server init-pki-root --output ./offline-root
@@ -25,7 +27,7 @@ server init-pki --pki ./pki --offline-root ./offline-root
 ```sh
 umask 077
 mkdir offline-root
-openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
+openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
   -subj "/CN=Tunnel Root CA" \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
   -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -56,12 +58,12 @@ openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
 
 ## 添加并启动客户端
 
-客户端通过网关的直连 HTTP/3 领证和获取传输口令。该入口使用 ML-DSA-65 服务端证书和 `X25519MLKEM768` 混合密钥交换。放行网关的 `9650/UDP`，并设置 `web_endpoint`，例如 `https://api.tunnel.example.com:9650`。 [入口配置](../../deploy/README.md#https-管理入口) · [TLS 1.3 混合密钥交换](https://www.rfc-editor.org/rfc/rfc10024.html)
+客户端通过网关的直连 HTTP/3 领证和获取传输口令。该入口使用 ML-DSA-87 服务端证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。放行网关的 `9650/UDP`，并设置 `web_endpoint`，例如 `https://api.tunnel.example.com:9650`。 [入口配置](../../deploy/README.md#https-管理入口) · [ML-KEM 标准](https://csrc.nist.gov/pubs/fips/203/final)
 
 1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。通过「客户端密钥」复制登记密钥。
 2. 通过受信渠道将公开的部署根证书 `root.pem` 放入客户端的 `cert/`，在 `client.yml` 中设置 `root: cert/root.pem`。采用此方式时，从配置中移除 `certificate`、`certificate_key` 和 `tunnel_ca`。使用 Compose 模板时，也可将 `TUNNEL_CLIENT_ROOT` 指向挂载后的 `/app/cert/root.pem`。
 3. 在 `client.yml` 设置控制入口 `endpoint`、HTTP/3 领证入口 `web_endpoint` 和登记密钥 `client_key`，或通过 `TUNNEL_CLIENT_KEY` 提供密钥。运行 `client --config ./client.yml run`。
-4. 客户端用预置的根证书验证网关，在本机生成 ML-DSA-65 私钥和 CSR，并通过直连 HTTP/3 领取证书和传输口令。随后通过 `9651/TCP` 建立双向 TLS 控制连接。在管理台确认客户端上线。 [配置参考](reference.md#客户端配置)
+4. 客户端用预置的根证书验证网关，在本机生成 ML-DSA-87 私钥和 CSR，并通过直连 HTTP/3 领取证书和传输口令。随后通过 `9651/TCP` 建立双向 TLS 控制连接。在管理台确认客户端上线。 [配置参考](reference.md#客户端配置)
 
 也可在客户端详情的「证书」页下载预签发的证书 ZIP，将 `client.pem`、`client.key` 和 `tunnel-ca.pem` 解压到 `cert/`，并通过三个 PEM 配置项部署。证书从签发起最长有效 24 小时。Linux 将 `client.key` 设为 `0600`，容器内由 UID `10001` 读取。MQTT 接入使用这套 PEM 部署方式。 [容器部署](../../deploy/README.md#客户端)
 

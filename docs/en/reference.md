@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/reference.md) · [Installation and startup](setup.md)
 
-Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](../../crates/tunnel-pki/src/tls.rs)
+Tunnel-managed TLS listeners only negotiate TLS 1.3 with ML-DSA-87 certificate authentication, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. QUIC uses AES-128-GCM for Initial packets as specified by RFC 9001 and the negotiated cipher suite for handshake and application data. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](../../crates/tunnel-pki/src/tls.rs) · [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
 
 ## Server configuration
 
@@ -22,7 +22,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
 | `kcp_relay` | KCP work relay on `0.0.0.0:9654` (UDP) by default. Set this key to override the listen address or port. |
 | `p2p_probe` | Optional dedicated XTCP probe listener. XTCP shares the gateway UDP listener by default. Clients use the address resolved from the gateway hostname and the probe listener's port. |
-| `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. SSH clients must support `mlkem768x25519-sha256`. Check with `ssh -Q kex`. The gateway uses OpenSSH Ed25519 keys for host and user authentication. |
+| `ssh_gateway_listen` | When the separate SSH gateway runs on the same host, set the same `TUNNEL_SSH_GATEWAY_LISTEN` for both processes. The main server reserves that port number. SSH clients must support `mlkem768x25519-sha256`. Check with `ssh -Q kex`. The gateway uses OpenSSH Ed25519 keys for host and user authentication. This listener negotiates algorithms through SSH. |
 
 ### Other server configuration keys
 
@@ -34,7 +34,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `transport_token_file` | — | Initial fixed transport token file for importing external PKI. |
 | `transport_token_ring_file` | — | Initial transport token ring for importing external PKI. Mutually exclusive with the fixed token. |
 | `flow_batch_devices` | `256` | Number of device, credential and mapping combinations scanned per batch, 1–1024. |
-| `mqtt_profiles` | — | Optional initial MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Tunnel imports the file when it initializes MQTT settings and loads the database on later starts. Enabled relays require an ML-DSA-65 broker CA. Relays with `enabled: false` can omit the CA. Create or manage console-controlled relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
+| `mqtt_profiles` | — | Optional initial MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Tunnel imports the file when it initializes MQTT settings and loads the database on later starts. Enabled relays require an ML-DSA-87 broker CA. Relays with `enabled: false` can omit the CA. Create or manage console-controlled relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
 | `device_web` / `device_web_host` | — | Shared mutual-TLS web listener for control, relay and access, paired with its one allowed DNS name or IP. Set both fields together. |
 | `quic_relay` | Same as `relay` | Override the QUIC relay UDP address. |
 | `tcp_relay` / `ws_tls_relay` | — | Dedicated TCP/TLS work relay, or WebSocket work relay with mutual TLS inside. |
@@ -49,7 +49,7 @@ Tunnel-managed TLS listeners use ML-DSA-65 chains and `X25519MLKEM768`. Front-en
 | `relay_kcp_idle_timeout_secs` | `300` | KCP idle timeout, 10–900 seconds. |
 | `metrics` | — | Dedicated Prometheus listener. Requires a token file and TLS for non-loopback addresses. |
 | `metrics_token_file` | — | Bearer token for metrics. Use 32 random bytes encoded as unpadded Base64URL. |
-| `metrics_tls_cert` / `metrics_tls_key` | — | ML-DSA-65 PEM chain and matching private key. Configure both and enable `metrics`. A TLS scraper needs a trusted chain and `X25519MLKEM768`. |
+| `metrics_tls_cert` / `metrics_tls_key` | — | ML-DSA-87 PEM chain and matching private key. Configure both and enable `metrics`. A TLS scraper needs a trusted chain and support for `MLKEM1024` and `TLS_AES_256_GCM_SHA384`. |
 | `oidc_server_file` | — | OIDC policy for control and access listeners. Environment variable `TUNNEL_OIDC_SERVER_FILE`. |
 | `device_login_hook` / `control_heartbeat_hook` / `work_connection_hook` | `[]` | Lists of hook addresses for device login, control heartbeats and work connections. |
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | Lists of hook addresses for creating or changing mappings, closing mappings and admitting new application connections. |
@@ -81,7 +81,7 @@ Set the route's `listen_port` to an enabled and assigned port from the pool. Mul
 
 Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
 
-Fixed business listeners use `http_proxy` for dedicated WS, `https_terminate` for dedicated WSS, and `https_proxy` for HTTPS SNI passthrough. Dedicated WebSocket TCP/UDP routes also require a registered listener port. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. When Tunnel terminates TLS, upload each domain’s ML-DSA-65 certificate chain and private key under **Domains and Certificates**. Peers need support for `X25519MLKEM768`. With HTTPS passthrough, the target service completes the TLS handshake.
+Fixed business listeners use `http_proxy` for dedicated WS, `https_terminate` for dedicated WSS, and `https_proxy` for HTTPS SNI passthrough. Dedicated WebSocket TCP/UDP routes also require a registered listener port. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. When Tunnel terminates TLS, upload each domain’s ML-DSA-87 certificate chain and private key under **Domains and Certificates**. Peers need support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. With HTTPS passthrough, the target service completes the TLS handshake.
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the database and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
@@ -100,7 +100,7 @@ WebSocket carriers with inner TLS use the role-specific subprotocols `xigexb-tun
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. The management API exchanges JSON over cleartext HTTP. Device enrollment exchanges JSON over direct PQC HTTP/3.
 
 - **Version and capabilities.** Verify the role and protocol generation at connection setup. Enable optional capabilities after negotiation. Send future optional fields or messages only to peers that advertise the corresponding capability. Changes that break the wire contract require a new protocol generation.
-- **Authentication, encryption, and compression.** Device sessions use TLS 1.3 with mutual ML-DSA-65 certificate authentication and `X25519MLKEM768` key exchange. The peers derive session keys per connection and protect control and business data with the negotiated AEAD suite. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames use the established encrypted connection after protocol encoding.
+- **Authentication, encryption, and compression.** Device sessions use TLS 1.3 with mutual ML-DSA-87 certificate authentication and `MLKEM1024` key exchange. The peers derive session keys per connection and protect control and application traffic with `TLS_AES_256_GCM_SHA384`. Work relays negotiate DEFLATE separately for business frames. Compression is used on frames where it reduces the payload size, and decoding enforces a decompressed-size limit. Control and authentication frames use the established encrypted connection after protocol encoding.
 
 ### Structured message frames
 
@@ -128,7 +128,7 @@ The native client reads `app.yml` or `client.yml` from the current directory, in
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
-| `root` | Public ML-DSA-65 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
+| `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com:9650`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
@@ -223,7 +223,7 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 | Command | Purpose |
 | --- | --- |
 | `server --config server.yml run` | Start the gateway, console, and configured listeners. |
-| `server init-pki-root --output DIR` | Generate the ML-DSA-65 root certificate and private key in the offline directory. |
+| `server init-pki-root --output DIR` | Generate the ML-DSA-87 root certificate and private key in the offline directory. |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
 | `server init-admin` / `server export-openapi` | Initialize the local administrator or export the API schema. |
@@ -246,7 +246,7 @@ Under **System → Proxy Configuration**, register an HTTP, HTTPS, SOCKS5, or SO
 
 Under **Resources → MQTT Relays**, register each broker with its address, authentication, topic namespace, and TLS configuration. Bind an MQTT relay when enrolling an MQTT client, then apply the new client configuration. Supply a client certificate and private key when the broker requires mutual TLS. Mappings can select MQTT as the work relay for that target. The mapping editor also provides access to the relay configuration.
 
-Supply a dedicated ML-DSA-65 CA for the broker. The broker must support TLS 1.3 and `X25519MLKEM768`. When the broker requires client authentication, provide the ML-DSA-65 certificate and private key together. The inner MQTT tunnel uses the device certificate and Tunnel CA from the ZIP.
+Supply a dedicated ML-DSA-87 CA for the broker. The broker must support TLS 1.3, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. When the broker requires client authentication, provide the ML-DSA-87 certificate and private key together. The inner MQTT tunnel uses the device certificate and Tunnel CA from the ZIP.
 
 Check the configuration and runtime columns in the relay list. An enabled relay shows device counts for online, waiting, connecting, and retrying devices and timestamps for the latest successful connection, failure, and observation. When a device keeps retrying, use the last failure stage to check the broker connection, topic subscription, device TLS, authorization, or control stream. [MQTT activity endpoint](management-api.md#mqtt-relay-activity)
 
@@ -257,9 +257,9 @@ Check the configuration and runtime columns in the relay list. An enabled relay 
 | `mqtt.server_name` | DNS name or IP matching the tunnel gateway certificate SAN. |
 | `mqtt.topics.namespace` / `mqtt.topics.device` | Topic namespace and device identifier, each 1–80 ASCII letters, digits, hyphens, or underscores. |
 | `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker hostname or IP, nonzero TLS port, and MQTT Client ID. The deployment archive sets these required file fields. |
-| `mqtt.broker.ca_pem` | Required ML-DSA-65 CA file for the broker. Relative paths resolve from the file containing the `mqtt` block. |
+| `mqtt.broker.ca_pem` | Required ML-DSA-87 CA file for the broker. Relative paths resolve from the file containing the `mqtt` block. |
 | `mqtt.broker.username` / `mqtt.broker.password_file` / `mqtt.broker.password` | For password authentication, set the username and choose either a password file or an inline password. |
-| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Matching ML-DSA-65 certificate chain and private key when the broker requires mutual TLS. |
+| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Matching ML-DSA-87 certificate chain and private key when the broker requires mutual TLS. |
 
 ## Management API
 

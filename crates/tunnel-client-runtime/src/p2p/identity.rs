@@ -11,7 +11,7 @@ use rustls::{
     server::WebPkiClientVerifier,
 };
 use std::{sync::Arc, time::Duration};
-use tunnel_pki::{pqc_provider, validate_pqc_certificate};
+use tunnel_pki::{pqc_provider, quic_initial_suite, validate_pqc_certificate};
 use tunnel_protocol::p2p::TRUST_MAX;
 
 pub(super) const SERVER_NAME: &str = "p2p.invalid";
@@ -46,7 +46,8 @@ impl Identity {
             .with_client_auth_cert(vec![self.certificate], self.key)?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.resumption = rustls::client::Resumption::disabled();
-        let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+        let crypto = QuicClientConfig::with_initial(Arc::new(tls), quic_initial_suite())?;
+        let mut config = ClientConfig::new(Arc::new(crypto));
         config.transport_config(transport(false, false));
         Ok(config)
     }
@@ -62,7 +63,8 @@ impl Identity {
             .with_single_cert(vec![self.certificate], self.key)?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
-        let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+        let crypto = QuicServerConfig::with_initial(Arc::new(tls), quic_initial_suite())?;
+        let mut config = ServerConfig::with_crypto(Arc::new(crypto));
         config
             .transport_config(transport(true, reuse))
             .migration(false);
@@ -84,6 +86,7 @@ fn roots(peer: Vec<u8>) -> Result<RootCertStore> {
 
 fn transport(provider: bool, reuse: bool) -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
+    config.crypto_buffer_size(tunnel_pki::QUIC_CRYPTO_BUFFER_BYTES);
     config
         .max_concurrent_uni_streams(0_u8.into())
         .max_concurrent_bidi_streams(

@@ -37,7 +37,7 @@ pub use pqc::{
 pub use server_certificate::{
     ServerCertificate, validate_server_leaf, verify_server, verify_server_at,
 };
-pub use tls::{client_tls, pqc_provider, server_tls};
+pub use tls::{QUIC_CRYPTO_BUFFER_BYTES, client_tls, pqc_provider, quic_initial_suite, server_tls};
 pub use trust_directory::{
     IssuedIntermediate, RootCaFiles, TrustMaterial, TrustStage, TrustStageResult, describe_trust,
     generate_root, issue_intermediate, issue_successor, prepare_trust_material,
@@ -59,7 +59,7 @@ pub struct Identity {
 pub struct DeviceCsr(pqc::CsrPublicKey);
 
 impl DeviceCsr {
-    /// 校验 ML-DSA-65 申请的边界与持钥签名，保留签发所需的公钥
+    /// 校验 ML-DSA-87 申请的边界与持钥签名，保留签发所需的公钥
     pub fn parse(pem: &str) -> Result<Self> {
         Ok(Self(pqc::csr_public_key(pem)?))
     }

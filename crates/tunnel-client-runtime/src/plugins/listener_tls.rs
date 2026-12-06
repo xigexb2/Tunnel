@@ -141,12 +141,12 @@ fn parse(mut cert: &[u8], mut key: &[u8], alpn_protocols: &[&[u8]]) -> Result<Id
         );
         chain.push(certificate);
     }
-    tunnel_pki::validate_pqc_chain(&chain).context("TLS 插件需要 ML-DSA-65 证书链")?;
+    tunnel_pki::validate_pqc_chain(&chain).context("TLS 插件需要 ML-DSA-87 证书链")?;
     let leaf = chain.first().context("TLS 插件证书文件缺少证书")?;
     let expires_at = tunnel_pki::validate_server_leaf(leaf)?;
     let private_key = match rustls_pemfile::read_one(&mut key).context("解析 TLS 插件私钥")? {
         Some(Item::Pkcs8Key(key)) => key.into(),
-        _ => anyhow::bail!("TLS 插件私钥须为 ML-DSA-65 PKCS#8 PEM"),
+        _ => anyhow::bail!("TLS 插件私钥须为 ML-DSA-87 PKCS#8 PEM"),
     };
     ensure!(
         rustls_pemfile::read_one(&mut key)

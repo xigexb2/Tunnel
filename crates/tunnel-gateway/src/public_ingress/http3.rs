@@ -157,6 +157,7 @@ fn server_config(tls: &rustls::ServerConfig) -> Result<quinn::ServerConfig> {
     tls.max_early_data_size = 0;
     let mut transport = TransportConfig::default();
     transport
+        .crypto_buffer_size(tunnel_pki::QUIC_CRYPTO_BUFFER_BYTES)
         .max_concurrent_bidi_streams(MAX_REQUESTS_PER_CONNECTION.into())
         .max_concurrent_uni_streams(16_u8.into())
         .stream_receive_window((64_u32 * 1024).into())
@@ -164,7 +165,7 @@ fn server_config(tls: &rustls::ServerConfig) -> Result<quinn::ServerConfig> {
         .send_window(512 * 1024)
         .max_idle_timeout(Some(Duration::from_secs(60).try_into()?))
         .datagram_receive_buffer_size(None);
-    let crypto = QuicServerConfig::try_from(tls)?;
+    let crypto = QuicServerConfig::with_initial(Arc::new(tls), tunnel_pki::quic_initial_suite())?;
     let mut options = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     options
         .transport_config(Arc::new(transport))

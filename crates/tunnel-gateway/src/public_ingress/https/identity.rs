@@ -80,7 +80,7 @@ fn generation(
     let fingerprint = pki::fingerprint(&public_chain);
     let provider = pki::pqc_provider();
     let certificate = CertifiedKey::from_der(chain, key, &provider)
-        .context("加载业务 HTTPS 的 ML-DSA-65 证书与私钥")?;
+        .context("加载业务 HTTPS 的 ML-DSA-87 证书与私钥")?;
     certificate.keys_match().context("HTTPS 证书与私钥不匹配")?;
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -121,7 +121,7 @@ fn validate_domain(leaf: &CertificateDer<'_>, host: &str) -> Result<()> {
 }
 
 fn validate_chain(chain: &[CertificateDer<'_>]) -> Result<i64> {
-    pki::validate_pqc_chain(chain).context("业务 HTTPS 需要完整的 ML-DSA-65 证书材料")?;
+    pki::validate_pqc_chain(chain).context("业务 HTTPS 需要完整的 ML-DSA-87 证书材料")?;
     let parsed = chain
         .iter()
         .map(|certificate| {

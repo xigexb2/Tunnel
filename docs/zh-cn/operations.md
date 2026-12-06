@@ -13,7 +13,9 @@
 
 ## 证书轮换
 
-网关和客户端证书默认每 6 小时轮换。在「资源 → 证书轮换」查看客户端、网关与密钥的当前状态。轮换 Tunnel CA 前在离线环境用 `server issue-pki-successor` 签发后继 CA，将所得目录配置为 `TUNNEL_PKI_SUCCESSOR_DIR`，再在「网关与密钥」中启用。 [配置与命令参考](reference.md)
+采用当前套件的网关和客户端证书默认每 6 小时轮换。在「资源 → 证书轮换」查看客户端、网关与密钥的当前状态。轮换 Tunnel CA 前在离线环境用 `server issue-pki-successor` 签发后继 CA，将所得目录配置为 `TUNNEL_PKI_SUCCESSOR_DIR`，再在「网关与密钥」中启用。 [配置与命令参考](reference.md)
+
+从此前的密码套件切换时，按全新安装部署并重新发证。 [全新安装](setup.md)
 
 配置 `root` 的直连客户端可经 HTTP/3 接收同根签发的新 Tunnel CA。用证书 ZIP 部署的直连客户端可用 `web_ca` 指向部署根证书，实现同样的信任更新。默认仅信任 Tunnel CA 的直连客户端和 MQTT 客户端通过可信渠道接收新 `tunnel-ca.pem`，并加载更新后的配置。更换部署根 CA 时，先向客户端分发经管理员核验的新信任材料，再按重叠信任、启用签发链、核对设备、退役旧信任的顺序推进。 [证书部署](setup.md#生成根-ca) · [轮换实现](../../crates/tunnel-management/src/gateway_rotation/)
 

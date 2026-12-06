@@ -30,8 +30,8 @@ pub const BACKOFF_HEADER: &str = "x-xigexb-p2p-backoff";
 pub const PATH_SELECTION_HEADER: &str = "x-xigexb-p2p-path-selection";
 pub const TRAFFIC_INTERVAL: Duration = Duration::from_secs(15);
 pub const PROBE_LEN: usize = 36;
-/// 单张 ML-DSA-65 DER 证书的长度上限。
-pub const TRUST_MAX: usize = 8 * 1024;
+/// 单张 ML-DSA-87 DER 证书上限，预留名称与扩展编码空间
+pub const TRUST_MAX: usize = 10 * 1024;
 pub const NEGOTIATION_BUDGET: Duration = Duration::from_secs(3);
 pub const PATH_SELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LEASE_SECONDS: i64 = 30;

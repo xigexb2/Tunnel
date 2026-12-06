@@ -35,11 +35,11 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | `9653/TCP+UDP` | 访问者通道，接入获授权的穿透映射。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。 |
 
-设备控制、工作中继和访问者会话采用 ML-DSA-65 双向证书认证、TLS 1.3 与 `X25519MLKEM768` 混合密钥交换。首次领证使用 PQC HTTP/3、设备登记密钥和 CSR 持钥证明。 [配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
+设备控制、工作中继和访问者会话采用 ML-DSA-87 双向证书认证、TLS 1.3、`MLKEM1024` 密钥交换与 `TLS_AES_256_GCM_SHA384` 套件。首次领证使用 PQC HTTP/3、设备登记密钥和 CSR 持钥证明。 [配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
 
 ## 快速开始
 
-以下步骤使用同一代码版本的服务端和客户端进行全新安装。部署一个网关实例，为其准备专用空数据库和独立的备份工作目录。
+以下步骤使用同一代码版本的服务端和客户端进行全新安装。部署一个网关实例，为其准备专用空数据库、新签发的 ML-DSA-87 CA 材料和独立的备份工作目录。各客户端使用新的身份目录和登记密钥。
 
 1. 获取服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，并准备 CA 材料和初始管理员密码。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
 2. 首次安装只创建 `admin`。通过可信网络中的 `http://服务器地址:9650/` 或前置 Nginx 的 HTTPS 入口，用初始密码登录并在「客户端 → 列表」添加客户端。原生接入可用根 CA、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)

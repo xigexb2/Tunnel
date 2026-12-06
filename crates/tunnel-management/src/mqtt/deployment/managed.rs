@@ -271,7 +271,7 @@ fn profile_from_form(
         Some(None) => None,
         Some(Some(pem)) => Some(String::from_utf8(
             export::normalize_pqc_pem(&pem)
-                .map_err(|_| InvalidProfile("请填写有效的 ML-DSA-65 Broker CA 证书，最大 128 KiB"))?
+                .map_err(|_| InvalidProfile("请填写有效的 ML-DSA-87 Broker CA 证书，最大 128 KiB"))?
                 .to_vec(),
         )?),
     };

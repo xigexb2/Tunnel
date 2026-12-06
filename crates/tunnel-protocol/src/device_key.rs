@@ -45,7 +45,7 @@ pub fn valid_client_key(value: &str) -> bool {
 
 /// HTTP/3 领证请求正文的字节上限
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
-// ML-DSA-65 的公钥和签名编码为 PEM 后需要超过 4 KiB。
+/// ML-DSA-87 公钥与签名的 PEM 编码约 9.6 KiB，预留主体及属性编码空间
 pub const MAX_CSR_BYTES: usize = 12 * 1024;
 
 /// 使用永久客户端凭据和持钥签名领取或刷新设备身份

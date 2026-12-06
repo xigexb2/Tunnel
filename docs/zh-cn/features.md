@@ -12,9 +12,9 @@
 | 路由穿透 · HTTPS 透传与 TCPMUX | HTTPS 透传按 SNI 分流，内网目标处理 TLS。TCPMUX 从端口池选择 TCP 端口，同一端口可按 CONNECT 目标名称与可选用户名分流。 |
 | 访问者穿透 | 已授权的客户端在本机提供访问入口。STCP 转发 TCP，SUDP 转发 UDP，XTCP 优先直连并可经网关中继。 |
 
-设备控制、原生工作中继和访问者会话使用 ML-DSA-65 双向 TLS 1.3 和 `X25519MLKEM768`。管理 Web 使用 `9650/TCP` HTTP，原生设备领证则走 `9650/UDP` PQC HTTP/3。
+设备控制、原生工作中继和访问者会话使用双向 TLS 1.3，采用 ML-DSA-87 证书认证、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 Web 使用 `9650/TCP` HTTP，原生设备领证则走 `9650/UDP` PQC HTTP/3。
 
-工作中继默认在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。映射可指定中继协议或继承提供端的默认配置。XTCP 的 IPv4 部署默认在 `9653/UDP` 探测，直连成功后可再预建一条备用直连。主连接不可用时，新连接先尝试备用，直连都不可用时走中继。协商失败时访问端连接 `9653`，网关经提供端所用的工作中继转发。使用中继时，客户端默认每隔至少 15 秒重试直连，恢复后新连接优先走直连。 MQTT 接入支持在同一 MQTT 5 Broker 上承载设备控制和业务数据。两端显式配置 ML-DSA-65 Broker CA，Broker 支持 `X25519MLKEM768`。 [配置参考](reference.md)
+工作中继默认在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。映射可指定中继协议或继承提供端的默认配置。XTCP 的 IPv4 部署默认在 `9653/UDP` 探测，直连成功后可再预建一条备用直连。主连接不可用时，新连接先尝试备用，直连都不可用时走中继。协商失败时访问端连接 `9653`，网关经提供端所用的工作中继转发。使用中继时，客户端默认每隔至少 15 秒重试直连，恢复后新连接优先走直连。 MQTT 接入支持在同一 MQTT 5 Broker 上承载设备控制和业务数据。两端显式配置 ML-DSA-87 Broker CA，Broker 须支持 `MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。 [配置参考](reference.md)
 
 ## 映射和访问控制
 
@@ -25,7 +25,7 @@
 
 ## 托管扩展和虚拟网络
 
-在「客户端 → 列表」打开客户端详情，从「插件与虚拟网络」下发配置。插件监听非零回环端口，映射将该地址作为提供端目标。内置类型包括静态文件、Unix 域套接字、带允许列表的 HTTP 代理和 SOCKS5、HTTP/HTTPS 反向代理，以及 TLS 转原始 TCP。静态文件位于 `plugin-assets/files`，口令、证书、私钥和信任根位于 `plugin-assets/secrets`，Unix 域套接字位于 `plugin-assets/sockets`。插件终止 TLS 时采用 ML-DSA-65 和 `X25519MLKEM768`。虚拟网络在 Linux 和 macOS 上通过 STCP 连接两台设备的 TUN 接口，给指定对端安装主机路由。 [使用示例](examples.md)
+在「客户端 → 列表」打开客户端详情，从「插件与虚拟网络」下发配置。插件监听非零回环端口，映射将该地址作为提供端目标。内置类型包括静态文件、Unix 域套接字、带允许列表的 HTTP 代理和 SOCKS5、HTTP/HTTPS 反向代理，以及 TLS 转原始 TCP。静态文件位于 `plugin-assets/files`，口令、证书、私钥和信任根位于 `plugin-assets/secrets`，Unix 域套接字位于 `plugin-assets/sockets`。插件终止 TLS 时使用同一套 TLS 配置。虚拟网络在 Linux 和 macOS 上通过 STCP 连接两台设备的 TUN 接口，给指定对端安装主机路由。 [使用示例](examples.md)
 
 ## 运行监控
 

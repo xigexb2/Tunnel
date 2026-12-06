@@ -159,8 +159,10 @@ fn peer_certificates(tls: &TlsStream<DuplexStream>) -> Result<Vec<CertificateDer
             && state
                 .negotiated_key_exchange_group()
                 .map(|group| group.name())
-                == Some(rustls::NamedGroup::X25519MLKEM768),
-        "MQTT 隧道要求端到端 TLS 1.3 和 X25519MLKEM768 密钥交换"
+                == Some(rustls::NamedGroup::MLKEM1024)
+            && state.negotiated_cipher_suite().map(|suite| suite.suite())
+                == Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384),
+        "MQTT 隧道要求端到端 TLS 1.3、ML-KEM-1024 密钥交换和 AES-256-GCM"
     );
     let chain = state
         .peer_certificates()

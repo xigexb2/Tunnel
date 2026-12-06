@@ -2,7 +2,7 @@
 
 [文档首页](README.md) · [English](../en/reference.md) · [安装与上手](setup.md)
 
-Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网管理 Web 由前置 Nginx 持有公信证书。业务 HTTPS 透传由目标服务握手。MQTT Broker、业务 HTTPS 上游和指标抓取方按各自的 TLS 边界配置信任与算法。 [源代码](../../crates/tunnel-pki/src/tls.rs)
+Tunnel 托管 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。QUIC Initial 包按 RFC 9001 使用 AES-128-GCM，握手和应用数据使用协商的套件。公网管理 Web 由前置 Nginx 持有公信证书。业务 HTTPS 透传由目标服务握手。MQTT Broker、业务 HTTPS 上游和指标抓取方按各自的 TLS 边界配置信任与算法。 [TLS 实现](../../crates/tunnel-pki/src/tls.rs) · [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
 
 ## 服务端配置
 
@@ -22,7 +22,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
 | `kcp_relay` | KCP 工作中继默认监听 `0.0.0.0:9654`（UDP）。仅在修改监听地址或端口时设置。 |
 | `p2p_probe` | 可指定独立的 XTCP 探测监听，默认复用网关 UDP。客户端使用网关主机名解析所得的地址和探测监听端口。 |
-| `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。SSH 客户端须支持 `mlkem768x25519-sha256`，可用 `ssh -Q kex` 检查。网关主机和用户身份使用 OpenSSH Ed25519 密钥。 |
+| `ssh_gateway_listen` | 与主服务同机运行独立 SSH 网关时，给两个进程设置同一个 `TUNNEL_SSH_GATEWAY_LISTEN`。主服务会预留该端口号。SSH 客户端须支持 `mlkem768x25519-sha256`，可用 `ssh -Q kex` 检查。网关主机和用户身份使用 OpenSSH Ed25519 密钥。此入口按 SSH 协商算法。 |
 
 ### 其他服务端配置键
 
@@ -34,7 +34,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 | `transport_token_file` | — | 首次导入外部 PKI 时使用的固定通信口令文件。 |
 | `transport_token_ring_file` | — | 首次导入外部 PKI 时使用的通信口令环文件，与固定口令互斥。 |
 | `flow_batch_devices` | `256` | 每批次扫描的设备、凭据和映射组合数量，1–1024。 |
-| `mqtt_profiles` | — | 可选的 MQTT 中继初始配置文件。对应 `--mqtt-profiles` 和 `TUNNEL_MQTT_PROFILES`。首次初始化 MQTT 配置时导入数据库，后续启动从数据库加载。启用的中继须提供 ML-DSA-65 Broker CA。设置 `enabled: false` 时可省略 CA。可在「资源 → 中继 MQTT」新建和管理托管中继。 [服务端 MQTT 设置](#geox-数据下载代理与-mqtt-中继) |
+| `mqtt_profiles` | — | 可选的 MQTT 中继初始配置文件。对应 `--mqtt-profiles` 和 `TUNNEL_MQTT_PROFILES`。首次初始化 MQTT 配置时导入数据库，后续启动从数据库加载。启用的中继须提供 ML-DSA-87 Broker CA。设置 `enabled: false` 时可省略 CA。可在「资源 → 中继 MQTT」新建和管理托管中继。 [服务端 MQTT 设置](#geox-数据下载代理与-mqtt-中继) |
 | `device_web` / `device_web_host` | — | 设备控制、中继和访问共用的双向 TLS Web 地址及唯一允许的域名或 IP。两个字段必须同时设置。 |
 | `quic_relay` | 跟随 `relay` | 覆盖 QUIC 中继 UDP 地址。 |
 | `tcp_relay` / `ws_tls_relay` | — | 独立 TCP/TLS 或外层 WebSocket、内层双向 TLS 的工作中继。 |
@@ -49,7 +49,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 | `relay_kcp_idle_timeout_secs` | `300` | KCP 空闲超时，10–900 秒。 |
 | `metrics` | — | 独立 Prometheus 地址，须同时提供口令文件。非回环地址须使用 TLS。 |
 | `metrics_token_file` | — | 32 字节随机值的无填充 Base64URL 编码，供指标 Bearer 鉴权。 |
-| `metrics_tls_cert` / `metrics_tls_key` | — | ML-DSA-65 PEM 证书链和匹配私钥，须成对配置并启用 `metrics`。采集端须信任其证书链并支持 `X25519MLKEM768`。 |
+| `metrics_tls_cert` / `metrics_tls_key` | — | ML-DSA-87 PEM 证书链和匹配私钥，须成对配置并启用 `metrics`。采集端须信任其证书链，并支持 `MLKEM1024` 与 `TLS_AES_256_GCM_SHA384`。 |
 | `oidc_server_file` | — | 控制和访问入口的 OIDC 策略文件。环境变量 `TUNNEL_OIDC_SERVER_FILE`。 |
 | `device_login_hook` / `control_heartbeat_hook` / `work_connection_hook` | `[]` | 设备登录、控制心跳和工作连接钩子地址列表。 |
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | 映射创建或修改、映射下线和新业务连接钩子地址列表。 |
@@ -81,7 +81,7 @@ Tunnel 托管 TLS 入口使用 ML-DSA-65 证书链和 `X25519MLKEM768`。公网�
 
 在「穿透映射 → 路由穿透 → 业务路由」选择 TCPMUX，并从端口池选择已启用且已授权的 TCP 端口。同一端口上的多条 TCPMUX 路由按 CONNECT 目标名称和可选用户名分流。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
 
-固定业务监听使用启动配置中的 `http_proxy`（专用 WS）、`https_terminate`（专用 WSS）和 `https_proxy`（HTTPS SNI 透传）。专用 WebSocket TCP/UDP 路由还需登记监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。由 Tunnel 终止 TLS 时，在「域名与证书」上传对应域名的 ML-DSA-65 证书链和私钥，对端须支持 `X25519MLKEM768`。HTTPS 透传由目标服务完成 TLS 握手。
+固定业务监听使用启动配置中的 `http_proxy`（专用 WS）、`https_terminate`（专用 WSS）和 `https_proxy`（HTTPS SNI 透传）。专用 WebSocket TCP/UDP 路由还需登记监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。由 Tunnel 终止 TLS 时，在「域名与证书」上传对应域名的 ML-DSA-87 证书链和私钥，对端须支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。HTTPS 透传由目标服务完成 TLS 握手。
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在数据库，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
@@ -100,7 +100,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。管理 API 在明文 HTTP 上交换 JSON，设备领证在直连 PQC HTTP/3 上交换 JSON。
 
 - **代次与能力。** 建立连接时验证协议角色和代次。可选能力经协商后启用。未来新增的可选字段或消息仅在对端声明对应能力后发送。破坏线协议契约的变更需要升级代次。
-- **认证、加密与压缩。** 设备连接使用 TLS 1.3、ML-DSA-65 双向证书认证和 `X25519MLKEM768` 密钥交换。双方为每条连接派生会话密钥，使用协商的 AEAD 套件保护控制和业务数据。工作中继单独协商业务帧的 DEFLATE 压缩，仅在压缩能减小负载时使用，并限制解包后的大小。控制帧和认证帧按对应协议编码，经已建立的加密连接发送。
+- **认证、加密与压缩。** 设备连接使用 TLS 1.3、ML-DSA-87 双向证书认证和 `MLKEM1024` 密钥交换。双方为每条连接派生会话密钥，并用 `TLS_AES_256_GCM_SHA384` 保护控制和业务数据。工作中继单独协商业务帧的 DEFLATE 压缩，仅在压缩能减小负载时使用，并限制解包后的大小。控制帧和认证帧按对应协议编码，经已建立的加密连接发送。
 
 ### 结构化消息帧
 
@@ -128,7 +128,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
-| `root` | 公开 ML-DSA-65 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
+| `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
@@ -223,7 +223,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | 命令 | 用途 |
 | --- | --- |
 | `server --config server.yml run` | 启动网关、管理台和已配置的入口。 |
-| `server init-pki-root --output DIR` | 离线生成 ML-DSA-65 根证书和私钥。 |
+| `server init-pki-root --output DIR` | 离线生成 ML-DSA-87 根证书和私钥。 |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 使用离线根签发首次在线 Tunnel CA。 |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
 | `server init-admin` / `server export-openapi` | 初始化本机管理员或导出 API 定义。 |
@@ -246,7 +246,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 在「资源 → 中继 MQTT」登记 Broker 的地址、认证、MQTT 主题命名空间及 TLS 配置。登记 MQTT 接入客户端时绑定一个中继，再应用新客户端配置。Broker 要求双向 TLS 时可填写客户端证书和私钥。此后可以在穿透中为该目标选择 MQTT 工作中继。添加穿透时也可打开 MQTT 资源配置。
 
-Broker 配置必须提供独立的 ML-DSA-65 CA，Broker 需支持 TLS 1.3 和 `X25519MLKEM768`。Broker 客户端认证证书和私钥须成对提供，采用 ML-DSA-65。MQTT 隧道内层设备身份使用 ZIP 中的客户端证书和 Tunnel CA。
+Broker 配置必须提供独立的 ML-DSA-87 CA，Broker 需支持 TLS 1.3、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。Broker 客户端认证证书和私钥须成对提供，采用 ML-DSA-87。MQTT 隧道内层设备身份使用 ZIP 中的客户端证书和 Tunnel CA。
 
 在中继列表查看「配置状态」和「运行状态」。中继启用后，运行状态会显示在线、等待接入、连接中和重试的设备数量，以及最近连接成功、最近异常和状态更新的时间。排查重试时，先按异常阶段检查 Broker 连接、主题订阅、设备 TLS、授权或控制流。 [MQTT 状态接口](management-api.md#mqtt-中继状态)
 
@@ -257,9 +257,9 @@ Broker 配置必须提供独立的 ML-DSA-65 CA，Broker 需支持 TLS 1.3 和 `
 | `mqtt.server_name` | 与隧道网关证书 SAN 匹配的域名或 IP。 |
 | `mqtt.topics.namespace` / `mqtt.topics.device` | Topic 命名空间和设备标识，各由 1–80 个 ASCII 字母、数字、连字符或下划线组成。 |
 | `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker 的主机名或 IP、非零 TLS 端口和 MQTT Client ID。通过部署包提供；文件字段要求显式配置。 |
-| `mqtt.broker.ca_pem` | 必需的 Broker ML-DSA-65 CA 文件。相对路径以包含 `mqtt` 的配置文件为准。 |
+| `mqtt.broker.ca_pem` | 必需的 Broker ML-DSA-87 CA 文件。相对路径以包含 `mqtt` 的配置文件为准。 |
 | `mqtt.broker.username` / `mqtt.broker.password_file` / `mqtt.broker.password` | 使用口令认证时设置用户名，并选择密码文件或内联密码。 |
-| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Broker 要求双向 TLS 时成对配置的 ML-DSA-65 证书链与匹配私钥。 |
+| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Broker 要求双向 TLS 时成对配置的 ML-DSA-87 证书链与匹配私钥。 |
 
 ## 管理 API
 

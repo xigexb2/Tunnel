@@ -11,9 +11,11 @@ Build the server and client from the same source commit and use the matching dep
 
 The server defaults to `data/state.db` for SQLite, or `/app/data/state.db` in Docker. MySQL and PostgreSQL store server runtime state in the configured database. The client keeps its identity locally in `data/`. [Data and log directories](reference.md#data-and-log-directories)
 
+For the first installation with this cryptographic policy, prepare a dedicated empty database or SQLite data directory and issue a new CA. Enroll each client with an empty identity directory and a new registration key. For PEM-based access, download newly issued deployment bundles. Earlier databases, backups, and certificates belong to the previous deployment.
+
 ## Generate a root CA
 
-The deployment root, Tunnel CA, gateway, and device certificates use ML-DSA-65. In the offline signing environment, create the root certificate and key, then issue the initial Tunnel CA.
+The deployment root, Tunnel CA, gateway, and device certificates use ML-DSA-87. In the offline signing environment, create the root certificate and key, then issue the initial Tunnel CA.
 
 ```sh
 server init-pki-root --output ./offline-root
@@ -25,7 +27,7 @@ You can also generate the offline root with OpenSSL 3.5 or later and then run `s
 ```sh
 umask 077
 mkdir offline-root
-openssl req -x509 -newkey ML-DSA-65 -noenc -days 3650 \
+openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
   -subj "/CN=Tunnel Root CA" \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
   -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -56,12 +58,12 @@ Configure object storage under **System → System Settings → Backup** before 
 
 ## Add and start a client
 
-Clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens. This listener uses an ML-DSA-65 server certificate and `X25519MLKEM768` hybrid key exchange. Allow access to the gateway's `9650/UDP` and set `web_endpoint`, for example to `https://api.tunnel.example.com:9650`. [Listener configuration](../../deploy/README.en.md#https-management-access) · [TLS 1.3 hybrid key exchange](https://www.rfc-editor.org/rfc/rfc10024.html)
+Clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens. This listener uses an ML-DSA-87 server certificate, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Allow access to the gateway's `9650/UDP` and set `web_endpoint`, for example to `https://api.tunnel.example.com:9650`. [Listener configuration](../../deploy/README.en.md#https-management-access) · [ML-KEM standard](https://csrc.nist.gov/pubs/fips/203/final)
 
 1. Open **Clients → List**, select **Add Client**, and enter a name. Copy the registration key shown under **Client Key**.
 2. Use a trusted channel to place the public deployment root certificate `root.pem` in the client's `cert/` directory. Set `root: cert/root.pem` in `client.yml`. Remove `certificate`, `certificate_key`, and `tunnel_ca` when using this method. With the Compose template, you can also set `TUNNEL_CLIENT_ROOT` to the mounted `/app/cert/root.pem`.
 3. Set the control `endpoint`, HTTP/3 `web_endpoint`, and registration `client_key` in `client.yml`. You can also provide the key through `TUNNEL_CLIENT_KEY`. Run `client --config ./client.yml run`.
-4. The client verifies the gateway with the provisioned root and generates its own ML-DSA-65 private key and CSR. It obtains its certificate and transport token over direct HTTP/3, then connects to the mutual TLS control listener on `9651/TCP`. Check that the client is online in the console. [Configuration reference](reference.md#client-configuration)
+4. The client verifies the gateway with the provisioned root and generates its own ML-DSA-87 private key and CSR. It obtains its certificate and transport token over direct HTTP/3, then connects to the mutual TLS control listener on `9651/TCP`. Check that the client is online in the console. [Configuration reference](reference.md#client-configuration)
 
 You can also download the pre-issued certificate ZIP from the client's **Certificate** tab and extract `client.pem`, `client.key`, and `tunnel-ca.pem` into `cert/` for PEM deployment. The certificate is valid for up to 24 hours from issuance. Give `client.key` mode `0600` on Linux and make it readable by UID `10001` in containers. MQTT clients use this PEM deployment method. [Container deployment](../../deploy/README.en.md#client)
 

@@ -235,7 +235,7 @@ fn mqtt_schemas(schemas: &mut Value) {
     relay["id"] = identifier;
     relay["source"] = json!({"type":"string","enum":["managed","deployment"]});
     relay["has_ca"] =
-        json!({"type":"boolean","description":"是否已配置可用的 ML-DSA-65 Broker CA"});
+        json!({"type":"boolean","description":"是否已配置可用的 ML-DSA-87 Broker CA"});
     relay["activity"] = json!({
         "oneOf": [reference("MqttRelayActivity"), {"type":"null"}],
         "description":"列表中的当前进程观测，停用返回 null"
@@ -252,11 +252,11 @@ fn mqtt_schemas(schemas: &mut Value) {
         }),
     );
     let mut input = fields;
-    input["ca_pem"] = json!({"type":["string","null"],"description":"ML-DSA-65 Broker CA 的 PEM，最大 128 KiB。省略以保留原配置，传 null 清除。启用中继时必须已有可用 CA 或提供新 CA。"});
+    input["ca_pem"] = json!({"type":["string","null"],"description":"ML-DSA-87 Broker CA 的 PEM，最大 128 KiB。省略以保留原配置，传 null 清除。启用中继时必须已有可用 CA 或提供新 CA。"});
     let password = json!({"type":"string","format":"password","writeOnly":true});
     let identity = json!({
         "oneOf":[object(&["cert_pem", "key_pem"], json!({
-            "cert_pem":{"type":"string","writeOnly":true,"description":"ML-DSA-65 Broker 客户端证书链，最大 32 KiB 的 PEM"},
+            "cert_pem":{"type":"string","writeOnly":true,"description":"ML-DSA-87 Broker 客户端证书链，最大 32 KiB 的 PEM"},
             "key_pem":{"type":"string","writeOnly":true,"description":"匹配的未加密 PKCS #8 私钥，最大 16 KiB 的 PEM"}
         })),{"type":"null"}],
         "description":"省略时保留已有的 Broker 客户端证书，传 null 清除"
