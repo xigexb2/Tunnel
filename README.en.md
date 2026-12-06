@@ -69,4 +69,4 @@ With SQLite, the server stores its database files in `data/`. MySQL and PostgreS
 
 ## Acknowledgments
 
-Thanks to frp and NPS for inspiring the design of the tunneling features in this project. [frp](https://github.com/fatedier/frp) · [NPS](https://github.com/ehang-io/nps)
+Thanks to frp and Neutrino Proxy for inspiring the design of the tunneling features in this project. [frp](https://github.com/fatedier/frp) · [Neutrino Proxy](https://github.com/dromara/neutrino-proxy)

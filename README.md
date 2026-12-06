@@ -69,4 +69,4 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 ## 致谢
 
-感谢 frp 和中微子（NPS）为本项目的内网穿透功能设计提供参考。 [frp](https://github.com/fatedier/frp) · [中微子（NPS）](https://github.com/ehang-io/nps)
+感谢 frp 和中微子（Neutrino Proxy）为本项目的内网穿透功能设计提供参考。 [frp](https://github.com/fatedier/frp) · [中微子（Neutrino Proxy）](https://github.com/dromara/neutrino-proxy)
