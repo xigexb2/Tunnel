@@ -62,6 +62,7 @@ impl Store {
             .with_access_key_id(&config.access_key_id)
             .with_secret_access_key(config.secret_access_key.as_str())
             .with_virtual_hosted_style_request(!path_style)
+            .with_disable_bulk_delete(true)
             .with_allow_http(allow_http)
             .with_http_connector(DirectConnector { allow_http })
             .with_retry(RetryConfig {
