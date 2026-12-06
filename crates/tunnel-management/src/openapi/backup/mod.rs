@@ -28,7 +28,7 @@ pub(super) fn register(document: &mut Value) {
     paths["/system/backup/settings"]["post"] = save;
     paths["/system/backup/test"]["post"] = admin(Access::AdminWrite.operation(
         "testSystemBackupStorage",
-        "测试 S3 备份存储的访问权限",
+        "测试 S3 备份存储的写入、读取和删除权限",
         &[],
         Some(object(&["s3"], json!({"s3":reference("BackupS3Input")}))),
         reference("Ok"),
@@ -44,13 +44,20 @@ pub(super) fn register(document: &mut Value) {
         "202",
         "备份任务已受理，状态可从备份记录查询",
     );
-    paths["/system/backup/records/{id}"]["delete"] = admin(Access::AdminWrite.operation(
+    let mut delete = admin(Access::AdminWrite.operation(
         "deleteSystemBackup",
-        "删除指定备份及其文件",
+        "删除指定备份的对象存储归档和记录",
         std::slice::from_ref(&id),
         None,
         reference("Ok"),
     ));
+    delete["description"] = json!(
+        "仅系统管理员的登录会话可以访问。先在记录对应的存储桶删除归档，再移除备份记录。对象存储删除失败时保留记录。"
+    );
+    delete["responses"]["404"] = error("找不到备份记录");
+    delete["responses"]["409"] = error("有备份或恢复任务运行，或记录属于历史本地备份");
+    delete["responses"]["503"] = error("删除对象存储归档失败");
+    paths["/system/backup/records/{id}"]["delete"] = delete;
     paths["/system/backup/records/{id}/download"]["get"] = download(&id);
     let mut restore = success(
         admin(Access::AdminWrite.operation(
@@ -77,7 +84,7 @@ fn download(id: &Value) -> Value {
     let binary = json!({"type":"string","format":"binary"});
     let mut operation = admin(Access::AdminRead.operation(
         "downloadSystemBackup",
-        "下载数据库 SQL、数据目录和日志目录的压缩归档",
+        "下载包含数据库 SQL 和完整性清单的压缩归档",
         std::slice::from_ref(id),
         None,
         binary.clone(),
