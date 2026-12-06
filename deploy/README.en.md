@@ -152,4 +152,4 @@ When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, incl
 
 If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
 
-The protocol workflow runs on pushes to `dev`, pushes of `v*` tags, pull requests targeting `dev`, and manual dispatch. It builds the console and both binaries, then runs the `v1_wire` format test and end-to-end protocol checks. Run the same checks locally using binaries from the same version, then use the SHA-256 hashes in the report to identify the artifacts. [CI workflow](../.github/workflows/protocol-smoke.yml) · [Protocol checks](smoke/README.md)
+Build the console and both binaries from the same commit on a local or self-hosted machine. Run the `v1_wire` format test and end-to-end protocol checks. Use the SHA-256 hashes in the report to identify the artifacts. [Protocol smoke commands](smoke/README.md)

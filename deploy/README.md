@@ -152,4 +152,4 @@ docker build -f deploy/Dockerfile --target client -t tunnel-local/client:dev .
 
 如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)
 
-协议工作流在推送 `dev`、推送 `v*` 标签、向 `dev` 提交拉取请求或手动触发时运行。它构建管理台及两端程序，再运行 `v1_wire` 线格式测试和端到端协议验收。本地也可用同一版本的程序运行验收，按报告中的 SHA-256 追溯制品。 [CI 工作流](../.github/workflows/protocol-smoke.yml) · [协议验收命令](smoke/README.md)
+在本地或自有构建机使用同一提交构建管理台及两端程序，运行 `v1_wire` 线格式测试和端到端协议验收。按报告中的 SHA-256 追溯制品。 [协议验收命令](smoke/README.md)

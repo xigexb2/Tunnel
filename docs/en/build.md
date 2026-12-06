@@ -32,7 +32,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The transport smoke tests use debug server and client builds from the same commit and isolate their CA and database. They exercise enrollment, the control connection, forwarding, certificate renewal, and revocation. The report records the SHA-256 of each input binary. [Protocol smoke workflow](../../.github/workflows/protocol-smoke.yml)
+Run the transport smoke tests locally or on your own build machine. Use debug server and client builds from the same commit and isolate their CA and database. The tests exercise enrollment, the control connection, forwarding, certificate renewal, and revocation. The report records the SHA-256 of each input binary. [Protocol smoke commands](../../deploy/smoke/README.md)
 
 ## Source map
 

@@ -32,7 +32,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-传输烟测使用同一提交的调试版服务端和客户端，以隔离 CA 与数据库验证领证、控制连接、转发、证书续期及撤权。验收报告记录输入产物的 SHA-256。 [协议验收流程](../../.github/workflows/protocol-smoke.yml)
+在本地或自有构建机运行传输烟测。使用同一提交的调试版服务端和客户端，以隔离 CA 与数据库验证领证、控制连接、转发、证书续期及撤权。验收报告记录输入产物的 SHA-256。 [协议验收命令](../../deploy/smoke/README.md)
 
 ## 源码入口
 

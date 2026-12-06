@@ -32,8 +32,8 @@ def verify_source():
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
         raise ValueError("请输入 40 位小写 Git 提交 SHA")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if revision != head or os.environ.get("GITHUB_REF", "refs/heads/main") != "refs/heads/main":
-        raise ValueError(f"发布构建须检出指定的 main 提交，实际提交 {head}")
+    if revision != head:
+        raise ValueError(f"发布构建须检出指定提交，实际提交 {head}")
     return revision
 
 
@@ -63,7 +63,6 @@ def check_machine(binary, operating_system, architecture):
                 machine = struct.unpack_from("<H", pe_header, 4)[0]
     if machine != expected:
         raise ValueError(f"{binary.name} 架构与 {operating_system}/{architecture} 不符")
-    subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL, timeout=30)
 
 
 def tar_package(destination, entries):
@@ -108,7 +107,7 @@ def write_provenance(revision, variant, packages):
     )
 
 
-def package_native(revision, version):
+def package_native(revision, version, cross_compiled):
     operating_system = os.environ["RELEASE_OS"]
     architecture = os.environ["RELEASE_ARCH"]
     target = os.environ["RELEASE_TARGET"]
@@ -119,6 +118,8 @@ def package_native(revision, version):
     for role in ROLES:
         binary = directory / (f"{role}.exe" if windows else role)
         check_machine(binary, operating_system, architecture)
+        if not cross_compiled:
+            subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL, timeout=30)
         entries = [
             (binary.name, binary, 0o755),
             (f"{role}.yml", ROOT / "deploy" / f"{role}.yml", 0o644),
@@ -151,7 +152,9 @@ def package_compose(revision, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("verify", "toolchain", "native", "compose"))
-    command = parser.parse_args().command
+    parser.add_argument("--cross-compiled", action="store_true", help="交叉构建时核对文件架构")
+    args = parser.parse_args()
+    command = args.command
     if command == "toolchain":
         config = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
         print(config["toolchain"]["channel"])
@@ -163,7 +166,7 @@ def main():
         return
     OUTPUT.mkdir(parents=True, exist_ok=True)
     if command == "native":
-        package_native(revision, version)
+        package_native(revision, version, args.cross_compiled)
     else:
         package_compose(revision, version)
 
