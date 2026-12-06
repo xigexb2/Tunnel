@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatCount, formatDuration } from '../display/quantities'
+import { byteDisplayUnit, byteParts, formatCount, formatDuration } from '../display/quantities'
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ApiError, type Account, type Client } from '../api'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
@@ -66,6 +66,18 @@ let cursors: string[] = []
 const lifetime = new AbortController()
 let downloadRequest: AbortController | undefined
 const rows = computed(() => report.value?.rows ?? [])
+const trafficUnit = computed(() => {
+  // 同页上下行采用同一单位，使不同时段和方向可直接比较。
+  let largest = 0n
+  for (const { bytes_up, bytes_down } of rows.value) {
+    for (const bytes of [bytes_up, bytes_down]) {
+      if (bytes === null) continue
+      const amount = BigInt(bytes)
+      if (amount > largest) largest = amount
+    }
+  }
+  return byteDisplayUnit(largest)
+})
 const nextCursor = computed(() => report.value?.has_more ? report.value.next_cursor : null)
 const directReport = computed(() => lastQuery.value?.source === 'direct')
 const attributeReport = computed(() => resourceField(lastQuery.value?.dimension))
@@ -78,6 +90,15 @@ const collection = computed(() => report.value?.collection)
 const filtersChanged = computed(() => Boolean(lastQuery.value)
   && JSON.stringify(query()) !== JSON.stringify(lastQuery.value))
 const receivedCount = (value: string | null) => value === null ? '未收到' : formatCount(value)
+const datagramCount = (value: string) => formatCount(value) + ' 个'
+
+function traffic(value: string | null) {
+  if (value === null) return '未收到'
+  const { value: amount, unit } = byteParts(value, trafficUnit.value)
+  return amount + ' ' + unit
+}
+
+const exactBytes = (value: string | null) => value === null ? undefined : formatCount(value) + ' B'
 
 function reportingLabel(row: ReportRow) {
   if (row.reporting === 'endpoint_unreported' || row.bytes_up === null) return '缺少流量上报'
@@ -272,16 +293,20 @@ onUnmounted(() => {
             <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
           </vxe-column>
           <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" />
-          <vxe-column title="上行字节" min-width="120" align="right"><template #default="{ row }">{{ receivedCount(row.bytes_up) }}</template></vxe-column>
-          <vxe-column title="下行字节" min-width="120" align="right"><template #default="{ row }">{{ receivedCount(row.bytes_down) }}</template></vxe-column>
+          <vxe-column title="上行流量" min-width="120" align="right">
+            <template #default="{ row }"><span :title="exactBytes(row.bytes_up)">{{ traffic(row.bytes_up) }}</span></template>
+          </vxe-column>
+          <vxe-column title="下行流量" min-width="120" align="right">
+            <template #default="{ row }"><span :title="exactBytes(row.bytes_down)">{{ traffic(row.bytes_down) }}</span></template>
+          </vxe-column>
           <vxe-column v-if="directReport" title="未结算连接" min-width="110" align="right">
             <template #default="{ row }">{{ receivedCount(row.unsettled ?? null) }}</template>
           </vxe-column>
           <vxe-column v-if="directReport" title="上报状态" min-width="164">
             <template #default="{ row }">{{ reportingLabel(row) }}</template>
           </vxe-column>
-          <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ receivedCount(row.datagrams_up) }}</template></vxe-column>
-          <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ receivedCount(row.datagrams_down) }}</template></vxe-column>
+          <vxe-column v-if="!directReport" title="上行报文" min-width="105" align="right"><template #default="{ row }">{{ datagramCount(row.datagrams_up) }}</template></vxe-column>
+          <vxe-column v-if="!directReport" title="下行报文" min-width="105" align="right"><template #default="{ row }">{{ datagramCount(row.datagrams_down) }}</template></vxe-column>
         </business-table>
       </template>
       <template #record="{ row }">
@@ -290,15 +315,15 @@ onUnmounted(() => {
           <div><dt>账号</dt><dd>{{ row.owner }}</dd></div>
           <div v-if="lastQuery?.dimension === 'device'" class="history-record-full"><dt>客户端</dt><dd>{{ deviceLabels.get(row.device) ?? row.device }}</dd></div>
           <div v-if="attributeReport" class="history-record-full"><dt>{{ attributeReport.label }}</dt><dd>{{ row.resource || '—' }}</dd></div>
-          <div><dt>上行字节</dt><dd>{{ receivedCount(row.bytes_up) }}</dd></div>
-          <div><dt>下行字节</dt><dd>{{ receivedCount(row.bytes_down) }}</dd></div>
+          <div><dt>上行流量</dt><dd :title="exactBytes(row.bytes_up)">{{ traffic(row.bytes_up) }}</dd></div>
+          <div><dt>下行流量</dt><dd :title="exactBytes(row.bytes_down)">{{ traffic(row.bytes_down) }}</dd></div>
           <template v-if="directReport">
             <div><dt>未结算连接</dt><dd>{{ receivedCount(row.unsettled ?? null) }}</dd></div>
             <div><dt>上报状态</dt><dd>{{ reportingLabel(row) }}</dd></div>
           </template>
           <template v-else>
-            <div><dt>上行报文</dt><dd>{{ receivedCount(row.datagrams_up) }}</dd></div>
-            <div><dt>下行报文</dt><dd>{{ receivedCount(row.datagrams_down) }}</dd></div>
+            <div><dt>上行报文</dt><dd>{{ datagramCount(row.datagrams_up) }}</dd></div>
+            <div><dt>下行报文</dt><dd>{{ datagramCount(row.datagrams_down) }}</dd></div>
           </template>
         </dl>
       </template>
