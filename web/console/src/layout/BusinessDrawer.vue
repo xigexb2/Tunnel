@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch, watchEffect } from 'vue'
 import { Drawer as ADrawer, Modal as AModal } from 'ant-design-vue'
-import { useCompactContent } from './useCompactContent'
 
 const props = withDefaults(defineProps<{
   open?: boolean
@@ -14,7 +13,6 @@ const props = withDefaults(defineProps<{
 }>(), { open: true, width: 760 })
 const emit = defineEmits<{ close: []; afterOpenChange: [open: boolean] }>()
 const slots = useSlots()
-const compact = useCompactContent()
 const parentOverlay = inject('business-overlay', false)
 provide('business-overlay', true)
 const asModal = computed(() => props.modal || parentOverlay)
@@ -116,7 +114,7 @@ const layerProps = computed(() => asModal.value ? {
   afterClose: () => changed(false),
 } : {
   placement: 'right',
-  width: compact.value ? 'calc(100% - 20px)' : props.width,
+  width: props.width,
   push: false,
   rootClassName: 'business-drawer',
   keyboard: false,
@@ -147,8 +145,11 @@ const layerProps = computed(() => asModal.value ? {
 </template>
 
 <style>
+.business-drawer .ant-drawer-content-wrapper { max-inline-size: calc(100% - 20px); }
 .business-drawer .ant-drawer-header { padding: 16px 24px; border-block-end-color: var(--console-border); }
-.business-drawer .ant-drawer-title { font-size: 17px; font-weight: 650; }
+.business-drawer .ant-drawer-header-title, .business-drawer .ant-drawer-title { min-inline-size: 0; }
+.business-drawer .ant-drawer-close { flex: none; }
+.business-drawer .ant-drawer-title { font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
 .business-drawer .ant-drawer-body { min-width: 0; padding: 24px; overscroll-behavior: contain; }
 .business-drawer .ant-drawer-footer { padding: 14px 24px; border-block-start-color: var(--console-border); }
 .business-drawer .ant-drawer-mask { touch-action: manipulation; }

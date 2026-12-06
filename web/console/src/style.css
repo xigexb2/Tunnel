@@ -129,6 +129,19 @@ button, input, textarea, select {
   max-inline-size: 320px;
 }
 
+.list-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 12px 2px;
+}
+
+.list-total {
+  color: var(--console-muted);
+  font-size: 13px;
+}
+
 .content :where(.section-bar, .resource-toolbar, .toolbar, .catalog-toolbar, .version-toolbar) {
   flex-wrap: wrap;
 }
@@ -242,6 +255,18 @@ button, input, textarea, select {
   }
 }
 
+.ant-modal .ant-modal-title {
+  padding-inline-end: 28px;
+  overflow-wrap: anywhere;
+}
+
+.ant-modal .ant-modal-body { overflow-wrap: anywhere; }
+
+:is(.ant-modal-body, .business-drawer .ant-drawer-body) :where(.ant-form-item-control, .ant-input-number, .ant-select, .ant-alert-content) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
 @media (max-width: 767px) {
   .content {
     padding-inline: clamp(10px, 3.3vw, 20px);
@@ -256,7 +281,7 @@ button, input, textarea, select {
     min-block-size: 40px;
   }
 
-  :is(.entry, .content, .ant-modal-body) :is(input.ant-input, .ant-input-number-input, textarea.ant-input) {
+  :is(.entry, .content, .ant-modal-body, .business-drawer .ant-drawer-body) :is(input.ant-input, .ant-input-number-input, textarea.ant-input) {
     font-size: 16px;
   }
 
@@ -274,6 +299,21 @@ button, input, textarea, select {
     min-block-size: 40px;
   }
 
+  :is(.tools, .table-panel, .list-pagination) .ant-select-single:not(.ant-select-sm, .ant-select-lg) {
+    block-size: 40px;
+    max-inline-size: 100%;
+  }
+
+  :is(.tools, .table-panel, .list-pagination) .ant-select-single:not(.ant-select-sm, .ant-select-lg) > .ant-select-selector {
+    block-size: 100%;
+  }
+
+  :is(.tools, .table-panel, .list-pagination) .ant-select-single:not(.ant-select-sm, .ant-select-lg)
+    :is(.ant-select-selection-search-input, .ant-select-selection-item, .ant-select-selection-placeholder) {
+    block-size: 38px;
+    line-height: 38px;
+  }
+
   .ant-modal {
     inset-block-start: 12px;
     max-inline-size: calc(100% - 24px);
@@ -282,11 +322,6 @@ button, input, textarea, select {
 
   .ant-modal-centered .ant-modal { inset-block-start: auto; }
   .ant-modal .ant-modal-content { padding: 16px; }
-
-  .ant-modal .ant-modal-title {
-    padding-inline-end: 24px;
-    overflow-wrap: anywhere;
-  }
 
   .ant-modal .ant-modal-footer,
   .ant-modal .ant-modal-confirm-btns {
@@ -298,11 +333,6 @@ button, input, textarea, select {
 
   .ant-modal .ant-modal-footer .ant-btn + .ant-btn,
   .ant-modal .ant-modal-confirm-btns .ant-btn + .ant-btn { margin-inline-start: 0; }
-
-  .ant-modal :where(.ant-form-item-control, .ant-input-number, .ant-select) {
-    min-inline-size: 0;
-    max-inline-size: 100%;
-  }
 
   .ant-message .ant-message-notice-content {
     max-inline-size: calc(100vw - 24px);

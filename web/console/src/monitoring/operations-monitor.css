@@ -33,9 +33,8 @@
 .monitor-controls :deep(.ant-select) { min-width: 122px; }
 .monitor-controls :deep(.ant-btn) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .monitor-error { margin-bottom: 16px; }
-.monitor-primary { display: grid; grid-template-columns: minmax(208px, .7fr) minmax(0, 2fr); gap: 12px; }
-.monitor-metrics, .monitor-resources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.monitor-resources { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 14px; }
+.monitor-status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.monitor-tile-group { display: contents; }
 .monitor-tile {
   min-width: 0;
   padding: 14px;
@@ -63,7 +62,7 @@
 .monitor-tile progress::-moz-progress-bar { background: var(--console-success); }
 .monitor-tile .success, .monitor-refresh-state .success { color: var(--console-success); }
 .monitor-tile .danger, .monitor-refresh-state .danger { color: var(--console-danger); }
-.health-tile { display: grid; align-content: center; justify-items: center; gap: 10px; }
+.health-tile { display: grid; grid-row: span 2; align-content: center; justify-items: center; gap: 10px; }
 .health-ring {
   display: grid;
   place-content: center;
@@ -96,13 +95,14 @@
 }
 @container (max-width: 700px) {
   .operations-monitor, .monitor-chart-grid { gap: 12px; }
-  .monitor-primary, .monitor-chart-grid { grid-template-columns: minmax(0, 1fr); }
-  .monitor-metrics, .monitor-resources { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .health-tile { grid-template-columns: auto minmax(0, 1fr); justify-items: stretch; align-items: center; gap: 12px; }
+  .monitor-chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .monitor-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .health-tile { grid-row: auto; grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr); justify-items: stretch; align-items: center; gap: 12px; }
   .health-ring { width: 80px; }
   .health-ring strong { font-size: 16px; }
   .monitor-tile { padding: 11px; }
   .monitor-controls { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .monitor-controls :deep(.ant-select) { min-width: 0; }
+  .monitor-controls :deep(.ant-select-selector),
   .monitor-controls :deep(.ant-btn) { min-height: 40px; }
 }

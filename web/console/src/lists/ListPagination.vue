@@ -25,7 +25,5 @@ function changePage(current: number, size: number) { emit('change', current, siz
 </template>
 
 <style scoped>
-.list-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-block: 12px 2px; }
-.list-total { color: var(--console-muted); font-size: 13px; }
 .list-pagination :deep(.ant-pagination) { margin-inline-start: auto; }
 </style>

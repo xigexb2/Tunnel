@@ -148,7 +148,7 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
         </div>
       </header>
       <a-alert v-if="error" class="monitor-error" type="error" show-icon :message="error" />
-      <div class="monitor-primary">
+      <div class="monitor-status-grid">
         <article class="monitor-tile health-tile">
           <div class="health-ring" :class="health.tone"><strong>{{ health.text }}</strong><small>服务状态</small></div>
           <dl class="monitor-details">
@@ -156,7 +156,7 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
             <div><dt>运行时长</dt><dd>{{ uptime }}</dd></div>
           </dl>
         </article>
-        <div class="monitor-metrics">
+        <div class="monitor-tile-group">
           <article class="monitor-tile">
             <h3>管理 API 请求</h3><strong class="monitor-value">{{ format(requests?.total) }}</strong>
             <div class="monitor-note">成功 {{ format(requests?.success) }} 次</div>
@@ -185,15 +185,15 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
             <div class="monitor-note">最长 {{ formatLatency(requests?.peak_ms) }}</div>
           </article>
         </div>
-      </div>
-      <div class="monitor-resources">
-        <article class="monitor-tile"><h3>系统 CPU</h3><strong>{{ format(resources?.cpu_percent, '%') }}</strong></article>
-        <article class="monitor-tile">
-          <h3>系统内存</h3><strong>{{ memory(resources?.memory_used_bytes) }}</strong>
-          <div class="monitor-note">总量 {{ memory(resources?.memory_total_bytes) }}</div>
-        </article>
-        <article class="monitor-tile"><h3>Tunnel CPU</h3><strong>{{ format(resources?.process_cpu_percent, '%') }}</strong></article>
-        <article class="monitor-tile"><h3>Tunnel 常驻内存</h3><strong>{{ formatBytes(resources?.process_memory_bytes) }}</strong></article>
+        <div class="monitor-tile-group">
+          <article class="monitor-tile"><h3>系统 CPU</h3><strong>{{ format(resources?.cpu_percent, '%') }}</strong></article>
+          <article class="monitor-tile">
+            <h3>系统内存</h3><strong>{{ memory(resources?.memory_used_bytes) }}</strong>
+            <div class="monitor-note">总量 {{ memory(resources?.memory_total_bytes) }}</div>
+          </article>
+          <article class="monitor-tile"><h3>Tunnel CPU</h3><strong>{{ format(resources?.process_cpu_percent, '%') }}</strong></article>
+          <article class="monitor-tile"><h3>Tunnel 常驻内存</h3><strong>{{ formatBytes(resources?.process_memory_bytes) }}</strong></article>
+        </div>
       </div>
     </section>
 

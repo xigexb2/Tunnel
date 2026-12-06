@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { Dropdown, Menu, MenuItem, message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
 import { formatCount } from '../display/quantities'
 import { useCompactContent } from '../layout/useCompactContent'
@@ -19,7 +19,7 @@ const selected = ref<Client>()
 const canEdit = computed(() => state.can('clients.configure'))
 const canDelete = computed(() => state.can('clients.delete'))
 const editing = ref<Client>()
-const actionWidth = computed(() => 70 + 46 * (Number(canEdit.value) + Number(canDelete.value)))
+const actionWidth = computed(() => compact.value ? 80 : 70 + 46 * (Number(canEdit.value) + Number(canDelete.value)))
 const deletion = ref<{ clients: Client[]; batch: boolean }>()
 const checkedIds = ref(new Set<string>())
 type TableSelection = { getCheckboxRecords(): Client[]; clearCheckboxRow(): Promise<unknown> }
@@ -171,7 +171,19 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
       <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" class-name="wrap-table-cell" />
       <vxe-column title="操作" :width="actionWidth" fixed="right" align="center">
         <template #default="{ row }">
-          <div class="client-row-actions">
+          <Dropdown v-if="compact && (canEdit || canDelete)" :trigger="['click']" placement="bottomRight" autofocus>
+            <a-button size="small" type="text" class="client-compact-action"
+              :aria-label="'客户端操作 ' + row.label" aria-haspopup="menu">操作</a-button>
+            <template #overlay>
+              <Menu>
+                <MenuItem key="details" @click="selected = row">详情</MenuItem>
+                <MenuItem v-if="canEdit" key="edit" :disabled="busy || loading" @click="editing = row">编辑</MenuItem>
+                <MenuItem v-if="canDelete" key="delete" danger :disabled="busy || loading"
+                  @click="openDeletion([row])">删除</MenuItem>
+              </Menu>
+            </template>
+          </Dropdown>
+          <div v-else class="client-row-actions">
             <a-button size="small" type="text" @click="selected = row">详情</a-button>
             <a-button v-if="canEdit" size="small" type="text" :disabled="busy || loading"
               :aria-label="`编辑客户端 ${row.label}`" @click="editing = row">编辑</a-button>
@@ -222,6 +234,6 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
   .client-list-filters :deep(.ant-input-search) { flex-basis: 100%; max-inline-size: none; }
   .client-cell { padding-block: 6px; }
   .client-name { display: block; margin-block-end: 2px; }
-  .client-row-actions :deep(.ant-btn) { min-inline-size: 44px; min-block-size: 36px; }
+  .client-compact-action, .client-row-actions :deep(.ant-btn) { min-inline-size: 44px; min-block-size: 36px; }
 }
 </style>
