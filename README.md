@@ -66,3 +66,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 - 单网关可在控制台配置手动和定时备份，将数据库归档保存在 S3 兼容对象存储，并按备份时点完整恢复数据库。 [运行与恢复](docs/zh-cn/operations.md#备份与恢复)
 
 [仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [管理 API](docs/zh-cn/management-api.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)
+
+## 致谢
+
+感谢 frp 和中微子（NPS）为本项目的内网穿透功能设计提供参考。 [frp](https://github.com/fatedier/frp) · [中微子（NPS）](https://github.com/ehang-io/nps)

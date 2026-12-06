@@ -66,3 +66,7 @@ With SQLite, the server stores its database files in `data/`. MySQL and PostgreS
 - On a single gateway, create manual or scheduled database archives in S3-compatible object storage and restore the complete database to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)
 
 [Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Management API](docs/en/management-api.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)
+
+## Acknowledgments
+
+Thanks to frp and NPS for inspiring the design of the tunneling features in this project. [frp](https://github.com/fatedier/frp) · [NPS](https://github.com/ehang-io/nps)
