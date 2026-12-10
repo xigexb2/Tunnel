@@ -13,6 +13,7 @@ use tokio::{
     net::TcpListener,
     sync::Semaphore,
     task::JoinSet,
+    time::{Duration, timeout},
 };
 
 pub const TYPE_HEARTBEAT: u8 = 0x01;
@@ -302,30 +303,46 @@ pub async fn serve_connection<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let first = read_message(&mut stream, max_frame_length).await?;
+    const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
+    const IO_TIMEOUT: Duration = Duration::from_secs(120);
+    const HANDLER_TIMEOUT: Duration = Duration::from_secs(120);
+    let first = timeout(AUTH_TIMEOUT, read_message(&mut stream, max_frame_length))
+        .await
+        .context("中微子认证读取超时")??;
     ensure!(first.message_type == TYPE_AUTH, "中微子连接首帧必须是 AUTH");
     let auth = NeutrinoAuth::parse(&first.info)?;
     let identity = match authenticator.authenticate(auth.clone()).await {
         Ok(identity) => identity,
         Err(error) => {
             let message = ProxyMessage::auth_result(1, &error.to_string(), &auth.license_key)?;
-            write_message(&mut stream, &message).await?;
+            timeout(IO_TIMEOUT, write_message(&mut stream, &message))
+                .await
+                .context("中微子认证响应超时")??;
             return Err(error);
         }
     };
-    write_message(
-        &mut stream,
-        &ProxyMessage::auth_result(0, "auth success!", &auth.license_key)?,
-    )
-    .await?;
+    let response = ProxyMessage::auth_result(0, "auth success!", &auth.license_key)?;
+    timeout(IO_TIMEOUT, write_message(&mut stream, &response))
+        .await
+        .context("中微子认证响应超时")??;
     loop {
-        let message = read_message(&mut stream, max_frame_length).await?;
+        let message = timeout(IO_TIMEOUT, read_message(&mut stream, max_frame_length))
+            .await
+            .context("中微子连接空闲超时")??;
         if message.message_type == TYPE_HEARTBEAT {
-            write_message(&mut stream, &ProxyMessage::heartbeat()).await?;
+            let heartbeat = ProxyMessage::heartbeat();
+            timeout(IO_TIMEOUT, write_message(&mut stream, &heartbeat))
+                .await
+                .context("中微子心跳响应超时")??;
             continue;
         }
-        for response in handler.handle(identity.clone(), message).await? {
-            write_message(&mut stream, &response).await?;
+        let responses = timeout(HANDLER_TIMEOUT, handler.handle(identity.clone(), message))
+            .await
+            .context("中微子业务处理超时")??;
+        for response in responses {
+            timeout(IO_TIMEOUT, write_message(&mut stream, &response))
+                .await
+                .context("中微子业务响应超时")??;
         }
     }
 }
@@ -344,11 +361,10 @@ pub async fn run_listener(
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, peer) = accepted.context("接受中微子连接")?;
-                let permit = connections
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .context("中微子连接信号量已关闭")?;
+                let Ok(permit) = connections.clone().try_acquire_owned() else {
+                    tracing::warn!(%peer, "中微子连接达到并发上限");
+                    continue;
+                };
                 let authenticator = authenticator.clone();
                 let handler = handler.clone();
                 tasks.spawn(async move {
