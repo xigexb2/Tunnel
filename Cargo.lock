@@ -2294,6 +2294,16 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 
 [[package]]
 name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
@@ -2607,7 +2617,7 @@ dependencies = [
  "humantime",
  "hyper",
  "itertools",
- "md-5",
+ "md-5 0.11.0",
  "parking_lot",
  "percent-encoding",
  "quick-xml",
@@ -3892,6 +3902,7 @@ dependencies = [
  "tower",
  "tracing",
  "tunnel-config",
+ "tunnel-frp",
  "tunnel-gateway",
  "tunnel-geox",
  "tunnel-logging",
@@ -4231,7 +4242,7 @@ dependencies = [
  "hmac",
  "itoa",
  "log",
- "md-5",
+ "md-5 0.11.0",
  "memchr",
  "rand 0.10.4",
  "serde",
@@ -4918,6 +4929,18 @@ dependencies = [
  "tunnel-protocol",
  "tunnel-transport",
  "uuid",
+]
+
+[[package]]
+name = "tunnel-frp"
+version = "0.0.1"
+dependencies = [
+ "md-5 0.10.6",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

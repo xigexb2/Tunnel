@@ -388,6 +388,11 @@ impl<S> FrpCodec<S> {
     pub fn get_mut(&mut self) -> &mut S {
         &mut self.stream
     }
+
+    /// 标记 v2 首部已经由完整连接消费。
+    pub fn mark_v2_magic_consumed(&mut self) {
+        self.v2_magic_consumed = true;
+    }
 }
 
 impl<S> FrpCodec<S>
@@ -538,6 +543,99 @@ where
             .await?;
         self.stream.write_all(&payload).await?;
         self.stream.flush().await?;
+        Ok(())
+    }
+}
+
+/// 已完成 v2 ClientHello/ServerHello 协商后的只读解码路径。
+///
+/// 控制连接会在首帧协商后拆分 TCP 读写方向，避免等待客户端消息时阻塞
+/// 服务端发送 ReqWorkConn。该路径只读取消息帧，不再处理握手帧。
+impl<S> FrpCodec<S>
+where
+    S: AsyncRead + Unpin,
+{
+    pub async fn read_message_after_handshake(&mut self) -> Result<Message, Error> {
+        match self.protocol {
+            WireProtocol::V1 => {
+                let mut ty = [0; 1];
+                self.stream.read_exact(&mut ty).await?;
+                let mut length = [0; 8];
+                self.stream.read_exact(&mut length).await?;
+                let length = u64::from_be_bytes(length);
+                if length > MAX_V1_PAYLOAD as u64 {
+                    return Err(Error::FrameTooLarge(length as usize));
+                }
+                let mut payload = vec![0; length as usize];
+                self.stream.read_exact(&mut payload).await?;
+                decode_json(
+                    MessageType::from_v1(ty[0]).ok_or(Error::UnknownV1Type(ty[0]))?,
+                    &payload,
+                )
+            }
+            WireProtocol::V2 => {
+                let mut header = [0; 8];
+                self.stream.read_exact(&mut header).await?;
+                let frame_type = u16::from_be_bytes([header[0], header[1]]);
+                let flags = u16::from_be_bytes([header[2], header[3]]);
+                if flags != 0 {
+                    return Err(Error::UnsupportedFlags(flags));
+                }
+                let length =
+                    u32::from_be_bytes(header[4..8].try_into().expect("header length")) as usize;
+                if length > MAX_V2_PAYLOAD {
+                    return Err(Error::FrameTooLarge(length));
+                }
+                let mut payload = vec![0; length];
+                self.stream.read_exact(&mut payload).await?;
+                if frame_type != 16 || payload.len() < 2 {
+                    return Err(Error::MessageTypeMismatch);
+                }
+                let message_ty = u16::from_be_bytes([payload[0], payload[1]]);
+                decode_json(
+                    MessageType::from_v2(message_ty).ok_or(Error::UnknownV2Type(message_ty))?,
+                    &payload[2..],
+                )
+            }
+        }
+    }
+}
+
+/// 已完成 v2 ClientHello/ServerHello 协商后的只写编码路径。
+impl<S> FrpCodec<S>
+where
+    S: AsyncWrite + Unpin,
+{
+    pub async fn write_message_after_handshake(&mut self, message: &Message) -> Result<(), Error> {
+        let (message_type, json) = encode_json(message)?;
+        match self.protocol {
+            WireProtocol::V1 => {
+                if json.len() > MAX_V1_PAYLOAD {
+                    return Err(Error::FrameTooLarge(json.len()));
+                }
+                self.stream.write_all(&[message_type.v1()]).await?;
+                self.stream
+                    .write_all(&(json.len() as u64).to_be_bytes())
+                    .await?;
+                self.stream.write_all(&json).await?;
+                self.stream.flush().await?;
+            }
+            WireProtocol::V2 => {
+                let mut payload = Vec::with_capacity(json.len() + 2);
+                payload.extend_from_slice(&message_type.v2().to_be_bytes());
+                payload.extend_from_slice(&json);
+                if payload.len() > MAX_V2_PAYLOAD {
+                    return Err(Error::FrameTooLarge(payload.len()));
+                }
+                self.stream.write_all(&16u16.to_be_bytes()).await?;
+                self.stream.write_all(&0u16.to_be_bytes()).await?;
+                self.stream
+                    .write_all(&(payload.len() as u32).to_be_bytes())
+                    .await?;
+                self.stream.write_all(&payload).await?;
+                self.stream.flush().await?;
+            }
+        }
         Ok(())
     }
 }
