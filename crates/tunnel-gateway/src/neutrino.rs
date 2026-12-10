@@ -11,6 +11,7 @@ use std::{collections::HashMap, future::Future, net::SocketAddr, path::Path, pin
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpListener,
+    sync::Semaphore,
     task::JoinSet,
 };
 
@@ -336,14 +337,22 @@ pub async fn run_listener(
     authenticator: Arc<dyn Authenticator>,
     handler: Arc<dyn MessageHandler>,
 ) -> Result<()> {
+    const MAX_CONNECTIONS: usize = 1024;
     let mut tasks = JoinSet::new();
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, peer) = accepted.context("接受中微子连接")?;
+                let permit = connections
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .context("中微子连接信号量已关闭")?;
                 let authenticator = authenticator.clone();
                 let handler = handler.clone();
                 tasks.spawn(async move {
+                    let _permit = permit;
                     if let Err(error) = serve_connection(stream, max_frame_length, authenticator, handler).await {
                         tracing::debug!(%peer, %error, "中微子客户端连接已结束");
                     }

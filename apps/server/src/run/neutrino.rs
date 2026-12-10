@@ -60,6 +60,14 @@ impl NeutrinoListener {
     pub(super) async fn bind(args: NeutrinoArgs) -> Result<Self> {
         let config = args.config();
         let listeners = NeutrinoListeners::bind(&config).await?;
+        if !config.enabled {
+            return Ok(Self {
+                listeners,
+                max_frame_length: config.max_frame_length,
+                authenticator: Arc::new(reject_authentication),
+                handler: Arc::new(reject_message),
+            });
+        }
         let authenticator = match args.neutrino_auth_file {
             Some(path) => {
                 Arc::new(StaticAuthenticator::from_file(&path)?) as Arc<dyn Authenticator>
@@ -67,13 +75,11 @@ impl NeutrinoListener {
             None => Arc::new(reject_authentication) as Arc<dyn Authenticator>,
         };
         let handler = Arc::new(reject_message) as Arc<dyn MessageHandler>;
-        if config.enabled {
-            tracing::info!(
-                plain = ?config.plain_listen,
-                tls = ?config.tls_listen,
-                "中微子兼容入口已启用"
-            );
-        }
+        tracing::info!(
+            plain = ?config.plain_listen,
+            tls = ?config.tls_listen,
+            "中微子兼容入口已启用"
+        );
         Ok(Self {
             listeners,
             max_frame_length: config.max_frame_length,
