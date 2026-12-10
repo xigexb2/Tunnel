@@ -14,6 +14,7 @@ use tunnel_session as state;
 mod bootstrap;
 pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
 mod enrollment;
+mod frp;
 mod generation;
 mod hooks;
 mod ingress;
@@ -64,6 +65,8 @@ pub(crate) struct RunArgs {
     ws_tls_relay: Option<SocketAddr>,
     #[command(flatten)]
     relay_tuning: relay_args::ServerTuningArgs,
+    #[command(flatten)]
+    frp: frp::FrpArgs,
     /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,

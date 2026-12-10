@@ -51,6 +51,7 @@ tunnel-storage = { path = "../../crates/tunnel-storage" }
 tunnel-storage-postgres = { path = "../../crates/tunnel-storage-postgres" }
 tunnel-storage-mysql = { path = "../../crates/tunnel-storage-mysql" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }
+tunnel-frp = { path = "../../crates/tunnel-frp" }
 url = "2"
 uuid.workspace = true
 zeroize = { version = "1", features = ["serde"] }
