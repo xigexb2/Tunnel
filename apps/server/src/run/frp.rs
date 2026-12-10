@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::{
     io::AsyncWriteExt,
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, TcpStream},
     sync::{Mutex, Notify, mpsc, oneshot},
     task::{JoinHandle, JoinSet},
 };
@@ -166,8 +166,6 @@ impl FrpArgs {
 
 pub(super) struct FrpListener {
     listener: Option<TcpListener>,
-    kcp: Option<UdpSocket>,
-    quic: Option<UdpSocket>,
     protocol: WireProtocol,
     token: Option<Arc<str>>,
     registry: Arc<FrpRegistry>,
@@ -179,8 +177,6 @@ impl FrpListener {
         if !args.frp_enabled {
             return Ok(Self {
                 listener: None,
-                kcp: None,
-                quic: None,
                 protocol: args.frp_wire_protocol.into(),
                 token: None,
                 registry: Arc::new(FrpRegistry::default()),
@@ -191,28 +187,18 @@ impl FrpListener {
         let listener = TcpListener::bind(args.frp_control)
             .await
             .with_context(|| format!("绑定 FRP 控制入口 {}", args.frp_control))?;
-        let kcp = match args.frp_kcp {
-            Some(address) => Some(
-                UdpSocket::bind(address)
-                    .await
-                    .context("绑定 FRP KCP 入口")?,
-            ),
-            None => None,
-        };
-        let quic = match args.frp_quic {
-            Some(address) => Some(
-                UdpSocket::bind(address)
-                    .await
-                    .context("绑定 FRP QUIC 入口")?,
-            ),
-            None => None,
-        };
+        ensure!(
+            args.frp_kcp.is_none(),
+            "FRP KCP 入口尚未实现，请先不要配置 frp_kcp"
+        );
+        ensure!(
+            args.frp_quic.is_none(),
+            "FRP QUIC 入口尚未实现，请先不要配置 frp_quic"
+        );
         let token = args.token()?.map(Arc::<str>::from);
         tracing::info!(address = %args.frp_control, wire = %WireProtocol::from(args.frp_wire_protocol), "FRP 兼容入口已启用");
         Ok(Self {
             listener: Some(listener),
-            kcp,
-            quic,
             protocol: args.frp_wire_protocol.into(),
             token,
             registry: Arc::new(FrpRegistry::default()),
@@ -224,8 +210,6 @@ impl FrpListener {
         let Some(listener) = self.listener else {
             return std::future::pending().await;
         };
-        let _kcp = self.kcp;
-        let _quic = self.quic;
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
@@ -296,6 +280,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 async fn handle(stream: TcpStream, protocol: WireProtocol, token: Option<Arc<str>>) -> Result<()> {
     let bind_ip = stream.local_addr()?.ip();
     handle_with_registry(
