@@ -5,12 +5,13 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{collections::HashMap, future::Future, net::SocketAddr, path::Path, pin::Pin, sync::Arc};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpListener,
+    task::JoinSet,
 };
 
 pub const TYPE_HEARTBEAT: u8 = 0x01;
@@ -211,6 +212,59 @@ pub trait Authenticator: Send + Sync {
     fn authenticate(&self, auth: NeutrinoAuth) -> AuthFuture;
 }
 
+/// 从独立凭据文件读取中微子 license 与 Tunnel 提供端的绑定。
+///
+/// 每行格式为 `license_key,client_id,provider_id`，空行和 `#` 开头的行会跳过。
+#[derive(Clone)]
+pub struct StaticAuthenticator {
+    entries: Arc<HashMap<(String, String), NeutrinoIdentity>>,
+}
+
+impl StaticAuthenticator {
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let text = std::fs::read_to_string(path).context("读取中微子凭据文件")?;
+        let mut entries = HashMap::new();
+        for (line_number, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<_> = line.split(',').map(str::trim).collect();
+            ensure!(
+                fields.len() == 3,
+                "中微子凭据第 {} 行格式无效",
+                line_number + 1
+            );
+            ensure!(
+                fields.iter().all(|field| !field.is_empty()),
+                "中微子凭据第 {} 行包含空字段",
+                line_number + 1
+            );
+            let identity = NeutrinoIdentity {
+                license_key: fields[0].to_owned(),
+                client_id: fields[1].to_owned(),
+                provider_id: fields[2].to_owned(),
+            };
+            entries.insert((fields[0].to_owned(), fields[1].to_owned()), identity);
+        }
+        ensure!(!entries.is_empty(), "中微子凭据文件为空");
+        Ok(Self {
+            entries: Arc::new(entries),
+        })
+    }
+}
+
+impl Authenticator for StaticAuthenticator {
+    fn authenticate(&self, auth: NeutrinoAuth) -> AuthFuture {
+        let result = self
+            .entries
+            .get(&(auth.license_key.clone(), auth.client_id.clone()))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("中微子凭据无效"));
+        Box::pin(async move { result })
+    }
+}
+
 impl<F, Fut> Authenticator for F
 where
     F: Fn(NeutrinoAuth) -> Fut + Send + Sync,
@@ -271,6 +325,35 @@ where
         }
         for response in handler.handle(identity.clone(), message).await? {
             write_message(&mut stream, &response).await?;
+        }
+    }
+}
+
+/// 接管一个中微子 TCP 监听器。每条连接拥有独立的认证和消息任务。
+pub async fn run_listener(
+    listener: TcpListener,
+    max_frame_length: usize,
+    authenticator: Arc<dyn Authenticator>,
+    handler: Arc<dyn MessageHandler>,
+) -> Result<()> {
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, peer) = accepted.context("接受中微子连接")?;
+                let authenticator = authenticator.clone();
+                let handler = handler.clone();
+                tasks.spawn(async move {
+                    if let Err(error) = serve_connection(stream, max_frame_length, authenticator, handler).await {
+                        tracing::debug!(%peer, %error, "中微子客户端连接已结束");
+                    }
+                });
+            }
+            Some(result) = tasks.join_next() => {
+                if let Err(error) = result {
+                    tracing::error!(%error, "中微子连接任务异常退出");
+                }
+            }
         }
     }
 }
@@ -361,7 +444,8 @@ mod tests {
             info: "visitor".to_owned(),
             data: b"payload".to_vec(),
         };
-        let sender = tokio::spawn(async move { write_message(&mut left, &expected).await });
+        let to_send = expected.clone();
+        let sender = tokio::spawn(async move { write_message(&mut left, &to_send).await });
         let actual = read_message(&mut right, DEFAULT_MAX_FRAME_LENGTH)
             .await
             .unwrap();

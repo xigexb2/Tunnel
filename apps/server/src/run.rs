@@ -18,6 +18,7 @@ mod generation;
 mod hooks;
 mod ingress;
 mod mqtt;
+mod neutrino;
 mod relay_args;
 pub(crate) mod signal;
 mod supervisor;
@@ -64,6 +65,8 @@ pub(crate) struct RunArgs {
     ws_tls_relay: Option<SocketAddr>,
     #[command(flatten)]
     relay_tuning: relay_args::ServerTuningArgs,
+    #[command(flatten)]
+    neutrino: neutrino::NeutrinoArgs,
     /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
