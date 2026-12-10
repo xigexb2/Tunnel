@@ -16,16 +16,11 @@ const MAX_V1_PAYLOAD: usize = 64 * 1024;
 const MAX_V2_PAYLOAD: usize = 64 * 1024;
 const V2_MAGIC: &[u8] = b"FRP\0\x02\r\n";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WireProtocol {
+    #[default]
     V1,
     V2,
-}
-
-impl Default for WireProtocol {
-    fn default() -> Self {
-        Self::V1
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -269,6 +264,7 @@ pub struct CryptoSelection {
     pub server_random: Vec<u8>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     Login(Login),
@@ -481,7 +477,6 @@ where
             if frame_type != 16 {
                 return Err(Error::MessageTypeMismatch);
             }
-            let payload = payload;
             if payload.len() < 2 {
                 return Err(Error::MessageTypeMismatch);
             }
