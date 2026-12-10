@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     task::JoinSet,
 };
 use tunnel_frp::{FrpCodec, LoginResp, Message, NewProxyResp, Pong, WireProtocol, verify_auth_key};
@@ -80,6 +80,8 @@ impl FrpArgs {
 
 pub(super) struct FrpListener {
     listener: Option<TcpListener>,
+    kcp: Option<UdpSocket>,
+    quic: Option<UdpSocket>,
     protocol: WireProtocol,
     token: Option<Arc<str>>,
 }
@@ -89,6 +91,8 @@ impl FrpListener {
         if !args.frp_enabled {
             return Ok(Self {
                 listener: None,
+                kcp: None,
+                quic: None,
                 protocol: args.frp_wire_protocol.into(),
                 token: None,
             });
@@ -96,10 +100,28 @@ impl FrpListener {
         let listener = TcpListener::bind(args.frp_control)
             .await
             .with_context(|| format!("绑定 FRP 控制入口 {}", args.frp_control))?;
+        let kcp = match args.frp_kcp {
+            Some(address) => Some(
+                UdpSocket::bind(address)
+                    .await
+                    .context("绑定 FRP KCP 入口")?,
+            ),
+            None => None,
+        };
+        let quic = match args.frp_quic {
+            Some(address) => Some(
+                UdpSocket::bind(address)
+                    .await
+                    .context("绑定 FRP QUIC 入口")?,
+            ),
+            None => None,
+        };
         let token = args.token()?.map(Arc::<str>::from);
         tracing::info!(address = %args.frp_control, wire = %WireProtocol::from(args.frp_wire_protocol), "FRP 兼容入口已启用");
         Ok(Self {
             listener: Some(listener),
+            kcp,
+            quic,
             protocol: args.frp_wire_protocol.into(),
             token,
         })
@@ -109,6 +131,8 @@ impl FrpListener {
         let Some(listener) = self.listener else {
             return std::future::pending().await;
         };
+        let _kcp = self.kcp;
+        let _quic = self.quic;
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
@@ -127,6 +151,45 @@ impl FrpListener {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn accepts_login_and_answers_ping() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            handle(stream, WireProtocol::V1, None).await
+        });
+        let stream = TcpStream::connect(address).await.expect("connect");
+        let mut client = FrpCodec::new(stream, WireProtocol::V1);
+        client
+            .write_message(&Message::Login(tunnel_frp::Login {
+                version: "0.72.0".into(),
+                timestamp: 1,
+                ..Default::default()
+            }))
+            .await
+            .expect("login");
+        let Message::LoginResp(response) = client.read_message().await.expect("login response")
+        else {
+            panic!("unexpected login response");
+        };
+        assert!(response.error.is_empty());
+        client
+            .write_message(&Message::Ping(tunnel_frp::Ping::default()))
+            .await
+            .expect("ping");
+        assert!(matches!(
+            client.read_message().await.expect("pong"),
+            Message::Pong(_)
+        ));
+        drop(client);
+        task.abort();
     }
 }
 

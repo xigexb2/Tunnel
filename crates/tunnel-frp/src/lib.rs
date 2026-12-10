@@ -7,7 +7,7 @@
 //! before handing proxy lifecycle events to the gateway adapter.
 
 use md5::{Digest, Md5};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{fmt, io};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

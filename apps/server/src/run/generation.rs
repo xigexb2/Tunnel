@@ -1,7 +1,7 @@
 //! 创建单节点业务运行时，按维护需要回收监听与后台任务。
 
 use super::{
-    RunArgs, bootstrap,
+    RunArgs, bootstrap, frp,
     ingress::{self, IngressListeners, ManagementListeners},
     mqtt, relay_args,
 };
@@ -46,6 +46,7 @@ pub(super) async fn run(
         tcp_relay,
         ws_tls_relay,
         relay_tuning,
+        frp,
         p2p_probe,
         http_proxy,
         https_proxy,
@@ -83,17 +84,19 @@ pub(super) async fn run(
     ]);
     endpoints.extend(hooks.reserved_endpoints());
     endpoints.extend(device_web.reserved_endpoints());
+    endpoints.extend(frp.reserved_tcp_endpoints());
     // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
-    let reserved_ports = ingress::reserved_ports(
-        &endpoints,
-        &[
+    let reserved_ports = ingress::reserved_ports(&endpoints, &{
+        let mut udp_endpoints = vec![
             ("QUIC 中继", Some(quic_relay)),
             ("KCP 中继", Some(kcp_relay)),
             ("访问者 QUIC", Some(gateway_addr)),
             ("独立 P2P 探测", p2p_probe),
             ("管理 HTTP/3", Some(admin_addr)),
-        ],
-    )?;
+        ];
+        udp_endpoints.extend(frp.reserved_udp_endpoints());
+        udp_endpoints
+    })?;
     let hooks = hooks.build()?;
     bootstrap.validate()?;
     let acme = acme::Renewal::load(acme_lego, acme_staging)?;
@@ -134,6 +137,7 @@ pub(super) async fn run(
     let rotation = admin::GatewayRotation::load(&db, host.clone(), root, issuer.clone()).await?;
     let metrics = metrics.bind().await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
+    let frp_listener = frp::FrpListener::bind(frp).await?;
     let gateway_addr = ingress.visitor_addr()?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
     let public_config = gateway::PublicListenerConfig {
@@ -275,6 +279,7 @@ pub(super) async fn run(
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
         result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
+        result = frp_listener.run() => result,
         result = &mut mqtt_bridge => {
             mqtt_finished = true;
             result

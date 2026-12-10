@@ -10,7 +10,6 @@ repository.workspace = true
 md-5 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 subtle = "2.6"
 thiserror = "2"
 tokio.workspace = true
