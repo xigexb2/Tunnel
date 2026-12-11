@@ -7,7 +7,7 @@ sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /run/xigexb-tunnel
 node deploy/smoke/check.mjs target/debug/server target/debug/client
 ```
 
-测试使用同一版本的服务端和客户端、回环地址、临时 ML-DSA-87 CA 和 SQLite。运行前释放本机回环地址的 `9652/TCP`、`9652/UDP` 和 `9654/UDP`。
+测试使用同一版本的服务端和客户端、回环地址、临时 ML-DSA-87 CA 和 SQLite。运行前释放本机回环地址的 `9652/TCP`、`9652/UDP` 和 `9654/UDP`。macOS 可用 `TUNNEL_SMOKE_PYTHON=python3` 指定 Python，管理验收走本机回环 HTTP，HTTPS 可信反向代理场景在 Linux 上验证。
 
 - 直连 HTTP/3 首次领证和本机生成设备密钥，TCP 管理入口及 HTTPS 反代拒绝设备领证。
 - 控制认证、STCP/SUDP、访问者监听端口预留，以及 TCP/TLS、WSS、WS、QUIC 和 KCP 的 TCP/UDP 转发。

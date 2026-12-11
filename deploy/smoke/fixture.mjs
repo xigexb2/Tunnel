@@ -72,18 +72,21 @@ export async function fixture(work, {
 }) {
   const password = 'Smoke$9a-' + randomBytes(18).toString('base64url')
   const authorities = createAuthorities(work, serverBinary.file)
-  const [web, control, dynamicRelay, gateway, kcp] = await allocatePorts(5)
+  const [web, control, dynamicRelay, gateway, kcp, idleProbe] =
+    await allocatePorts(process.platform === 'darwin' && discardProbes ? 6 : 5)
   const relay = automaticRelay ? 9652 : dynamicRelay
+  const localMac = process.platform === 'darwin'
   let server
   let adminTarget
-  const https = reverseProxy(authorities.front, () => server?.isRunning() ? adminTarget : undefined)
-  const front = await listen(https)
-  const adminWeb = 'https://' + loopback(front)
+  const https = localMac ? undefined : reverseProxy(authorities.front, () =>
+    server?.isRunning() ? adminTarget : undefined)
+  const session = https
+    ? admin('https://' + loopback(await listen(https)), readFileSync(authorities.webRoot))
+    : admin('http://' + loopback(web))
   const directWeb = 'https://' + loopback(web)
-  const session = admin(adminWeb, readFileSync(authorities.webRoot))
-  const discard = discardProbes || automaticRelay ? createSocket('udp4') : undefined
+  const discard = (discardProbes && !localMac) || automaticRelay ? createSocket('udp4') : undefined
   const probe = discard ? await udpListen(discard, automaticRelay ? 9654 : 0).catch(error => {
-    https.close()
+    https?.close()
     discard.close()
     if (automaticRelay && error.code === 'EADDRINUSE') throw new Error('请释放本机 9654/UDP 后重试自动中继验收')
     throw error
@@ -93,7 +96,7 @@ export async function fixture(work, {
 
   async function startServer(overrides = {}, environmentOverrides = {}) {
     assert(!server, '上一个服务端已退出')
-    const useSocket = process.platform !== 'win32'
+    const useSocket = process.platform !== 'win32' && !localMac
     const path = join(work, 'server.yml')
     const settings = {
       host, database: 'sqlite', admin: loopback(web), control: loopback(control),
@@ -101,8 +104,8 @@ export async function fixture(work, {
       managed_pki_seed: authorities.pkiSeed,
       log_level: process.env.TUNNEL_SMOKE_LOG_LEVEL ?? 'info',
       kcp_relay: loopback(kcp),
-      // 将直连探测指向由测试进程接收并丢弃报文的 UDP 端口。
-      ...(discardProbes && { p2p_probe: '127.0.0.2:' + probe }),
+      // macOS 未预置第二个 IPv4 回环地址，使用同族探测端点不可用的配置。
+      ...(discardProbes && { p2p_probe: localMac ? '[::1]:' + idleProbe : '127.0.0.2:' + probe }),
       data_path: join(work, 'data'), log_path: join(work, 'server-logs'),
       ...overrides,
     }
@@ -195,11 +198,13 @@ export async function fixture(work, {
   async function verifyEnrollmentTransport() {
     const path = '/_xigexb/device-key'
     const tcp = admin('http://' + loopback(web))
-    const results = await Promise.all([session.raw(path, 'POST', {}), tcp.raw(path, 'POST', {})])
     const denied = [404, 405]
-    assert(denied.includes(results[0].status), '服务端拒绝 HTTPS 反代设备领证')
-    assert(denied.includes(results[1].status), '服务端拒绝直连 TCP 设备领证')
-    console.log('  PASS 服务端拒绝 HTTPS 反代及明文 TCP 设备领证')
+    assert(denied.includes((await tcp.raw(path, 'POST', {})).status), '服务端拒绝直连 TCP 设备领证')
+    console.log('  PASS 服务端拒绝明文 TCP 设备领证')
+    if (https) {
+      assert(denied.includes((await session.raw(path, 'POST', {})).status), '服务端拒绝 HTTPS 反代设备领证')
+      console.log('  PASS 服务端拒绝 HTTPS 反代设备领证')
+    }
   }
 
   async function renewClient(id) {
@@ -227,8 +232,8 @@ export async function fixture(work, {
   }
 
   async function close() {
-    https.close()
-    https.closeAllConnections()
+    https?.close()
+    https?.closeAllConnections()
     discard?.close()
     await Promise.all([stopServer(), ...clients.map(client => client.process.stop())])
   }

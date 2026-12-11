@@ -20,7 +20,8 @@ export function createAuthorities(work, pqcServer) {
   const ssl = args => execFileSync('openssl', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   writeFileSync(options, '[req]\ndistinguished_name=dn\n[dn]\n')
   writeFileSync(extensions, 'basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n')
-  const req = ['req', '-config', options, '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes']
+  const req = ['req', '-config', options, '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-pkeyopt', 'ec_param_enc:named_curve', '-nodes']
   const offline = join(work, 'offline-root')
   const pkiSeed = join(work, 'pki-seed')
   const run = typeof pqcServer === 'function' ? pqcServer : args =>
