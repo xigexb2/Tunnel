@@ -2,7 +2,9 @@
 
 use super::{
     allowed_ranges, not_found,
-    port_probe::{CheckedEntry, INTERVAL_SECONDS, PROBE_GATE, PortPoolProbe, Probe},
+    port_probe::{
+        CheckedEntry, INTERVAL_SECONDS, PROBE_GATE, PortPoolProbe, Probe, merge_compat_usage,
+    },
     socket_resource_ports,
 };
 use crate::{Api, ApiError, auth, failure};
@@ -82,7 +84,8 @@ async fn checked_page(
     filter: PortPoolFilter<'_>,
     (monitor, native, endpoints): (&PortPoolProbe, &NativeIngress, &PublicEndpoints),
 ) -> Result<(u32, usize, Vec<CheckedEntry>), ApiError> {
-    if filter.occupation.is_empty() {
+    let compat = native.compat_port_occupation();
+    if filter.occupation.is_empty() && (filter.keyword.is_empty() || compat.is_empty()) {
         let (page, total, entries) = db
             .port_pool_page(page, page_size, filter)
             .await
@@ -93,7 +96,8 @@ async fn checked_page(
             .map_err(failure)?;
         return Ok((page as u32, total as usize, entries));
     }
-    let entries = db.port_pool_entries().await.map_err(failure)?;
+    let mut entries = db.port_pool_entries().await.map_err(failure)?;
+    merge_compat_usage(&mut entries, &compat);
     let filtered = entries
         .into_iter()
         .filter(|entry| filter.matches_entry(entry))
@@ -102,7 +106,9 @@ async fn checked_page(
         .checks(native, endpoints, filtered)
         .await
         .map_err(failure)?;
-    checked.retain(|entry| entry.matches(filter.occupation));
+    if !filter.occupation.is_empty() {
+        checked.retain(|entry| entry.matches(filter.occupation));
+    }
     let total = checked.len();
     let size = page_size as usize;
     let page = page.min(total.div_ceil(size).max(1) as u32);
@@ -124,12 +130,16 @@ pub(super) async fn test_port(
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
     let _guard = state.mapping_gate.read().await;
-    let entry = state
+    let mut entry = state
         .db
         .port_pool_entry(port)
         .await
         .map_err(failure)?
         .ok_or_else(|| not_found("端口未登记"))?;
+    merge_compat_usage(
+        std::slice::from_mut(&mut entry),
+        &native.compat_port_occupation(),
+    );
     let _probe = PROBE_GATE.lock().await;
     let probe = Probe::snapshot(&native, &endpoints).await;
     let checked = probe.check(entry).map_err(failure)?;

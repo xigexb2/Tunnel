@@ -19,21 +19,28 @@ clap.workspace = true
 flate2 = "1"
 futures-util.workspace = true
 http-body-util = "0.1.5"
+httparse = "1"
 hyper = { version = "1.13.0", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["server-auto", "tokio"] }
+kcp = "0.5.3"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 percent-encoding.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+reed-solomon-erasure = "6"
 reqwest = { version = "0.13", default-features = false }
 rpassword.workspace = true
 russh = { version = "0.65.4", default-features = false, features = ["ring"] }
-rustls.workspace = true
+rustls = { workspace = true, features = ["tls12"] }
 rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+snap = "1"
 tokio = { workspace = true, features = ["process"] }
 tokio-rustls.workspace = true
-tokio-util = { version = "0.7", features = ["io"] }
+tokio-tungstenite.workspace = true
+tokio-util = { version = "0.7", features = ["codec", "compat", "io-util", "rt"] }
 tar = "0.4"
 tower = { version = "0.5", features = ["util"] }
 tracing.workspace = true
@@ -54,6 +61,7 @@ tunnel-transport = { path = "../../crates/tunnel-transport" }
 tunnel-frp = { path = "../../crates/tunnel-frp" }
 url = "2"
 uuid.workspace = true
+yamux = "=0.13.10"
 zeroize = { version = "1", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]

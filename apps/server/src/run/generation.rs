@@ -137,7 +137,6 @@ pub(super) async fn run(
     let rotation = admin::GatewayRotation::load(&db, host.clone(), root, issuer.clone()).await?;
     let metrics = metrics.bind().await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
-    let frp_listener = frp::FrpListener::bind(frp).await?;
     let gateway_addr = ingress.visitor_addr()?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
     let public_config = gateway::PublicListenerConfig {
@@ -200,6 +199,20 @@ pub(super) async fn run(
         native_trusted_proxies,
     );
     native.restore(&state).await?;
+    let frp_ingress = if frp.frp_enabled {
+        let provider = frp
+            .frp_provider
+            .clone()
+            .context("启用 FRP 时需要配置 FRP 提供端")?;
+        Some(Arc::new(super::frp_ingress::FrpIngress::new(
+            state.clone(),
+            native.clone(),
+            provider,
+        )))
+    } else {
+        None
+    };
+    let frp_listener = frp::FrpListener::bind(frp, frp_ingress).await?;
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
@@ -269,6 +282,9 @@ pub(super) async fn run(
         hooks.clone()
     ));
     let mut mqtt_finished = false;
+    let frp_shutdown = tokio_util::sync::CancellationToken::new();
+    let mut frp_run = std::pin::pin!(frp_listener.run(frp_shutdown.clone()));
+    let mut frp_finished = false;
     let mut exit = Exit::Shutdown;
     // 备份和业务共用运行代次，覆盖恢复交给监督器独占执行。
     let online_backup = Box::pin(backup.run(&state.db));
@@ -279,7 +295,10 @@ pub(super) async fn run(
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
         result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
-        result = frp_listener.run() => result,
+        result = &mut frp_run => {
+            frp_finished = true;
+            result
+        },
         result = &mut mqtt_bridge => {
             mqtt_finished = true;
             result
@@ -311,6 +330,7 @@ pub(super) async fn run(
         },
     };
     let _ = stop_metrics.send(());
+    frp_shutdown.cancel();
     // 取消可重建的入口，只为 MQTT、历史和指标收尾保留各自的结束路径。
     let drain_metrics = async {
         if !metrics_finished && let Err(error) = metrics.await {
@@ -326,7 +346,16 @@ pub(super) async fn run(
         })
         .await;
     };
-    tokio::join!(drain_metrics, drain_mqtt_and_history);
+    let drain_frp = async {
+        if !frp_finished {
+            match tokio::time::timeout(Duration::from_secs(5), &mut frp_run).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "关闭 FRP 入口失败"),
+                Err(_) => tracing::warn!("关闭 FRP 入口超时"),
+            }
+        }
+    };
+    tokio::join!(drain_metrics, drain_mqtt_and_history, drain_frp);
     result?;
     Ok(exit)
 }

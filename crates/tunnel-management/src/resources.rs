@@ -266,6 +266,7 @@ async fn update_ports(
 
 async fn delete_ports(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
     Extension(endpoints): Extension<PublicEndpoints>,
     Json(input): Json<PortBatchDelete>,
@@ -281,6 +282,7 @@ async fn delete_ports(
             .await
             .map_err(failure)?;
         endpoints.invalidate_socket_ports();
+        native.reconcile_ports(&state).await.map_err(failure)?;
         Ok(Json(json!({ "count": input.ports.len() })))
     })
     .await
@@ -313,6 +315,7 @@ async fn available_ports(
     }
     let mut ports = Vec::new();
     let sockets = ListenerProbe::default();
+    let compat = native.compat_port_occupation();
     if let Some(config) = native.config() {
         let kind = match query.kind.as_str() {
             "tcp" => Kind::Tcp,
@@ -330,6 +333,10 @@ async fn available_ports(
                 tokio::task::yield_now().await;
             }
             if config.allows_port(row.port)
+                && !compat.get(&row.port).is_some_and(|&(tcp, udp)| match kind {
+                    Kind::Tcp => tcp,
+                    Kind::Udp => udp,
+                })
                 && port_probe::bind_available(&sockets, kind, SocketAddr::new(config.ip, row.port))
                     .map_err(failure)?
             {
