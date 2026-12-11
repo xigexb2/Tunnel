@@ -126,15 +126,15 @@ onScopeDispose(close)
         <legend>凭据 {{ index + 1 }}</legend>
         <a-form-item label="License Key" :html-for="`${id}-license-${entry.id}`" required>
           <a-input-password :id="`${id}-license-${entry.id}`" v-model:value="entry.credential.license_key"
-            autocomplete="new-password" maxlength="256" aria-required="true" spellcheck="false" />
+            autocomplete="new-password" :maxlength="256" aria-required="true" spellcheck="false" />
         </a-form-item>
         <a-form-item label="客户端 ID" :html-for="`${id}-client-${entry.id}`">
           <a-input :id="`${id}-client-${entry.id}`" v-model:value="entry.credential.client_id"
-            autocomplete="off" maxlength="256" spellcheck="false" />
+            autocomplete="off" :maxlength="256" spellcheck="false" />
         </a-form-item>
         <a-form-item label="提供端 ID" :html-for="`${id}-provider-${entry.id}`" required>
           <a-input :id="`${id}-provider-${entry.id}`" v-model:value="entry.credential.provider_id"
-            autocomplete="off" maxlength="256" aria-required="true" spellcheck="false" />
+            autocomplete="off" :maxlength="256" aria-required="true" spellcheck="false" />
         </a-form-item>
         <a-button danger type="text" :aria-label="`删除第 ${index + 1} 条凭据`" @click="remove(index)">删除</a-button>
       </fieldset>

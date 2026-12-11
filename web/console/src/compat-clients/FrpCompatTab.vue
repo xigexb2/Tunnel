@@ -27,7 +27,7 @@ const settings = ref<FrpCompatSettings>()
 const draft = ref<ReturnType<typeof createFrpDraft>>()
 const credentials = ref<FrpSecretEdits>({})
 const groups = ref<PortGroup[]>([])
-const loading = ref(true)
+const loading = ref(false)
 const loadingGroups = ref(false)
 const saving = ref(false)
 const readingFile = ref(false)
@@ -49,6 +49,9 @@ const wireOptions = [
 
 /** 有读写请求或在导入文件时暂停提交，避免遗漏即将读入的材料。 */
 const busy = computed(() => loading.value || saving.value || readingFile.value || generating.value)
+const disabled = computed(() => busy.value || conflict.value)
+const editingCertificate = computed(() => credentials.value.tls_cert_pem !== undefined
+  || credentials.value.tls_key_pem !== undefined)
 
 /** 包含本地凭据编辑才启用同配置下的保存。 */
 const dirty = computed(() => settings.value != null && (
@@ -80,14 +83,14 @@ function accept(next: FrpCompatSettings) {
 
 /** 加载配置摘要，查看运行状态时保留表单草稿及其提交版本。 */
 async function load(preserveDraft = false) {
-  if (saving.value || readingFile.value || generating.value) return
+  if (busy.value) return
   loading.value = true
   error.value = ''
   try {
     const next = await getFrpCompatSettings(lifetime.signal)
     if (preserveDraft && dirty.value && draft.value) {
-      settings.value = next
       conflict.value = next.revision !== draft.value.revision
+      if (!conflict.value) settings.value = next
     } else {
       accept(next)
     }
@@ -121,7 +124,7 @@ async function loadGroups() {
 
 /** 提交当前版本的改动。遇到版本冲突时保留草稿，避免覆盖并发修改。 */
 async function save() {
-  if (!draft.value || busy.value || !dirty.value || conflict.value) return
+  if (!draft.value || disabled.value || !dirty.value) return
   error.value = ''
   portsError.value = ''
   let ports: string[]
@@ -166,7 +169,7 @@ function configured(field: FrpCredential) {
 
 /** 按需打开指定凭据的查看弹窗。 */
 function reveal(field: FrpCredential) {
-  if (!busy.value && field.key !== 'tls_key_pem') revealing.value = field
+  if (!disabled.value && field.key !== 'tls_key_pem') revealing.value = field
 }
 
 /** 打开生成弹窗并清空上一次操作提示。 */
@@ -177,7 +180,7 @@ function openGeneration() {
 
 /** 应用生成后的版本号，避免覆盖尚未提交的表单编辑。 */
 async function generateCertificate(names: string[]) {
-  if (!draft.value || busy.value || conflict.value) return
+  if (!draft.value || disabled.value || editingCertificate.value) return
   generating.value = true
   generationError.value = ''
   try {
@@ -210,21 +213,21 @@ onScopeDispose(() => lifetime.abort())
 </script>
 
 <template>
-  <div class="frp-settings">
-    <a-spin v-if="loading && !draft" aria-label="正在读取 FRP 设置" />
+  <div class="frp-settings" :aria-busy="busy">
+    <a-spin v-if="!draft && !error" aria-label="正在读取 FRP 设置" />
     <a-alert v-else-if="!draft" type="error" :message="error" show-icon>
       <template #action><a-button size="small" @click="load()">重新加载</a-button></template>
     </a-alert>
-    <a-form v-else layout="vertical" :model="draft" :disabled="busy" @finish="save">
+    <a-form v-else layout="vertical" :model="draft" :disabled="disabled" @finish="save">
       <section class="frp-card" aria-labelledby="frp-listeners-title">
         <div class="frp-card-heading">
           <h2 id="frp-listeners-title">连接入口</h2>
-          <a-button size="small" :loading="loading" :disabled="busy" @click="load(true)">刷新运行状态</a-button>
+          <a-button size="small" :loading="loading" :disabled="disabled" @click="load(true)">刷新运行状态</a-button>
         </div>
         <CompatRuntimeStatus v-if="settings" :settings="settings" />
         <div class="frp-grid">
           <a-form-item label="启用 FRP" html-for="frp-enabled">
-            <Switch id="frp-enabled" v-model:checked="draft.enabled" :disabled="busy" aria-label="启用 FRP" />
+            <Switch id="frp-enabled" v-model:checked="draft.enabled" :disabled="disabled" aria-label="启用 FRP" />
           </a-form-item>
           <a-form-item label="FRP 协议版本" html-for="frp-wire-protocol">
             <a-select id="frp-wire-protocol" v-model:value="draft.wire_protocol" :options="wireOptions" />
@@ -246,10 +249,10 @@ onScopeDispose(() => lifetime.abort())
         <p>HTTP 和 HTTPS 可与控制入口共用地址。使用 WSS 控制连接时，HTTPS 业务需使用独立地址。TCPMUX 始终使用独立地址。</p>
         <div class="frp-grid">
           <a-form-item label="Yamux（TCP 复用）" html-for="frp-tcp-mux">
-            <Switch id="frp-tcp-mux" v-model:checked="draft.tcp_mux" :disabled="busy" aria-label="Yamux（TCP 复用）" />
+            <Switch id="frp-tcp-mux" v-model:checked="draft.tcp_mux" :disabled="disabled" aria-label="Yamux（TCP 复用）" />
           </a-form-item>
           <a-form-item label="TCPMUX 转发 CONNECT 请求" html-for="frp-tcpmux-passthrough">
-            <Switch id="frp-tcpmux-passthrough" v-model:checked="draft.tcpmux_passthrough" :disabled="busy"
+            <Switch id="frp-tcpmux-passthrough" v-model:checked="draft.tcpmux_passthrough" :disabled="disabled"
               aria-label="TCPMUX 转发 CONNECT 请求" />
           </a-form-item>
           <a-form-item label="心跳超时（秒）" html-for="frp-heartbeat-timeout" extra="留空使用传输默认值，0 表示关闭。">
@@ -264,16 +267,16 @@ onScopeDispose(() => lifetime.abort())
         <p>已登记且启用的业务端口，命中任一所选端口组或端口区间即可使用。两项留空时，客户端无法注册业务端口。</p>
         <a-form-item label="允许的端口组" html-for="frp-allow-port-groups">
           <a-select id="frp-allow-port-groups" v-model:value="draft.allow_port_groups" mode="multiple"
-            :options="groupOptions" :loading="loadingGroups" :disabled="busy || loadingGroups || !!groupsError"
+            :options="groupOptions" :loading="loadingGroups" :disabled="disabled || loadingGroups || !!groupsError"
             placeholder="选择端口组" show-search option-filter-prop="label" />
           <a-alert v-if="groupsError" class="frp-field-alert" type="warning" :message="groupsError" show-icon>
-            <template #action><a-button size="small" :disabled="busy" @click="loadGroups">重试</a-button></template>
+            <template #action><a-button size="small" :disabled="disabled" @click="loadGroups">重试</a-button></template>
           </a-alert>
         </a-form-item>
         <a-form-item label="允许的端口和区间" html-for="frp-allow-ports" :validate-status="portsError ? 'error' : undefined">
-          <a-textarea id="frp-allow-ports" v-model:value="draft.allow_ports" :rows="3" spellcheck="false"
+          <a-textarea id="frp-allow-ports" :value="draft.allow_ports" :rows="3" spellcheck="false"
             :aria-invalid="portsError ? 'true' : undefined" aria-describedby="frp-allow-ports-help"
-            placeholder="16022, 18080-18099" @update:value="portsError = ''" />
+            placeholder="16022, 18080-18099" @update:value="draft.allow_ports = $event; portsError = ''" />
           <template #extra>
             <span id="frp-allow-ports-help" :class="{ 'frp-field-error': portsError }" role="status">
               {{ portsError || '用换行、空格或逗号分隔多项。区间包含起始和结束端口。' }}
@@ -287,17 +290,17 @@ onScopeDispose(() => lifetime.abort())
         <div class="frp-grid">
           <FrpSecretField v-for="field in frpCredentials.slice(0, 2)" :key="field.key"
             v-model="credentials[field.key]" :field="field" :configured="configured(field)"
-            :disabled="busy" @reveal="reveal(field)" />
+            :disabled="disabled" @reveal="reveal(field)" />
           <a-form-item label="OIDC 主体（sub）" html-for="frp-oidc-subject">
             <a-input id="frp-oidc-subject" v-model:value="draft.auth_oidc_subject" autocomplete="off" spellcheck="false" />
           </a-form-item>
         </div>
         <div class="frp-grid">
           <a-form-item label="验证心跳（HeartBeats）" html-for="frp-auth-heartbeats">
-            <Switch id="frp-auth-heartbeats" v-model:checked="draft.auth_heartbeats" :disabled="busy" aria-label="验证心跳" />
+            <Switch id="frp-auth-heartbeats" v-model:checked="draft.auth_heartbeats" :disabled="disabled" aria-label="验证心跳" />
           </a-form-item>
           <a-form-item label="验证新工作连接（NewWorkConns）" html-for="frp-auth-new-work">
-            <Switch id="frp-auth-new-work" v-model:checked="draft.auth_new_work_conns" :disabled="busy" aria-label="验证新工作连接" />
+            <Switch id="frp-auth-new-work" v-model:checked="draft.auth_new_work_conns" :disabled="disabled" aria-label="验证新工作连接" />
           </a-form-item>
         </div>
       </section>
@@ -305,29 +308,30 @@ onScopeDispose(() => lifetime.abort())
       <section class="frp-card" aria-labelledby="frp-tls-title">
         <h2 id="frp-tls-title">TLS</h2>
         <a-form-item label="强制控制连接使用 TLS" html-for="frp-tls-force">
-          <Switch id="frp-tls-force" v-model:checked="draft.tls_force" :disabled="busy" aria-label="强制控制连接使用 TLS" />
+          <Switch id="frp-tls-force" v-model:checked="draft.tls_force" :disabled="disabled" aria-label="强制控制连接使用 TLS" />
         </a-form-item>
         <div class="frp-grid">
           <FrpSecretField v-for="field in frpCredentials.slice(2)" :key="field.key"
             v-model="credentials[field.key]" :field="field" :configured="configured(field)"
-            :disabled="busy" @reading="readingFile = $event" @reveal="reveal(field)" />
+            :disabled="disabled" @reading="readingFile = $event" @reveal="reveal(field)" />
         </div>
-        <a-button :disabled="busy || conflict" @click="openGeneration">生成服务端证书</a-button>
+        <a-button :disabled="disabled || editingCertificate" @click="openGeneration">生成服务端证书</a-button>
       </section>
 
-      <a-alert v-if="error || conflict" type="error" show-icon
+      <a-alert v-if="error || conflict" type="error" show-icon role="alert"
         :message="conflict ? 'FRP 设置已被更新。重新加载将放弃当前草稿。' : error">
         <template v-if="conflict" #action>
           <a-button size="small" :disabled="busy" @click="load()">放弃草稿并重新加载</a-button>
         </template>
       </a-alert>
       <a-space wrap>
-        <a-button type="primary" html-type="submit" :loading="saving" :disabled="busy || !dirty || conflict">保存 FRP 设置</a-button>
-        <ClientConfigPreview v-if="settings" kind="frp" :settings="settings" :disabled="busy || conflict" />
+        <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || !dirty">保存 FRP 设置</a-button>
+        <ClientConfigPreview v-if="settings" kind="frp" :settings="settings" :disabled="disabled" />
       </a-space>
     </a-form>
 
-    <FrpCredentialReveal v-if="revealing" :field="revealing" @close="revealing = undefined" />
+    <FrpCredentialReveal v-if="revealing && settings" :field="revealing" :revision="settings.revision"
+      @close="revealing = undefined" @conflict="conflict = true" />
     <CompatTlsCertificateDialog v-if="generationOpen" :busy="generating" :error="generationError"
       @generate="generateCertificate" @cancel="generationOpen = false" />
   </div>

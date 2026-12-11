@@ -267,7 +267,8 @@ function downloadConfig() {
 
 <template>
   <a-button html-type="button" :disabled="disabled" @click="openPreview">客户端配置预览</a-button>
-  <a-modal :open="isOpen" :title="filename + ' 客户端配置预览'" :width="760" centered @cancel="closePreview">
+  <a-modal :open="isOpen" :title="filename + ' 客户端配置预览'" :width="760" centered
+    :body-style="{ maxBlockSize: 'min(72dvh, calc(100dvh - 164px))', overflowY: 'auto' }" @cancel="closePreview">
     <a-alert v-if="revisionConflict" type="error" message="设置已变更，请关闭预览并重新加载设置。" show-icon />
     <a-alert v-else-if="error" type="error" :message="error" show-icon>
       <template #action><a-button size="small" @click="loadCredentials">重试</a-button></template>
@@ -344,9 +345,11 @@ function downloadConfig() {
       </p>
     </a-form>
     <template #footer>
-      <a-button @click="closePreview">关闭</a-button>
-      <a-button :disabled="!canExport" @click="copyConfig">复制配置</a-button>
-      <a-button type="primary" :disabled="!canExport" @click="downloadConfig">下载 {{ filename }}</a-button>
+      <div class="config-actions">
+        <a-button @click="closePreview">关闭</a-button>
+        <a-button :disabled="!canExport" @click="copyConfig">复制配置</a-button>
+        <a-button type="primary" :disabled="!canExport" @click="downloadConfig">下载 {{ filename }}</a-button>
+      </div>
     </template>
   </a-modal>
 </template>
@@ -355,7 +358,8 @@ function downloadConfig() {
 .config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 0 16px; }
 .config-grid :deep(.ant-input-number) { inline-size: 100%; }
 .config-full { grid-column: 1 / -1; }
-.config-preview { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.config-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.config-preview { inline-size: 100%; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .config-launch { margin: 8px 0 0; color: var(--console-muted); overflow-wrap: anywhere; }
 .config-launch > code:last-child { display: block; }
 </style>

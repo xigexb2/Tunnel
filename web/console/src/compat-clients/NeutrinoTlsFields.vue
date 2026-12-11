@@ -70,6 +70,10 @@ async function revealCertificate() {
       input.value = savedCertificate.value
       typing.value = true
       fileName.value = ''
+      // 读取按钮会隐藏，将焦点移到已读取的证书内容。
+      revealing.value = false
+      await nextTick()
+      if (!pending.signal.aborted) document.getElementById(`${id}-pem`)?.focus()
     }
   } catch (reason) {
     if (!pending.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法读取证书链。'

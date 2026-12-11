@@ -19,7 +19,10 @@ const asModal = computed(() => props.modal || parentOverlay)
 const panel = ref<HTMLElement>()
 const confirming = ref(false)
 const dropdownEscapes = new WeakSet<KeyboardEvent>()
+// 保留抽屉标题与底部操作的正常 Tab 顺序，跳过隐藏或禁用的控件。
+const focusable = 'a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]'
 let opener: HTMLElement | undefined
+let beforeConfirm: HTMLElement | undefined
 
 function rememberOpener() {
   if (document.activeElement instanceof HTMLElement) opener = document.activeElement
@@ -34,6 +37,9 @@ function restoreOpener() {
 function requestClose() {
   if (!props.open || props.busy || confirming.value) return
   if (props.dirty) {
+    const content = panel.value?.closest<HTMLElement>(asModal.value ? '.ant-modal' : '.ant-drawer-content')
+    const active = document.activeElement
+    beforeConfirm = active instanceof HTMLElement && content?.contains(active) ? active : content ?? undefined
     confirming.value = true
     return
   }
@@ -41,19 +47,34 @@ function requestClose() {
 }
 
 function discard() {
+  beforeConfirm = undefined
   confirming.value = false
   emit('close')
 }
 
+/** 继续编辑时将焦点还给打开确认框前的抽屉控件。 */
+function continueEditing() {
+  const target = beforeConfirm
+  beforeConfirm = undefined
+  confirming.value = false
+  void nextTick(() => {
+    if (props.open && target?.isConnected) target.focus({ preventScroll: true })
+  })
+}
+
 watch(() => props.open, open => {
   if (open) rememberOpener()
-  else confirming.value = false
+  else {
+    beforeConfirm = undefined
+    confirming.value = false
+  }
 }, { immediate: true })
 
 watchEffect(() => {
   if (asModal.value) return
   // 抽屉的可访问名称和角色覆盖标题、表单及底部操作。
   const content = panel.value?.closest('.ant-drawer-content')
+  content?.setAttribute('tabindex', '-1')
   content?.setAttribute('role', 'dialog')
   content?.setAttribute('aria-modal', 'true')
   content?.setAttribute('aria-label', props.title)
@@ -75,10 +96,32 @@ function captureDropdownEscape(event: KeyboardEvent) {
     && event.target.closest('[role="combobox"][aria-expanded="true"]')) dropdownEscapes.add(event)
 }
 
-function closeOnEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || dropdownEscapes.has(event) || !topDrawer()) return
-  event.preventDefault()
-  requestClose()
+/** 仅在最上层抽屉处理关闭与 Tab 循环，内嵌弹窗沿用自身的焦点管理。 */
+function drawerKeys(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || (event.key !== 'Escape' && event.key !== 'Tab')) return
+  if (confirming.value || !topDrawer()) return
+
+  if (event.key === 'Escape') {
+    if (dropdownEscapes.has(event)) return
+    event.preventDefault()
+    requestClose()
+    return
+  }
+
+  const content = panel.value?.closest<HTMLElement>('.ant-drawer-content')
+  if (!content) return
+  const targets = Array.from(content.querySelectorAll<HTMLElement>(focusable)).filter(element =>
+    element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]')
+    && element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible')
+  const first = targets[0]
+  const last = targets[targets.length - 1]
+  const active = document.activeElement
+  const outside = !content.contains(active)
+  if (!first || outside || (event.shiftKey ? active === first || active === content : active === last)) {
+    event.preventDefault()
+    const next = (event.shiftKey ? last : first) ?? content
+    next.focus()
+  }
 }
 
 function closeOnMaskDoubleClick(event: MouseEvent) {
@@ -88,18 +131,22 @@ function closeOnMaskDoubleClick(event: MouseEvent) {
 
 onMounted(() => {
   document.addEventListener('keydown', captureDropdownEscape, true)
-  document.addEventListener('keydown', closeOnEscape)
+  document.addEventListener('keydown', drawerKeys)
   document.addEventListener('dblclick', closeOnMaskDoubleClick)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', captureDropdownEscape, true)
-  document.removeEventListener('keydown', closeOnEscape)
+  document.removeEventListener('keydown', drawerKeys)
   document.removeEventListener('dblclick', closeOnMaskDoubleClick)
   restoreOpener()
 })
 
 function changed(open: boolean) {
   if (!open) restoreOpener()
+  else if (topDrawer()) {
+    const content = panel.value?.closest<HTMLElement>('.ant-drawer-content')
+    if (content && !content.contains(document.activeElement)) content.focus({ preventScroll: true })
+  }
   emit('afterOpenChange', open)
 }
 
@@ -139,7 +186,7 @@ const layerProps = computed(() => asModal.value ? {
   </component>
   <a-modal v-if="confirming" :open="true" centered title="放弃未保存的修改？" ok-text="放弃修改"
     cancel-text="继续编辑" :ok-button-props="{ danger: true }" :mask-closable="false"
-    @ok="discard" @cancel="confirming = false">
+    :focus-trigger-after-close="false" @ok="discard" @cancel="continueEditing">
     <p>当前表单有未保存的修改，关闭后将丢失。</p>
   </a-modal>
 </template>

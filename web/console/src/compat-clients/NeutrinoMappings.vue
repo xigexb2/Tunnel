@@ -73,13 +73,13 @@ function target(row: NeutrinoMapping) {
     </div>
     <p class="mapping-hint">业务端口须在「端口资源」中登记并授权给提供端。目标地址从中微子客户端所在主机访问。</p>
     <business-table :data="rows" :row-config="{ keyField: 'endpoint' }" custom-selection empty-text="暂无端口映射">
-      <vxe-column field="provider_id" title="提供端 ID" min-width="145" class-name="wrap-table-cell" />
+      <vxe-column field="provider_id" title="提供端 ID" min-width="145" show-overflow="title" />
       <vxe-column title="协议" width="76"><template #default="{ row }">{{ row.protocol.toUpperCase() }}</template></vxe-column>
       <vxe-column field="listen_port" title="业务端口" width="92" />
-      <vxe-column title="客户端目标" min-width="135" class-name="wrap-table-cell">
+      <vxe-column title="客户端目标" min-width="135" show-overflow="title">
         <template #default="{ row }"><code>{{ target(row) }}</code></template>
       </vxe-column>
-      <vxe-column title="操作" width="120">
+      <vxe-column title="操作" width="120" fixed="right">
         <template #default="{ row }">
           <div class="mapping-actions">
             <a-button type="link" size="small" :disabled="disabled" :aria-label="`编辑 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`"
@@ -107,7 +107,7 @@ function target(row: NeutrinoMapping) {
       </a-form-item>
       <div class="mapping-fields">
         <a-form-item label="目标主机" :html-for="`${id}-target-host`" required>
-          <a-input :id="`${id}-target-host`" v-model:value="draft.target_host" maxlength="253" autocomplete="off" aria-required="true" />
+          <a-input :id="`${id}-target-host`" v-model:value="draft.target_host" :maxlength="253" autocomplete="off" aria-required="true" />
         </a-form-item>
         <a-form-item label="目标端口" :html-for="`${id}-target-port`" required>
           <a-input-number :id="`${id}-target-port`" v-model:value="draft.target_port" :min="1" :max="65535" :precision="0"

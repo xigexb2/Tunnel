@@ -5,7 +5,7 @@
   作者：xigexb
 -->
 <script setup lang="ts">
-import { nextTick, onScopeDispose, ref, useId } from 'vue'
+import { onScopeDispose, ref, useId, watch } from 'vue'
 import { credentialAttachment } from '../accounts/credential-api'
 
 const props = defineProps<{ configured: boolean; disabled: boolean }>()
@@ -25,9 +25,12 @@ function close() {
   error.value = ''
 }
 
-/** 弹窗打开后聚焦密码输入。 */
-function focusField(open: boolean) {
-  if (open) void nextTick(() => field.value?.focus())
+// 密码控件在弹窗打开时才挂载。
+watch(field, input => input?.focus(), { flush: 'post' })
+
+/** 弹窗离场后把焦点还给下载入口。 */
+function restoreFocus() {
+  document.getElementById(`${id}-download`)?.focus({ preventScroll: true })
 }
 
 /** 请求服务端导出 JKS，完成后释放本地下载链接。 */
@@ -59,13 +62,14 @@ onScopeDispose(() => lifetime.abort())
 </script>
 
 <template>
-  <a-button :disabled="disabled || !configured" :aria-describedby="configured ? undefined : `${id}-missing`"
+  <a-button :id="`${id}-download`" :disabled="disabled || !configured" :aria-describedby="configured ? undefined : `${id}-missing`"
     @click="opened = true">下载 JKS 信任库</a-button>
   <span v-if="!configured" :id="`${id}-missing`" class="truststore-hint">保存 TLS 证书后可下载信任库。</span>
-  <a-modal v-if="opened" :open="true" centered title="下载中微子 JKS 信任库"
-    ok-text="下载" cancel-text="取消" :confirm-loading="busy" :keyboard="!busy" :closable="!busy"
+  <a-modal :open="opened" centered destroy-on-close title="下载中微子 JKS 信任库"
+    ok-text="下载" cancel-text="取消" :confirm-loading="busy" :keyboard="!busy" :closable="!busy" :mask-closable="!busy"
+    :after-close="restoreFocus" :focus-trigger-after-close="false"
     :ok-button-props="{ disabled: !password || disabled || !configured }" :cancel-button-props="{ disabled: busy }"
-    @ok="download" @cancel="close" @after-open-change="focusField">
+    @ok="download" @cancel="close">
     <a-alert v-if="error" class="truststore-error" type="error" show-icon :message="error" role="alert" />
     <a-form :model="{ password }" layout="vertical" @finish="download">
       <a-form-item label="信任库密码" :html-for="`${id}-password`" required extra="客户端配置须使用相同的信任库密码。">
