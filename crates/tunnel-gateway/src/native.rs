@@ -23,7 +23,7 @@ use tunnel_transport as wire;
 mod backends;
 mod compat_ports;
 use compat_ports::CompatPorts;
-pub use compat_ports::{CompatPort, CompatPortError};
+pub use compat_ports::{CompatPort, CompatPortError, CompatPortPolicy};
 mod configuration;
 mod diagnostics;
 pub use diagnostics::NativeMetrics;

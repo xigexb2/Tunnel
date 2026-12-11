@@ -59,16 +59,8 @@ impl Service {
         login: Login,
         origin: TransportOrigin,
     ) -> Result<()> {
-        let admitted = match self.validate_login(&codec, &login) {
-            Ok(subject) => tokio::select! {
-                biased;
-                _ = self.shutdown.cancelled() => return Ok(()),
-                result = self.ingress.authenticate() => result.map(|identity| (identity, subject)),
-            },
-            Err(error) => Err(error),
-        };
-        let (identity, subject) = match admitted {
-            Ok(admitted) => admitted,
+        let subject = match self.validate_login(&codec, &login) {
+            Ok(subject) => subject,
             Err(error) => {
                 reject_plain(codec, login_resp(String::new(), "FRP 登录被拒绝")).await?;
                 return Err(error);
@@ -83,7 +75,6 @@ impl Service {
         let session = Arc::new(FrpSession::new(
             SessionParams {
                 origin,
-                identity,
                 subject,
                 protocol: codec.protocol(),
                 udp_binary: codec.udp_packet_codec().is_some(),
@@ -111,7 +102,6 @@ impl Service {
             biased;
             _ = self.shutdown.cancelled() => Ok(()),
             _ = session.cancellation().cancelled() => Ok(()),
-            _ = session.identity.cancelled() => Ok(()),
             _ = carrier_closed(&session.origin) => Ok(()),
             result = self.run_session(codec, run_id.clone(), command_rx, &session, &mut proxies) => result,
         };
@@ -281,7 +271,6 @@ impl Service {
                             tracing::warn!(
                                 proxy = ?proxy_name,
                                 requested_port,
-                                provider = %session.identity.provider,
                                 error = %format_args!("{error:#}"),
                                 "FRP 业务代理注册失败"
                             );

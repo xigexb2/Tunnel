@@ -6,22 +6,29 @@ This guide uses the official frpc v0.72.0. Start Tunnel with `--frp-enabled` to 
 
 ## Configure Tunnel
 
-1. Initialize and start Tunnel. Register a provider device in the console, make sure the device and its owner account are active, and record the device ID. [Setup](setup.md)
-2. Under **Resources → Port Resources**, register and enable `16022`. Authorize its port group for the provider or its account. Allow frpc to reach `9657/TCP` and visitors to reach `16022/TCP`. [Port pool](reference.md#server-configuration)
-3. Create an FRP token file containing one line. Deploy the same contents on Tunnel and frpc and restrict read access. Set up a TLS PEM certificate chain for the FRP hostname and its matching private key. Deploy the issuing CA to frpc.
-4. Set `TUNNEL_FRP_PROVIDER` to the device ID from step 1 and start Tunnel. This command uses the existing `server.yml` and database.
+1. Initialize Tunnel. Under **Resources → Port Resources**, register business port `16022` in an enabled port group. Allow frpc to reach `9657/TCP` and visitors to reach `16022/TCP`. [Setup](setup.md) · [Port pool](reference.md#server-configuration)
+2. Add these top-level settings to the existing `server.yml`. Replace the example token, use the same token on frpc, and restrict read access to the file. Supply a PEM certificate chain for the FRP hostname and its private key. Give frpc the issuing CA certificate.
 
-```sh
-server --config ./server.yml run \
-  --frp-enabled \
-  --frp-provider "$TUNNEL_FRP_PROVIDER" \
-  --frp-auth-token-file ./frp.token \
-  --frp-tls-force \
-  --frp-tls-cert-file ./frp-server.pem \
-  --frp-tls-key-file ./frp-server.key
+```yaml
+frp_enabled: true
+frp_auth_token: "REPLACE_WITH_FRP_TOKEN"
+frp_tls_force: true
+frp_tls_cert_file: ./frp-server.pem
+frp_tls_key_file: ./frp-server.key
 ```
 
-FRP requests use the port permissions of the configured device and its owner. The frpc `user` field sets the FRP proxy name namespace. TCP and UDP proxy listeners use the Tunnel business bind address, which `--native-bind` can override, and share the port pool with native mappings. With a nonzero `remotePort`, Tunnel binds the requested port or rejects registration if the port is unregistered, unauthorized, or unavailable. With `remotePort = 0`, Tunnel allocates an available authorized port and returns it in the registration response.
+```sh
+server run --config ./server.yml
+```
+
+FRP business ports need enabled port-pool entries in enabled groups. A port passes FRP authorization if its group ID matches `frp_allow_port_groups` or its number matches `frp_allow_ports`. An empty policy grants access to zero business ports. The frpc `user` field namespaces FRP proxy names. TCP and UDP listeners use `native_bind` and share the port pool with native mappings. A nonzero `remotePort` specifies the exact port. Registration fails if the port is unregistered, unauthorized, or unavailable. With `remotePort = 0`, Tunnel allocates an authorized available port and returns it in the registration response. You can also set `frp_auth_token_file` to a file containing one line. If both settings are present, `frp_auth_token` takes precedence.
+
+Both lists accept multiple items. Use the `id` values from the management API at `GET /api/v1/port-resources/groups` and individual port numbers or inclusive ranges.
+
+```yaml
+frp_allow_port_groups: ["PORT_GROUP_ID_1", "PORT_GROUP_ID_2"]
+frp_allow_ports: [16022, "18080-18099", "18443-18449"]
+```
 
 ## Configure frpc
 
@@ -32,8 +39,7 @@ serverAddr = "tunnel.example.com"
 serverPort = 9657
 
 auth.method = "token"
-auth.tokenSource.type = "file"
-auth.tokenSource.file.path = "./frp.token"
+auth.token = "REPLACE_WITH_FRP_TOKEN"
 
 transport.protocol = "tcp"
 transport.tcpMux = true
@@ -74,14 +80,27 @@ To share a TCP listener, give each FRP proxy a unique `name` and set the same `l
 - To turn off Yamux on TCP, WebSocket, WSS, or KCP, set both frpc's `transport.tcpMux` and Tunnel's `--frp-tcp-mux` to `false`.
 - If you set `--frp-auth-heartbeats` or `--frp-auth-new-work-conns`, add `"HeartBeats"` or `"NewWorkConns"` to frpc's `auth.additionalScopes` respectively. [frpc v0.72.0 example configuration](https://github.com/fatedier/frp/blob/v0.72.0/conf/frpc_full_example.toml)
 
-## Dedicated proxy listeners
+## HTTP, HTTPS, and TCPMUX listeners
 
-Use `--frp-http` for HTTP host routing, `--frp-https` for HTTPS SNI passthrough, and `--frp-tcpmux` for TCPMUX with HTTP CONNECT. For every listener you enable, register and authorize its exact, nonzero TCP port in **Resources → Port Resources**. Its IP must match `--native-bind`. For example, `--native-bind 0.0.0.0 --frp-http 0.0.0.0:18080` uses the authorized TCP port `18080`. Tunnel binds the port when the first proxy of that type registers and returns it to the pool when the last such proxy closes.
+Use `frp_http` in `server.yml` for HTTP host routing, `frp_https` for HTTPS SNI passthrough, and `frp_tcpmux` for TCPMUX with HTTP CONNECT. Register each business port in an enabled port group. Its IP must match `native_bind`. With a dedicated listener, Tunnel binds its port on first proxy registration and releases it when the last proxy closes.
 
-Set the matching proxy `type` on frpc. For HTTP and HTTPS, set `customDomains` or configure a server suffix with `--frp-subdomain-host` and set the proxy's `subdomain`. Point the domain to the Tunnel server. The target handles TLS on HTTPS passthrough. For TCPMUX, set `multiplexer = "httpconnect"` and list the CONNECT target host in `customDomains`. With `--frp-tcpmux-passthrough`, the target receives the CONNECT request. [frpc v0.72.0 example configuration](https://github.com/fatedier/frp/blob/v0.72.0/conf/frpc_full_example.toml)
+HTTP and HTTPS can use the exact same socket address as `frp_control`. The control listener and business routes share one TCP socket, with port-pool authorization applied to business routes. TCPMUX uses a dedicated listener address. This configuration shares `9657` and exposes TCPMUX on `15002`.
+
+```yaml
+native_bind: "0.0.0.0"
+frp_control: "0.0.0.0:9657"
+frp_http: "0.0.0.0:9657"
+frp_https: "0.0.0.0:9657"
+frp_tcpmux: "0.0.0.0:15002"
+frp_allow_ports: [9657, 15002]
+```
+
+When HTTPS and the control listener share an address, set `transport.tls.disableCustomTLSFirstByte = false` for frpc over TCP/TLS. The listener routes standard TLS handshakes to HTTPS and marked FRP handshakes to the control service. TLS inside WebSocket also works on the shared address. Outer WSS uses a control address separate from the HTTPS listener. [FRP v0.72.0 port reuse](https://gofrp.org/en/docs/features/common/server-manage/#port-reuse)
+
+Set the matching proxy `type` on frpc. For HTTP and HTTPS, set `customDomains` or combine the server's `frp_subdomain_host` with the proxy's `subdomain`. Point the domain to Tunnel. The target handles TLS on HTTPS passthrough. For TCPMUX, set `multiplexer = "httpconnect"` and list the CONNECT target host in `customDomains`. With `frp_tcpmux_passthrough` enabled, the target receives the CONNECT request. [frpc v0.72.0 example configuration](https://github.com/fatedier/frp/blob/v0.72.0/conf/frpc_full_example.toml)
 
 ## OIDC authentication
 
-Set `--frp-auth-oidc-file` to a JSON file with the token issuer (`issuer`, an HTTPS URL), expected `audience`, and a `jwks` object containing the issuer's public signing keys in its `keys` array. The optional `algorithms` array restricts accepted signature algorithms and defaults to `["RS256"]`. Set `--frp-auth-oidc-subject` to the exact JWT `sub` allowed to use the device in `--frp-provider`. Tunnel loads the policy and signing keys at startup.
+Set `--frp-auth-oidc-file` to a JSON file with the token issuer (`issuer`, an HTTPS URL), expected `audience`, and a `jwks` object containing the issuer's public signing keys in its `keys` array. The optional `algorithms` array restricts accepted signature algorithms and defaults to `["RS256"]`. Use `--frp-auth-oidc-subject` to limit logins to an exact JWT `sub`. Tunnel loads the policy and signing keys at startup.
 
-Keep TLS required on Tunnel when using OIDC. On frpc, use `auth.method = "oidc"` and configure `auth.oidc` for your token provider. Leave `--frp-auth-token-file` and `auth.token` unset to use the default empty FRP protocol key with OIDC. To use an explicit protocol key, set `--frp-auth-token-file` on Tunnel and match its contents in `auth.token` on frpc. [frpc v0.72.0 OIDC settings](https://github.com/fatedier/frp/blob/v0.72.0/conf/frpc_full_example.toml#L41)
+Keep TLS required on Tunnel when using OIDC. On frpc, use `auth.method = "oidc"` and configure `auth.oidc` for your token provider. Leave the token unset on both sides to use the default empty FRP protocol key with OIDC. To use an explicit protocol key, set `frp_auth_token` on Tunnel and match its value in `auth.token` on frpc. [frpc v0.72.0 OIDC settings](https://github.com/fatedier/frp/blob/v0.72.0/conf/frpc_full_example.toml#L41)

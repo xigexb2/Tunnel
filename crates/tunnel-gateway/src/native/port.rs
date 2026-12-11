@@ -52,7 +52,9 @@ impl NativeIngress {
         if rows.is_empty() {
             return Ok(());
         }
-        let (mut total, mut counts) = self.compat_ports.provider_counts();
+        let compat = self.compat_ports.counts();
+        let mut total = compat.total;
+        let mut counts = compat.providers;
         let mut count = |row: &Mapping, backends: &[NativeBackend]| {
             total += 1;
             let providers: HashSet<_> = std::iter::once(&row.provider)
@@ -88,18 +90,22 @@ impl NativeIngress {
         Ok(())
     }
 
-    /// 调用方持有映射写锁，兼容监听占用同一份总量和提供端配额。
+    /// 调用方持有映射写锁，兼容服务统一计入一个独立配额并共享总量上限。
     pub(super) async fn check_compat_capacity(
         &self,
-        provider: &str,
+        provider: Option<&str>,
     ) -> Result<(), CompatPortError> {
-        let (mut total, counts) = self.compat_ports.provider_counts();
-        let mut provider_total = counts.get(provider).copied().unwrap_or_default();
+        let compat = self.compat_ports.counts();
+        let mut total = compat.total;
+        let mut subject_total = provider.map_or(compat.service, |id| {
+            compat.providers.get(id).copied().unwrap_or_default()
+        });
         let listeners = self.listeners.lock().await;
         for entry in listeners.values().filter(|entry| !entry.task.is_finished()) {
             total += 1;
-            let route = entry.route.borrow();
-            provider_total += usize::from(has_provider(&route, provider));
+            if let Some(id) = provider {
+                subject_total += usize::from(has_provider(&entry.route.borrow(), id));
+            }
         }
         if total >= LISTENER_LIMIT {
             return Err(CompatPortError::Limit);
@@ -107,8 +113,12 @@ impl NativeIngress {
         let limit = self
             .config()
             .map_or(0, |config| config.max_ports_per_provider);
-        if limit != 0 && provider_total >= limit {
-            return Err(CompatPortError::ProviderLimit);
+        if limit != 0 && subject_total >= limit {
+            return Err(if provider.is_some() {
+                CompatPortError::ProviderLimit
+            } else {
+                CompatPortError::ServiceLimit
+            });
         }
         Ok(())
     }
@@ -237,7 +247,7 @@ impl NativeIngress {
         if self.compat_port_occupied(port, key.kind) {
             return Err(PortError::Bind(io::Error::from(io::ErrorKind::AddrInUse)));
         }
-        let (compat_total, compat_counts) = self.compat_ports.provider_counts();
+        let compat = self.compat_ports.counts();
         let listeners = self.listeners.lock().await;
         let route_key = (owner.to_owned(), row.path.clone());
         let previous = listeners
@@ -257,7 +267,7 @@ impl NativeIngress {
                         has_provider(&route, provider)
                     })
                     .count()
-                    + compat_counts.get(provider).copied().unwrap_or_default();
+                    + compat.providers.get(provider).copied().unwrap_or_default();
                 if other_ports >= config.max_ports_per_provider {
                     return Err(PortError::ProviderLimit);
                 }
@@ -271,7 +281,7 @@ impl NativeIngress {
                 .values()
                 .filter(|entry| !entry.task.is_finished())
                 .count()
-                + compat_total
+                + compat.total
                 >= LISTENER_LIMIT
         {
             return Err(PortError::Limit);

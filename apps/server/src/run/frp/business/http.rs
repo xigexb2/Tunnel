@@ -1,7 +1,9 @@
 //! 在每个 HTTP 请求上选择 FRP 域名、路径和用户对应的代理。
 
-use super::{Business, HEADER_TIMEOUT, Protocol, Route, credentials};
+mod h2;
+use super::{BoxStream, Business, HEADER_TIMEOUT, Protocol, Route, credentials};
 use anyhow::{Context, Result, ensure};
+pub(super) use h2::serve as serve_h2;
 use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Uri, Version,
@@ -20,7 +22,7 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
-use tokio::{io::copy_bidirectional, net::TcpStream, task::JoinHandle, time::timeout};
+use tokio::{io::copy_bidirectional, task::JoinHandle, time::timeout};
 use tunnel_storage::normalize_public_host;
 
 const MAX_HEADERS: usize = 96;
@@ -31,7 +33,7 @@ type ProxyResponse = Response<UnsyncBoxBody<Bytes, hyper::Error>>;
 type UpgradeSlot = Mutex<Option<UpgradedConnection>>;
 
 pub(super) async fn serve(
-    socket: TcpStream,
+    socket: BoxStream,
     peer: SocketAddr,
     business: Arc<Business>,
 ) -> Result<()> {
@@ -78,7 +80,7 @@ async fn handle(
     {
         return response(StatusCode::BAD_REQUEST);
     }
-    let absolute = request.uri().authority().is_some();
+    let absolute = request.version() != Version::HTTP_2 && request.uri().authority().is_some();
     let host = request.uri().authority().cloned().or_else(|| {
         let name = request.headers().get(header::HOST)?.to_str().ok()?;
         Authority::try_from(name).ok()
@@ -167,7 +169,7 @@ async fn forward(
         .path_and_query()
         .map_or("/", |path| path.as_str());
     // HTTP 正向代理形式沿用完整 URI，其余请求保留原始路径和查询串。
-    if !connect && request.uri().scheme().is_none() {
+    if !connect && (request.version() == Version::HTTP_2 || request.uri().scheme().is_none()) {
         *request.uri_mut() = path.parse::<Uri>()?;
     }
     *request.version_mut() = Version::HTTP_11;

@@ -9,19 +9,19 @@ mod streams;
 mod visitors;
 
 use super::{
-    BoxStream,
+    BoxStream, FrpArgs,
     rate::{RateLimit, wrap_work},
     session::FrpSession,
 };
 use crate::run::frp_ingress::FrpIngress;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hyper::{HeaderMap, header::HeaderValue};
-use listeners::{ListenerLease, Listeners};
+use hyper::{HeaderMap, Version, header::HeaderValue};
+use listeners::{ListenerLease, Listeners, SharedRoutes};
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 use tokio::sync::Semaphore;
@@ -66,11 +66,13 @@ struct Route {
     request_headers: HeaderMap,
     response_headers: HeaderMap,
     rewrite_host: Option<HeaderValue>,
+    listener: Option<Weak<ListenerLease>>,
 }
 
 pub(super) struct Business {
     routes: Mutex<HashMap<RouteKey, RouteGroup>>,
     http: Option<SocketAddr>,
+    control: SocketAddr,
     https: Option<SocketAddr>,
     tcpmux: Option<SocketAddr>,
     subdomain_host: Option<String>,
@@ -85,6 +87,7 @@ pub(super) struct RouteLease {
     route: Arc<Route>,
     keys: Vec<RouteKey>,
     listener: Option<Arc<ListenerLease>>,
+    shared: Option<Arc<SharedRoutes>>,
 }
 
 impl RouteLease {
@@ -111,35 +114,25 @@ impl Drop for RouteLease {
                 }
             }
         }
+        // 在新一代路由可提交前关闭上一代没有剩余路由的前端连接。
+        self.shared.take();
     }
 }
 
 impl Business {
-    pub(super) fn new(
-        http: Option<SocketAddr>,
-        https: Option<SocketAddr>,
-        tcpmux: Option<SocketAddr>,
-        subdomain_host: Option<String>,
-        connect_passthrough: bool,
-        ingress: Arc<FrpIngress>,
-    ) -> Result<Arc<Self>> {
-        ensure!(
-            [http, https, tcpmux]
-                .into_iter()
-                .flatten()
-                .all(|address| address.port() != 0),
-            "FRP 域名代理入口需要明确的端口池端口"
-        );
+    pub(super) fn new(args: &FrpArgs, ingress: Arc<FrpIngress>) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             routes: Mutex::default(),
-            http,
-            https,
-            tcpmux,
-            subdomain_host: subdomain_host
+            http: args.frp_http,
+            https: args.frp_https,
+            tcpmux: args.frp_tcpmux,
+            control: args.frp_control,
+            subdomain_host: args
+                .frp_subdomain_host
                 .as_deref()
                 .map(normalize_public_host)
                 .transpose()?,
-            connect_passthrough,
+            connect_passthrough: args.frp_tcpmux_passthrough,
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             ingress,
             listeners: Listeners::default(),
@@ -152,7 +145,7 @@ impl Business {
         proxy: NewProxy,
     ) -> Result<(String, RouteLease)> {
         let (keys, remote, endpoint) = self.route_keys(&proxy)?;
-        let route = Arc::new(Route {
+        let mut route = Route {
             rate: RateLimit::from_proxy(&proxy),
             stopped: session.cancellation().child_token(),
             request_headers: headers(&proxy.headers)?,
@@ -162,16 +155,23 @@ impl Business {
                 .transpose()?,
             proxy,
             session,
+            listener: None,
+        };
+        let uses_control = endpoint.is_some_and(|(protocol, address)| {
+            matches!(protocol, Protocol::Http | Protocol::Https) && address == self.control
         });
         let listener = match endpoint {
             Some((protocol, address)) => Some(
                 self.listeners
-                    .acquire(self, &route.session.identity, protocol, address)
+                    .acquire(self, protocol, address, uses_control)
                     .await?,
             ),
             None => None,
         };
+        route.listener = listener.as_ref().map(Arc::downgrade);
+        let route = Arc::new(route);
         let mut routes = self.routes();
+        ensure!(route.active(), "FRP 路由在注册期间已被撤销");
         ensure!(
             routes
                 .values()
@@ -207,6 +207,13 @@ impl Business {
                 .members
                 .push(route.clone());
         }
+        let shared = if let (Some((protocol, _)), Some(listener)) = (endpoint, &listener)
+            && uses_control
+        {
+            Some(self.listeners.activate_shared(protocol, listener))
+        } else {
+            None
+        };
         Ok((
             remote,
             RouteLease {
@@ -214,8 +221,55 @@ impl Business {
                 route,
                 keys,
                 listener,
+                shared,
             },
         ))
+    }
+
+    /// 在控制端口上处理已有授权路由的 HTTP 连接
+    pub(super) async fn serve_shared_http(
+        self: &Arc<Self>,
+        io: BoxStream,
+        peer: SocketAddr,
+        version: Version,
+    ) -> Result<()> {
+        let connection = self.listeners.shared_connection(Protocol::Http)?;
+        let _permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .context("FRP 业务连接已达上限")?;
+        tokio::select! {
+            biased;
+            _ = connection.closed() => Ok(()),
+            result = async {
+                if version == Version::HTTP_2 {
+                    http::serve_h2(io, peer, self.clone()).await
+                } else {
+                    http::serve(io, peer, self.clone()).await
+                }
+            } => result,
+        }
+    }
+
+    /// 在控制端口上处理已有授权路由的标准 TLS 透传连接
+    pub(super) async fn serve_shared_https(
+        self: &Arc<Self>,
+        io: BoxStream,
+        peer: SocketAddr,
+        local: SocketAddr,
+    ) -> Result<()> {
+        let connection = self.listeners.shared_connection(Protocol::Https)?;
+        let _permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .context("FRP 业务连接已达上限")?;
+        tokio::select! {
+            biased;
+            _ = connection.closed() => Ok(()),
+            result = streams::https(io, peer, local, self) => result,
+        }
     }
 
     fn routes(&self) -> MutexGuard<'_, HashMap<RouteKey, RouteGroup>> {
@@ -226,6 +280,15 @@ impl Business {
 }
 
 impl Route {
+    /// 同时检查代理会话与公开端口租约，拒绝已撤销路由上的新请求
+    fn active(&self) -> bool {
+        !self.stopped.is_cancelled()
+            && self
+                .listener
+                .as_ref()
+                .is_none_or(|weak| weak.upgrade().is_some_and(|lease| lease.active()))
+    }
+
     async fn open(
         &self,
         src: Option<SocketAddr>,

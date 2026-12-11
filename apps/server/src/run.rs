@@ -135,6 +135,11 @@ impl RunArgs {
         }
     }
 
+    /// 保存直接从配置文件读取的 FRP token。
+    pub(crate) fn set_frp_auth_token(&mut self, token: Option<zeroize::Zeroizing<String>>) {
+        self.frp.frp_auth_token = token;
+    }
+
     /// 在异步运行开始前，按配置优先级选择初始管理员密码来源
     pub(crate) fn select_admin_password(
         &mut self,

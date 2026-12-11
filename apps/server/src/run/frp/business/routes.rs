@@ -134,7 +134,7 @@ impl Business {
         for _ in 0..group.members.len() {
             let route = &group.members[group.next % group.members.len()];
             group.next = group.next.wrapping_add(1);
-            if !route.stopped.is_cancelled() {
+            if route.active() {
                 return Some(route.clone());
             }
         }

@@ -199,19 +199,17 @@ pub(super) async fn run(
         native_trusted_proxies,
     );
     native.restore(&state).await?;
-    let frp_ingress = if frp.frp_enabled {
-        let provider = frp
-            .frp_provider
-            .clone()
-            .context("启用 FRP 时需要配置 FRP 提供端")?;
-        Some(Arc::new(super::frp_ingress::FrpIngress::new(
+    let frp_ingress = frp.frp_enabled.then(|| {
+        Arc::new(super::frp_ingress::FrpIngress::new(
             state.clone(),
             native.clone(),
-            provider,
-        )))
-    } else {
-        None
-    };
+            frp.frp_control,
+            gateway::CompatPortPolicy::new(
+                frp.frp_allow_port_groups.iter().cloned().collect(),
+                frp.frp_allow_ports.clone(),
+            ),
+        ))
+    });
     let frp_listener = frp::FrpListener::bind(frp, frp_ingress).await?;
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();

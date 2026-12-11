@@ -2,8 +2,9 @@
 
 use anyhow::{Context, Result, ensure};
 use clap::{ArgAction, Args, ValueEnum};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, ops::RangeInclusive, path::PathBuf, sync::Arc, time::Duration};
 use tunnel_frp::WireProtocol;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum FrpWireProtocol {
@@ -29,7 +30,7 @@ pub(in crate::run) struct FrpArgs {
     pub(in crate::run) frp_enabled: bool,
     /// FRP TCP、WebSocket 和 WSS 控制入口。
     #[arg(long, default_value = "0.0.0.0:9657")]
-    pub(super) frp_control: SocketAddr,
+    pub(in crate::run) frp_control: SocketAddr,
     /// FRP KCP 控制入口。
     #[arg(long)]
     pub(super) frp_kcp: Option<SocketAddr>,
@@ -39,12 +40,18 @@ pub(in crate::run) struct FrpArgs {
     /// FRP 协议版本，默认按连接识别。
     #[arg(long, value_enum, default_value = "auto")]
     pub(super) frp_wire_protocol: FrpWireProtocol,
-    /// FRP 凭据所属的 Tunnel 提供端设备标识。
-    #[arg(long, env = "TUNNEL_FRP_PROVIDER")]
-    pub(in crate::run) frp_provider: Option<String>,
-    /// FRP token 文件。token 验证模式下必填。
+    /// 直接从 YAML 读取的 FRP token。
+    #[arg(skip)]
+    pub(in crate::run) frp_auth_token: Option<Zeroizing<String>>,
+    /// FRP token 文件，可替代 YAML 中的 frp_auth_token。
     #[arg(long, env = "TUNNEL_FRP_AUTH_TOKEN_FILE")]
     pub(super) frp_auth_token_file: Option<PathBuf>,
+    /// 允许 FRP 使用的端口组标识，可配置多项。
+    #[arg(long, value_name = "GROUP_ID")]
+    pub(in crate::run) frp_allow_port_groups: Vec<String>,
+    /// 允许 FRP 使用的单个端口或闭区间，可配置多项。
+    #[arg(long, value_name = "PORT_OR_RANGE", value_parser = parse_port_range)]
+    pub(in crate::run) frp_allow_ports: Vec<RangeInclusive<u16>>,
     /// FRP OIDC 验证策略 JSON，包含 issuer、audience 和 JWKS。
     #[arg(long, env = "TUNNEL_FRP_AUTH_OIDC_FILE")]
     pub(super) frp_auth_oidc_file: Option<PathBuf>,
@@ -110,6 +117,10 @@ impl FrpArgs {
     }
 
     pub(super) fn token(&self) -> Result<Option<Arc<str>>> {
+        if let Some(token) = &self.frp_auth_token {
+            ensure!(!token.trim().is_empty(), "FRP token 不能为空");
+            return Ok(Some(Arc::from(token.as_str())));
+        }
         let Some(path) = &self.frp_auth_token_file else {
             return Ok(None);
         };
@@ -126,4 +137,22 @@ impl FrpArgs {
             .unwrap_or(if multiplexed { 0 } else { 90 });
         (seconds != 0).then(|| Duration::from_secs(seconds))
     }
+}
+
+fn parse_port_range(value: &str) -> Result<RangeInclusive<u16>, &'static str> {
+    fn parse_port(value: &str) -> Result<u16, &'static str> {
+        value
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("端口须为 1–65535")
+    }
+
+    let (start, end) = value.split_once('-').unwrap_or((value, value));
+    let (start, end) = (parse_port(start)?, parse_port(end)?);
+    if start > end {
+        return Err("起始端口不能大于结束端口");
+    }
+    Ok(start..=end)
 }

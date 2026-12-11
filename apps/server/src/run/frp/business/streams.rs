@@ -1,6 +1,6 @@
 //! TLS SNI 直通及 HTTP CONNECT 流接入。
 
-use super::{Business, HEADER_TIMEOUT, Protocol, Route, credentials};
+use super::{BoxStream, Business, HEADER_TIMEOUT, Protocol, Route, credentials};
 use anyhow::{Context, Result, ensure};
 use hyper::http::uri::Authority;
 use rustls::server::Acceptor;
@@ -21,8 +21,9 @@ const NOT_FOUND: &[u8] =
 const UNAUTHORIZED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Restricted\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 pub(super) async fn https(
-    mut socket: TcpStream,
+    mut socket: BoxStream,
     peer: SocketAddr,
+    local: SocketAddr,
     business: &Business,
 ) -> Result<()> {
     let (host, prefix) = timeout(HEADER_TIMEOUT, read_client_hello(&mut socket)).await??;
@@ -31,7 +32,7 @@ pub(super) async fn https(
         timeout(HEADER_TIMEOUT, socket.write_all(TLS_UNRECOGNIZED_NAME)).await??;
         return Ok(());
     };
-    relay(socket, peer, route, &prefix, None).await
+    relay(socket, peer, local, route, &prefix, None).await
 }
 
 pub(super) async fn connect(
@@ -66,21 +67,31 @@ pub(super) async fn connect(
         timeout(HEADER_TIMEOUT, socket.write_all(UNAUTHORIZED)).await??;
         return Ok(());
     }
+    let local = socket.local_addr()?;
+    let socket = Box::new(socket);
     if business.connect_passthrough {
-        relay(socket, peer, route, &prefix, None).await
+        relay(socket, peer, local, route, &prefix, None).await
     } else {
-        relay(socket, peer, route, &prefix[size..], Some(CONNECT_OK)).await
+        relay(
+            socket,
+            peer,
+            local,
+            route,
+            &prefix[size..],
+            Some(CONNECT_OK),
+        )
+        .await
     }
 }
 
 async fn relay(
-    mut socket: TcpStream,
+    mut socket: BoxStream,
     peer: SocketAddr,
+    local: SocketAddr,
     route: Arc<Route>,
     prefix: &[u8],
     reply: Option<&[u8]>,
 ) -> Result<()> {
-    let local = socket.local_addr()?;
     let (mut work, _) = route.open(Some(peer), Some(local)).await?;
     tokio::select! {
         biased;
@@ -118,7 +129,7 @@ async fn read_connect_header(socket: &mut TcpStream) -> Result<(Vec<u8>, usize)>
     }
 }
 
-async fn read_client_hello(socket: &mut TcpStream) -> Result<(Option<String>, Vec<u8>)> {
+async fn read_client_hello(socket: &mut BoxStream) -> Result<(Option<String>, Vec<u8>)> {
     let mut parser = Acceptor::default();
     let mut prefix = Vec::with_capacity(1024);
     let mut chunk = [0; 4096];

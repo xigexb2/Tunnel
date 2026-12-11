@@ -29,7 +29,7 @@ impl Authenticator {
                 );
                 ensure!(
                     token.is_some(),
-                    "FRP token 验证需要配置 --frp-auth-token-file"
+                    "FRP token 验证需要配置 frp_auth_token 或 --frp-auth-token-file"
                 );
                 None
             }

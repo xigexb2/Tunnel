@@ -1,6 +1,6 @@
 //! 维护 FRP 控制会话、工作连接池和同 run_id 的接替顺序。
 
-use super::{BoxStream, FrpIdentity, TransportOrigin, WRITE_TIMEOUT};
+use super::{BoxStream, TransportOrigin, WRITE_TIMEOUT};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{HashMap, VecDeque},
@@ -62,10 +62,8 @@ impl Registry {
         }
         if let Some(previous) = sessions.get(run_id) {
             ensure!(
-                previous.identity.owner == session.identity.owner
-                    && previous.identity.provider == session.identity.provider
-                    && previous.subject == session.subject,
-                "FRP run_id 已由其他提供端使用"
+                previous.subject == session.subject,
+                "FRP run_id 已由其他登录主体使用"
             );
             previous.cancel();
         }
@@ -135,7 +133,6 @@ impl Registry {
 
 pub(super) struct FrpSession {
     pub(super) origin: TransportOrigin,
-    pub(super) identity: FrpIdentity,
     pub(super) subject: Option<String>,
     protocol: WireProtocol,
     udp_binary: bool,
@@ -152,7 +149,6 @@ pub(super) struct FrpSession {
 
 pub(super) struct SessionParams {
     pub(super) origin: TransportOrigin,
-    pub(super) identity: FrpIdentity,
     pub(super) subject: Option<String>,
     pub(super) protocol: WireProtocol,
     pub(super) udp_binary: bool,
@@ -166,7 +162,6 @@ impl FrpSession {
     pub(super) fn new(params: SessionParams, commands: mpsc::Sender<Message>) -> Self {
         Self {
             origin: params.origin,
-            identity: params.identity,
             subject: params.subject,
             protocol: params.protocol,
             udp_binary: params.udp_binary,

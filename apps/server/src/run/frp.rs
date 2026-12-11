@@ -9,11 +9,12 @@ mod oidc;
 mod proxy;
 mod rate;
 mod session;
+mod tcp;
 
 pub(super) use args::FrpArgs;
 
 use super::{
-    frp_ingress::{FrpIdentity, FrpIngress},
+    frp_ingress::FrpIngress,
     frp_transport::{AcceptedStream, Carrier, Transport, build_tls_config},
     frp_udp_transport::{FrpKcpListener, FrpQuicListener},
 };
@@ -42,7 +43,6 @@ use tokio_util::sync::CancellationToken;
 type BoxStream = Box<dyn tunnel_transport::Io>;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_TCP_CARRIERS: usize = 256;
 const MAX_WIRE_STREAMS: usize = 1024;
 const MAX_POOLED_VISITORS: usize = 1024;
 const ACCEPT_QUEUE: usize = 128;
@@ -55,6 +55,7 @@ struct ActiveListener {
     quic: Option<FrpQuicListener>,
     transport: Transport,
     service: Arc<Service>,
+    shared: tcp::SharedPorts,
 }
 
 struct Service {
@@ -74,7 +75,8 @@ impl FrpListener {
         if !args.frp_enabled {
             return Ok(Self(None));
         }
-        let ingress = ingress.context("启用 FRP 时需要配置 --frp-provider")?;
+        let ingress = ingress.context("FRP 端口池入口未初始化")?;
+        let shared = tcp::SharedPorts::from_args(&args)?;
         let auth = Authenticator::load(&args)?;
         let tls = build_tls_config(
             args.frp_tls_cert_file.as_deref(),
@@ -97,14 +99,7 @@ impl FrpListener {
             args.frp_tls_force || args.frp_tls_trusted_ca_file.is_some(),
             args.frp_tcp_mux,
         );
-        let business = Business::new(
-            args.frp_http,
-            args.frp_https,
-            args.frp_tcpmux,
-            args.frp_subdomain_host.clone(),
-            args.frp_tcpmux_passthrough,
-            ingress.clone(),
-        )?;
+        let business = Business::new(&args, ingress.clone())?;
         tracing::info!(
             address = %tcp.local_addr()?,
             wire = ?args.frp_wire_protocol,
@@ -115,6 +110,7 @@ impl FrpListener {
             kcp,
             quic,
             transport,
+            shared,
             service: Arc::new(Service {
                 args,
                 auth,
@@ -158,7 +154,7 @@ impl ActiveListener {
         let result = tokio::select! {
             biased;
             _ = shutdown.cancelled() => Ok(()),
-            result = run_tcp(self.tcp, self.transport.clone(), streams.clone()) => result,
+            result = tcp::run(self.tcp, self.transport.clone(), streams.clone(), service.business.clone(), self.shared) => result,
             result = kcp => result,
             result = quic => result,
             result = &mut wire => return result,
@@ -166,37 +162,6 @@ impl ActiveListener {
         service.shutdown.cancel();
         wire.await?;
         result
-    }
-}
-
-async fn run_tcp(
-    listener: TcpListener,
-    transport: Transport,
-    streams: mpsc::Sender<AcceptedStream>,
-) -> Result<()> {
-    let mut carriers = JoinSet::new();
-    loop {
-        tokio::select! {
-            biased;
-            Some(result) = carriers.join_next() => {
-                if let Err(error) = result {
-                    tracing::warn!(%error, "FRP TCP 传输任务异常退出");
-                }
-            }
-            accepted = listener.accept() => {
-                let (stream, peer) = accepted.context("接受 FRP TCP 连接")?;
-                if carriers.len() >= MAX_TCP_CARRIERS {
-                    continue;
-                }
-                let transport = transport.clone();
-                let streams = streams.clone();
-                carriers.spawn(async move {
-                    if let Err(error) = transport.serve(Box::new(stream), peer, streams).await {
-                        tracing::debug!(%peer, %error, "FRP TCP 传输连接结束");
-                    }
-                });
-            }
-        }
     }
 }
 

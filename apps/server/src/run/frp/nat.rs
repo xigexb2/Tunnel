@@ -254,9 +254,7 @@ impl Rendezvous {
             biased;
             _ = proxy_stop.cancelled() => {},
             _ = owner.cancellation().cancelled() => {},
-            _ = owner.identity.cancelled() => {},
             _ = visitor.cancellation().cancelled() => {},
-            _ = visitor.identity.cancelled() => {},
             result = self.exchange(&visitor) => {
                 if let Err(error) = result {
                     tracing::debug!(proxy = ?self.visitor.proxy_name, %error, "FRP XTCP 会合结束");

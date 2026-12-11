@@ -10,7 +10,7 @@ use std::{future::poll_fn, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::mpsc,
-    time::{Instant, MissedTickBehavior, interval_at, timeout},
+    time::{Instant, MissedTickBehavior, interval_at, timeout, timeout_at},
 };
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::{
@@ -36,13 +36,13 @@ pub(super) use tls::build_tls_config;
 pub(super) use tunnel_transport::Io;
 
 /// 承载识别和 TLS、WebSocket 握手合计允许的秒数
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// FRP v0.72.0 的 WebSocket 升级路径
 const WEBSOCKET_PATH: &str = "/~!frp";
 /// FRP 客户端可在标准 TLS ClientHello 前发送的兼容标记
 const CUSTOM_TLS_FIRST_BYTE: u8 = 0x17;
 /// 标准 TLS 握手记录类型
-const TLS_HANDSHAKE: u8 = 0x16;
+pub(super) const TLS_HANDSHAKE: u8 = 0x16;
 /// 单条 WebSocket 消息和帧的最大字节数
 const MAX_WEBSOCKET_PAYLOAD: usize = 6 * 1024 * 1024;
 /// 每条 yamux 承载可并存的子流数
@@ -124,13 +124,15 @@ impl Transport {
     /// 识别 TCP 上的承载协议并派发其 FRP 流
     ///
     /// 丢弃任务会关闭尚未移交的连接，复用承载被关闭时，其已移交子流结束
-    pub(super) async fn serve(
+    pub(super) async fn serve_tcp(
         &self,
         io: Box<dyn Io>,
         peer: SocketAddr,
         streams: mpsc::Sender<AcceptedStream>,
+        websocket: bool,
+        deadline: Instant,
     ) -> Result<()> {
-        let io = timeout(HANDSHAKE_TIMEOUT, self.detect_tcp(io))
+        let io = timeout_at(deadline, self.detect_tcp(io, websocket))
             .await
             .context("FRP TCP 承载握手超时")??;
         self.serve_streams(io, peer, streams).await
@@ -150,14 +152,14 @@ impl Transport {
     }
 
     /// 按首字节选择外层协议，再按 FRP 客户端的顺序解开 TLS 和 WebSocket
-    async fn detect_tcp(&self, io: Box<dyn Io>) -> Result<Box<dyn Io>> {
+    async fn detect_tcp(&self, io: Box<dyn Io>, websocket: bool) -> Result<Box<dyn Io>> {
+        if websocket {
+            // websocket 先升级，再在帧内运行可选的 FRP TLS
+            let websocket = accept_websocket(io).await?;
+            return self.detect_tls(BufReader::new(websocket)).await;
+        }
         let mut io = BufReader::new(io);
         match first_byte(&mut io).await? {
-            b'G' => {
-                // websocket 的 TLS 握手在 WebSocket 帧内进行，关闭 TLS 时直接使用帧内字节
-                let websocket = accept_websocket(Box::new(io)).await?;
-                self.detect_tls(BufReader::new(websocket)).await
-            }
             TLS_HANDSHAKE | CUSTOM_TLS_FIRST_BYTE => {
                 // wss 在标准 TLS 握手之后发送 HTTP 升级请求
                 let mut tls = BufReader::new(self.detect_tls(io).await?);
