@@ -67,26 +67,6 @@ pub(super) fn socket_resource_ports(endpoints: &PublicEndpoints) -> [Option<u16>
     ]
 }
 
-fn validate_port_resources(
-    native: &NativeIngress,
-    endpoints: &PublicEndpoints,
-    ports: &[u16],
-) -> Result<(), ApiError> {
-    let route_ports = socket_resource_ports(endpoints);
-    if !ports.iter().all(|port| {
-        native
-            .config()
-            .is_some_and(|config| config.allows_port(*port))
-            || route_ports.contains(&Some(*port))
-    }) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "端口须为 1–65535 且避开服务端专用入口端口",
-        ));
-    }
-    Ok(())
-}
-
 async fn list_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
@@ -205,11 +185,12 @@ async fn add_ports(
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(monitor): Extension<port_probe::PortPoolProbe>,
     headers: HeaderMap,
-    Extension(endpoints): Extension<PublicEndpoints>,
     Json(input): Json<PortBatchAdd>,
 ) -> Api {
     write_guard(&headers)?;
-    validate_port_resources(&native, &endpoints, &input.ports)?;
+    if input.ports.contains(&0) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "端口须为 1–65535"));
+    }
     let guard = Arc::clone(&state.mapping_gate).write_owned().await;
     auth(&state, &headers, Permission::Accounts).await?;
     tokio::spawn(async move {
@@ -236,9 +217,6 @@ async fn update_ports(
     Json(input): Json<PortBatchUpdate>,
 ) -> Api {
     write_guard(&headers)?;
-    if input.enabled == Some(true) {
-        validate_port_resources(&native, &endpoints, &input.ports)?;
-    }
     let guard = Arc::clone(&state.mapping_gate).write_owned().await;
     auth(&state, &headers, Permission::Accounts).await?;
     tokio::spawn(async move {
