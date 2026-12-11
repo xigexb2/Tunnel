@@ -59,7 +59,7 @@ When the server first initializes `admin`, command-line options override environ
 
 The table lists binary defaults. With Docker bridge networking, publish listeners as needed for your deployment. [Nginx example](../../deploy/nginx-console.conf)
 
-New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. Tunnel reserves its own listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
+New installations start with an empty port pool and no port groups. Under **Resources → Port Resources**, create a port group and register an external port from `1–65535` before creating a native TCP or UDP mapping on that port. The port pool accepts Tunnel service port numbers. The gateway reserves those numbers when checking native mappings. TCP and UDP can use the same business port number independently. The server starts listening when an enabled mapping takes effect. Binding a port depends on host availability and operating system permissions. Before deleting a group, move its ports to another group or remove them from the pool.
 
 The server probes port binding in the pool every 45 seconds. Select **Test** on a row in **Port Resources** to check that port immediately.
 

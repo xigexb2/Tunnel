@@ -55,7 +55,7 @@ impl Service {
 
     async fn login(
         &self,
-        mut codec: FrpCodec<BoxStream>,
+        codec: FrpCodec<BoxStream>,
         login: Login,
         origin: TransportOrigin,
     ) -> Result<()> {

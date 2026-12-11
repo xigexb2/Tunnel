@@ -9,6 +9,7 @@ import { useConsole } from '../store'
 import MappingApplyStatus from './MappingApplyStatus.vue'
 import MappingBatchDialog from './MappingBatchDialog.vue'
 import MappingDeleteDialog from './MappingDeleteDialog.vue'
+import MappingBulkDeleteDialog from './MappingBulkDeleteDialog.vue'
 import MappingRowActions from './mapping-list/MappingRowActions.vue'
 import MappingRowStatus from './mapping-list/MappingRowStatus.vue'
 import { mappingRelayText } from './mapping-fields'
@@ -34,6 +35,7 @@ const consoleState = useConsole()
 const compact = useCompactContent()
 const canBatch = computed(() => consoleState.can('mappings.batch'))
 const canDelete = computed(() => consoleState.can('mappings.delete'))
+const canSelect = computed(() => canBatch.value || canDelete.value)
 const keyword = ref('')
 const kind = ref<Mapping['kind']>()
 const status = ref<keyof typeof mappingStatuses>()
@@ -50,6 +52,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => matchi
 const selected = ref(new Set<string>())
 const batch = ref<{ rows: Mapping[]; enabled: boolean }>()
 const deletingPath = ref<string>()
+const deletingRows = ref<Mapping[]>()
 const selectedRows = computed(() => matching.value.filter(row => selected.value.has(row.path)))
 const pageSelection = computed(() => visibleRows.value.filter(row => selected.value.has(row.path)).length)
 const allSelected = computed(() => visibleRows.value.length > 0 && pageSelection.value === visibleRows.value.length)
@@ -94,15 +97,16 @@ function activating(row: Mapping) {
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
       <slot name="tools" :matching="matching" />
     </div>
-    <div v-if="canBatch && selectedRows.length" class="mapping-selection">
+    <div v-if="canSelect && selectedRows.length" class="mapping-selection">
       <span aria-live="polite">已选 {{ selectedRows.length }} / {{ mappingBatchLimit }}</span>
-      <a-button size="small" :disabled="busy" @click="batch = { rows: selectedRows, enabled: true }">批量启用</a-button>
-      <a-button size="small" danger :disabled="busy" @click="batch = { rows: selectedRows, enabled: false }">批量停用</a-button>
+      <a-button v-if="canBatch" size="small" :disabled="busy" @click="batch = { rows: selectedRows, enabled: true }">批量启用</a-button>
+      <a-button v-if="canBatch" size="small" danger :disabled="busy" @click="batch = { rows: selectedRows, enabled: false }">批量停用</a-button>
+      <a-button v-if="canDelete" size="small" danger type="primary" :disabled="busy" @click="deletingRows = [...selectedRows]">批量删除</a-button>
       <a-button type="link" size="small" :disabled="busy" @click="selected.clear()">取消选择</a-button>
     </div>
     <business-table :data="visibleRows" :loading="busy" stripe :row-config="{ keyField: 'path' }"
-      empty-text="暂无匹配的映射" :custom-selection="canBatch" :first-row="(page - 1) * pageSize">
-      <template v-if="canBatch" #selection>
+      empty-text="暂无匹配的映射" :custom-selection="canSelect" :first-row="(page - 1) * pageSize">
+      <template v-if="canSelect" #selection>
       <vxe-column :width="compact ? 38 : 48" align="center">
         <template #header>
           <Checkbox v-if="canSelectAll" aria-label="选择当前页全部映射" :checked="allSelected"
@@ -163,6 +167,8 @@ function activating(row: Mapping) {
       @changed="batchChanged" @close="batch = undefined" />
     <MappingDeleteDialog v-if="canDelete && deletingPath" :key="deletingPath" :path="deletingPath"
       @changed="emit('updated')" @close="deletingPath = undefined" />
+    <MappingBulkDeleteDialog v-if="canDelete && deletingRows" :rows="deletingRows"
+      @changed="batchChanged" @close="deletingRows = undefined" />
   </section>
 </template>
 
