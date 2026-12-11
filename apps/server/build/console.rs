@@ -11,8 +11,8 @@ use std::{
 
 /// 验证构建所需的控制台资源清单，并输出供运行时静态读取的构建产物
 pub(super) fn embed() -> io::Result<()> {
-    let bundle =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/console/dist-embed/console.json");
+    // Cargo 在当前包目录执行构建脚本。相对路径也让增量检查跟踪当前工作树。
+    let bundle = Path::new("../../web/console/dist-embed/console.json");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build/console.rs");
     println!("cargo::rerun-if-changed={}", bundle.display());
