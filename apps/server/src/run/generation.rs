@@ -84,7 +84,7 @@ pub(super) async fn run(
     ]);
     endpoints.extend(hooks.reserved_endpoints());
     endpoints.extend(device_web.reserved_endpoints());
-    endpoints.extend(neutrino.reserved_endpoints());
+    endpoints.extend(neutrino.reserved_endpoints()?);
     // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
     let reserved_ports = ingress::reserved_ports(
         &endpoints,
@@ -136,7 +136,6 @@ pub(super) async fn run(
     let rotation = admin::GatewayRotation::load(&db, host.clone(), root, issuer.clone()).await?;
     let metrics = metrics.bind().await?;
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
-    let neutrino_listener = neutrino::NeutrinoListener::bind(neutrino).await?;
     let gateway_addr = ingress.visitor_addr()?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
     let public_config = gateway::PublicListenerConfig {
@@ -199,6 +198,7 @@ pub(super) async fn run(
         native_trusted_proxies,
     );
     native.restore(&state).await?;
+    let neutrino_listener = neutrino::NeutrinoListener::bind(neutrino, state.db.clone()).await?;
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
@@ -278,7 +278,7 @@ pub(super) async fn run(
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
         result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
-        result = neutrino_listener.run() => result,
+        result = neutrino_listener.run(state.clone(), native.clone()) => result,
         result = &mut mqtt_bridge => {
             mqtt_finished = true;
             result

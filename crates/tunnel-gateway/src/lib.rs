@@ -35,7 +35,9 @@ mod work_mux;
 pub use connections::{QuicVisitor, RelayListeners, WebHost};
 pub use device_key::DeviceEnrollment;
 pub use mqtt::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics, run_mqtt};
-pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError};
+pub use native::{
+    CompatPort, CompatPortError, NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError,
+};
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{

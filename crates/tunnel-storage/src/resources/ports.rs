@@ -215,6 +215,21 @@ impl Database {
         self.native_port_permitted_for(owner, mapping, &[]).await
     }
 
+    /// 根据端口登记和授权组判断指定提供端是否可用，调用方核实提供端归属。
+    pub async fn provider_port_permitted(
+        &self,
+        owner: &str,
+        provider: &str,
+        port: u16,
+    ) -> Result<bool> {
+        Ok(self
+            .port_access(port)
+            .await?
+            .is_some_and(|(scope, assignee, enabled)| {
+                enabled && scope.allows(&assignee, owner, provider)
+            }))
+    }
+
     /// 一个入口只能转发给均获端口组授权的提供端。
     pub async fn native_port_permitted_for(
         &self,

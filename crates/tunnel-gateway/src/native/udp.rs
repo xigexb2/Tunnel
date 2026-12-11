@@ -32,9 +32,12 @@ pub(super) use wire::udp_packet::PacketSocket;
 
 const PER_PORT_PEERS: usize = 128;
 const PEER_QUEUE: usize = 4;
-const MAX_CREDIT: usize = 512 * 1024;
-const RESPONSE_MULTIPLIER: usize = 16;
-const HEADER_BUDGET: usize = 48;
+/// 单个 UDP 来源能累积的最大回包字节额度。
+pub(crate) const MAX_CREDIT: usize = 512 * 1024;
+/// 每个请求允许的最大回包倍数。
+pub(crate) const RESPONSE_MULTIPLIER: usize = 16;
+/// 每个数据报计入额度的 IP 和 UDP 包头字节数。
+pub(crate) const HEADER_BUDGET: usize = 48;
 
 struct Peer {
     task: Id,

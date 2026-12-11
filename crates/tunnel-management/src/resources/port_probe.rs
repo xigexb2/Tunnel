@@ -57,6 +57,19 @@ pub(super) struct Probe {
     socket_ports: [(Option<SocketAddr>, bool); 2],
 }
 
+/// 将当前兼容入口的租约合并到端口资源的占用标志。
+pub(super) fn merge_compat_usage(
+    entries: &mut [PortPoolEntry],
+    compat: &HashMap<u16, (bool, bool)>,
+) {
+    for entry in entries {
+        if let Some(&(tcp, udp)) = compat.get(&entry.port) {
+            entry.tcp_allocated |= tcp;
+            entry.udp_allocated |= udp;
+        }
+    }
+}
+
 impl Probe {
     pub(super) async fn snapshot(native: &NativeIngress, endpoints: &PublicEndpoints) -> Self {
         let native_ports = native.listening_ports().await;
