@@ -21,19 +21,18 @@ pub struct NeutrinoAuth {
 }
 
 impl NeutrinoAuth {
-    /// 读取 `license_key,client_id`，也支持仅发送 license 的客户端。
+    /// 读取 `license_key,client_id`，也支持仅发送 license 的客户端。凭据和标识按原文匹配。
     ///
     /// # Errors
     ///
     /// license 为空或分隔符多于一个时返回错误。
     pub fn parse(info: &str) -> Result<Self> {
         let (license_key, client_id) = info.split_once(',').unwrap_or((info, ""));
-        let license_key = license_key.trim();
-        ensure!(!license_key.is_empty(), "中微子 license 为空");
+        ensure!(!license_key.trim().is_empty(), "中微子 license 为空");
         ensure!(!client_id.contains(','), "中微子认证帧格式无效");
         Ok(Self {
             license_key: license_key.to_owned(),
-            client_id: client_id.trim().to_owned(),
+            client_id: client_id.to_owned(),
         })
     }
 }

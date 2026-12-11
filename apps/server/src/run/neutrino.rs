@@ -10,6 +10,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_rustls::TlsAcceptor;
+use tokio_util::sync::CancellationToken;
 use tunnel_gateway::{
     NativeIngress,
     neutrino::{
@@ -135,36 +136,53 @@ impl NeutrinoListener {
         })))
     }
 
-    /// 接受连接并进行独立协议处理。丢弃运行任务会停止监听并取消尚未结束的接入任务。
-    pub(super) async fn run(self, state: Arc<State>, native: Arc<NativeIngress>) -> Result<()> {
-        let Self(Some(listener)) = self else {
-            return pending().await;
+    /// 接受连接。关闭监听后等待业务任务释放连接和端口租约。
+    pub(super) async fn run(
+        self,
+        state: Arc<State>,
+        native: Arc<NativeIngress>,
+        shutdown: CancellationToken,
+    ) -> Result<()> {
+        let Self(Some(EnabledListener {
+            plain,
+            tls,
+            runtime,
+            authenticator,
+            mappings,
+        })) = self
+        else {
+            shutdown.cancelled().await;
+            return Ok(());
         };
-        let handler = Arc::new(NeutrinoBusiness::new(state, native, listener.mappings));
+        let handler = Arc::new(NeutrinoBusiness::new(state, native, mappings));
         let mut tasks = JoinSet::new();
-        loop {
+        let result = loop {
             // 先收完已结束的任务，在两个监听都忙时仍及时释放任务记录。
             while let Some(result) = tasks.try_join_next() {
                 log_task_exit(result);
             }
             let (stream, peer, tls) = tokio::select! {
-                accepted = accept(listener.plain.as_ref()) => {
-                    let (stream, peer) = accepted.context("接受中微子明文连接")?;
-                    (stream, peer, None)
-                }
-                accepted = accept_tls(listener.tls.as_ref()) => accepted?,
+                () = shutdown.cancelled() => break Ok(()),
+                accepted = accept(plain.as_ref()) => match accepted {
+                    Ok((stream, peer)) => (stream, peer, None),
+                    Err(error) => break Err(error).context("接受中微子明文连接"),
+                },
+                accepted = accept_tls(tls.as_ref()) => match accepted {
+                    Ok(accepted) => accepted,
+                    Err(error) => break Err(error),
+                },
                 Some(result) = tasks.join_next() => {
                     log_task_exit(result);
                     continue;
                 }
             };
             // 握手开始前就占用共享名额，随后由协议流持有到连接关闭。
-            let Some(permit) = listener.runtime.try_acquire_connection() else {
+            let Some(permit) = runtime.try_acquire_connection() else {
                 tracing::debug!(%peer, "中微子连接达到并发上限");
                 continue;
             };
-            let runtime = listener.runtime.clone();
-            let authenticator = listener.authenticator.clone();
+            let runtime = runtime.clone();
+            let authenticator = authenticator.clone();
             let handler = handler.clone();
             tasks.spawn(async move {
                 let result = match tls {
@@ -198,7 +216,11 @@ impl NeutrinoListener {
                     tracing::debug!(%peer, %error, "中微子客户端连接已结束");
                 }
             });
-        }
+        };
+        drop(plain);
+        drop(tls);
+        tasks.shutdown().await;
+        result
     }
 }
 

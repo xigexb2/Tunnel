@@ -1,8 +1,10 @@
 //! 在每个 HTTP 请求上选择 FRP 域名、路径和用户对应的代理。
 
+mod connection;
 mod h2;
 use super::{BoxStream, Business, HEADER_TIMEOUT, Protocol, Route, credentials};
 use anyhow::{Context, Result, ensure};
+pub(super) use connection::serve;
 pub(super) use h2::serve as serve_h2;
 use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
 use hyper::{
@@ -10,12 +12,10 @@ use hyper::{
     body::{Body, Bytes, Frame, Incoming, SizeHint},
     header::{self, HeaderName, HeaderValue},
     http::uri::Authority,
-    service::service_fn,
     upgrade::{self, OnUpgrade},
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use std::{
-    convert::Infallible,
     net::SocketAddr,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -31,38 +31,6 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 type ProxyResponse = Response<UnsyncBoxBody<Bytes, hyper::Error>>;
 type UpgradeSlot = Mutex<Option<UpgradedConnection>>;
-
-pub(super) async fn serve(
-    socket: BoxStream,
-    peer: SocketAddr,
-    business: Arc<Business>,
-) -> Result<()> {
-    let slot = Arc::new(UpgradeSlot::default());
-    let pending = slot.clone();
-    hyper::server::conn::http1::Builder::new()
-        .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_TIMEOUT)
-        .max_headers(MAX_HEADERS)
-        .max_buf_size(MAX_BUFFER)
-        .serve_connection(
-            TokioIo::new(socket),
-            service_fn(move |request| {
-                let pending = pending.clone();
-                let business = business.clone();
-                async move { Ok::<_, Infallible>(handle(request, &business, peer, &pending).await) }
-            }),
-        )
-        .with_upgrades()
-        .await?;
-    let upgrade = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(upgrade) = upgrade {
-        upgrade.relay().await?;
-    }
-    Ok(())
-}
 
 async fn handle(
     request: Request<Incoming>,

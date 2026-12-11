@@ -1,6 +1,6 @@
 //! FRP 入口的可管理设置与密钥变更
 
-use super::{SecretUpdate, normalize_certificate, validate_material};
+use super::{MAX_CERTIFICATE_PEM_BYTES, SecretUpdate, normalize_certificate, validate_material};
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -163,11 +163,15 @@ impl FrpSettings {
         );
         validate_material(&self.auth_token, 4 * 1024, "FRP Token 格式无效")?;
         validate_material(&self.auth_oidc_json, 256 * 1024, "FRP OIDC 策略长度无效")?;
-        validate_material(&self.tls_cert_pem, 64 * 1024, "FRP TLS 证书链长度无效")?;
+        validate_material(
+            &self.tls_cert_pem,
+            MAX_CERTIFICATE_PEM_BYTES,
+            "FRP TLS 证书链长度无效",
+        )?;
         validate_material(&self.tls_key_pem, 64 * 1024, "FRP TLS 私钥长度无效")?;
         validate_material(
             &self.tls_trusted_ca_pem,
-            64 * 1024,
+            MAX_CERTIFICATE_PEM_BYTES,
             "FRP TLS 客户端 CA 长度无效",
         )?;
         Ok(())

@@ -3,7 +3,6 @@
 use super::{frp, frp_ingress::FrpIngress, ingress, neutrino};
 use anyhow::{Result, ensure};
 use std::{
-    future::pending,
     net::{IpAddr, SocketAddr},
     sync::Arc,
 };
@@ -41,6 +40,15 @@ impl Ports {
 
     pub(super) fn core_reserved(&self) -> &[u16] {
         &self.reserved
+    }
+
+    pub(super) fn compatibility_reserved(&self, prepared: &Prepared) -> Vec<u16> {
+        prepared
+            .reserved
+            .iter()
+            .copied()
+            .filter(|port| self.reserved.binary_search(port).is_err())
+            .collect()
     }
 
     pub(super) fn prepare(
@@ -163,9 +171,12 @@ pub(super) async fn run_neutrino(
     listener: Option<neutrino::NeutrinoListener>,
     state: Arc<State>,
     native: Arc<NativeIngress>,
+    shutdown: CancellationToken,
 ) -> Result<()> {
-    match listener {
-        Some(listener) => listener.run(state, native).await,
-        None => pending().await,
+    if let Some(listener) = listener {
+        listener.run(state, native, shutdown).await
+    } else {
+        shutdown.cancelled().await;
+        Ok(())
     }
 }

@@ -16,6 +16,8 @@ pub use neutrino::{NeutrinoCredential, NeutrinoMapping, NeutrinoProtocol, Neutri
 pub(super) use routes::router;
 pub use store::CompatClients;
 
+const MAX_CERTIFICATE_PEM_BYTES: usize = 64 * 1024;
+
 #[derive(Clone, Copy)]
 enum Protocol {
     Frp,
@@ -66,6 +68,11 @@ fn validate_material(value: &Option<Zeroizing<String>>, limit: usize, message: &
 fn normalize_certificate(value: &mut Option<Zeroizing<String>>) -> Result<()> {
     if let Some(pem) = value {
         let normalized = tunnel_pki::public_certificate_pem(pem)?;
+        // 按 PEM 规范折行后大小可能增加，写入前仍须满足读取和后续保存的上限
+        ensure!(
+            normalized.len() <= MAX_CERTIFICATE_PEM_BYTES,
+            "规范化后的 TLS 证书 PEM 超过 64 KiB"
+        );
         *pem = Zeroizing::new(normalized);
     }
     Ok(())

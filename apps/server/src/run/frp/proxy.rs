@@ -67,7 +67,7 @@ impl ProxyTask {
         self.stop.cancel();
     }
 
-    async fn join(mut self) {
+    async fn join(&mut self) {
         let _ = (&mut self.task).await;
     }
 }
@@ -145,9 +145,11 @@ impl ProxySet {
     }
 
     pub(super) async fn close(&mut self, name: &str) {
-        if let Some(task) = self.0.remove(name) {
+        if let Some(task) = self.0.get_mut(name) {
+            // 等待期间保留任务，控制会话退出时仍能等待端口租约释放。
             task.cancel();
             task.join().await;
+            self.0.remove(name);
         }
     }
 
@@ -156,7 +158,7 @@ impl ProxySet {
         for task in tasks.values() {
             task.cancel();
         }
-        for task in tasks.into_values() {
+        for mut task in tasks.into_values() {
             task.join().await;
         }
     }

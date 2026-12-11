@@ -8,13 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{mem, sync::Arc};
 use tokio::sync::{Mutex, Semaphore, watch};
-use tunnel_storage::{Database, DeviceKeyCipher};
+use tunnel_session::State;
+use tunnel_storage::DeviceKeyCipher;
 use zeroize::Zeroizing;
 
 const NAMESPACE: &str = "compat_clients";
 const KEY: &str = "settings";
 
-type Validator = dyn Fn(&FrpSettings, &NeutrinoSettings) -> Result<()> + Send + Sync;
+type Validator = dyn Fn(&FrpSettings, &NeutrinoSettings) -> Result<Vec<u16>> + Send + Sync;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -23,12 +24,18 @@ struct Settings {
     neutrino: NeutrinoSettings,
 }
 
+struct PreparedChange {
+    sealed: Vec<u8>,
+    view: Value,
+    reserved_ports: Vec<u16>,
+}
+
 /// 数据库中的兼容设置及其进程内变更通知
 #[derive(Clone)]
 pub struct CompatClients(Arc<Inner>);
 
 struct Inner {
-    db: Arc<Database>,
+    state: Arc<State>,
     cipher: Arc<DeviceKeyCipher>,
     validate: Box<Validator>,
     writes: Mutex<()>,
@@ -45,14 +52,14 @@ struct RuntimeStatus {
 }
 
 impl CompatClients {
-    /// 使用部署密钥保护配置，并让调用方验证完整候选配置
+    /// 使用部署密钥保护配置。调用方验证完整候选配置并返回待预留的兼容控制端口
     pub fn new(
-        db: Arc<Database>,
+        state: Arc<State>,
         cipher: Arc<DeviceKeyCipher>,
-        validate: impl Fn(&FrpSettings, &NeutrinoSettings) -> Result<()> + Send + Sync + 'static,
+        validate: impl Fn(&FrpSettings, &NeutrinoSettings) -> Result<Vec<u16>> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Inner {
-            db,
+            state,
             cipher,
             validate: Box::new(validate),
             writes: Mutex::new(()),
@@ -71,6 +78,15 @@ impl CompatClients {
     /// 订阅持久化后的变更，通知值用于识别新事件
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.0.changes.subscribe()
+    }
+
+    /// 检查是否可预留兼容控制端口。并发管理请求须持有映射写锁
+    pub async fn check_reserved_ports(&self, ports: &[u16]) -> Result<bool> {
+        if ports.is_empty() {
+            return Ok(true);
+        }
+        let occupied = self.0.state.db.port_occupation().await?;
+        Ok(ports.iter().all(|port| !occupied.contains_key(port)))
     }
 
     /// 记录本代监听器的应用结果，错误信息须适合传给管理台
@@ -110,7 +126,7 @@ impl CompatClients {
     }
 
     async fn read(&self) -> Result<(Option<Vec<u8>>, Settings)> {
-        let raw = self.0.db.runtime_value(NAMESPACE, KEY).await?;
+        let raw = self.0.state.db.runtime_value(NAMESPACE, KEY).await?;
         let cipher = self.0.cipher.clone();
         tokio::task::spawn_blocking(move || {
             let settings = match &raw {
@@ -126,24 +142,38 @@ impl CompatClients {
         .context("读取兼容客户端配置任务失败")?
     }
 
-    pub(super) async fn update_frp(&self, update: FrpUpdate) -> Result<Value, ApiError> {
-        self.commit(Protocol::Frp, update.revision, move |settings, revision| {
-            settings.frp = update.apply(mem::take(&mut settings.frp), revision);
-        })
+    pub(super) async fn update_frp(
+        &self,
+        update: FrpUpdate,
+        actor: String,
+    ) -> Result<Value, ApiError> {
+        self.commit(
+            Protocol::Frp,
+            update.revision,
+            actor,
+            "save_compat_client_settings",
+            move |settings, revision| {
+                settings.frp = update.apply(mem::take(&mut settings.frp), revision);
+            },
+        )
         .await
-        .map(|(_, view)| view)
     }
 
-    pub(super) async fn update_neutrino(&self, update: NeutrinoUpdate) -> Result<Value, ApiError> {
+    pub(super) async fn update_neutrino(
+        &self,
+        update: NeutrinoUpdate,
+        actor: String,
+    ) -> Result<Value, ApiError> {
         self.commit(
             Protocol::Neutrino,
             update.revision,
+            actor,
+            "save_compat_client_settings",
             move |settings, revision| {
                 settings.neutrino = update.apply(mem::take(&mut settings.neutrino), revision);
             },
         )
         .await
-        .map(|(_, view)| view)
     }
 
     /// 替换证书与私钥时保留同一协议的其余设置，并原子发布修订
@@ -153,10 +183,13 @@ impl CompatClients {
         expected_revision: u64,
         cert_pem: Zeroizing<String>,
         key_pem: Zeroizing<String>,
-    ) -> Result<(u64, Value), ApiError> {
+        actor: String,
+    ) -> Result<Value, ApiError> {
         self.commit(
             protocol,
             expected_revision,
+            actor,
+            "generate_compat_client_tls",
             move |settings, revision| match protocol {
                 Protocol::Frp => {
                     settings.frp.revision = revision;
@@ -177,8 +210,10 @@ impl CompatClients {
         &self,
         protocol: Protocol,
         expected_revision: u64,
+        actor: String,
+        action: &'static str,
         update: impl FnOnce(&mut Settings, u64) + Send + 'static,
-    ) -> Result<(u64, Value), ApiError> {
+    ) -> Result<Value, ApiError> {
         let pending = self.0.pending.clone().try_acquire_owned().map_err(|_| {
             ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -186,7 +221,7 @@ impl CompatClients {
             )
         })?;
         let store = self.clone();
-        // 已受理的请求即使断开也完成写入和运行时通知
+        // 已受理的请求即使断开也完成写入、审计和运行时通知
         tokio::spawn(async move {
             let _pending = pending;
             let _writes = store.0.writes.lock().await;
@@ -201,12 +236,27 @@ impl CompatClients {
             let revision = revision.checked_add(1).ok_or_else(conflict)?;
             update(&mut settings, revision);
             let prepare = store.clone();
-            let (sealed, view) =
-                tokio::task::spawn_blocking(move || prepare.prepare(settings, protocol))
-                    .await
-                    .map_err(unavailable)??;
+            let PreparedChange {
+                sealed,
+                view,
+                reserved_ports,
+            } = tokio::task::spawn_blocking(move || prepare.prepare(settings, protocol))
+                .await
+                .map_err(unavailable)??;
+            let _mapping = store.0.state.mapping_gate.write().await;
+            if !store
+                .check_reserved_ports(&reserved_ports)
+                .await
+                .map_err(unavailable)?
+            {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "兼容客户端控制端口已分配给业务入口，请更换监听端口",
+                ));
+            }
             let committed = store
                 .0
+                .state
                 .db
                 .compare_runtime_value(NAMESPACE, KEY, raw.as_deref(), Some(&sealed))
                 .await
@@ -214,11 +264,17 @@ impl CompatClients {
             if !committed {
                 return Err(conflict());
             }
+            // 代次可能在收到通知后立即开始关闭，先将成功事件加入审计队列
+            store
+                .0
+                .state
+                .history
+                .operation(&actor, protocol.resource(), action, "success");
             store
                 .0
                 .changes
                 .send_modify(|change| *change = change.wrapping_add(1));
-            Ok((revision, store.with_runtime(protocol, view)))
+            Ok(store.with_runtime(protocol, view))
         })
         .await
         .map_err(unavailable)?
@@ -228,7 +284,7 @@ impl CompatClients {
         &self,
         mut settings: Settings,
         protocol: Protocol,
-    ) -> Result<(Vec<u8>, Value), ApiError> {
+    ) -> Result<PreparedChange, ApiError> {
         settings.frp.validate().map_err(invalid)?;
         settings.neutrino.validate().map_err(invalid)?;
         settings.frp.normalize_public_material().map_err(invalid)?;
@@ -236,14 +292,19 @@ impl CompatClients {
             .neutrino
             .normalize_public_material()
             .map_err(invalid)?;
-        (self.0.validate)(&settings.frp, &settings.neutrino).map_err(invalid)?;
+        let reserved_ports =
+            (self.0.validate)(&settings.frp, &settings.neutrino).map_err(invalid)?;
         let view = match protocol {
             Protocol::Frp => settings.frp.view().map_err(unavailable)?,
             Protocol::Neutrino => settings.neutrino.view(),
         };
         let bytes = Zeroizing::new(serde_json::to_vec(&settings).map_err(unavailable)?);
         let sealed = self.0.cipher.seal_compat_clients(&bytes).map_err(invalid)?;
-        Ok((sealed, view))
+        Ok(PreparedChange {
+            sealed,
+            view,
+            reserved_ports,
+        })
     }
 }
 

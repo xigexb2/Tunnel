@@ -40,7 +40,18 @@ impl Business {
         let mut domains = proxy
             .custom_domains
             .iter()
-            .map(|domain| normalize_route_host(domain))
+            .map(|domain| {
+                let domain = normalize_route_host(domain)?;
+                ensure!(
+                    self.subdomain_host.as_deref().is_none_or(|suffix| {
+                        domain
+                            .strip_suffix(suffix)
+                            .is_none_or(|prefix| !prefix.ends_with('.'))
+                    }),
+                    "FRP 自定义域名 {domain} 属于已配置的子域名后缀"
+                );
+                Ok(domain)
+            })
             .collect::<Result<Vec<_>>>()?;
         if !proxy.subdomain.is_empty() {
             let suffix = self
@@ -81,7 +92,11 @@ impl Business {
                     protocol,
                     host: host.clone(),
                     location: (*location).to_owned(),
-                    username: proxy.route_by_http_user.clone(),
+                    username: if protocol == Protocol::Https {
+                        String::new()
+                    } else {
+                        proxy.route_by_http_user.clone()
+                    },
                 };
                 if !keys.contains(&key) {
                     keys.push(key);

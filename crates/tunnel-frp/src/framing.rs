@@ -7,9 +7,9 @@ use crate::messages::{MessageType, decode_json, encode_json};
 use crate::{Error, Message, WireProtocol};
 
 /// 上游 v1 JSON 解码器接受的消息负载上限
-const MAX_V1_PAYLOAD: usize = 10 * 1024;
+pub(crate) const MAX_V1_PAYLOAD: usize = 10 * 1024;
 /// 上游 v2 帧负载上限
-const MAX_V2_PAYLOAD: usize = 64 * 1024;
+pub(crate) const MAX_V2_PAYLOAD: usize = 64 * 1024;
 /// 普通 v2 消息帧编号
 pub(crate) const V2_MESSAGE: u16 = 16;
 

@@ -191,15 +191,28 @@ pub(super) async fn run(
         .store(p2p.enabled(), std::sync::atomic::Ordering::Relaxed);
     let validation = compatibility.clone();
     let compat_clients = admin::compat_clients::CompatClients::new(
-        state.db.clone(),
+        state.clone(),
         device_key_cipher.clone(),
-        move |frp, neutrino| validation.prepare(frp, neutrino).map(drop),
+        move |frp, neutrino| {
+            let prepared = validation.prepare(frp, neutrino)?;
+            Ok(validation.compatibility_reserved(&prepared))
+        },
     );
     let mut compat_updates = compat_clients.subscribe();
     let (frp_settings, neutrino_settings) = compat_clients.load().await?;
     let frp_revision = frp_settings.revision;
     let neutrino_revision = neutrino_settings.revision;
-    let prepared = compatibility.prepare(&frp_settings, &neutrino_settings);
+    let prepared = async {
+        let prepared = compatibility.prepare(&frp_settings, &neutrino_settings)?;
+        anyhow::ensure!(
+            compat_clients
+                .check_reserved_ports(&compatibility.compatibility_reserved(&prepared))
+                .await?,
+            "兼容客户端入口端口已被原生映射或 Web 入口占用"
+        );
+        Ok(prepared)
+    }
+    .await;
     let reserved_ports = match &prepared {
         Ok(prepared) => &prepared.reserved,
         Err(error) => {
@@ -297,8 +310,18 @@ pub(super) async fn run(
         hooks.clone()
     ));
     let mut mqtt_finished = false;
-    let frp_shutdown = tokio_util::sync::CancellationToken::new();
-    let mut frp_run = std::pin::pin!(compatibility::run_frp(frp_listener, frp_shutdown.clone()));
+    let compat_shutdown = tokio_util::sync::CancellationToken::new();
+    let mut frp_run = std::pin::pin!(compatibility::run_frp(
+        frp_listener,
+        compat_shutdown.clone()
+    ));
+    let mut neutrino_run = std::pin::pin!(compatibility::run_neutrino(
+        neutrino_listener,
+        state.clone(),
+        native.clone(),
+        compat_shutdown.clone(),
+    ));
+    let mut neutrino_finished = false;
     let mut frp_finished = false;
     let management_shutdown = tokio_util::sync::CancellationToken::new();
     let mut management_run = std::pin::pin!(management.run(
@@ -322,7 +345,10 @@ pub(super) async fn run(
             exit = Exit::ReopenForCompatibility;
             Ok(())
         },
-        result = compatibility::run_neutrino(neutrino_listener, state.clone(), native.clone()) => result,
+        result = &mut neutrino_run => {
+            neutrino_finished = true;
+            result
+        },
         result = &mut frp_run => {
             frp_finished = true;
             result
@@ -361,7 +387,7 @@ pub(super) async fn run(
         },
     };
     let _ = stop_metrics.send(());
-    frp_shutdown.cancel();
+    compat_shutdown.cancel();
     management_shutdown.cancel();
     // 管理入口先送完正在处理的保存响应，再随代次关闭。
     let drain_metrics = async {
@@ -369,14 +395,10 @@ pub(super) async fn run(
             tracing::warn!(%error, "关闭指标入口失败");
         }
     };
-    let drain_mqtt_and_history = async {
+    let drain_mqtt = async {
         if !mqtt_finished {
             let _ = tokio::time::timeout(Duration::from_secs(9), &mut mqtt_bridge).await;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(admin::flush_history(&state), state.client_protocols.flush()).0
-        })
-        .await;
     };
     let drain_frp = async {
         if !frp_finished {
@@ -387,16 +409,30 @@ pub(super) async fn run(
             }
         }
     };
-    let drain_management = async {
+    let drain_neutrino = async {
+        if !neutrino_finished {
+            match tokio::time::timeout(Duration::from_secs(5), &mut neutrino_run).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "关闭中微子入口失败"),
+                Err(_) => tracing::warn!("关闭中微子入口超时"),
+            }
+        }
+    };
+    let drain_management_and_history = async {
         if !management_finished {
             let _ = tokio::time::timeout(Duration::from_secs(3), &mut management_run).await;
         }
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(admin::flush_history(&state), state.client_protocols.flush()).0
+        })
+        .await;
     };
     tokio::join!(
         drain_metrics,
-        drain_mqtt_and_history,
+        drain_mqtt,
         drain_frp,
-        drain_management
+        drain_neutrino,
+        drain_management_and_history
     );
     result?;
     Ok(exit)

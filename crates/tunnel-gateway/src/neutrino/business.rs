@@ -115,7 +115,7 @@ impl NeutrinoBusiness {
     /// 接收心跳及客户端未能打开目标时的取消消息。
     async fn read_control(&self, mut reader: NeutrinoReader, command: &Arc<Command>) -> Result<()> {
         loop {
-            let message = timeout(CONTROL_IDLE, reader.read_message())
+            let message = timeout(CONTROL_IDLE, reader.read_session_message())
                 .await
                 .context("中微子控制连接空闲超时")??;
             match message.message_type {

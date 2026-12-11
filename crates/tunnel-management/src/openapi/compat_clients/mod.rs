@@ -26,8 +26,9 @@ pub(super) fn register(document: &mut Value) {
             settings.clone(),
         );
         update["description"] = json!(
-            "仅系统管理员的登录会话可以访问。使用凭据挑战加密提交读取时返回的 revision 及设置。省略材料字段会保留当前值，传 null 会清除该字段。加密前的 JSON 最多为 512 KiB。"
+            "仅系统管理员的登录会话可以访问。使用凭据挑战加密提交读取时返回的 revision 及设置。省略材料字段会保留当前值，传 null 会清除该字段。加密前的 JSON 最多为 512 KiB。证书链与 CA 证书的原始及规范化 PEM 均最多为 64 KiB。返回表示配置已保存，应用结果通过 runtime_revision、running 和 runtime_error 查询。"
         );
+        update["responses"]["400"] = error("请求参数或设置无效，或控制端口已分配给业务入口");
         update["responses"]["409"] = error("配置版本已变化，请重新读取后提交");
         update["responses"]["429"] = error("配置更新任务已达到并发上限");
         update["responses"]["503"] = error("暂时无法读写兼容客户端配置");
@@ -62,6 +63,7 @@ pub(super) fn register(document: &mut Value) {
             Some(reference("CompatTlsCertificateInput")),
             settings,
         );
+        generate["responses"]["400"] = error("请求参数或设置无效，或控制端口已分配给业务入口");
         generate["responses"]["409"] = error("配置版本已变化，请重新读取后提交");
         generate["responses"]["429"] = error("证书生成或配置更新任务已达到并发上限");
         generate["responses"]["503"] = error("暂时无法生成证书或写入兼容客户端配置");

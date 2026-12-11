@@ -1,6 +1,6 @@
 //! 中微子入口的可管理设置、提供端凭据和业务映射
 
-use super::{SecretUpdate, normalize_certificate, validate_material};
+use super::{MAX_CERTIFICATE_PEM_BYTES, SecretUpdate, normalize_certificate, validate_material};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,7 +69,11 @@ impl NeutrinoSettings {
             "中微子入口端口须为 1 至 65535"
         );
         ensure!(self.mappings.len() <= 512, "中微子映射最多为 512 项");
-        validate_material(&self.tls_cert_pem, 64 * 1024, "中微子 TLS 证书链长度无效")?;
+        validate_material(
+            &self.tls_cert_pem,
+            MAX_CERTIFICATE_PEM_BYTES,
+            "中微子 TLS 证书链长度无效",
+        )?;
         validate_material(&self.tls_key_pem, 64 * 1024, "中微子 TLS 私钥长度无效")?;
         ensure!(
             self.tls_cert_pem.is_some() == self.tls_key_pem.is_some()

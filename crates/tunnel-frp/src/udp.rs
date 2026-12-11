@@ -1,6 +1,8 @@
 //! FRP UDP 工作连接中的 JSON 与二进制数据报。
 
-use crate::{Error, WireProtocol};
+use crate::framing::{MAX_V1_PAYLOAD, MAX_V2_PAYLOAD, V2_MESSAGE};
+use crate::messages::MessageType;
+use crate::{Error, Ping, WireProtocol};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,8 +13,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// FRP v2 二进制数据报支持的最大内容长度（字节）
 pub const MAX_DATAGRAM: usize = 65_507;
-const MAX_FRAME: usize = 64 * 1024;
-const V2_MESSAGE: u16 = 16;
 const V2_JSON: u16 = 13;
 const V2_BINARY: u16 = 19;
 
@@ -82,11 +82,11 @@ impl PacketCodec {
         &self,
         stream: &mut (impl AsyncRead + Unpin),
     ) -> Result<Option<Packet>, Error> {
-        let (size, frame_type) = match self.protocol {
+        let (size, frame_type, limit) = match self.protocol {
             WireProtocol::V1 => {
                 let frame_type = stream.read_u8().await?;
                 let size = stream.read_u64().await?;
-                (size, Some(frame_type))
+                (size, Some(frame_type), MAX_V1_PAYLOAD)
             }
             WireProtocol::V2 => {
                 let frame_type = stream.read_u16().await?;
@@ -97,10 +97,10 @@ impl PacketCodec {
                 if frame_type != V2_MESSAGE {
                     return Err(Error::MessageTypeMismatch);
                 }
-                (u64::from(stream.read_u32().await?), None)
+                (u64::from(stream.read_u32().await?), None, MAX_V2_PAYLOAD)
             }
         };
-        if size > MAX_FRAME as u64 {
+        if size > limit as u64 {
             return Err(Error::FrameTooLarge(
                 usize::try_from(size).unwrap_or(usize::MAX),
             ));
@@ -108,14 +108,19 @@ impl PacketCodec {
         let mut frame = vec![0; size as usize];
         stream.read_exact(&mut frame).await?;
         let (kind, body) = match frame_type {
-            Some(b'h') => return Ok(None),
+            Some(kind) if kind == MessageType::Ping.v1() => {
+                (MessageType::Ping.v2(), frame.as_slice())
+            }
             Some(b'u') => (V2_JSON, frame.as_slice()),
             Some(kind) => return Err(Error::UnknownV1Type(kind)),
             None if frame.len() >= 2 => (u16::from_be_bytes([frame[0], frame[1]]), &frame[2..]),
             None => return Err(Error::MessageTypeMismatch),
         };
         match kind {
-            11 => Ok(None),
+            kind if kind == MessageType::Ping.v2() => {
+                serde_json::from_slice::<Ping>(body)?;
+                Ok(None)
+            }
             V2_JSON if !self.binary => {
                 let packet: PacketJson = serde_json::from_slice(body)?;
                 let content = STANDARD.decode(packet.content).map_err(invalid)?;
@@ -153,7 +158,11 @@ impl PacketCodec {
                 },
             )?;
         }
-        if frame.len() > MAX_FRAME {
+        let limit = match self.protocol {
+            WireProtocol::V1 => MAX_V1_PAYLOAD,
+            WireProtocol::V2 => MAX_V2_PAYLOAD,
+        };
+        if frame.len() > limit {
             return Err(Error::FrameTooLarge(frame.len()));
         }
         match self.protocol {

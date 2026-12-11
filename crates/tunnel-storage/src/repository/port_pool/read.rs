@@ -180,7 +180,9 @@ impl Database {
         })
     }
 
-    pub(crate) async fn port_occupation(&self) -> Result<HashMap<u16, (bool, bool)>> {
+    /// 返回已启用原生映射和 Web 路由持久占用的端口，标志依次表示 TCP 和 UDP。
+    /// 端口从资源池移除后，只要原生映射仍保留端口声明，就会包含该端口。
+    pub async fn port_occupation(&self) -> Result<HashMap<u16, (bool, bool)>> {
         let database = self;
         read_driver!(database, pool, text, {
             let rows = sqlx::query(OCCUPATION).fetch_all(pool).await?;

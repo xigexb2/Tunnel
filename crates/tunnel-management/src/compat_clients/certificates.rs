@@ -72,15 +72,15 @@ async fn generate(
     .map_err(|_| unavailable())?
     .map_err(|_| unavailable())?;
 
-    let (_, view) = store
-        .replace_tls(protocol, input.revision, Zeroizing::new(certificate), key)
+    let view = store
+        .replace_tls(
+            protocol,
+            input.revision,
+            Zeroizing::new(certificate),
+            key,
+            admin.username,
+        )
         .await?;
-    state.history.operation(
-        &admin.username,
-        protocol.resource(),
-        "generate_compat_client_tls",
-        "success",
-    );
     Ok(Json(view))
 }
 

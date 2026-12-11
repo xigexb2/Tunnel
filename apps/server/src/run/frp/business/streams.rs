@@ -27,7 +27,7 @@ pub(super) async fn https(
     business: &Business,
 ) -> Result<()> {
     let (host, prefix) = timeout(HEADER_TIMEOUT, read_client_hello(&mut socket)).await??;
-    let route = host.and_then(|host| business.resolve(Protocol::Https, &host, "", ""));
+    let route = business.resolve(Protocol::Https, &host, "", "");
     let Some(route) = route else {
         timeout(HEADER_TIMEOUT, socket.write_all(TLS_UNRECOGNIZED_NAME)).await??;
         return Ok(());
@@ -129,7 +129,7 @@ async fn read_connect_header(socket: &mut TcpStream) -> Result<(Vec<u8>, usize)>
     }
 }
 
-async fn read_client_hello(socket: &mut BoxStream) -> Result<(Option<String>, Vec<u8>)> {
+async fn read_client_hello(socket: &mut BoxStream) -> Result<(String, Vec<u8>)> {
     let mut parser = Acceptor::default();
     let mut prefix = Vec::with_capacity(1024);
     let mut chunk = [0; 4096];
@@ -149,7 +149,9 @@ async fn read_client_hello(socket: &mut BoxStream) -> Result<(Option<String>, Ve
                 let host = accepted
                     .client_hello()
                     .server_name()
-                    .and_then(|host| normalize_public_host(host).ok());
+                    .map(normalize_public_host)
+                    .transpose()?
+                    .unwrap_or_default();
                 return Ok((host, prefix));
             }
         }

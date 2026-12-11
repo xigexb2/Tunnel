@@ -80,21 +80,15 @@ async fn update(
     let result = match protocol {
         Protocol::Frp => {
             store
-                .update_frp(envelope(request, MAX_CLEAR_BYTES).await?)
+                .update_frp(envelope(request, MAX_CLEAR_BYTES).await?, admin.username)
                 .await?
         }
         Protocol::Neutrino => {
             store
-                .update_neutrino(envelope(request, MAX_CLEAR_BYTES).await?)
+                .update_neutrino(envelope(request, MAX_CLEAR_BYTES).await?, admin.username)
                 .await?
         }
     };
-    state.history.operation(
-        &admin.username,
-        protocol.resource(),
-        "save_compat_client_settings",
-        "success",
-    );
     Ok(Json(result))
 }
 

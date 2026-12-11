@@ -18,6 +18,8 @@ const READ_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTH_INFO_LIMIT: usize = 4096;
+// 首帧及控制帧只承载身份、映射信息和心跳，业务载荷使用工作帧。
+const SESSION_FRAME_LIMIT: usize = 8 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(120);
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -100,9 +102,12 @@ impl NeutrinoRuntime {
                 _permit: permit,
             },
         };
-        let first = timeout(FIRST_MESSAGE_TIMEOUT, connection.reader.read_message())
-            .await
-            .context("等待中微子首帧超时")??;
+        let first = timeout(
+            FIRST_MESSAGE_TIMEOUT,
+            connection.reader.read_session_message(),
+        )
+        .await
+        .context("等待中微子首帧超时")??;
         match first.message_type {
             TYPE_AUTH => {
                 let auth = if first.data.is_empty() && first.info.len() <= AUTH_INFO_LIMIT {
@@ -151,12 +156,18 @@ pub struct NeutrinoReader {
 impl NeutrinoReader {
     /// 读取被取消时保留帧进度，后续调用继续同一帧
     pub async fn read_message(&mut self) -> Result<InboundMessage> {
+        self.read_with_limit(self.max_frame_length).await
+    }
+
+    /// 首帧和已建立的控制连接在分配载荷前应用会话帧长度上限。
+    pub(super) async fn read_session_message(&mut self) -> Result<InboundMessage> {
+        self.read_with_limit(self.max_frame_length.min(SESSION_FRAME_LIMIT))
+            .await
+    }
+
+    async fn read_with_limit(&mut self, max_frame_length: usize) -> Result<InboundMessage> {
         self.decoder
-            .read(
-                &mut self.reader,
-                self.max_frame_length,
-                Some(&self.read_budget),
-            )
+            .read(&mut self.reader, max_frame_length, Some(&self.read_budget))
             .await
     }
 }
