@@ -70,7 +70,7 @@ Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (�
 
 If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe address is derived from the gateway hostname. With bridge networking, expose the same UDP port as the probe listener to clients.
 
-Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. Tunnel reserves its listener port numbers for both protocols. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
+Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. The port pool accepts Tunnel service port numbers. The gateway reserves them when checking native mappings. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
 Configure object storage under **System → System Settings → Backup** to create archives online. On a new host, use `server restore-from-s3` to import an archive into an empty database of the same engine. Keep separate backups of the offline root CA, startup configuration, and explicitly configured external inputs. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/operations.md#backup-and-restore)
 

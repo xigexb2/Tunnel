@@ -13,7 +13,8 @@ const PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=?";
 const LOCK_PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=? FOR UPDATE";
 const USED: &str = "SELECT port FROM native_port_claims WHERE port=? LIMIT 1";
 const WEB_USED: &str = "SELECT port FROM public_web_ports WHERE port=? LIMIT 1";
-const ADD: &str = "INSERT INTO ingress_port_pool(port,group_id,enabled) VALUES(?,?,1)";
+const ADD: &str = "INSERT INTO ingress_port_pool(port,group_id,enabled) ";
+const INSERT_CHUNK: usize = 400;
 const UPDATE: &str = "UPDATE ingress_port_pool SET group_id=COALESCE(?,group_id),enabled=COALESCE(?,enabled) WHERE port=?";
 const DELETE: &str = "DELETE FROM ingress_port_pool WHERE port=?";
 
@@ -92,9 +93,27 @@ impl Database {
                         .is_some();
                     ensure!(exists, "端口组不存在");
                 }
+                if let PoolChange::Add(group) = change {
+                    // 分段写入以限制单条语句的参数数量，所有分段仍在同一个事务中提交。
+                    let ports: Vec<_> = ports.into_iter().collect();
+                    for chunk in ports.chunks(INSERT_CHUNK) {
+                        let mut insert = sqlx::QueryBuilder::new(ADD);
+                        insert.push_values(chunk, |mut values, port| {
+                            values
+                                .push_bind(i64::from(*port))
+                                .push_bind(group)
+                                .push("1");
+                        });
+                        insert
+                            .build()
+                            .persistent(false)
+                            .execute(&mut *transaction)
+                            .await?;
+                    }
+                    return Ok(());
+                }
                 // 升序获取端口锁，与其他批量变更保持一致的锁顺序。
                 let port_lock = self.sql(if external { LOCK_PORT } else { PORT });
-                let add = self.sql(ADD);
                 let update = self.sql(UPDATE);
                 let delete = self.sql(DELETE);
                 let used = self.sql(USED);
@@ -102,13 +121,7 @@ impl Database {
                 for port in ports {
                     let port = i64::from(port);
                     match change {
-                        PoolChange::Add(group) => {
-                            sqlx::query(sqlx::AssertSqlSafe(&*add))
-                                .bind(port)
-                                .bind(group)
-                                .execute(&mut *transaction)
-                                .await?;
-                        }
+                        PoolChange::Add(_) => unreachable!(),
                         PoolChange::Update { group, enabled } => {
                             let exists =
                                 sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*port_lock))

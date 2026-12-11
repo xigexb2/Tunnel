@@ -40,7 +40,9 @@ pub(super) fn register(document: &mut Value) {
             parameter("occupation","query",false,json!({"type":"string","enum":["available","used","occupied","tcp","udp","free"]}))
         ],None,reference("PortResourcesPage")),
         "post":Access::AdminWrite.operation("addPortEntries","向指定端口组批量添加端口",&[],Some(object(
-            &["group_id","ports"],json!({"group_id":uuid_schema(),"ports":batch})
+            &["group_id","ports"],json!({"group_id":uuid_schema(),"ports":{
+                "type":"array","items":port,"minItems":1,"maxItems":65535,"uniqueItems":true
+            }})
         )),count.clone()),
         "patch":Access::AdminWrite.operation("updatePortEntries","批量变更端口所属组或启用状态",&[],Some(object(
             &["ports"],json!({"ports":batch,"group_id":{"anyOf":[uuid_schema(),{"type":"null"}]},"enabled":nullable("boolean")})

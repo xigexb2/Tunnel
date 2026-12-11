@@ -10,8 +10,8 @@ export function parsePorts(input: string): number[] {
     if (!match) throw new Error('请输入端口或范围，例如 8080, 9000-9010')
     const first = Number(match[1])
     const last = Number(match[2] ?? match[1])
-    if (first < 1 || last < first || last > 65535 || ports.size + last - first + 1 > maxBatchPorts) {
-      throw new Error(`仅支持 1 至 65535，每次最多添加 ${maxBatchPorts} 个端口`)
+    if (first < 1 || last < first || last > 65535) {
+      throw new Error('请输入 1 至 65535 的端口，范围结束值须大于或等于起始值')
     }
     for (let port = first; port <= last; port += 1) {
       if (ports.has(port)) throw new Error(`端口 ${port} 重复`)

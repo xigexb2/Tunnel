@@ -24,8 +24,7 @@ const groupDialog = ref(false)
 const initialGroup = ref('')
 const entriesDialog = ref<'add' | 'move' | null>(null)
 const groupId = ref('')
-const batchGroup = ref('')
-const batchText = ref('')
+const batchDraft = reactive({ ports: '', group: '' })
 const filter = ref('')
 const activeFilter = ref('')
 const filterGroup = ref('')
@@ -47,14 +46,8 @@ const scopeOptions = [
   { value: 'provider', label: '指定提供端客户端' },
 ]
 const groupOptions = computed(() => resources.value?.groups.map(row => ({ value: row.id, label: row.name })) ?? [])
-const allowedPorts = computed(() => resources.value?.allowed_ranges?.map(([first, last]) =>
-  first === last ? String(first) : `${first}–${last}`).join('、'))
 const routePorts = computed(() => new Set(resources.value?.route_ports ?? []))
 const supported = computed(() => props.nativeEnabled || routePorts.value.size > 0)
-const portHelp = computed(() => [
-  allowedPorts.value ? '原生穿透端口 ' + allowedPorts.value : undefined,
-  routePorts.value.size ? '路由穿透专用端口 ' + [...routePorts.value].join('、') : undefined,
-].filter(Boolean).join('。'))
 const assignees = computed(() => draft.scope === 'account'
   ? props.accounts.map(row => ({ value: row.username, label: row.username }))
   : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
@@ -206,8 +199,7 @@ function selectPage(checked: boolean) {
 
 function openBatch(mode: 'add' | 'move') {
   if (!canManage.value) return
-  batchGroup.value = ''
-  batchText.value = ''
+  Object.assign(batchDraft, { ports: '', group: '' })
   formError.value = ''
   entriesDialog.value = mode
 }
@@ -215,15 +207,10 @@ function openBatch(mode: 'add' | 'move') {
 function saveBatch() {
   if (!canManage.value) return
   return run(async () => {
-    if (!batchGroup.value) throw new Error('请选择目标端口组')
     const adding = entriesDialog.value === 'add'
-    const ports = adding ? parsePorts(batchText.value) : selected.value
+    const ports = adding ? parsePorts(batchDraft.ports) : selected.value
     if (!ports.length) throw new Error('请先在端口池选择要移动的端口')
-    const ranges = resources.value?.allowed_ranges
-    const invalid = adding && ranges ? ports.find(port =>
-      !routePorts.value.has(port) && !ranges.some(([first, last]) => first <= port && port <= last)) : undefined
-    if (invalid !== undefined) throw new Error(`端口 ${invalid} 不在当前允许登记的范围内`)
-    await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchGroup.value })
+    await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchDraft.group })
     entriesDialog.value = null
     selected.value = []
     await refresh()
@@ -286,7 +273,7 @@ function scopeLabel(row: PortGroup) {
         <a-space wrap>
           <a-tag v-if="resources" color="blue">映射需使用已登记端口</a-tag>
           <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
-          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !supported || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
+          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
         </a-space>
       </div>
       <p v-if="resources && !groupOptions.length" class="port-hint">请先新建端口组，再添加端口。</p>
@@ -340,19 +327,20 @@ function scopeLabel(row: PortGroup) {
     </BusinessDrawer>
     <BusinessDrawer :open="canManage && entriesDialog !== null"
       :title="entriesDialog === 'add' ? '添加端口' : `移动 ${selected.length} 个端口`"
-      :busy="busy" :dirty="Boolean(batchText.trim() || batchGroup)" @close="entriesDialog = null">
+      :busy="busy" :dirty="Boolean(batchDraft.ports.trim() || batchDraft.group)" @close="entriesDialog = null">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-form layout="vertical" :model="{ batchText, batchGroup }" :disabled="busy" @finish="saveBatch">
-        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="batchText" required :extra="portHelp || undefined">
-          <a-textarea v-model:value="batchText" placeholder="例如 8080, 9000-9010" :rows="3" maxlength="16000" />
+      <a-form v-if="entriesDialog" id="port-entries-form" layout="vertical" :model="batchDraft" :disabled="busy" @finish="saveBatch">
+        <a-form-item v-if="entriesDialog === 'add'" label="端口或端口范围" name="ports"
+          :rules="[{ required: true, whitespace: true, message: '请输入端口或端口范围' }]">
+          <a-textarea v-model:value="batchDraft.ports" placeholder="例如 8080, 9000-9010" :rows="3" />
         </a-form-item>
-        <a-form-item label="目标端口组" name="batchGroup" required>
-          <a-select v-model:value="batchGroup" :options="groupOptions" show-search option-filter-prop="label" />
+        <a-form-item label="目标端口组" name="group" :rules="[{ required: true, message: '请选择目标端口组' }]">
+          <a-select v-model:value="batchDraft.group" :options="groupOptions" show-search option-filter-prop="label" />
         </a-form-item>
       </a-form>
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
-        <a-button type="primary" :loading="busy" @click="saveBatch">保存</a-button>
+        <a-button type="primary" :loading="busy" html-type="submit" form="port-entries-form">保存</a-button>
       </template>
     </BusinessDrawer>
   </div>
