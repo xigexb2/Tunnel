@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { createConnection } from 'node:net'
 import { join, resolve } from 'node:path'
 import { ok, waitFor } from './admin.mjs'
 import { artifact, fixture } from './fixture.mjs'
-import { allocatePorts, echoDatagram, echoTargets, listen, loopback } from './network.mjs'
+import { allocatePorts, echoDatagram, echoTargets, loopback } from './network.mjs'
+import { objectStore } from './object-store.mjs'
 
 assert.equal(process.argv.length, 4, 'node deploy/smoke/online-backup.mjs <服务端> <客户端>')
 const [server, client] = await Promise.all(process.argv.slice(2).map(path => artifact(resolve(path))))
@@ -35,33 +35,16 @@ writeFileSync(metricsTokenFile, metricsToken, { mode: 0o600 })
 let socket
 let pending
 let rejectUpload = false
+let store
 
-// 真实网关签名并上传，测试进程通过延迟响应控制上传完成时点。
-const objectStore = createServer(async (request, response) => {
-  const path = new URL(request.url, 'http://127.0.0.1')
-  if (request.method === 'POST' && path.pathname === '/smoke-archive' && path.searchParams.has('delete')) {
-    request.resume()
-    response.writeHead(200, { 'content-type': 'application/xml' })
-      .end('<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>')
-    return
-  }
-  if (request.method === 'DELETE' && path.pathname.startsWith('/smoke-archive/online/')) {
-    request.resume()
-    response.writeHead(204).end()
-    return
-  }
-  if (request.method !== 'PUT' || !path.pathname.startsWith('/smoke-archive/online/')) {
-    request.resume()
-    response.writeHead(404).end()
-    return
-  }
-  for await (const chunk of request) void chunk
+// 对单段上传或分段上传的最后一步延迟响应，控制对象何时可见。
+function publish(response, complete) {
   if (rejectUpload) {
     response.writeHead(403, { 'content-type': 'application/xml' }).end('<Error><Code>AccessDenied</Code></Error>')
     return
   }
-  pending = response
-})
+  pending = { complete, cancel: () => response.destroy() }
+}
 
 async function setUpMapping(provider) {
   const [port] = await allocatePorts(1)
@@ -145,7 +128,7 @@ async function checkMetric(name, predicate) {
 }
 
 try {
-  const endpoint = 'http://' + loopback(await listen(objectStore))
+  store = await objectStore({ bucket: 'smoke-archive', prefix: 'online', publish })
   const settings = { database, metrics: loopback(metricsPort), metrics_token_file: metricsTokenFile,
     ...(databaseUrl && { database_url: databaseUrl }) }
   const environment = { TUNNEL_BACKUP_DIR: staging }
@@ -162,8 +145,7 @@ try {
   await sendOnExistingSocket()
   await echoDatagram(port)
   ok(await session.credential('/system/backup/settings', {
-    section: 'storage', storage: 's3', s3: { endpoint, region: 'us-east-1', bucket: 'smoke-archive',
-      prefix: 'online', access_key_id: 'online-fixture', secret_access_key: 'online-fixture-secret', path_style: true },
+    section: 'storage', storage: 's3', s3: store.settings,
   }), '保存隔离 S3 配置')
 
   step = '暂停上传期间保留已有连接、业务写入和指标'
@@ -178,7 +160,7 @@ try {
   assert.equal((await session.request('/system/backup/records', 'POST', {})).status, 409)
   report.cases.push({ name: step, status: 'passed' })
   step = '上传成功后清理本地暂存文件并记录指标'
-  pending.writeHead(200, { etag: '"online-fixture"' }).end()
+  pending.complete()
   pending = undefined
   const completed = await waitStatus(firstId, 'completed')
   assert(completed.size > 0, '数据库归档不能为空')
@@ -202,7 +184,7 @@ try {
   await waitUpload(interruptedId)
   assert(readdirSync(staging).includes('export-' + interruptedId), '正在上传时归档位于本任务的私有暂存目录')
   await run.stopServer()
-  pending.destroy()
+  pending.cancel()
   pending = undefined
   await run.startServer(settings, environment)
   await waitStatus(interruptedId, 'failed')
@@ -217,9 +199,7 @@ try {
   if (!report.passed) report.cases.push({ name: step, status: 'failed' })
   writeFileSync(join(work, 'report.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
   socket?.destroy()
-  pending?.destroy()
-  objectStore.closeAllConnections()
-  objectStore.close()
+  pending?.cancel()
   destinations.close()
-  await run.close()
+  await Promise.all([run.close(), store?.close()])
 }
