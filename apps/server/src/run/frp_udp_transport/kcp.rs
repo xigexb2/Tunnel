@@ -21,7 +21,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
     net::UdpSocket,
     sync::mpsc,
-    task::{Id, JoinSet},
+    task::{AbortHandle, JoinSet},
     time::{MissedTickBehavior, interval},
 };
 
@@ -37,6 +37,8 @@ const MAX_PEERS: usize = 256;
 const DATAGRAM_QUEUE: usize = 128;
 /// KCP 的数据段命令码。
 const PUSH: u8 = 81;
+/// KCP 首个数据段序号在段头中的字节范围。
+const SEQUENCE_BYTES: std::ops::Range<usize> = 12..16;
 /// KCP 的确认、窗口探测及窗口报告命令码。
 const CONTROL_COMMANDS: std::ops::RangeInclusive<u8> = 82..=84;
 /// 每次 KCP 刷新前可累计的输入数据报数，防止确认队列无限增长。
@@ -57,6 +59,13 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// FRP KCP 监听套接字。
 pub(in super::super) struct FrpKcpListener(UdpSocket);
 
+/// 一个来源地址当前生效的 KCP 会话。
+struct Peer {
+    conversation: u32,
+    datagrams: mpsc::Sender<Vec<u8>>,
+    task: AbortHandle,
+}
+
 impl FrpKcpListener {
     /// 绑定指定 UDP 地址，返回 KCP 监听器。
     pub(in super::super) async fn bind(address: SocketAddr) -> Result<Self> {
@@ -75,11 +84,24 @@ impl FrpKcpListener {
     ) -> Result<()> {
         let socket = Arc::new(self.0);
         let mut packet = vec![0; UDP_RECEIVE_BYTES];
-        let mut peers = HashMap::<SocketAddr, (mpsc::Sender<Vec<u8>>, Id)>::new();
+        let mut peers = HashMap::<SocketAddr, Peer>::new();
         let mut tasks = JoinSet::new();
         loop {
             tokio::select! {
+                biased;
                 _ = streams.closed() => return Ok(()),
+                Some(result) = tasks.join_next_with_id() => match result {
+                    Ok((id, peer)) => {
+                        if peers.get(&peer).is_some_and(|active| active.task.id() == id) {
+                            peers.remove(&peer);
+                        }
+                    }
+                    Err(error) if error.is_cancelled() => {}
+                    Err(error) => {
+                        peers.retain(|_, active| active.task.id() != error.id());
+                        tracing::warn!(%error, "FRP KCP 对端任务异常退出");
+                    }
+                },
                 received = socket.recv_from(&mut packet) => {
                     let (size, peer) = match received {
                         Ok(packet) => packet,
@@ -90,19 +112,22 @@ impl FrpKcpListener {
                     if size > DATAGRAM_BYTES {
                         continue;
                     }
-                    if let Some((sender, _)) = peers.get(&peer) {
+                    let active = peers.get(&peer);
+                    let previous = active.map(|active| active.conversation);
+                    let Some(conv) = opening_conversation(datagram, previous) else {
                         // 拥塞时丢弃当前 UDP 报文，由对端 KCP 恢复，避免阻塞其他对端。
-                        if sender.capacity() != 0 {
-                            let _ = sender.try_send(datagram.to_vec());
+                        if let Some(active) = active && active.datagrams.capacity() != 0 {
+                            let _ = active.datagrams.try_send(datagram.to_vec());
                         }
                         continue;
-                    }
-                    if peers.len() == MAX_PEERS {
-                        continue;
-                    }
-                    let Some(conv) = opening_conversation(datagram) else {
-                        continue;
                     };
+                    if let Some(old) = peers.remove(&peer) {
+                        old.task.abort();
+                    }
+                    // 上限包含已请求取消的任务。满载时由客户端重传首段后重新入队。
+                    if tasks.len() >= MAX_PEERS {
+                        continue;
+                    }
                     let first = datagram.to_vec();
                     let (sender, receiver) = mpsc::channel(DATAGRAM_QUEUE);
                     let socket = socket.clone();
@@ -114,24 +139,22 @@ impl FrpKcpListener {
                         }
                         peer
                     });
-                    peers.insert(peer, (sender, task.id()));
-                }
-                Some(result) = tasks.join_next() => match result {
-                    Ok(peer) => { peers.remove(&peer); }
-                    Err(error) => {
-                        peers.retain(|_, (_, id)| *id != error.id());
-                        tracing::warn!(%error, "FRP KCP 对端任务异常退出");
-                    }
+                    peers.insert(peer, Peer { conversation: conv, datagrams: sender, task });
                 },
             }
         }
     }
 }
 
-/// 首个数据报必须包含有效流式数据段，避免为确认帧或校验片分配连接。
-fn opening_conversation(datagram: &[u8]) -> Option<u32> {
+/// 识别合法的新会话。按 kcp-go 的规则，同一地址只能用序号为零的首段接替旧会话。
+fn opening_conversation(datagram: &[u8], previous: Option<u32>) -> Option<u32> {
     let payload = Packet::parse(datagram)?.payload()?;
     let conv = ::kcp::get_conv(payload);
+    if let Some(previous) = previous
+        && (conv == previous || payload[SEQUENCE_BYTES] != [0; 4])
+    {
+        return None;
+    }
     if payload[4] != PUSH || !valid_segments(payload, conv) {
         return None;
     }
