@@ -288,7 +288,7 @@ impl NativeIngress {
             },
             requested,
             Kind::Tcp,
-            tunnel_transport::bind_tcp_listener,
+            tunnel_transport::reserve_tcp_listener,
         )
         .await
     }
@@ -334,7 +334,7 @@ impl NativeIngress {
             PortAccess::Policy(policy.clone()),
             requested,
             Kind::Tcp,
-            tunnel_transport::bind_tcp_listener,
+            tunnel_transport::reserve_tcp_listener,
         )
         .await
     }

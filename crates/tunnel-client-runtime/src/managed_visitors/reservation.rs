@@ -80,7 +80,7 @@ impl ManagedVisitors {
         if self.reservations.0.len() >= managed_visitors::MAX_ROUTES {
             return ListenerStatus::Unavailable;
         }
-        match VisitorListener::bind(listen, kind) {
+        match VisitorListener::reserve(listen, kind) {
             Ok(listener) => {
                 self.reservations.0.insert(
                     key,

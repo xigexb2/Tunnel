@@ -71,6 +71,8 @@ TCP/UDP mappings to an HTTP, HTTPS, WS, or WSS target can set custom request hea
 
 To create a visitor tunnel, select source client A and its listen address and port, then select destination client B and the target address and port. The source client must bind the socket before the mapping is saved. Select the ingress and target protocols separately. XTCP direct connections use TCP at both ends.
 
+On macOS, new TCP listeners for visitors, FRP and Neutrino reject ports held by an overlapping wildcard or specific address. If the operating system still holds the port in `TIME_WAIT`, retry after it is released.
+
 Nginx terminates public HTTPS. When proxying through `/run/xigexb-tunnel/admin.sock` on the same host, Nginx overwrites `X-Real-IP` with `$remote_addr`. Tunnel validates that header and uses `X-Forwarded-Proto: https` to set the `Secure` attribute on session cookies. With HTTP proxying to `9650/TCP`, Tunnel uses the actual TCP peer as the source and applies the cleartext HTTP cookie policy. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Compatibility clients

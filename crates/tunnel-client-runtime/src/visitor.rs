@@ -70,6 +70,13 @@ pub(super) enum VisitorListener {
 }
 
 impl VisitorListener {
+    pub(super) fn reserve(listen: SocketAddr, kind: Kind) -> std::io::Result<Self> {
+        match kind {
+            Kind::Tcp => wire::reserve_tcp_listener(listen).map(Self::Tcp),
+            Kind::Udp => Self::bind(listen, kind),
+        }
+    }
+
     pub(super) fn bind(listen: SocketAddr, kind: Kind) -> std::io::Result<Self> {
         match kind {
             Kind::Tcp => wire::bind_tcp_listener(listen).map(Self::Tcp),

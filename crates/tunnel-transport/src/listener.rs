@@ -48,6 +48,22 @@ pub fn bind_tcp_listener(address: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::from_std(socket.into())
 }
 
+/// 为新业务预留 TCP 监听，拒绝 macOS 上通配地址与具体地址重叠。
+pub fn reserve_tcp_listener(address: SocketAddr) -> io::Result<TcpListener> {
+    #[cfg(target_os = "macos")]
+    {
+        let socket = if address.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        socket.bind(address)?;
+        socket.listen(1024)
+    }
+    #[cfg(not(target_os = "macos"))]
+    bind_tcp_listener(address)
+}
+
 /// 忽略单个连接的瞬时接入错误，监听本身出现故障时返回给调用者。
 pub async fn accept_tcp(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
     loop {

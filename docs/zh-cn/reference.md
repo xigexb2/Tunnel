@@ -71,6 +71,8 @@ Tunnel 托管 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024`
 
 新建访问者穿透时选择来源客户端 A 及其监听地址、端口，再选择目标客户端 B 及目的地址、端口。来源端实际绑定成功后才保存。入口协议和目标协议可分别选择，XTCP 直连使用 TCP 入口和 TCP 目标。
 
+在 macOS 上，新建访问者 TCP 监听、FRP 或中微子 TCP 业务监听时，现有的通配地址或具体地址监听都可能占用该端口。如果系统仍将端口保留在 `TIME_WAIT`，待端口释放后可重新申请。
+
 前置 Nginx 负责终止公网 HTTPS。采用同机 `/run/xigexb-tunnel/admin.sock` 回源时，Nginx 用 `$remote_addr` 覆盖 `X-Real-IP`，Tunnel 校验该头并根据 `X-Forwarded-Proto: https` 设置带 `Secure` 属性的会话 Cookie。HTTP 回源到 `9650/TCP` 时，Tunnel 以实际 TCP 对端作为来源并使用明文 HTTP 的 Cookie 策略。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### 兼容客户端
