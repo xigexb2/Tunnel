@@ -12,6 +12,7 @@ use tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT;
 use tunnel_session as state;
 
 mod bootstrap;
+mod compatibility;
 pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
 mod enrollment;
 mod frp;
@@ -22,6 +23,7 @@ mod generation;
 mod hooks;
 mod ingress;
 mod mqtt;
+mod neutrino;
 mod relay_args;
 pub(crate) mod signal;
 mod supervisor;
@@ -68,8 +70,6 @@ pub(crate) struct RunArgs {
     ws_tls_relay: Option<SocketAddr>,
     #[command(flatten)]
     relay_tuning: relay_args::ServerTuningArgs,
-    #[command(flatten)]
-    frp: frp::FrpArgs,
     /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
@@ -133,11 +133,6 @@ impl RunArgs {
                 None,
             )),
         }
-    }
-
-    /// 保存直接从配置文件读取的 FRP token。
-    pub(crate) fn set_frp_auth_token(&mut self, token: Option<zeroize::Zeroizing<String>>) {
-        self.frp.frp_auth_token = token;
     }
 
     /// 在异步运行开始前，按配置优先级选择初始管理员密码来源

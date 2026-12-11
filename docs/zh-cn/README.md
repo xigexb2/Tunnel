@@ -12,3 +12,4 @@
 | 检查运行状态、轮换证书或恢复备份 | [运行与恢复](operations.md) · [常见问题](faq.md) |
 | 查询端口、配置参数和请求契约 | [配置与命令参考](reference.md) · [管理 API](management-api.md) |
 | 本地编译、验证和定位代码 | [从源码编译](build.md) |
+| 连接官方中微子 Proxy 客户端 | [中微子 Proxy 接入](neutrino.md) |

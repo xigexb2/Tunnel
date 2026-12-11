@@ -8,10 +8,10 @@ use anyhow::{Context, Result, ensure};
 use aws_lc_rs::signature;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
-use std::{fs::File, io::Read, ops::RangeInclusive, path::Path};
+use std::ops::RangeInclusive;
 
-/// 本地 OIDC 策略文件大小上限
-const MAX_POLICY: u64 = 1024 * 1024;
+/// 管理面 OIDC 策略的最大字节数
+const MAX_POLICY: usize = 1024 * 1024;
 /// 单个 FRP OIDC 令牌的最大字节数
 const MAX_JWT: usize = 16 * 1024;
 /// Go OIDC v3 验证 nbf 时使用的时钟偏差，单位秒
@@ -104,15 +104,16 @@ pub(super) struct Verifier {
 }
 
 impl Verifier {
-    /// 启动时载入本地策略及 JWKS，限制运行时可能尝试的密钥数量
-    pub(super) fn load(path: &Path) -> Result<Self> {
-        let mut data = Vec::new();
-        File::open(path)
-            .with_context(|| format!("打开 FRP OIDC 策略 {}", path.display()))?
-            .take(MAX_POLICY + 1)
-            .read_to_end(&mut data)?;
-        ensure!(data.len() as u64 <= MAX_POLICY, "FRP OIDC 策略大小超限");
-        let mut policy: Policy = serde_json::from_slice(&data).context("解析 FRP OIDC 策略")?;
+    /// 解析已保存的策略及 JWKS，限制运行时可能尝试的密钥数量。
+    pub(super) fn from_policy(data: &str) -> Result<Self> {
+        ensure!(data.len() <= MAX_POLICY, "FRP OIDC 策略大小超限");
+        let mut policy: Policy = serde_json::from_str(data).map_err(|error| {
+            anyhow::anyhow!(
+                "FRP OIDC 策略格式无效（第 {} 行，第 {} 列）",
+                error.line(),
+                error.column()
+            )
+        })?;
         let issuer = url::Url::parse(&policy.issuer).context("FRP OIDC 发行方地址无效")?;
         ensure!(
             issuer.scheme() == "https"

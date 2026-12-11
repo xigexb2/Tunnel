@@ -3,7 +3,10 @@ import { fileURLToPath } from 'node:url'
 
 const sourceSchemas = [
   'Account', 'AccountRole', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
-  'Client', 'ClientAccessInput', 'ClientKey', 'ClientPage', 'Error', 'Mapping', 'MqttProfileSummary',
+  'Client', 'ClientAccessInput', 'ClientKey', 'ClientPage',
+  'CompatFrpMaterials', 'CompatFrpSettings', 'CompatFrpSettingsInput',
+  'CompatNeutrinoMaterials', 'CompatNeutrinoSettings', 'CompatNeutrinoSettingsInput',
+  'CompatNeutrinoTruststoreInput', 'CompatTlsCertificateInput', 'Error', 'Mapping', 'MqttProfileSummary',
   'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'RelayProtocol',
   'RouteMetrics', 'Status', 'VisitorMappingInput',
 ]

@@ -37,7 +37,8 @@ export function useConsoleState() {
     canOpen: panel => {
       if (panel === 'systemSettings') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications') && state.can('notifications.manage')
-      return state.can('page.' + panel) && (panel !== 'securityManagement' || isAdmin.value)
+      const adminOnly = panel === 'securityManagement' || panel === 'compatClients'
+      return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
   })
   const titles = {
@@ -52,6 +53,7 @@ export function useConsoleState() {
     notifications: '通知渠道', notificationTemplates: '通知模板',
     securityManagement: '安全管理', systemSettings: '系统设置',
     geox: 'GeoX 数据', mqttRelays: '中继 MQTT', downloadProxies: '代理配置',
+    compatClients: '兼容客户端',
   }
   const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)

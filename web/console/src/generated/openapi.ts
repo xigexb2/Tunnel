@@ -73,6 +73,137 @@ export type ClientProfile = {
   metadata: Record<string, string>
 }
 
+export type CompatFrpMaterials = {
+  auth_oidc_json: (string | null)
+  auth_token: (string | null)
+  revision: number
+  tls_cert_pem: (string | null)
+  tls_trusted_ca_pem: (string | null)
+}
+
+export type CompatFrpSettings = {
+  allow_port_groups: Array<string>
+  allow_ports: Array<string>
+  auth_heartbeats: boolean
+  auth_new_work_conns: boolean
+  auth_oidc_json_configured: boolean
+  auth_oidc_subject: (string | null)
+  auth_token_configured: boolean
+  control: string
+  enabled: boolean
+  heartbeat_timeout_secs: (number | null)
+  http: (string | null)
+  https: (string | null)
+  kcp: (string | null)
+  quic: (string | null)
+  revision: number
+  running: boolean
+  runtime_error: (string | null)
+  runtime_revision: (number | null)
+  subdomain_host: (string | null)
+  tcp_mux: boolean
+  tcpmux: (string | null)
+  tcpmux_passthrough: boolean
+  tls_cert_pem_configured: boolean
+  tls_force: boolean
+  tls_key_pem_configured: boolean
+  tls_trusted_ca_pem_configured: boolean
+  wire_protocol: ("auto" | "v1" | "v2")
+}
+
+export type CompatFrpSettingsInput = {
+  allow_port_groups: Array<string>
+  allow_ports: Array<string>
+  auth_heartbeats: boolean
+  auth_new_work_conns: boolean
+  auth_oidc_json?: (string | null)
+  auth_oidc_subject?: (string | null)
+  auth_token?: (string | null)
+  control: string
+  enabled: boolean
+  heartbeat_timeout_secs?: (number | null)
+  http?: (string | null)
+  https?: (string | null)
+  kcp?: (string | null)
+  quic?: (string | null)
+  revision: number
+  subdomain_host?: (string | null)
+  tcp_mux: boolean
+  tcpmux?: (string | null)
+  tcpmux_passthrough: boolean
+  tls_cert_pem?: (string | null)
+  tls_force: boolean
+  tls_key_pem?: (string | null)
+  tls_trusted_ca_pem?: (string | null)
+  wire_protocol: ("auto" | "v1" | "v2")
+}
+
+export type CompatNeutrinoCredential = {
+  client_id: string
+  license_key: string
+  provider_id: string
+}
+
+export type CompatNeutrinoMapping = {
+  listen_port: number
+  protocol: ("tcp" | "udp")
+  provider_id: string
+  target_host: string
+  target_port: number
+  udp_responses: number
+  udp_timeout_ms: number
+}
+
+export type CompatNeutrinoMappingInput = {
+  listen_port: number
+  protocol: ("tcp" | "udp")
+  provider_id: string
+  target_host: string
+  target_port: number
+  udp_responses?: number
+  udp_timeout_ms?: number
+}
+
+export type CompatNeutrinoMaterials = {
+  credentials: ((Array<CompatNeutrinoCredential>) | (null))
+  revision: number
+  tls_cert_pem: (string | null)
+}
+
+export type CompatNeutrinoSettings = {
+  credentials_configured: boolean
+  enabled: boolean
+  mappings: Array<CompatNeutrinoMapping>
+  plain_listen: string
+  revision: number
+  running: boolean
+  runtime_error: (string | null)
+  runtime_revision: (number | null)
+  tls_cert_pem_configured: boolean
+  tls_key_pem_configured: boolean
+  tls_listen: (string | null)
+}
+
+export type CompatNeutrinoSettingsInput = {
+  credentials?: ((Array<CompatNeutrinoCredential>) | (null))
+  enabled: boolean
+  mappings: Array<CompatNeutrinoMappingInput>
+  plain_listen: string
+  revision: number
+  tls_cert_pem?: (string | null)
+  tls_key_pem?: (string | null)
+  tls_listen?: (string | null)
+}
+
+export type CompatNeutrinoTruststoreInput = {
+  password: string
+}
+
+export type CompatTlsCertificateInput = {
+  revision: number
+  subject_alt_names: Array<string>
+}
+
 export type ConsoleSnapshot = {
   clients: Array<Client>
   mappings: Array<Mapping>

@@ -15,7 +15,7 @@ pub(super) use args::FrpArgs;
 
 use super::{
     frp_ingress::FrpIngress,
-    frp_transport::{AcceptedStream, Carrier, Transport, build_tls_config},
+    frp_transport::{AcceptedStream, Carrier, Transport},
     frp_udp_transport::{FrpKcpListener, FrpQuicListener},
 };
 use anyhow::{Context, Result};
@@ -71,18 +71,12 @@ struct Service {
 }
 
 impl FrpListener {
-    pub(super) async fn bind(args: FrpArgs, ingress: Option<Arc<FrpIngress>>) -> Result<Self> {
-        if !args.frp_enabled {
+    /// 绑定已验证参数指定的监听套接字。
+    pub(super) async fn bind(mut args: FrpArgs, ingress: Option<Arc<FrpIngress>>) -> Result<Self> {
+        let Some(args::Prepared { auth, tls, shared }) = args.prepared.take() else {
             return Ok(Self(None));
-        }
+        };
         let ingress = ingress.context("FRP 端口池入口未初始化")?;
-        let shared = tcp::SharedPorts::from_args(&args)?;
-        let auth = Authenticator::load(&args)?;
-        let tls = build_tls_config(
-            args.frp_tls_cert_file.as_deref(),
-            args.frp_tls_key_file.as_deref(),
-            args.frp_tls_trusted_ca_file.as_deref(),
-        )?;
         let tcp = TcpListener::bind(args.frp_control)
             .await
             .with_context(|| format!("绑定 FRP 控制入口 {}", args.frp_control))?;
@@ -94,12 +88,8 @@ impl FrpListener {
             .frp_quic
             .map(|address| FrpQuicListener::bind(address, &tls))
             .transpose()?;
-        let transport = Transport::new(
-            tls,
-            args.frp_tls_force || args.frp_tls_trusted_ca_file.is_some(),
-            args.frp_tcp_mux,
-        );
-        let business = Business::new(&args, ingress.clone())?;
+        let transport = Transport::new(tls, args.frp_tls_force, args.frp_tcp_mux);
+        let business = Business::new(&args, ingress.clone());
         tracing::info!(
             address = %tcp.local_addr()?,
             wire = ?args.frp_wire_protocol,

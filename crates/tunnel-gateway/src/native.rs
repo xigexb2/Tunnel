@@ -34,6 +34,7 @@ mod receipts;
 mod tcp;
 mod traffic;
 mod udp;
+pub(crate) use udp::{HEADER_BUDGET, MAX_CREDIT, RESPONSE_MULTIPLIER};
 
 #[derive(Clone)]
 pub struct NativeConfig {

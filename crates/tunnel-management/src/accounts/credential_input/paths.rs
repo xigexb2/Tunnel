@@ -40,6 +40,8 @@ pub(super) fn accepts(path: &str) -> bool {
         | ["", "clients", id, "certificate", "recover"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()
         }
+        ["", "settings", "compat-clients", "frp" | "neutrino"]
+        | ["", "settings", "compat-clients", "neutrino", "truststore"] => uri.query().is_none(),
         ["", "system", "backup", "settings" | "test"] => uri.query().is_none(),
         ["", "system", "backup", "records", id, "restore"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()

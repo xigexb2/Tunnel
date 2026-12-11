@@ -12,3 +12,4 @@ This documentation follows the current source. For a public release, use its tag
 | Check runtime state, rotate certificates, or restore a backup | [Operations and recovery](operations.md) · [FAQ](faq.md) |
 | Look up ports, settings, and the request contract | [Configuration and command reference](reference.md) · [Management API](management-api.md) |
 | Build locally, verify behavior, and locate source code | [Build from source](build.md) |
+| Connect an official Neutrino Proxy client | [Neutrino Proxy setup](neutrino.md) |

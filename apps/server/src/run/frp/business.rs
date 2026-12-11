@@ -27,7 +27,6 @@ use std::{
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tunnel_frp::{NewProxy, WireProtocol};
-use tunnel_storage::normalize_public_host;
 
 pub(super) use datagrams::serve_udp;
 pub(super) use payload::wrap_payload;
@@ -120,23 +119,20 @@ impl Drop for RouteLease {
 }
 
 impl Business {
-    pub(super) fn new(args: &FrpArgs, ingress: Arc<FrpIngress>) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self {
+    /// 创建与当前监听代次绑定的业务路由表。
+    pub(super) fn new(args: &FrpArgs, ingress: Arc<FrpIngress>) -> Arc<Self> {
+        Arc::new(Self {
             routes: Mutex::default(),
             http: args.frp_http,
             https: args.frp_https,
             tcpmux: args.frp_tcpmux,
             control: args.frp_control,
-            subdomain_host: args
-                .frp_subdomain_host
-                .as_deref()
-                .map(normalize_public_host)
-                .transpose()?,
+            subdomain_host: args.frp_subdomain_host.clone(),
             connect_passthrough: args.frp_tcpmux_passthrough,
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             ingress,
             listeners: Listeners::default(),
-        }))
+        })
     }
 
     pub(super) async fn register(

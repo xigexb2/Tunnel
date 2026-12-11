@@ -19,6 +19,7 @@ use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
 };
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tunnel_management::{AdminCookiePolicy, AdminProxySocket};
 
@@ -78,7 +79,7 @@ impl Listener {
     }
 
     /// 在本地可信代理套接字上提供管理路由
-    pub(super) async fn run(self, router: Router) -> Result<()> {
+    pub(super) async fn run(self, router: Router, shutdown: CancellationToken) -> Result<()> {
         let mut http = Builder::new(TokioExecutor::new());
         http.http1()
             .timer(TokioTimer::new())
@@ -86,6 +87,7 @@ impl Listener {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
+                _ = shutdown.cancelled() => break,
                 _ = connections.join_next(), if !connections.is_empty() => {},
                 incoming = self.socket.accept(), if connections.len() < MAX_CONNECTIONS => {
                     let (stream, _) = match incoming {
@@ -102,14 +104,25 @@ impl Listener {
                         TokioIo::new(stream),
                         service_fn(move |request| router.clone().oneshot(proxy_request(request.map(Body::new)))),
                     ).into_owned();
+                    let shutdown = shutdown.clone();
                     connections.spawn(async move {
-                        if let Err(error) = connection.await {
+                        let mut connection = std::pin::pin!(connection);
+                        let result = tokio::select! {
+                            result = &mut connection => result,
+                            _ = shutdown.cancelled() => {
+                                connection.as_mut().graceful_shutdown();
+                                connection.await
+                            }
+                        };
+                        if let Err(error) = result {
                             tracing::debug!(%error, "管理反向代理连接已关闭");
                         }
                     });
                 },
             }
         }
+        while connections.join_next().await.is_some() {}
+        Ok(())
     }
 }
 

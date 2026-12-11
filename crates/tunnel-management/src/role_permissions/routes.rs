@@ -66,6 +66,13 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "system/backup/records/{id}"
         | "system/backup/records/{id}/download"
         | "system/backup/records/{id}/restore" => Baseline,
+        "settings/compat-clients/frp"
+        | "settings/compat-clients/neutrino"
+        | "settings/compat-clients/frp/reveal"
+        | "settings/compat-clients/neutrino/reveal"
+        | "settings/compat-clients/frp/tls-certificate"
+        | "settings/compat-clients/neutrino/tls-certificate"
+        | "settings/compat-clients/neutrino/truststore" => Any(&["page.compatClients"]),
         "status" => Any(STATUS),
         "target-presets" if read => Any(&["page.targetPresets"]),
         "target-presets" => Any(&["targetPresets.manage"]),

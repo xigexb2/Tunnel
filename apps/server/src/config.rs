@@ -68,7 +68,6 @@ pub(super) fn parse() -> Result<Cli> {
     let password_file = run.value_source("admin_password_file");
     let explicit_password = direct_password.is_some() || password_file.is_some();
     let mut configured_password = None;
-    let mut frp_auth_token = None;
     if let Some(run_path) = run.get_one::<PathBuf>("config") {
         if run.value_source("config") == Some(ValueSource::CommandLine) {
             ensure!(path.is_none(), "只能指定一份服务端启动配置");
@@ -83,14 +82,6 @@ pub(super) fn parse() -> Result<Cli> {
         let parent = path.parent().context("配置缺少父目录")?;
         let spec = command.find_subcommand("run").context("缺少服务启动定义")?;
         for (key, value) in settings {
-            // 不把明文 token 放进合成命令行或参数校验错误。
-            if key == "frp_auth_token" {
-                let Value::Text(token) = value else {
-                    bail!("服务端启动配置键 frp_auth_token 需填写字符串");
-                };
-                frp_auth_token = Some(Zeroizing::new(token));
-                continue;
-            }
             // 密码来源和类型错误都交给首次安装流程，敏感值不进入合成命令行
             if matches!(key.as_str(), "admin_password" | "admin_password_file") {
                 let source = configured_initial_password(&key, value, parent);
@@ -126,7 +117,6 @@ pub(super) fn parse() -> Result<Cli> {
     let mut cli = Cli::from_arg_matches(&command.get_matches_from(arguments))?;
     if let Command::Run(run) = &mut cli.command {
         run.select_admin_password(configured_password, password_file > direct_password);
-        run.set_frp_auth_token(frp_auth_token);
     }
     Ok(cli)
 }

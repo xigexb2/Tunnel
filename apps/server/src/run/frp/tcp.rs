@@ -4,7 +4,7 @@
 //! 版本：0.0.1
 //! 作者：xigexb
 
-use super::{BoxStream, Business, FrpArgs};
+use super::{BoxStream, Business};
 use crate::run::frp_transport::{AcceptedStream, HANDSHAKE_TIMEOUT, TLS_HANDSHAKE, Transport};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -43,12 +43,16 @@ pub(super) struct SharedPorts {
 
 impl SharedPorts {
     /// 校验域名业务监听配置并记录与控制端点完全相同的 HTTP、HTTPS 入口
-    pub(super) fn from_args(args: &FrpArgs) -> Result<Self> {
-        let control = args.frp_control;
+    pub(super) fn from_endpoints(
+        control: SocketAddr,
+        http: Option<SocketAddr>,
+        https: Option<SocketAddr>,
+        tcpmux: Option<SocketAddr>,
+    ) -> Result<Self> {
         let endpoints = [
-            ("FRP HTTP", args.frp_http, true),
-            ("FRP HTTPS", args.frp_https, true),
-            ("FRP TCPMUX", args.frp_tcpmux, false),
+            ("FRP HTTP", http, true),
+            ("FRP HTTPS", https, true),
+            ("FRP TCPMUX", tcpmux, false),
         ];
         for (index, (name, address, can_share)) in endpoints.into_iter().enumerate() {
             let Some(address) = address else { continue };
@@ -69,8 +73,8 @@ impl SharedPorts {
             }
         }
         Ok(Self {
-            http: args.frp_http == Some(control),
-            https: args.frp_https == Some(control),
+            http: http == Some(control),
+            https: https == Some(control),
         })
     }
 }

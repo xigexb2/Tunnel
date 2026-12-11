@@ -28,7 +28,7 @@ impl Service {
             _ = self.shutdown.cancelled() => return Ok(()),
             result = timeout(
                 HANDSHAKE_TIMEOUT,
-                FrpCodec::accept_with_binary_udp(stream, self.args.frp_wire_protocol.expected(), true),
+                FrpCodec::accept_with_binary_udp(stream, self.args.frp_wire_protocol, true),
             ) => result.context("FRP 协议握手超时")??,
         };
         match first {

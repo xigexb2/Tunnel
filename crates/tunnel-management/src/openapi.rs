@@ -4,6 +4,7 @@ mod access;
 mod acme;
 mod appearance;
 mod backup;
+mod compat_clients;
 mod core;
 mod credentials;
 mod download_proxy;
@@ -189,6 +190,7 @@ pub fn openapi_document() -> Value {
     notifications::register(&mut document);
     rotation::register(&mut document);
     backup::register(&mut document);
+    compat_clients::register(&mut document);
     credentials::register(&mut document, &write);
     login_captcha::register(&mut document, &write);
     login_security::register(&mut document, &write);

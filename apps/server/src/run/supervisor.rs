@@ -92,6 +92,9 @@ pub(crate) fn supervise(args: RunArgs) -> Result<()> {
         }
         match result? {
             generation::Exit::Shutdown => return Ok(()),
+            generation::Exit::ReopenForCompatibility => {
+                tracing::info!("兼容客户端设置已更新，重新打开入口");
+            }
             generation::Exit::Restore(id) => {
                 if let Some(guard) = &database_guard {
                     guard.ensure_owned()?;

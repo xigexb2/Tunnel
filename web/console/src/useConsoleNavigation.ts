@@ -26,6 +26,7 @@ const paths = {
   securityManagement: '/console/security-management',
   systemSettings: '/console/settings',
   downloadProxies: '/console/download-proxies',
+  compatClients: '/console/compat-clients',
 } as const
 
 export type ConsolePanel = keyof typeof paths

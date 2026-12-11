@@ -50,6 +50,8 @@ Tunnel uses the following default listeners.
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
 
+For FRP or Neutrino Proxy, sign in as an administrator and open **System → Compatibility Clients** (系统 → 兼容客户端). Configure listeners, credentials, and TLS on the corresponding tab. Both are disabled by default. Tunnel retains saved settings in the database. Allow access to the control and business ports in use. With bridge networking, publish those ports too. [FRP setup](../docs/en/frp.md) · [Neutrino Proxy setup](../docs/en/neutrino.md)
+
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Tunnel-controlled TLS 1.3 and QUIC listeners use ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
 ### HTTPS management access

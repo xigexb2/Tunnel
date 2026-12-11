@@ -19,6 +19,7 @@ pub mod diagnostics;
 mod http_stream;
 mod mqtt;
 mod native;
+pub mod neutrino;
 mod p2p;
 mod private_access;
 mod protocol_version;

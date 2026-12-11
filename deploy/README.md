@@ -50,6 +50,8 @@
 | `9653/TCP`、`9653/UDP` | 访问者协议（MessagePack）。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
 | `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。跨主机使用时放行 UDP。 |
 
+接入 FRP 或中微子 Proxy 时，以管理员身份打开「系统 → 兼容客户端」，在各自标签页配置入口、凭据和 TLS。两种入口默认关闭，保存的设置由数据库保留。放行实际使用的控制端口和业务端口。使用桥接网络时，另行发布这些端口。 [FRP 接入](../docs/zh-cn/frp.md) · [中微子 Proxy 接入](../docs/zh-cn/neutrino.md)
+
 业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。Tunnel 控制的 TLS 1.3 和 QUIC 入口采用 ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
 
 ### HTTPS 管理入口

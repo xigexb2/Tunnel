@@ -27,6 +27,7 @@ mod bandwidth;
 mod client_ip;
 mod client_registry;
 pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
+pub mod compat_clients;
 mod console_static;
 pub use client_ip::{AdminProxySocket, ClientIp};
 pub use console_static::ConsoleAsset;
@@ -101,6 +102,7 @@ const CONSOLE_PATHS: &[&str] = &[
     "/console/notification-templates",
     "/console/accounts",
     "/console/settings",
+    "/console/compat-clients",
     "/console/geox",
     "/console/download-proxies",
     "/console/mqtt-relays",
@@ -135,6 +137,7 @@ pub fn router(
         .merge(backup::router())
         .merge(geox::router())
         .merge(download_proxy::router())
+        .merge(compat_clients::router())
         .merge(mqtt_deployment::resources::router())
         .route("/api/v1/me", get(profile))
         .merge(accounts::target_presets::router())

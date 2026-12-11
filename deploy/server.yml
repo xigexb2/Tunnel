@@ -7,14 +7,3 @@ database: sqlite
 # admin_password: ""
 # 首次启动使用离线签发的 ML-DSA-87 材料目录，包含 root.pem、issuer.pem 和 issuer.key。
 # managed_pki_seed: ./pki
-
-# 可选。FRP v0.72.0 客户端接入，控制入口默认监听 9657/TCP。
-# frp_enabled: true
-# frp_auth_token: "REPLACE_WITH_FRP_TOKEN"
-# frp_control: "0.0.0.0:9657"
-# 业务端口须登记并启用，且命中以下任一列表。HTTP 和 HTTPS 可使用控制地址。
-# frp_allow_port_groups: ["PORT_GROUP_ID_1", "PORT_GROUP_ID_2"]
-# frp_allow_ports: [16022, "18080-18099", 18443, 15002]
-# frp_http: "0.0.0.0:18080"
-# frp_https: "0.0.0.0:18443"
-# frp_tcpmux: "0.0.0.0:15002"
