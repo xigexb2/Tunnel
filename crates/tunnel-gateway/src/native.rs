@@ -21,6 +21,9 @@ use tunnel_storage::{AccessPolicy, Mapping, NativeBackend, PublicHealthCheck, Se
 use tunnel_transport as wire;
 
 mod backends;
+mod compat_ports;
+use compat_ports::CompatPorts;
+pub use compat_ports::{CompatPort, CompatPortError, CompatPortPolicy};
 mod configuration;
 mod diagnostics;
 pub use diagnostics::NativeMetrics;
@@ -31,6 +34,7 @@ mod receipts;
 mod tcp;
 mod traffic;
 mod udp;
+pub(crate) use udp::{HEADER_BUDGET, MAX_CREDIT, RESPONSE_MULTIPLIER};
 
 #[derive(Clone)]
 pub struct NativeConfig {
@@ -52,6 +56,7 @@ pub struct NativeIngress {
     trusted_proxies: crate::TrustedProxyPeers,
     hooks: ServerHooks,
     listeners: Mutex<HashMap<RouteKey, Running>>,
+    compat_ports: CompatPorts,
     tcp_slots: Arc<Semaphore>,
     udp_slots: Arc<Semaphore>,
 }
@@ -130,6 +135,7 @@ impl NativeIngress {
             trusted_proxies: Default::default(),
             hooks: ServerHooks::default(),
             listeners: Mutex::default(),
+            compat_ports: CompatPorts::default(),
             tcp_slots: Arc::new(Semaphore::new(diagnostics::TCP_SLOTS)),
             udp_slots: Arc::new(Semaphore::new(diagnostics::UDP_SLOTS)),
         }
@@ -167,6 +173,7 @@ impl NativeIngress {
     /// 调用方持有映射写锁，先撤下失去端口授权的监听，再恢复可用映射。
     pub async fn reconcile_ports(&self, state: &Arc<State>) -> Result<()> {
         let Some(_) = self.config else { return Ok(()) };
+        self.reconcile_compat_ports(state).await?;
         let active: Vec<_> = {
             let listeners = self.listeners.lock().await;
             listeners

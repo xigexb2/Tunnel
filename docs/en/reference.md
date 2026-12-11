@@ -73,6 +73,10 @@ To create a visitor tunnel, select source client A and its listen address and po
 
 Nginx terminates public HTTPS. When proxying through `/run/xigexb-tunnel/admin.sock` on the same host, Nginx overwrites `X-Real-IP` with `$remote_addr`. Tunnel validates that header and uses `X-Forwarded-Proto: https` to set the `Secure` attribute on session cookies. With HTTP proxying to `9650/TCP`, Tunnel uses the actual TCP peer as the source and applies the cleartext HTTP cookie policy. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
+### Compatibility clients
+
+Manage the listeners on the **FRP** and **Neutrino Proxy** tabs under **System → Compatibility Clients** (系统 → 兼容客户端). Tunnel stores saved settings in the database. Both are disabled by default and use the port pool for business listeners. [FRP setup](frp.md) · [Neutrino Proxy setup](neutrino.md)
+
 ### Web Reverse Proxy
 
 Set the route's `listen_port` to an enabled and assigned port from the pool. Multiple domains and paths can share the TCP listener. Enable `web_tls` for HTTPS/WSS and configure the business certificate under **Domains and Certificates**. Set `web_http3` to listen on UDP on the same port. HTTP/3 requires TLS and the UDP port must be available for routing. Using `force_https` requires `web_tls` on that port. When Nginx terminates TLS, forward requests to the business TCP listener and retain the `Host` and WebSocket upgrade headers. [Routing examples](examples.md)

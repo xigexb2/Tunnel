@@ -73,6 +73,10 @@ Tunnel 托管 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024`
 
 前置 Nginx 负责终止公网 HTTPS。采用同机 `/run/xigexb-tunnel/admin.sock` 回源时，Nginx 用 `$remote_addr` 覆盖 `X-Real-IP`，Tunnel 校验该头并根据 `X-Forwarded-Proto: https` 设置带 `Secure` 属性的会话 Cookie。HTTP 回源到 `9650/TCP` 时，Tunnel 以实际 TCP 对端作为来源并使用明文 HTTP 的 Cookie 策略。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
+### 兼容客户端
+
+在「系统 → 兼容客户端」的「FRP」和「中微子穿透」标签页管理入口。Tunnel 将保存的配置写入数据库。两种入口默认关闭，业务监听均使用端口池。 [FRP 接入](frp.md) · [中微子 Proxy 接入](neutrino.md)
+
 ### Web 反向代理
 
 在路由上设置 `listen_port`，值为端口池中已启用并授权的端口号。多个域名和路径可共用这个 TCP 入口。设置 `web_tls` 开启 HTTPS/WSS，并在「域名与证书」配置证书。设置 `web_http3` 后再监听同号 UDP，要求开启 TLS 且 UDP 未被原生映射占用。`force_https` 要求同一端口启用 `web_tls`。由 Nginx 终止 TLS 时，将业务站点转发到业务 TCP 入口，保留 `Host` 和 WebSocket 升级头。 [路由示例](examples.md)

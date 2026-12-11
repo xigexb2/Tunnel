@@ -12,12 +12,18 @@ use tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT;
 use tunnel_session as state;
 
 mod bootstrap;
+mod compatibility;
 pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
 mod enrollment;
+mod frp;
+mod frp_ingress;
+mod frp_transport;
+mod frp_udp_transport;
 mod generation;
 mod hooks;
 mod ingress;
 mod mqtt;
+mod neutrino;
 mod relay_args;
 pub(crate) mod signal;
 mod supervisor;

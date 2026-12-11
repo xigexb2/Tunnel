@@ -1,0 +1,20 @@
+[package]
+name = "tunnel-frp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes = "1"
+chacha20poly1305 = "0.11"
+md-5 = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2.6"
+thiserror = "2"
+tokio.workspace = true
+zeroize = "1"

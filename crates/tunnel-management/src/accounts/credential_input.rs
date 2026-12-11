@@ -142,7 +142,9 @@ async fn issue(
         verify_ip(&bans, source)?;
         (ANONYMOUS_CAPACITY, ANONYMOUS_PER_SOURCE_CAPACITY)
     } else {
-        if input.path.starts_with("/system/backup/") {
+        if input.path.starts_with("/system/backup/")
+            || input.path.starts_with("/settings/compat-clients/")
+        {
             crate::role_permissions::admin_session(&challenges.state, &headers).await?;
         } else {
             accounts::session_account(&challenges.state, &headers).await?;

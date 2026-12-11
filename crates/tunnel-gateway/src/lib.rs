@@ -19,6 +19,7 @@ pub mod diagnostics;
 mod http_stream;
 mod mqtt;
 mod native;
+pub mod neutrino;
 mod p2p;
 mod private_access;
 mod protocol_version;
@@ -34,7 +35,10 @@ mod work_mux;
 pub use connections::{QuicVisitor, RelayListeners, WebHost};
 pub use device_key::DeviceEnrollment;
 pub use mqtt::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics, run_mqtt};
-pub use native::{NativeConfig, NativeIngress, NativeMetrics, PortChange, PortError};
+pub use native::{
+    CompatPort, CompatPortError, CompatPortPolicy, NativeConfig, NativeIngress, NativeMetrics,
+    PortChange, PortError,
+};
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{

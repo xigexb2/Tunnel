@@ -72,6 +72,7 @@ pub(super) const CATALOG: &[Capability] = &[
     action!(clients.logs, "查看及导出客户端日志", "客户端", Read),
     page!(geox, "GeoX 数据", "安全", Admin),
     page!(downloadProxies, "代理配置", "系统", Admin),
+    page!(compatClients, "兼容客户端", "系统", Admin),
     page!(mqttRelays, "中继 MQTT", "资源", Read),
     action!(mqttRelays.manage, "管理 MQTT 中继", "资源", Admin),
     page!(rotation, "证书轮换", "资源", Read),

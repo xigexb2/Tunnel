@@ -1,6 +1,6 @@
 //! 在服务端定时复测端口池，列表读取最近结果，手动复测立即更新结果。
 
-use super::{CheckedEntry, PROBE_GATE, Probe, Usage};
+use super::{CheckedEntry, PROBE_GATE, Probe, Usage, merge_compat_usage};
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 use tokio::{
     sync::RwLock,
@@ -70,7 +70,8 @@ impl PortPoolProbe {
     ) -> anyhow::Result<()> {
         let _mapping = state.mapping_gate.read().await;
         let _probe = PROBE_GATE.lock().await;
-        let entries = state.db.port_pool_entries().await?;
+        let mut entries = state.db.port_pool_entries().await?;
+        merge_compat_usage(&mut entries, &native.compat_port_occupation());
         let checked = Probe::snapshot(native, endpoints)
             .await
             .check_entries(entries)
@@ -87,8 +88,9 @@ impl PortPoolProbe {
         &self,
         native: &NativeIngress,
         endpoints: &PublicEndpoints,
-        entries: Vec<PortPoolEntry>,
+        mut entries: Vec<PortPoolEntry>,
     ) -> io::Result<Vec<CheckedEntry>> {
+        merge_compat_usage(&mut entries, &native.compat_port_occupation());
         let mut checked = Vec::with_capacity(entries.len());
         let misses = self.read_samples(entries, &mut checked).await;
         if misses.is_empty() {

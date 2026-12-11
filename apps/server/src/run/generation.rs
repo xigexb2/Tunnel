@@ -1,7 +1,7 @@
 //! 创建单节点业务运行时，按维护需要回收监听与后台任务。
 
 use super::{
-    RunArgs, bootstrap,
+    RunArgs, bootstrap, compatibility,
     ingress::{self, IngressListeners, ManagementListeners},
     mqtt, relay_args,
 };
@@ -20,6 +20,7 @@ pub(super) enum Exit {
     Shutdown,
     Restore(uuid::Uuid),
     ReopenForMaterials(String),
+    ReopenForCompatibility,
 }
 
 /// 运行一个持有安全材料和监听的网关代次，退出前释放监听与任务
@@ -83,16 +84,16 @@ pub(super) async fn run(
     ]);
     endpoints.extend(hooks.reserved_endpoints());
     endpoints.extend(device_web.reserved_endpoints());
-    // 预留钩子端口，避免原生映射在本地插件不可用时占用其监听端口
-    let reserved_ports = ingress::reserved_ports(
-        &endpoints,
-        &[
+    let compatibility = compatibility::Ports::new(
+        endpoints,
+        vec![
             ("QUIC 中继", Some(quic_relay)),
             ("KCP 中继", Some(kcp_relay)),
             ("访问者 QUIC", Some(gateway_addr)),
             ("独立 P2P 探测", p2p_probe),
             ("管理 HTTP/3", Some(admin_addr)),
         ],
+        native_bind,
     )?;
     let hooks = hooks.build()?;
     bootstrap.validate()?;
@@ -188,14 +189,57 @@ pub(super) async fn run(
     state
         .p2p_enabled
         .store(p2p.enabled(), std::sync::atomic::Ordering::Relaxed);
+    let validation = compatibility.clone();
+    let compat_clients = admin::compat_clients::CompatClients::new(
+        state.clone(),
+        device_key_cipher.clone(),
+        move |frp, neutrino| {
+            let prepared = validation.prepare(frp, neutrino)?;
+            Ok(validation.compatibility_reserved(&prepared))
+        },
+    );
+    let mut compat_updates = compat_clients.subscribe();
+    let (frp_settings, neutrino_settings) = compat_clients.load().await?;
+    let frp_revision = frp_settings.revision;
+    let neutrino_revision = neutrino_settings.revision;
+    let prepared = async {
+        let prepared = compatibility.prepare(&frp_settings, &neutrino_settings)?;
+        anyhow::ensure!(
+            compat_clients
+                .check_reserved_ports(&compatibility.compatibility_reserved(&prepared))
+                .await?,
+            "兼容客户端入口端口已被原生映射或 Web 入口占用"
+        );
+        Ok(prepared)
+    }
+    .await;
+    let reserved_ports = match &prepared {
+        Ok(prepared) => &prepared.reserved,
+        Err(error) => {
+            tracing::warn!(%error, "兼容客户端设置与当前启动环境不匹配");
+            compatibility.core_reserved()
+        }
+    };
     let native = ingress::native_ingress(
         native_bind,
-        &reserved_ports,
+        reserved_ports,
         native_max_ports_per_provider,
         hooks.clone(),
         native_trusted_proxies,
     );
     native.restore(&state).await?;
+    let compatibility::Listeners {
+        frp: frp_listener,
+        neutrino: neutrino_listener,
+    } = compatibility::bind(
+        prepared,
+        &compat_clients,
+        frp_revision,
+        neutrino_revision,
+        &state,
+        &native,
+    )
+    .await;
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
@@ -223,6 +267,7 @@ pub(super) async fn run(
             .layer(axum::Extension(notification_cipher))
             .layer(axum::Extension(device_key_cipher))
             .layer(axum::Extension(rotation.clone()))
+            .layer(axum::Extension(compat_clients))
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()));
@@ -265,6 +310,26 @@ pub(super) async fn run(
         hooks.clone()
     ));
     let mut mqtt_finished = false;
+    let compat_shutdown = tokio_util::sync::CancellationToken::new();
+    let mut frp_run = std::pin::pin!(compatibility::run_frp(
+        frp_listener,
+        compat_shutdown.clone()
+    ));
+    let mut neutrino_run = std::pin::pin!(compatibility::run_neutrino(
+        neutrino_listener,
+        state.clone(),
+        native.clone(),
+        compat_shutdown.clone(),
+    ));
+    let mut neutrino_finished = false;
+    let mut frp_finished = false;
+    let management_shutdown = tokio_util::sync::CancellationToken::new();
+    let mut management_run = std::pin::pin!(management.run(
+        management_router,
+        enrollment_router,
+        management_shutdown.clone(),
+    ));
+    let mut management_finished = false;
     let mut exit = Exit::Shutdown;
     // 备份和业务共用运行代次，覆盖恢复交给监督器独占执行。
     let online_backup = Box::pin(backup.run(&state.db));
@@ -275,6 +340,19 @@ pub(super) async fn run(
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
         result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
+        changed = compat_updates.changed() => {
+            changed.context("兼容客户端配置通知已关闭")?;
+            exit = Exit::ReopenForCompatibility;
+            Ok(())
+        },
+        result = &mut neutrino_run => {
+            neutrino_finished = true;
+            result
+        },
+        result = &mut frp_run => {
+            frp_finished = true;
+            result
+        },
         result = &mut mqtt_bridge => {
             mqtt_finished = true;
             result
@@ -286,7 +364,10 @@ pub(super) async fn run(
             metrics_finished = true;
             result
         },
-        result = management.run(management_router, enrollment_router) => result,
+        result = &mut management_run => {
+            management_finished = true;
+            result
+        },
         _ = admin::run_history(state.clone()) => Ok(()),
         _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
@@ -306,22 +387,53 @@ pub(super) async fn run(
         },
     };
     let _ = stop_metrics.send(());
-    // 取消可重建的入口，只为 MQTT、历史和指标收尾保留各自的结束路径。
+    compat_shutdown.cancel();
+    management_shutdown.cancel();
+    // 管理入口先送完正在处理的保存响应，再随代次关闭。
     let drain_metrics = async {
         if !metrics_finished && let Err(error) = metrics.await {
             tracing::warn!(%error, "关闭指标入口失败");
         }
     };
-    let drain_mqtt_and_history = async {
+    let drain_mqtt = async {
         if !mqtt_finished {
             let _ = tokio::time::timeout(Duration::from_secs(9), &mut mqtt_bridge).await;
+        }
+    };
+    let drain_frp = async {
+        if !frp_finished {
+            match tokio::time::timeout(Duration::from_secs(5), &mut frp_run).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "关闭 FRP 入口失败"),
+                Err(_) => tracing::warn!("关闭 FRP 入口超时"),
+            }
+        }
+    };
+    let drain_neutrino = async {
+        if !neutrino_finished {
+            match tokio::time::timeout(Duration::from_secs(5), &mut neutrino_run).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "关闭中微子入口失败"),
+                Err(_) => tracing::warn!("关闭中微子入口超时"),
+            }
+        }
+    };
+    let drain_management_and_history = async {
+        if !management_finished {
+            let _ = tokio::time::timeout(Duration::from_secs(3), &mut management_run).await;
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(admin::flush_history(&state), state.client_protocols.flush()).0
         })
         .await;
     };
-    tokio::join!(drain_metrics, drain_mqtt_and_history);
+    tokio::join!(
+        drain_metrics,
+        drain_mqtt,
+        drain_frp,
+        drain_neutrino,
+        drain_management_and_history
+    );
     result?;
     Ok(exit)
 }

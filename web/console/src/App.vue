@@ -58,6 +58,7 @@ const AlertRuleSettings = defineAsyncComponent(() => import('./monitoring/AlertR
 const SystemSettings = defineAsyncComponent(() => import('./settings/SystemSettings.vue'))
 const GeoXSettings = defineAsyncComponent(() => import('./security/geox/GeoXSettings.vue'))
 const DownloadProxies = defineAsyncComponent(() => import('./settings/proxies/DownloadProxies.vue'))
+const CompatClients = defineAsyncComponent(() => import('./compat-clients/CompatClients.vue'))
 const MqttRelayResources = defineAsyncComponent(() => import('./clients/mqtt/relay/MqttRelayResources.vue'))
 const rulesOpen = ref(false)
 const eventsVersion = ref(0)
@@ -248,6 +249,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
           <GeoXSettings v-else-if="panel === 'geox'" />
           <DownloadProxies v-else-if="panel === 'downloadProxies'" />
+          <CompatClients v-else-if="panel === 'compatClients'" />
           <MqttRelayResources v-else-if="panel === 'mqttRelays'" />
           <SystemSettings v-else-if="panel === 'systemSettings'" :appearance="appearance" :loading="appearanceLoading"
             :server-version="state.account?.server_version" @updated="setAppearance" @reload="loadAppearance" />

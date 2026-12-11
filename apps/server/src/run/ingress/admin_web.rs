@@ -23,6 +23,8 @@ pub(in crate::run) struct ManagementListeners {
     proxy: Option<proxy_socket::Listener>,
 }
 
+use tokio_util::sync::CancellationToken;
+
 impl ManagementListeners {
     /// 按配置同时准备浏览器入口与原生设备签发入口
     pub(in crate::run) async fn bind(
@@ -49,14 +51,23 @@ impl ManagementListeners {
     }
 
     /// 将各监听交给对应路由，任一入口返回错误时取消其余入口
-    pub(in crate::run) async fn run(self, router: Router, enrollment: Router) -> Result<()> {
+    pub(in crate::run) async fn run(
+        self,
+        router: Router,
+        enrollment: Router,
+        shutdown: CancellationToken,
+    ) -> Result<()> {
         #[cfg(unix)]
         let proxy = {
             let router = router.clone();
+            let shutdown = shutdown.clone();
             async move {
                 match self.proxy {
-                    Some(listener) => listener.run(router).await,
-                    None => std::future::pending().await,
+                    Some(listener) => listener.run(router, shutdown).await,
+                    None => {
+                        shutdown.cancelled().await;
+                        Ok(())
+                    }
                 }
             }
         };
@@ -67,10 +78,11 @@ impl ManagementListeners {
                     .layer(Extension(AdminCookiePolicy::new(false)))
                     .into_make_service_with_connect_info::<SocketAddr>(),
             )
+            .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .await
             .context("运行管理 TCP 入口")
         };
-        let http3 = self.http3.run(
+        let serve_http3 = self.http3.run(
             move |mut request: axum::http::Request<Http3RequestBody>, peer| {
                 // HTTP/3 在本进程终止，客户端不能声明反代提供的来源或协议。
                 request.headers_mut().remove("x-real-ip");
@@ -87,6 +99,12 @@ impl ManagementListeners {
                 }
             },
         );
+        let http3 = async {
+            tokio::select! {
+                _ = shutdown.cancelled() => Ok(()),
+                result = serve_http3 => result,
+            }
+        };
         #[cfg(unix)]
         tokio::try_join!(tcp, http3, proxy)?;
         #[cfg(not(unix))]

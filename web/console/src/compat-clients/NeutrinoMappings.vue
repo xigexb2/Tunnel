@@ -1,0 +1,145 @@
+<!--
+  展示并编辑中微子提供端的 TCP 和 UDP 业务端口映射。
+  创建时间：2026-12-11T22:35:26+08:00
+  版本：0.0.1
+  作者：xigexb
+-->
+<script setup lang="ts">
+import { computed, nextTick, ref, useId } from 'vue'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
+import type { NeutrinoMapping } from './api'
+import { checkedMapping, maxMappings, udpDefaults } from './neutrino-fields'
+
+defineOptions({ inheritAttrs: false })
+defineProps<{ disabled: boolean }>()
+const mappings = defineModel<NeutrinoMapping[]>({ required: true })
+const id = useId()
+const draft = ref<NeutrinoMapping>()
+const originalKey = ref<string>()
+const dirty = ref(false)
+const error = ref('')
+const protocols = [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]
+
+/** 同一监听端口可以分别用于 TCP 和 UDP。 */
+function key(row: NeutrinoMapping) {
+  return `${row.protocol}:${row.listen_port}`
+}
+
+/** 将表格行与持久化设置分开，避免提交界面字段。 */
+const rows = computed(() => mappings.value.map(mapping => ({ ...mapping, endpoint: key(mapping) })))
+
+/** 从当前设置复制映射，新增时采用常见的本机目标和 UDP 默认值。 */
+function open(mapping?: NeutrinoMapping) {
+  dirty.value = false
+  error.value = ''
+  originalKey.value = mapping ? key(mapping) : undefined
+  draft.value = mapping ? { ...udpDefaults, ...mapping } : {
+    provider_id: '', protocol: 'tcp', listen_port: 0, target_host: '127.0.0.1', target_port: 0, ...udpDefaults,
+  }
+}
+
+/** 验证端口和目标，将映射写入待保存列表。 */
+function apply() {
+  if (!draft.value) return
+  try {
+    const original = originalKey.value
+    const peers = mappings.value.filter(mapping => key(mapping) !== original)
+    const updated = checkedMapping(draft.value, peers)
+    mappings.value = original ? mappings.value.map(mapping => key(mapping) === original ? updated : mapping) : [...peers, updated]
+    draft.value = undefined
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '映射格式有误。'
+  }
+}
+
+/** 删除待保存列表中的一行，并将焦点移回添加操作。 */
+async function remove(row: NeutrinoMapping) {
+  mappings.value = mappings.value.filter(mapping => key(mapping) !== key(row))
+  await nextTick()
+  document.getElementById(`${id}-add`)?.focus()
+}
+
+/** UDP 的 IPv6 目标地址用方括号包围，便于区分端口。 */
+function target(row: NeutrinoMapping) {
+  return `${row.target_host.includes(':') ? `[${row.target_host}]` : row.target_host}:${row.target_port}`
+}
+</script>
+
+<template>
+  <section v-bind="$attrs" :aria-labelledby="`${id}-heading`">
+    <div class="mapping-header">
+      <h2 :id="`${id}-heading`">端口映射</h2>
+      <a-button :id="`${id}-add`" :disabled="disabled || mappings.length >= maxMappings" @click="open()">添加映射</a-button>
+    </div>
+    <p class="mapping-hint">业务端口须在「端口资源」中登记并授权给提供端。目标地址从中微子客户端所在主机访问。</p>
+    <business-table :data="rows" :row-config="{ keyField: 'endpoint' }" custom-selection empty-text="暂无端口映射">
+      <vxe-column field="provider_id" title="提供端 ID" min-width="145" show-overflow="title" />
+      <vxe-column title="协议" width="76"><template #default="{ row }">{{ row.protocol.toUpperCase() }}</template></vxe-column>
+      <vxe-column field="listen_port" title="业务端口" width="92" />
+      <vxe-column title="客户端目标" min-width="135" show-overflow="title">
+        <template #default="{ row }"><code>{{ target(row) }}</code></template>
+      </vxe-column>
+      <vxe-column title="操作" width="120" fixed="right">
+        <template #default="{ row }">
+          <div class="mapping-actions">
+            <a-button type="link" size="small" :disabled="disabled" :aria-label="`编辑 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`"
+              @click="open(row)">编辑</a-button>
+            <a-button type="link" size="small" danger :disabled="disabled" :aria-label="`删除 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`"
+              @click="remove(row)">删除</a-button>
+          </div>
+        </template>
+      </vxe-column>
+    </business-table>
+  </section>
+
+  <BusinessDrawer v-if="draft" :title="originalKey ? '编辑中微子端口映射' : '添加中微子端口映射'" :dirty="dirty" @close="draft = undefined">
+    <a-alert v-if="error" class="mapping-error" type="error" show-icon :message="error" role="alert" />
+    <a-form :model="draft" layout="vertical" :id="`${id}-form`" @finish="apply" @input="dirty = true">
+      <a-form-item label="提供端 ID" :html-for="`${id}-provider`" required extra="填写 Tunnel 中已登记的提供端 ID。">
+        <a-input :id="`${id}-provider`" v-model:value="draft.provider_id" autocomplete="off" aria-required="true" />
+      </a-form-item>
+      <a-form-item label="协议" :html-for="`${id}-protocol`" required>
+        <a-select :id="`${id}-protocol`" v-model:value="draft.protocol" :options="protocols" aria-label="协议" @change="dirty = true" />
+      </a-form-item>
+      <a-form-item label="业务端口" :html-for="`${id}-listen`" required>
+        <a-input-number :id="`${id}-listen`" v-model:value="draft.listen_port" :min="1" :max="65535" :precision="0"
+          inputmode="numeric" aria-required="true" @change="dirty = true" />
+      </a-form-item>
+      <div class="mapping-fields">
+        <a-form-item label="目标主机" :html-for="`${id}-target-host`" required>
+          <a-input :id="`${id}-target-host`" v-model:value="draft.target_host" :maxlength="253" autocomplete="off" aria-required="true" />
+        </a-form-item>
+        <a-form-item label="目标端口" :html-for="`${id}-target-port`" required>
+          <a-input-number :id="`${id}-target-port`" v-model:value="draft.target_port" :min="1" :max="65535" :precision="0"
+            inputmode="numeric" aria-required="true" @change="dirty = true" />
+        </a-form-item>
+      </div>
+      <div v-if="draft.protocol === 'udp'" class="mapping-fields">
+        <a-form-item label="UDP 响应数" :html-for="`${id}-responses`" extra="设置为 0 时无需响应。">
+          <a-input-number :id="`${id}-responses`" v-model:value="draft.udp_responses" :min="0" :max="64" :precision="0"
+            inputmode="numeric" @change="dirty = true" />
+        </a-form-item>
+        <a-form-item label="UDP 响应超时（毫秒）" :html-for="`${id}-timeout`" extra="设置为 0 时无需响应。">
+          <a-input-number :id="`${id}-timeout`" v-model:value="draft.udp_timeout_ms" :min="0" :max="60000" :precision="0"
+            inputmode="numeric" @change="dirty = true" />
+        </a-form-item>
+      </div>
+    </a-form>
+    <template #footer="{ requestClose }">
+      <a-button @click="requestClose">取消</a-button>
+      <a-button type="primary" html-type="submit" :form="`${id}-form`">应用映射</a-button>
+    </template>
+  </BusinessDrawer>
+</template>
+
+<style scoped>
+h2 { margin: 0; font-size: 16px; }
+.mapping-header, .mapping-actions { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mapping-hint { margin: 6px 0 12px; color: var(--console-muted); }
+.mapping-actions { justify-content: flex-start; gap: 2px; }
+.mapping-actions :deep(button) { padding-inline: 4px; }
+.mapping-error { margin-block-end: 12px; }
+.mapping-fields { display: grid; column-gap: 14px; }
+.ant-input-number { width: 100%; }
+@media (min-width: 540px) { .mapping-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>

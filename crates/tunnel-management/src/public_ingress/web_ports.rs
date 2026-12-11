@@ -72,6 +72,7 @@ pub(super) async fn available(
     };
     let mut available = Vec::new();
     let sockets = ListenerProbe::default();
+    let compat = native.compat_port_occupation();
     let _probe = PROBE_GATE.lock().await;
     for (index, mut item) in ports.into_values().enumerate() {
         if index != 0 && index % 128 == 0 {
@@ -81,6 +82,10 @@ pub(super) async fn available(
             .config()
             .is_none_or(|config| !config.allows_port(item.port))
         {
+            continue;
+        }
+        let (compat_tcp, compat_udp) = compat.get(&item.port).copied().unwrap_or_default();
+        if compat_tcp {
             continue;
         }
         let address = SocketAddr::new(ip, item.port);
@@ -94,6 +99,7 @@ pub(super) async fn available(
         }
         item.http3 = item.https
             && item.http3
+            && !compat_udp
             && (udp || bind_available(&sockets, Kind::Udp, address).map_err(failure)?);
         if item.http || item.tcpmux {
             available.push(item);
@@ -132,6 +138,11 @@ pub(super) async fn validate(
             StatusCode::FORBIDDEN,
             "该端口未向路由的所有目标客户端开放",
         ));
+    }
+    if native.compat_port_occupied(port, Kind::Tcp)
+        || (config.web_http3 && native.compat_port_occupied(port, Kind::Udp))
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "业务端口已分配"));
     }
     if config.enabled
         && config.web_tls
