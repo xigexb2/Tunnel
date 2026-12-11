@@ -94,3 +94,39 @@ impl fmt::Display for WireProtocol {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::duplex;
+
+    #[tokio::test]
+    async fn v1_round_trip_uses_frp_json_frame() {
+        let (a, b) = duplex(4096);
+        let mut writer = FrpCodec::new(a, WireProtocol::V1);
+        let mut reader = FrpCodec::new(b, WireProtocol::V1);
+        let message = Message::Login(Login {
+            version: "0.72.0".into(),
+            ..Default::default()
+        });
+        writer.write_message(&message).await.expect("write");
+        assert_eq!(reader.read_message().await.expect("read"), message);
+    }
+
+    #[tokio::test]
+    async fn v2_round_trip_includes_magic_and_type() {
+        let (a, b) = duplex(4096);
+        let mut writer = FrpCodec::new(a, WireProtocol::V2);
+        let mut reader = FrpCodec::new(b, WireProtocol::V2);
+        let message = Message::Ping(Ping::default());
+        writer.write_v2_magic().await.expect("magic");
+        writer.write_message(&message).await.expect("write");
+        assert_eq!(reader.read_message().await.expect("read"), message);
+    }
+
+    #[test]
+    fn token_auth_matches_frp() {
+        assert!(verify_auth_key("token", 1, &auth_key("token", 1)));
+        assert!(!verify_auth_key("token", 1, "bad"));
+    }
+}
