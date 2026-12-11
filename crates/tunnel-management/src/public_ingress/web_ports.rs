@@ -78,10 +78,7 @@ pub(super) async fn available(
         if index != 0 && index % 128 == 0 {
             tokio::task::yield_now().await;
         }
-        if native
-            .config()
-            .is_none_or(|config| !config.allows_port(item.port))
-        {
+        if !native.allows_port(item.port) {
             continue;
         }
         let (compat_tcp, compat_udp) = compat.get(&item.port).copied().unwrap_or_default();
@@ -119,10 +116,7 @@ pub(super) async fn validate(
     let Some(port) = config.listen_port else {
         return Ok(());
     };
-    if native
-        .config()
-        .is_none_or(|config| !config.allows_port(port))
-    {
+    if !native.allows_port(port) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
     }
     if !config.enabled && !creating {

@@ -83,10 +83,11 @@ fn truststore_operation() -> Value {
         json!({}),
     );
     operation["description"] = json!(
-        "仅系统管理员的登录会话可以访问。使用凭据挑战加密提交 JKS 密码。信任库包含当前配置的 TLS 公开证书链，密码用于校验文件完整性。"
+        "仅系统管理员的登录会话可以访问。使用凭据挑战加密提交 JKS 密码和可选的配置修订号。信任库包含 TLS 公开证书链，密码用于校验文件完整性。"
     );
     operation["responses"]["400"] = error("证书、JKS 密码或加密请求无效");
     operation["responses"]["404"] = error("尚未配置中微子 TLS 证书");
+    operation["responses"]["409"] = error("配置版本已变化，请重新读取后下载");
     operation["responses"]["503"] = error("暂时无法读取兼容客户端配置或生成信任库");
     json_rejections(&mut operation);
     operation["responses"]["200"]["content"] = json!({

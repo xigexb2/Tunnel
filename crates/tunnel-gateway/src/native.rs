@@ -4,11 +4,11 @@ use crate::ServerHooks;
 use anyhow::Result;
 use backends::Backends;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     net::{IpAddr, SocketAddr},
     ops::RangeInclusive,
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 use tokio::{
     net::TcpListener,
@@ -53,6 +53,7 @@ type RouteKey = (String, String);
 
 pub struct NativeIngress {
     config: Option<NativeConfig>,
+    pending_reserved_ports: RwLock<HashSet<u16>>,
     trusted_proxies: crate::TrustedProxyPeers,
     hooks: ServerHooks,
     listeners: Mutex<HashMap<RouteKey, Running>>,
@@ -132,6 +133,7 @@ impl NativeIngress {
     pub fn new(config: Option<NativeConfig>) -> Self {
         Self {
             config,
+            pending_reserved_ports: RwLock::default(),
             trusted_proxies: Default::default(),
             hooks: ServerHooks::default(),
             listeners: Mutex::default(),
@@ -148,6 +150,23 @@ impl NativeIngress {
 
     pub fn config(&self) -> Option<&NativeConfig> {
         self.config.as_ref()
+    }
+
+    pub fn allows_port(&self, port: u16) -> bool {
+        self.config().is_some_and(|config| config.allows_port(port))
+            && !self
+                .pending_reserved_ports
+                .read()
+                .expect("读取待启用的专用端口")
+                .contains(&port)
+    }
+
+    /// 持有映射写锁时，保护刚保存的专用端口直到下一代监听器启动。
+    pub fn protect_pending_ports(&self, ports: &[u16]) {
+        self.pending_reserved_ports
+            .write()
+            .expect("登记待启用的专用端口")
+            .extend(ports);
     }
 
     /// 为新发布的监听快照安装业务准入链。

@@ -226,7 +226,7 @@ impl NativeIngress {
             return Ok(None);
         };
         let config = self.config.as_ref().ok_or(PortError::Disabled)?;
-        if !config.allows_port(port) {
+        if !self.allows_port(port) {
             return Err(PortError::OutsideRange);
         }
         if row.kind == "udp"

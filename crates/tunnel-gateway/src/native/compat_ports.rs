@@ -403,12 +403,11 @@ impl NativeIngress {
         bind: fn(SocketAddr) -> io::Result<T>,
     ) -> Result<CompatPort<T>, CompatPortError> {
         let config = self.config().ok_or(CompatPortError::Disabled)?;
-        if requested != 0 && !config.allows_port(requested) {
-            return Err(CompatPortError::OutsideRange);
-        }
-
         // 与原生及 Web 映射的授权、持久化和绑定使用同一写锁。
         let _gate = state.mapping_gate.write().await;
+        if requested != 0 && !self.allows_port(requested) {
+            return Err(CompatPortError::OutsideRange);
+        }
         let provider = if let PortAccess::Provider { owner, id } = &access {
             if !state
                 .db
@@ -449,7 +448,7 @@ impl NativeIngress {
             if index % 128 == 127 {
                 tokio::task::yield_now().await;
             }
-            if !config.allows_port(port)
+            if !self.allows_port(port)
                 || occupied(live.get(&port).copied().unwrap_or_default(), kind)
             {
                 continue;

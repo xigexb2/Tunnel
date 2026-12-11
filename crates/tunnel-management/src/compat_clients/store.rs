@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{mem, sync::Arc};
 use tokio::sync::{Mutex, Semaphore, watch};
+use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 use zeroize::Zeroizing;
@@ -28,6 +29,7 @@ struct PreparedChange {
     sealed: Vec<u8>,
     view: Value,
     reserved_ports: Vec<u16>,
+    changed: bool,
 }
 
 /// 数据库中的兼容设置及其进程内变更通知
@@ -114,11 +116,7 @@ impl CompatClients {
     }
 
     pub(super) fn with_runtime(&self, protocol: Protocol, mut view: Value) -> Value {
-        let runtime = self.0.runtime.borrow();
-        let status = match protocol {
-            Protocol::Frp => runtime[0],
-            Protocol::Neutrino => runtime[1],
-        };
+        let status = self.0.runtime.borrow()[protocol.runtime_index()];
         view["runtime_revision"] = status.revision.into();
         view["running"] = status.running.into();
         view["runtime_error"] = status.error.into();
@@ -146,12 +144,14 @@ impl CompatClients {
         &self,
         update: FrpUpdate,
         actor: String,
+        native: Arc<NativeIngress>,
     ) -> Result<Value, ApiError> {
         self.commit(
             Protocol::Frp,
             update.revision,
             actor,
             "save_compat_client_settings",
+            native,
             move |settings, revision| {
                 settings.frp = update.apply(mem::take(&mut settings.frp), revision);
             },
@@ -163,12 +163,14 @@ impl CompatClients {
         &self,
         update: NeutrinoUpdate,
         actor: String,
+        native: Arc<NativeIngress>,
     ) -> Result<Value, ApiError> {
         self.commit(
             Protocol::Neutrino,
             update.revision,
             actor,
             "save_compat_client_settings",
+            native,
             move |settings, revision| {
                 settings.neutrino = update.apply(mem::take(&mut settings.neutrino), revision);
             },
@@ -184,12 +186,14 @@ impl CompatClients {
         cert_pem: Zeroizing<String>,
         key_pem: Zeroizing<String>,
         actor: String,
+        native: Arc<NativeIngress>,
     ) -> Result<Value, ApiError> {
         self.commit(
             protocol,
             expected_revision,
             actor,
             "generate_compat_client_tls",
+            native,
             move |settings, revision| match protocol {
                 Protocol::Frp => {
                     settings.frp.revision = revision;
@@ -212,6 +216,7 @@ impl CompatClients {
         expected_revision: u64,
         actor: String,
         action: &'static str,
+        native: Arc<NativeIngress>,
         update: impl FnOnce(&mut Settings, u64) + Send + 'static,
     ) -> Result<Value, ApiError> {
         let pending = self.0.pending.clone().try_acquire_owned().map_err(|_| {
@@ -225,7 +230,7 @@ impl CompatClients {
         tokio::spawn(async move {
             let _pending = pending;
             let _writes = store.0.writes.lock().await;
-            let (raw, mut settings) = store.read().await.map_err(unavailable)?;
+            let (raw, settings) = store.read().await.map_err(unavailable)?;
             let revision = match protocol {
                 Protocol::Frp => settings.frp.revision,
                 Protocol::Neutrino => settings.neutrino.revision,
@@ -234,20 +239,29 @@ impl CompatClients {
                 return Err(conflict());
             }
             let revision = revision.checked_add(1).ok_or_else(conflict)?;
-            update(&mut settings, revision);
             let prepare = store.clone();
             let PreparedChange {
                 sealed,
                 view,
                 reserved_ports,
-            } = tokio::task::spawn_blocking(move || prepare.prepare(settings, protocol))
-                .await
-                .map_err(unavailable)??;
+                changed,
+            } = tokio::task::spawn_blocking(move || {
+                prepare.prepare(settings, protocol, revision, update)
+            })
+            .await
+            .map_err(unavailable)??;
             let _mapping = store.0.state.mapping_gate.write().await;
             if !store
                 .check_reserved_ports(&reserved_ports)
                 .await
                 .map_err(unavailable)?
+                || reserved_ports.iter().copied().any(|port| {
+                    native
+                        .config()
+                        .is_some_and(|config| config.allows_port(port))
+                        && (native.compat_port_occupied(port, tunnel_protocol::Kind::Tcp)
+                            || native.compat_port_occupied(port, tunnel_protocol::Kind::Udp))
+                })
             {
                 return Err(ApiError(
                     StatusCode::BAD_REQUEST,
@@ -264,16 +278,29 @@ impl CompatClients {
             if !committed {
                 return Err(conflict());
             }
+            native.protect_pending_ports(&reserved_ports);
             // 代次可能在收到通知后立即开始关闭，先将成功事件加入审计队列
             store
                 .0
                 .state
                 .history
                 .operation(&actor, protocol.resource(), action, "success");
-            store
-                .0
-                .changes
-                .send_modify(|change| *change = change.wrapping_add(1));
+            // 相同设置沿用已成功应用的监听器。上次应用失败或仍在换代时继续重试。
+            let applied = !changed
+                && store.0.runtime.send_if_modified(|runtime| {
+                    let status = &mut runtime[protocol.runtime_index()];
+                    if status.revision != Some(expected_revision) || status.error.is_some() {
+                        return false;
+                    }
+                    status.revision = Some(revision);
+                    true
+                });
+            if !applied {
+                store
+                    .0
+                    .changes
+                    .send_modify(|change| *change = change.wrapping_add(1));
+            }
             Ok(store.with_runtime(protocol, view))
         })
         .await
@@ -284,7 +311,16 @@ impl CompatClients {
         &self,
         mut settings: Settings,
         protocol: Protocol,
+        revision: u64,
+        update: impl FnOnce(&mut Settings, u64),
     ) -> Result<PreparedChange, ApiError> {
+        // 在相同修订号下比较规范化配置，包含省略后沿用或显式替换的密钥。
+        match protocol {
+            Protocol::Frp => settings.frp.revision = revision,
+            Protocol::Neutrino => settings.neutrino.revision = revision,
+        }
+        let previous = Zeroizing::new(serde_json::to_vec(&settings).map_err(unavailable)?);
+        update(&mut settings, revision);
         settings.frp.validate().map_err(invalid)?;
         settings.neutrino.validate().map_err(invalid)?;
         settings.frp.normalize_public_material().map_err(invalid)?;
@@ -304,7 +340,17 @@ impl CompatClients {
             sealed,
             view,
             reserved_ports,
+            changed: previous != bytes,
         })
+    }
+}
+
+impl Protocol {
+    fn runtime_index(self) -> usize {
+        match self {
+            Self::Frp => 0,
+            Self::Neutrino => 1,
+        }
     }
 }
 

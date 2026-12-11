@@ -49,10 +49,7 @@ async fn set(
     let actor = auth(&state, &headers, Permission::Accounts).await?;
     validate_owner(&owner)?;
     let _guard = state.mapping_gate.write().await;
-    if !native
-        .config()
-        .is_some_and(|config| input.ports.iter().all(|port| config.allows_port(*port)))
-    {
+    if native.config().is_none() || !input.ports.iter().all(|port| native.allows_port(*port)) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "反向 TCP 端口与服务端专用入口冲突或超出范围",

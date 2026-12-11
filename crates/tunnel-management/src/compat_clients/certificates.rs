@@ -16,6 +16,7 @@ use rustls::pki_types::ServerName;
 use serde::Deserialize;
 use std::{net::IpAddr, sync::Arc};
 use tokio::sync::Semaphore;
+use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::normalize_public_domain;
 use zeroize::Zeroizing;
@@ -52,6 +53,7 @@ async fn generate(
     AppState(state): AppState<Arc<State>>,
     Extension(store): Extension<CompatClients>,
     Extension(protocol): Extension<Protocol>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     request: Request,
 ) -> Api {
     write_guard(request.headers())?;
@@ -79,6 +81,7 @@ async fn generate(
             Zeroizing::new(certificate),
             key,
             admin.username,
+            native,
         )
         .await?;
     Ok(Json(view))

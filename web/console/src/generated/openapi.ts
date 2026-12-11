@@ -197,6 +197,7 @@ export type CompatNeutrinoSettingsInput = {
 
 export type CompatNeutrinoTruststoreInput = {
   password: string
+  revision?: (number | null)
 }
 
 export type CompatTlsCertificateInput = {

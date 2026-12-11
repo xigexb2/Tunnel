@@ -304,10 +304,10 @@ async fn view<'a>(
 
 fn validate_port_choice(native: &NativeIngress, row: &Mapping) -> Result<(), ApiError> {
     if let Some(port) = row.port {
-        let config = native
+        native
             .config()
             .ok_or(ApiError(StatusCode::CONFLICT, "服务端未开启原生端口入口"))?;
-        if !config.allows_port(port) {
+        if !native.allows_port(port) {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "端口不在服务端允许范围内",

@@ -310,7 +310,7 @@ async fn available_ports(
             if index != 0 && index % 128 == 0 {
                 tokio::task::yield_now().await;
             }
-            if config.allows_port(row.port)
+            if native.allows_port(row.port)
                 && !compat.get(&row.port).is_some_and(|&(tcp, udp)| match kind {
                     Kind::Tcp => tcp,
                     Kind::Udp => udp,

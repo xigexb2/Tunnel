@@ -75,7 +75,7 @@ Nginx terminates public HTTPS. When proxying through `/run/xigexb-tunnel/admin.s
 
 ### Compatibility clients
 
-Manage the listeners on the **FRP** and **Neutrino Proxy** tabs under **System → Compatibility Clients** (系统 → 兼容客户端). Tunnel stores saved settings in the database. Both are disabled by default and use the port pool for business listeners. [FRP setup](frp.md) · [Neutrino Proxy setup](neutrino.md)
+Manage the listeners on the **FRP** and **Neutrino Proxy** tabs under **System → Compatibility Clients** (系统 → 兼容客户端). Each save records a new configuration revision in the database. Saving the same settings after they have taken effect keeps existing connections open. If a listener failed to start because its port was occupied, free the port and save again to retry. Both are disabled by default and use the port pool for business listeners. [FRP setup](frp.md) · [Neutrino Proxy setup](neutrino.md)
 
 ### Web Reverse Proxy
 
