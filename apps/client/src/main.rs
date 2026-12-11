@@ -188,7 +188,11 @@ async fn main() -> Result<()> {
     let default_log_path = tunnel_config::default_log_path(&data_path);
     let log_path = cli.log.path(&default_log_path).to_owned();
     let log = cli.log.init(
-        "client.log",
+        if long_running {
+            "client.log"
+        } else {
+            "client-verify.log"
+        },
         long_running,
         long_running.then_some(&default_log_path),
     )?;
