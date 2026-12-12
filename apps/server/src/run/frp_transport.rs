@@ -5,8 +5,7 @@
 //! 作者：xigexb
 
 use anyhow::{Context, Result, bail, ensure};
-use rustls::ServerConfig;
-use std::{future::poll_fn, net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::poll_fn, net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::mpsc,
@@ -32,7 +31,7 @@ use yamux::{Config, Connection, Mode};
 mod mux_io;
 mod tls;
 use mux_io::MuxIo;
-pub(super) use tls::build_tls_config;
+pub(super) use tls::{TlsPolicy, build_tls_config};
 pub(super) use tunnel_transport::Io;
 
 /// 承载识别和 TLS、WebSocket 握手合计允许的秒数
@@ -95,6 +94,21 @@ pub(super) struct AcceptedStream {
     pub(super) peer: SocketAddr,
     pub(super) local: SocketAddr,
     pub(super) carrier: Option<Carrier>,
+    pub(super) peer_certificate: Option<String>,
+    pub(super) cert_trusted_for_legacy: bool,
+}
+
+/// 当前物理连接的客户端证书指纹及匹配旧入口信任策略的结果。
+#[derive(Clone)]
+pub(super) struct PeerCertificate {
+    pub(super) fingerprint: Option<String>,
+    pub(super) cert_trusted_for_legacy: bool,
+}
+
+/// 已识别的承载字节流及其握手身份，升级 WebSocket 和拆分子流时保留归属。
+struct TransportStream {
+    io: Box<dyn Io>,
+    certificate: PeerCertificate,
 }
 
 impl AcceptedStream {
@@ -104,12 +118,15 @@ impl AcceptedStream {
         peer: SocketAddr,
         local: SocketAddr,
         carrier: Option<Carrier>,
+        certificate: PeerCertificate,
     ) -> Self {
         Self {
             io,
             peer,
             local,
             carrier,
+            peer_certificate: certificate.fingerprint,
+            cert_trusted_for_legacy: certificate.cert_trusted_for_legacy,
         }
     }
 }
@@ -118,18 +135,25 @@ impl AcceptedStream {
 #[derive(Clone)]
 pub(super) struct Transport {
     tls: TlsAcceptor,
+    policy: TlsPolicy,
     force_tls: bool,
     tcp_mux: bool,
 }
 
 impl Transport {
     /// 使用指定 TLS 凭据并决定是否要求加密和 yamux 复用
-    pub(super) fn new(tls: Arc<ServerConfig>, force_tls: bool, tcp_mux: bool) -> Self {
+    pub(super) fn new(policy: TlsPolicy, force_tls: bool, tcp_mux: bool) -> Self {
         Self {
-            tls: TlsAcceptor::from(tls),
+            tls: TlsAcceptor::from(policy.config.clone()),
+            policy,
             force_tls,
             tcp_mux,
         }
+    }
+
+    /// 共享协议入口只接收已登记实例，独立监听器仍沿用自身的接入策略。
+    pub(super) fn managed_only(self) -> Self {
+        Self::new(self.policy.managed_only(), true, self.tcp_mux)
     }
 
     /// 识别 TCP 上的承载协议并派发其 FRP 流
@@ -165,7 +189,7 @@ impl Transport {
     }
 
     /// 按首字节选择外层协议，再按 FRP 客户端的顺序解开 TLS 和 WebSocket
-    async fn detect_tcp(&self, io: Box<dyn Io>, websocket: bool) -> Result<Box<dyn Io>> {
+    async fn detect_tcp(&self, io: Box<dyn Io>, websocket: bool) -> Result<TransportStream> {
         if websocket {
             // websocket 先升级，再在帧内运行可选的 FRP TLS
             let websocket = accept_websocket(io).await?;
@@ -175,44 +199,55 @@ impl Transport {
         match first_byte(&mut io).await? {
             TLS_HANDSHAKE | CUSTOM_TLS_FIRST_BYTE => {
                 // wss 在标准 TLS 握手之后发送 HTTP 升级请求
-                let mut tls = BufReader::new(self.detect_tls(io).await?);
-                if first_byte(&mut tls).await? == b'G' {
-                    return accept_websocket(Box::new(tls)).await;
-                }
-                Ok(Box::new(tls))
+                let TransportStream { io, certificate } = self.detect_tls(io).await?;
+                let mut tls = BufReader::new(io);
+                let io: Box<dyn Io> = if first_byte(&mut tls).await? == b'G' {
+                    accept_websocket(Box::new(tls)).await?
+                } else {
+                    Box::new(tls)
+                };
+                Ok(TransportStream { io, certificate })
             }
             _ => self.plain(io),
         }
     }
 
     /// 去掉可选标记并握手，保留标准 TLS 和明文承载的首字节
-    async fn detect_tls(&self, mut io: BufReader<Box<dyn Io>>) -> Result<Box<dyn Io>> {
+    async fn detect_tls(&self, mut io: BufReader<Box<dyn Io>>) -> Result<TransportStream> {
         match first_byte(&mut io).await? {
             CUSTOM_TLS_FIRST_BYTE => io.consume(1),
             TLS_HANDSHAKE => {}
             _ => return self.plain(io),
         }
         let stream = self.tls.accept(io).await.context("FRP TLS 握手失败")?;
-        Ok(Box::new(stream))
+        let chain = stream.get_ref().1.peer_certificates().unwrap_or_default();
+        Ok(TransportStream {
+            certificate: self.policy.peer(chain),
+            io: Box::new(stream),
+        })
     }
 
     /// 在允许明文时移交流，保留承载识别预读的所有字节
-    fn plain(&self, io: BufReader<Box<dyn Io>>) -> Result<Box<dyn Io>> {
+    fn plain(&self, io: BufReader<Box<dyn Io>>) -> Result<TransportStream> {
         ensure!(!self.force_tls, "FRP 入口要求 TLS");
-        Ok(Box::new(io))
+        Ok(TransportStream {
+            io: Box::new(io),
+            certificate: self.policy.peer(&[]),
+        })
     }
 
     /// 移交单流或持续驱动复用连接，队列满时拒绝新流
     async fn serve_streams(
         &self,
-        io: Box<dyn Io>,
+        stream: TransportStream,
         peer: SocketAddr,
         local: SocketAddr,
         streams: mpsc::Sender<AcceptedStream>,
     ) -> Result<()> {
+        let TransportStream { io, certificate } = stream;
         if !self.tcp_mux {
             return streams
-                .try_send(AcceptedStream::new(io, peer, local, None))
+                .try_send(AcceptedStream::new(io, peer, local, None, certificate))
                 .map_err(|_| anyhow::anyhow!("FRP 接入队列不可用"));
         }
 
@@ -243,6 +278,7 @@ impl Transport {
                 peer,
                 local,
                 Some(carrier.clone()),
+                certificate.clone(),
             );
             match streams.try_send(stream) {
                 Ok(()) => {}

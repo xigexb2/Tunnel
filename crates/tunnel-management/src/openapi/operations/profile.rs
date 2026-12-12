@@ -5,6 +5,18 @@ use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
     let id = [path_uuid("id")];
+    let proxy = object(
+        &["name", "proxy_type", "remote_addr"],
+        json!({
+            "name": {"type":"string"},
+            "proxy_type": {"type":"string"},
+            "remote_addr": {"type":"string","description":"注册成功的公开地址，私有代理允许为空"}
+        }),
+    );
+    document["paths"]["/clients/{id}/frp-proxies"] = json!({
+        "get": Access::Read.operation("frpClientProxies", "读取本账号 FRP 客户端已注册的运行代理", &id, None,
+            object(&["items"], json!({"items":{"type":"array","items":proxy}})))
+    });
     document["paths"]["/clients/{id}/runtime-extensions"] = json!({
         "get":Access::Read.operation("deviceRuntimeExtensions","读取设备插件、虚拟网络和生效版本",&id,None,reference("DeviceRuntimeExtensions")),
         "put":Access::Write.operation("setDeviceRuntimeExtensions","按版本发布设备插件和虚拟网络配置",&id,Some(object(

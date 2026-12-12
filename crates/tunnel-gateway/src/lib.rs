@@ -5,7 +5,11 @@
 use anyhow::Result;
 use rustls::ServerConfig;
 use std::sync::Arc;
-use tokio::{net::TcpListener, sync::watch, task::JoinSet};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL, RELAY, control_auth};
 use tunnel_session::State;
@@ -178,11 +182,35 @@ pub async fn run_with_p2p(
     .await
 }
 
+/// 原生网关可从独占监听或已完成协议分流的队列接受连接。
+pub enum TcpIncoming {
+    Listener(TcpListener),
+    Classified(mpsc::Receiver<TcpStream>),
+}
+
+impl From<TcpListener> for TcpIncoming {
+    fn from(listener: TcpListener) -> Self {
+        Self::Listener(listener)
+    }
+}
+
+impl TcpIncoming {
+    async fn next(&mut self) -> Result<TcpStream> {
+        match self {
+            Self::Listener(listener) => Ok(wire::accept_tcp(listener).await?.0),
+            Self::Classified(queue) => queue
+                .recv()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("共享入口队列已关闭")),
+        }
+    }
+}
+
 /// 运行受角色和准入钩子约束的 TCP 入口
 ///
 /// 每条连接读取证书快照。取消入口任务会同时取消其仍在运行的连接任务
 pub async fn run_with_hooks(
-    listener: TcpListener,
+    listener: impl Into<TcpIncoming>,
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     role: Role,
@@ -190,12 +218,13 @@ pub async fn run_with_hooks(
     token: wire::TransportTokenGate,
     hooks: ServerHooks,
 ) -> Result<()> {
+    let mut listener = listener.into();
     let slots = connections::ConnectionLimits::new(&role);
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            item = wire::accept_tcp(&listener) => {
-                let (tcp, _) = item?;
+            item = listener.next() => {
+                let tcp = item?;
                 let Some(permit) = slots.acquire() else { continue; };
                 let state = state.clone();
                 let p2p = p2p.clone();

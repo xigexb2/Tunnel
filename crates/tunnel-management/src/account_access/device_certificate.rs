@@ -31,7 +31,7 @@ use crate::{
     write_guard,
 };
 
-mod archive;
+pub(super) mod archive;
 
 pub(super) const PATH: &str = "/api/v1/clients/{id}/certificate";
 pub(super) const RECOVER_PATH: &str = "/api/v1/clients/{id}/certificate/recover";

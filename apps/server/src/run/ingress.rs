@@ -3,6 +3,9 @@
 use anyhow::{Context, Result, ensure};
 
 mod admin_web;
+mod classify;
+mod control;
+pub(super) use control::ControlRoutes;
 mod shared;
 pub(super) use admin_web::{DirectAdminHttp3, ManagementListeners};
 pub(super) use shared::DeviceWebArgs;
@@ -72,6 +75,7 @@ impl IngressListeners {
         p2p: Arc<gateway::P2pIngress>,
         token: TransportTokenGate,
         hooks: gateway::ServerHooks,
+        routes: ControlRoutes,
     ) -> Result<()> {
         use gateway::Role;
         let shared = async {
@@ -91,10 +95,12 @@ impl IngressListeners {
                 None => std::future::pending().await,
             }
         };
+        let (control, dispatch) = routes.split(self.control);
         tokio::try_join!(
+            dispatch,
             shared,
             gateway::run_with_hooks(
-                self.control,
+                control,
                 state.clone(),
                 tls.clone(),
                 Role::Control,

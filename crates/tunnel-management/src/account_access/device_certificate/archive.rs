@@ -28,10 +28,17 @@ pub(super) fn encode(bundle: &ClientCertificateBundle, extra: &DeploymentFiles) 
         ("client.key", bundle.key.as_slice()),
         ("tunnel-ca.pem", bundle.tunnel_ca.as_bytes()),
     ];
-    let file_count = u16::try_from(entries.len() + extra.len())?;
     let entries = entries
         .into_iter()
         .chain(extra.iter().map(|(name, data)| (*name, data.as_slice())));
+    encode_entries(entries)
+}
+
+/// 以相对路径写入指定部署材料，统一使用仅当前用户可读写的权限。
+pub(crate) fn encode_entries<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a [u8])> + Clone,
+) -> Result<Bytes> {
+    let file_count = u16::try_from(entries.clone().count())?;
     let mut directory_size = 0u32;
     let mut capacity = END_RECORD_SIZE as u64;
     for (name, data) in entries.clone() {

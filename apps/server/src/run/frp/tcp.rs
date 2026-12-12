@@ -35,7 +35,7 @@ const MAX_TCP_CLASSIFIERS: usize = 256;
 /// 同时运行的 FRP TCP 承载数上限
 const MAX_TCP_CARRIERS: usize = 256;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct SharedPorts {
     http: bool,
     https: bool,
@@ -44,7 +44,7 @@ pub(super) struct SharedPorts {
 impl SharedPorts {
     /// 校验域名业务监听配置并记录与控制端点完全相同的 HTTP、HTTPS 入口
     pub(super) fn from_endpoints(
-        control: SocketAddr,
+        control: Option<SocketAddr>,
         http: Option<SocketAddr>,
         https: Option<SocketAddr>,
         tcpmux: Option<SocketAddr>,
@@ -57,15 +57,15 @@ impl SharedPorts {
         for (index, (name, address, can_share)) in endpoints.into_iter().enumerate() {
             let Some(address) = address else { continue };
             ensure!(address.port() != 0, "{name} 业务入口必须指定非零端口");
-            let shared = can_share && address == control;
+            let shared = can_share && Some(address) == control;
             ensure!(
-                shared || !overlaps(control, address),
-                "{name} 业务入口 {address} 与 FRP 控制入口 {control} 冲突"
+                shared || control.is_none_or(|control| !overlaps(control, address)),
+                "{name} 业务入口 {address} 与 FRP 控制入口冲突"
             );
             for (other_name, other, other_can_share) in endpoints.into_iter().take(index) {
                 if let Some(other) = other {
                     ensure!(
-                        (shared && other_can_share && other == control)
+                        (shared && other_can_share && Some(other) == control)
                             || !overlaps(other, address),
                         "{name} 业务入口 {address} 与 {other_name} 业务入口 {other} 冲突"
                     );
@@ -73,8 +73,8 @@ impl SharedPorts {
             }
         }
         Ok(Self {
-            http: http == Some(control),
-            https: https == Some(control),
+            http: http.is_some() && http == control,
+            https: https.is_some() && https == control,
         })
     }
 }
@@ -100,7 +100,8 @@ enum Purpose {
 
 /// 接收控制端口的 TCP 连接，协议识别和已识别连接分别限制并发数
 pub(super) async fn run(
-    listener: TcpListener,
+    listener: Option<TcpListener>,
+    mut incoming: mpsc::Receiver<TcpStream>,
     transport: Transport,
     streams: mpsc::Sender<AcceptedStream>,
     business: Arc<Business>,
@@ -117,11 +118,13 @@ pub(super) async fn run(
                     tracing::warn!(%error, "FRP TCP 连接任务异常退出");
                 }
             }
-            accepted = listener.accept() => {
-                let (socket, peer) = accepted.context("接受 FRP TCP 连接")?;
+            accepted = accept_control(listener.as_ref(), &mut incoming) => {
+                let (socket, legacy) = accepted?;
+                let Ok(peer) = socket.peer_addr() else { continue };
                 let Ok(classifier) = classifiers.clone().try_acquire_owned() else { continue };
                 let carriers = carriers.clone();
-                let transport = transport.clone();
+                let transport = if legacy { transport.clone() } else { transport.clone().managed_only() };
+                let shared = if legacy { shared } else { SharedPorts::default() };
                 let streams = streams.clone();
                 let business = business.clone();
                 connections.spawn(async move {
@@ -147,6 +150,23 @@ pub(super) async fn run(
                 });
             }
         }
+    }
+}
+
+/// 共享控制口已按协议预分类，独立旧入口仍支持 FRP 业务端口复用。
+async fn accept_control(
+    listener: Option<&TcpListener>,
+    incoming: &mut mpsc::Receiver<TcpStream>,
+) -> Result<(TcpStream, bool)> {
+    let legacy = async {
+        match listener {
+            Some(socket) => socket.accept().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        item = incoming.recv() => Ok((item.context("FRP 共享队列已关闭")?, false)),
+        item = legacy => Ok((item.context("接受 FRP TCP 连接")?.0, true)),
     }
 }
 

@@ -122,7 +122,7 @@ pub(super) async fn register_route(
     for (provider, _) in config.members() {
         if !state
             .db
-            .owns_client(owner, provider)
+            .owns_native_client(owner, provider)
             .await
             .map_err(failure)?
         {

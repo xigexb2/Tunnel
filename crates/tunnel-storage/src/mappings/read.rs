@@ -13,12 +13,12 @@ use row::{BackendRow, NativeMapping, VisitorMapping};
 
 const MAPPING_FILTER: &str = " WHERE r.owner=? AND r.path=?";
 const CLIENT_FILTER: &str = "SELECT 1 FROM client_owners WHERE owner=? AND client_id=?";
-const DEVICES: &str = "SELECT d.id,d.label,
+const DEVICES: &str = "SELECT d.id,d.label,t.state_value AS client_type,
     COALESCE((SELECT r.updated_at FROM device_rotation_operations r
         WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate,
     COALESCE(a.profile_id,'') AS mqtt_profile, COALESCE(a.authentication,'') AS mqtt_authentication
     FROM clients d JOIN client_owners o ON o.client_id=d.id
-    LEFT JOIN client_mqtt_access a ON a.client_id=d.id WHERE o.owner=?";
+    LEFT JOIN client_mqtt_access a ON a.client_id=d.id";
 const VISITOR_MAPPING: &str =
     "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol,
     COALESCE(c.enabled,-1) AS relay_compression,COALESCE(m.applied_revision,0) AS runtime_revision,
@@ -74,10 +74,14 @@ impl Database {
 
     /// 读取指定账号拥有的全部客户端记录
     pub async fn clients(&self, owner: &str) -> Result<Vec<Client>> {
-        let query = format!("{DEVICES} ORDER BY d.label,d.id LIMIT 500");
+        let query = format!(
+            "{DEVICES} {} WHERE o.owner=? ORDER BY d.label,d.id LIMIT 500",
+            self.client_type_join()
+        );
         let statement = self.adapt_sql(&query);
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
@@ -92,11 +96,13 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<Client>> {
         let query = format!(
-            "{DEVICES} AND (d.label>? OR (d.label=? AND d.id>?)) ORDER BY d.label,d.id LIMIT ?"
+            "{DEVICES} {} WHERE o.owner=? AND (d.label>? OR (d.label=? AND d.id>?)) ORDER BY d.label,d.id LIMIT ?",
+            self.client_type_join()
         );
         let statement = self.adapt_sql(&query);
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
                 .bind(owner)
                 .bind(&cursor.0)
                 .bind(&cursor.0)

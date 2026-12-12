@@ -4,6 +4,7 @@ mod access;
 mod acme;
 mod appearance;
 mod backup;
+mod client_deployment;
 mod compat_clients;
 mod core;
 mod credentials;
@@ -145,13 +146,15 @@ pub fn openapi_document() -> Value {
             "/clients":{
                 "get":operation("listClients", "分页查询当前账号可见的客户端", &[&parameter("keyword", "query", false, json!({"type":"string","maxLength":128})),
                     &parameter("status", "query", false, json!({"enum":["online","offline"]})),
+                    &parameter("client_type", "query", false, reference("ClientType")),
                     &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
                     &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
                 "post":Access::Write.operation("createClient", "添加客户端并生成客户端密钥和证书", &[], Some(object(
-                    &["label"],json!({"label":{"type":"string"},"access":reference("ClientAccessInput")}))),
+                    &["label"],json!({"label":{"type":"string"},"client_type":reference("ClientType"),"access":reference("ClientAccessInput")}))),
                     object(&["id"],json!({"id":uuid_schema()})))
             },
             "/clients/options":{"get":operation("getClientOptions", "列出可见的客户端选项", &[], None, array("Client"))},
+            "/clients/types":{"get":operation("listClientTypes", "列出已启用的客户端类型", &[], None, object(&["types"],json!({"types":array("ClientType")})))},
             "/mappings":{
                 "get":operation("listMappings", "列出当前账号可见的映射", &[], None, array("Mapping")),
                 "post":operation("createMapping", "创建映射", &[&write], Some(reference("MappingInput")), reference("Mapping"))
@@ -175,6 +178,7 @@ pub fn openapi_document() -> Value {
         }
     });
     access::register(&mut document);
+    client_deployment::register(&mut document);
     appearance::register(&mut document);
     download_proxy::register(&mut document);
     geox::register(&mut document);

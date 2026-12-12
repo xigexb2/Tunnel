@@ -21,6 +21,7 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
+        self.ensure_native_rotation(&mut tx, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
         let identity = self.identity(&mut tx, device).await?;
@@ -42,6 +43,7 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, device).await?;
         self.owner_matches(&mut tx, owner, device).await?;
+        self.ensure_native_rotation(&mut tx, device).await?;
         let now = pki::now();
         self.refresh_rotation(&mut tx, device, now).await?;
         let identity = self.identity(&mut tx, device).await?;

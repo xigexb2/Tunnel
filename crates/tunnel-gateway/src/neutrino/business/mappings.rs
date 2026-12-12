@@ -27,9 +27,10 @@ pub enum Protocol {
 }
 
 /// 单条监听与客户端目标配置。
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
+    #[serde(default)]
     pub provider_id: String,
     pub protocol: Protocol,
     pub listen_port: u16,

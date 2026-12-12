@@ -177,6 +177,10 @@ impl Database {
              WHERE r.owner=? AND r.path=? AND r.kind=?",
         );
         let mut tx = self.begin_native_write().await?;
+        for backend in backends {
+            self.ensure_native_provider_in(&mut tx, &backend.provider)
+                .await?;
+        }
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
                 self.sql("DELETE FROM native_route_backends WHERE owner=? AND path=?"),

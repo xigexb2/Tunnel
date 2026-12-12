@@ -3,9 +3,10 @@
 pub(crate) mod extensions;
 pub(crate) mod mqtt_profiles;
 pub(crate) mod rotation;
+pub(crate) mod types;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Query, State as AppState},
     http::{HeaderMap, StatusCode},
 };
@@ -31,12 +32,14 @@ const BATCH_SIZE: usize = 256;
 pub(crate) struct Filters {
     keyword: String,
     status: Option<String>,
+    client_type: Option<tunnel_storage::ClientType>,
     page: Option<u32>,
     page_size: Option<u32>,
 }
 
 pub(crate) async fn list(
     AppState(state): AppState<Arc<State>>,
+    store: Option<Extension<crate::compat_clients::CompatClients>>,
     headers: HeaderMap,
     Query(filters): Query<Filters>,
 ) -> Api {
@@ -57,6 +60,7 @@ pub(crate) async fn list(
     let keyword = keyword.to_lowercase();
     let skip = u64::from(page - 1) * u64::from(page_size);
     let presence = presence(&state).await;
+    let availability = types::Availability::load(store.as_ref()).await?;
     let mut total = 0_u64;
     let mut cursor = (String::new(), String::new());
     let mut selected = Vec::with_capacity(page_size as usize);
@@ -71,7 +75,11 @@ pub(crate) async fn list(
         cursor = (last.label.clone(), last.id.clone());
         for client in batch {
             let online = presence.contains(client.id.as_str());
-            if matches(&client, online, &keyword, filters.status.as_deref()) {
+            if filters
+                .client_type
+                .is_none_or(|kind| kind == client.client_type)
+                && matches(&client, online, &keyword, filters.status.as_deref())
+            {
                 if total >= skip && selected.len() < page_size as usize {
                     selected.push((client, online));
                 }
@@ -93,7 +101,14 @@ pub(crate) async fn list(
             let last = Uuid::parse_str(&client.id)
                 .ok()
                 .and_then(|id| recent.get(&id));
-            describe(&client, online, controls.get(&client.id), last, &state)
+            describe(
+                &client,
+                online,
+                controls.get(&client.id),
+                last,
+                &state,
+                &availability,
+            )
         })
         .collect();
     Ok(Json(
@@ -103,7 +118,9 @@ pub(crate) async fn list(
 
 async fn presence(state: &State) -> HashSet<String> {
     // 分批读取数据库时使用同一份在线状态，避免跨页计数口径变化。
-    state.controls.lock().await.keys().cloned().collect()
+    let mut devices = state.compat_online.snapshot();
+    devices.extend(state.controls.lock().await.keys().cloned());
+    devices
 }
 
 fn matches(client: &Client, online: bool, keyword: &str, status: Option<&str>) -> bool {
@@ -114,9 +131,15 @@ fn matches(client: &Client, online: bool, keyword: &str, status: Option<&str>) -
 }
 
 /// 查询当前账号的设备，再关联运行会话和最近观测状态，用于选择器与实时快照
-pub(crate) async fn options(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+pub(crate) async fn options(
+    AppState(state): AppState<Arc<State>>,
+    store: Option<Extension<crate::compat_clients::CompatClients>>,
+    headers: HeaderMap,
+) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let rows = state.db.clients(&account.username).await.map_err(failure)?;
+    let availability = types::Availability::load(store.as_ref()).await?;
+    let compat_online = state.compat_online.snapshot();
     let recent = state
         .client_protocols
         .read(rows.iter().map(|client| client.id.as_str()))
@@ -129,7 +152,14 @@ pub(crate) async fn options(AppState(state): AppState<Arc<State>>, headers: Head
             let last = Uuid::parse_str(&client.id)
                 .ok()
                 .and_then(|id| recent.get(&id));
-            describe(&client, active.is_some(), active, last, &state)
+            describe(
+                &client,
+                active.is_some() || compat_online.contains(&client.id),
+                active,
+                last,
+                &state,
+                &availability,
+            )
         })
         .collect();
     Ok(Json(json!(response)))
@@ -141,6 +171,7 @@ fn describe(
     active: Option<&Control>,
     last: Option<&ClientProtocol>,
     state: &State,
+    availability: &types::Availability,
 ) -> Value {
     let relays = active.and_then(|control| control.relay_protocols);
     let access = client.mqtt_access.as_ref().map_or_else(
@@ -150,6 +181,9 @@ fn describe(
     json!({
         "id": client.id,
         "label": client.label,
+        "client_type": client.client_type,
+        "protocol_enabled": availability.enabled(client.client_type),
+        "has_legacy_neutrino": availability.has_legacy_binding(client),
         "rotate": client.rotate != 0,
         "online": online,
         "access": access,

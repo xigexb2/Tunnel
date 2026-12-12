@@ -216,9 +216,17 @@ pub async fn kcp_listener_with_tuning(
     tuning: RelayTransportTuning,
 ) -> Result<KcpListener> {
     tuning.validate()?;
+    let socket = bind_kcp_listener_socket(address).await?;
+    Ok(KcpListener::from_socket(kcp_config_with_tuning(tuning), socket).await?)
+}
+
+/// 为独立和共享 KCP 监听统一设置 UDP 缓冲区及 Windows 对端错误隔离。
+pub async fn bind_kcp_listener_socket(
+    address: SocketAddr,
+) -> std::io::Result<tokio::net::UdpSocket> {
     let socket = kcp_socket::bind(address).await?;
     kcp_socket::configure_listener(&socket)?;
-    Ok(KcpListener::from_socket(kcp_config_with_tuning(tuning), socket).await?)
+    Ok(socket)
 }
 
 /// 返回 KCP 默认传输参数，用于沿用中继监听与拨号设置

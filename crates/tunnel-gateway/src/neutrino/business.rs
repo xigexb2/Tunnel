@@ -61,13 +61,35 @@ impl NeutrinoBusiness {
         identity: NeutrinoIdentity,
     ) -> Result<()> {
         // 先登记吊销信号，再复验 AUTH 完成前后的管理状态。
+        let mut legacy_removals = self.ingress.neutrino_legacy_removals.subscribe();
         let authorized = async {
             let device = device_stream::register_use(&self.state, &identity.provider_id).await?;
-            let owner = self.state.db.device_owner(&identity.provider_id).await?;
-            anyhow::ensure!(
-                owner.as_deref() == Some(identity.owner.as_str()),
-                "中微子提供端归属已变更"
-            );
+            if identity.managed {
+                let binding = self
+                    .state
+                    .db
+                    .compat_client_for_key(
+                        &identity.license_key,
+                        tunnel_storage::ClientType::Neutrino,
+                    )
+                    .await?;
+                anyhow::ensure!(
+                    binding.as_ref().is_some_and(
+                        |(id, owner)| id == &identity.provider_id && owner == &identity.owner
+                    ),
+                    "中微子实例已停用或密钥已轮换"
+                );
+            } else {
+                anyhow::ensure!(
+                    !legacy_removals.borrow().contains(&identity.provider_id),
+                    "中微子旧凭据已解除"
+                );
+                let owner = self.state.db.device_owner(&identity.provider_id).await?;
+                anyhow::ensure!(
+                    owner.as_deref() == Some(identity.owner.as_str()),
+                    "中微子提供端归属已变更"
+                );
+            }
             Ok(device)
         }
         .await;
@@ -98,11 +120,14 @@ impl NeutrinoBusiness {
         tokio::select! {
             biased;
             _ = command.device.cancelled() => Ok(()),
+            _ = legacy_removals.wait_for(|removed| removed.contains(&command.identity.provider_id)),
+                if !command.identity.managed => Ok(()),
             _ = stopped.changed() => Ok(()),
             result = async {
                 // 确认原控制代次释放套接字后再激活新代次。
                 let _exclusive = command.gate.lock().await;
                 connection.writer.write_message(&success).await?;
+                let _online = self.state.compat_online.register(&command.identity.provider_id);
                 tokio::select! {
                     result = self.read_control(connection.reader, command) => result,
                     result = Self::write_control(connection.writer, messages, command) => result,

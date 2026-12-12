@@ -13,7 +13,8 @@ use tunnel_authorization::Permission;
 use tunnel_protocol::device_key::valid_client_key;
 use tunnel_session::State;
 use tunnel_storage::{
-    ClientKeyUpdate, ClientMqttBinding, DeviceKeyCipher, MqttAuthentication, MqttCredentialInUse,
+    ClientKeyUpdate, ClientMqttBinding, ClientType, DeviceKeyCipher, MqttAuthentication,
+    MqttCredentialInUse,
 };
 use uuid::Uuid;
 
@@ -38,6 +39,8 @@ pub(crate) const KEY_PATH: &str = "/api/v1/clients/{id}/key";
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClientInput {
     label: String,
+    #[serde(default)]
+    client_type: ClientType,
     access: Option<ClientAccessInput>,
 }
 
@@ -57,6 +60,7 @@ pub(crate) async fn create(
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     Extension(permissions): Extension<RolePermissions>,
     profiles: Option<Extension<MqttProfiles>>,
+    compat: Option<Extension<crate::compat_clients::CompatClients>>,
     headers: HeaderMap,
     Json(input): Json<ClientInput>,
 ) -> Api {
@@ -64,6 +68,35 @@ pub(crate) async fn create(
     let _guard = state.mapping_gate.read().await;
     role_permissions::authorize(&permissions, &state, &headers, CREATE_PATH, &Method::POST).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
+    if input.client_type != ClientType::Native {
+        if input
+            .access
+            .as_ref()
+            .is_some_and(|access| matches!(access, ClientAccessInput::Mqtt { .. }))
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "兼容客户端不支持 MQTT 接入",
+            ));
+        }
+        let availability =
+            crate::client_registry::types::Availability::load(compat.as_ref()).await?;
+        if !availability.enabled(input.client_type) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                match input.client_type {
+                    ClientType::Frp => "FRP 协议已关闭",
+                    _ => "中微子协议已关闭",
+                },
+            ));
+        }
+        let (id, _) = state
+            .db
+            .create_keyed_client(&cipher, &owner.username, &input.label, input.client_type)
+            .await
+            .map_err(issue_failure)?;
+        return Ok(Json(json!({"id": id})));
+    }
     let access = match input.access {
         Some(ClientAccessInput::Mqtt {
             profile_id,
@@ -214,23 +247,40 @@ pub(crate) async fn replace(
         .await
         .map_err(failure)??;
     }
-    let _guard = state.mapping_gate.write().await;
-    role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
-    let owner = auth(&state, &headers, Permission::Configure).await?;
-    let current = session_account(&state, &headers).await?;
-    verify_actor_revision(&actor.username, actor.revision, &current)?;
-    match state
-        .db
-        .update_client_key(&cipher, &owner.username, &actor.username, device, &key)
-        .await
-        .map_err(failure)?
-    {
-        ClientKeyUpdate::Updated => Ok(Json(json!({"updated": true}))),
-        ClientKeyUpdate::Missing => Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在")),
-        ClientKeyUpdate::Unavailable => Err(ApiError(StatusCode::CONFLICT, "客户端密钥不可替换")),
-        ClientKeyUpdate::Conflict => Err(ApiError(
-            StatusCode::CONFLICT,
-            "客户端密钥与当前密钥相同或已被使用",
-        )),
-    }
+    // 即使验证后的 HTTP 请求被取消，也要让已轮换凭据的全部兼容会话退出。
+    tokio::spawn(async move {
+        let _guard = state.mapping_gate.write().await;
+        role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
+        let owner = auth(&state, &headers, Permission::Configure).await?;
+        let current = session_account(&state, &headers).await?;
+        verify_actor_revision(&actor.username, actor.revision, &current)?;
+        let client_type = state
+            .db
+            .client_type(&device.to_string())
+            .await
+            .map_err(failure)?;
+        match state
+            .db
+            .update_client_key(&cipher, &owner.username, &actor.username, device, &key)
+            .await
+            .map_err(failure)?
+        {
+            ClientKeyUpdate::Updated => {
+                if client_type != Some(ClientType::Native) {
+                    state.stop_device(&device.to_string()).await;
+                }
+                Ok(Json(json!({"updated": true})))
+            }
+            ClientKeyUpdate::Missing => Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在")),
+            ClientKeyUpdate::Unavailable => {
+                Err(ApiError(StatusCode::CONFLICT, "客户端密钥不可替换"))
+            }
+            ClientKeyUpdate::Conflict => Err(ApiError(
+                StatusCode::CONFLICT,
+                "客户端密钥与当前密钥相同或已被使用",
+            )),
+        }
+    })
+    .await
+    .map_err(failure)?
 }

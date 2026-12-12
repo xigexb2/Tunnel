@@ -71,7 +71,7 @@ async fn save(
         if mapping.provider == device
             || !state
                 .db
-                .owns_client(owner, &device)
+                .owns_native_client(owner, &device)
                 .await
                 .map_err(failure)?
         {

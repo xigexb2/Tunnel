@@ -13,6 +13,12 @@ use zeroize::Zeroizing;
 pub struct NeutrinoSettings {
     pub revision: u64,
     pub enabled: bool,
+    /// 从旧版本读取时保留其专用入口。
+    #[serde(default = "super::legacy_tcp_listener")]
+    pub legacy_tcp_listener: bool,
+    /// 显式允许在共享控制端口接收中微子明文连接。
+    #[serde(default)]
+    pub shared_plain: bool,
     pub plain_listen: SocketAddr,
     pub tls_listen: Option<SocketAddr>,
     pub mappings: Vec<NeutrinoMapping>,
@@ -35,9 +41,13 @@ pub struct NeutrinoCredential {
 pub(super) struct NeutrinoUpdate {
     pub(super) revision: u64,
     enabled: bool,
+    #[serde(default = "super::legacy_tcp_listener")]
+    legacy_tcp_listener: bool,
+    #[serde(default)]
+    shared_plain: bool,
     plain_listen: SocketAddr,
     tls_listen: Option<SocketAddr>,
-    mappings: Vec<NeutrinoMapping>,
+    mappings: Option<Vec<NeutrinoMapping>>,
     #[serde(default)]
     credentials: SecretUpdate<Vec<NeutrinoCredential>>,
     #[serde(default)]
@@ -51,6 +61,8 @@ impl Default for NeutrinoSettings {
         Self {
             revision: 0,
             enabled: false,
+            legacy_tcp_listener: false,
+            shared_plain: false,
             plain_listen: SocketAddr::from(([0, 0, 0, 0], 9655)),
             tls_listen: None,
             mappings: Vec::new(),
@@ -80,14 +92,6 @@ impl NeutrinoSettings {
                 && (self.tls_listen.is_none() || self.tls_cert_pem.is_some()),
             "中微子 TLS 需要同时配置证书链和私钥"
         );
-        ensure!(
-            !self.enabled
-                || self
-                    .credentials
-                    .as_ref()
-                    .is_some_and(|rows| !rows.is_empty()),
-            "启用中微子入口需要配置凭据"
-        );
         if let Some(rows) = &self.credentials {
             ensure!(
                 !rows.is_empty() && rows.len() <= 1024,
@@ -113,6 +117,8 @@ impl NeutrinoSettings {
         json!({
             "revision": self.revision,
             "enabled": self.enabled,
+            "legacy_tcp_listener": self.legacy_tcp_listener,
+            "shared_plain": self.shared_plain,
             "plain_listen": self.plain_listen,
             "tls_listen": self.tls_listen,
             "mappings": self.mappings,
@@ -136,9 +142,11 @@ impl NeutrinoUpdate {
         NeutrinoSettings {
             revision,
             enabled: self.enabled,
+            legacy_tcp_listener: self.legacy_tcp_listener,
+            shared_plain: self.shared_plain,
             plain_listen: self.plain_listen,
             tls_listen: self.tls_listen,
-            mappings: self.mappings,
+            mappings: self.mappings.unwrap_or(current.mappings),
             credentials: self.credentials.apply(current.credentials),
             tls_cert_pem: self.tls_cert_pem.apply(current.tls_cert_pem),
             tls_key_pem: self.tls_key_pem.apply(current.tls_key_pem),

@@ -55,3 +55,39 @@ pub fn public_certificate_pem(pem: &str) -> Result<String> {
     }
     Ok(output)
 }
+
+/// 从网关的有序证书链提取客户端可使用的信任锚，仅输出重新编码的公开证书。
+///
+/// 自签网关直接按证书信任。对外部签发的网关，沿实际签名链取最上层提供的 CA。
+pub fn public_gateway_trust(pem: &str) -> Result<String> {
+    let chain = certificates(pem)?;
+    let (leaf, issuers) = chain
+        .split_first()
+        .ok_or_else(|| anyhow::anyhow!("网关证书链为空"))?;
+    let mut anchor = leaf;
+    let mut certificate = parse_certificate(leaf)?;
+    if issuers.is_empty() {
+        ensure!(
+            certificate.subject() == certificate.issuer(),
+            "网关证书链缺少签发 CA"
+        );
+        certificate.verify_signature(None)?;
+    }
+    for der in issuers {
+        let issuer = parse_certificate(der)?;
+        ensure!(
+            issuer.is_ca() && certificate.issuer() == issuer.subject(),
+            "网关证书链包含无关证书"
+        );
+        ensure!(
+            issuer
+                .key_usage()?
+                .is_none_or(|usage| usage.value.key_cert_sign()),
+            "网关证书链的签发者缺少签发权限"
+        );
+        certificate.verify_signature(Some(issuer.public_key()))?;
+        anchor = der;
+        certificate = issuer;
+    }
+    Ok(pem_block("CERTIFICATE", anchor.as_ref()))
+}

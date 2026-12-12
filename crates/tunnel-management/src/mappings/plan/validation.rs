@@ -38,7 +38,7 @@ pub(super) async fn entry(
         errors.push(error.1);
     }
     let provider = db
-        .owns_client(owner, &desired.provider)
+        .owns_native_client(owner, &desired.provider)
         .await
         .map_err(failure)?;
     let provider_revoked = provider

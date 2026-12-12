@@ -44,7 +44,8 @@ fn frp(schemas: &mut Value) {
     let fields = json!({
         "revision":revision(),
         "enabled":{"type":"boolean"},
-        "control":{"type":"string","description":"FRP 控制入口的 IP 地址与端口。"},
+        "legacy_tcp_listener":{"type":"boolean","description":"同时保留上一个版本的独立 TCP 控制入口。"},
+        "control":{"type":"string","description":"旧版 FRP 独立控制入口的 IP 地址与端口。"},
         "kcp":nullable("string"),
         "quic":nullable("string"),
         "http":nullable("string"),
@@ -118,6 +119,10 @@ fn neutrino(schemas: &mut Value) {
         "udp_timeout_ms":{"type":"integer","format":"int64","minimum":i64::MIN,"maximum":60000,"default":5000}
     });
     schemas["CompatNeutrinoMapping"] = require_all(mapping.clone());
+    schemas["InstanceNeutrinoMappingInput"] = object(
+        &["protocol", "listen_port", "target_host", "target_port"],
+        mapping.clone(),
+    );
     schemas["CompatNeutrinoMappingInput"] = object(
         &[
             "provider_id",
@@ -132,7 +137,9 @@ fn neutrino(schemas: &mut Value) {
     let settings = json!({
         "revision":revision(),
         "enabled":{"type":"boolean"},
-        "plain_listen":{"type":"string","description":"中微子明文入口的 IP 地址与端口。"},
+        "legacy_tcp_listener":{"type":"boolean","description":"同时保留上一个版本的中微子专用入口。"},
+        "shared_plain":{"type":"boolean","description":"允许在共享控制端口使用明文中微子连接。"},
+        "plain_listen":{"type":"string","description":"旧版中微子独立明文入口的 IP 地址与端口。"},
         "tls_listen":nullable("string"),
         "mappings":{"type":"array","maxItems":512,"items":reference("CompatNeutrinoMapping")}
     });
@@ -150,17 +157,16 @@ fn neutrino(schemas: &mut Value) {
     schemas["CompatNeutrinoSettings"] = settings_view(settings.clone(), &updates);
     let mut input = settings;
     input["mappings"]["items"] = reference("CompatNeutrinoMappingInput");
-    schemas["CompatNeutrinoSettingsInput"] = settings_input(
-        &["revision", "enabled", "plain_listen", "mappings"],
-        input,
-        updates,
-    );
+    schemas["CompatNeutrinoSettingsInput"] =
+        settings_input(&["revision", "enabled", "plain_listen"], input, updates);
     schemas["CompatNeutrinoSettingsInput"]["additionalProperties"] = json!(false);
     schemas["CompatNeutrinoMaterials"] = materials_view(materials);
 }
 
 /// 将公开设置、当前运行状态和各项材料配置状态组合成摘要响应。
 fn settings_view(mut fields: Value, updates: &Value) -> Value {
+    fields["shared_tcp"] =
+        json!({"type":"string","description":"运行代次的共享 TCP 控制监听地址及端口。"});
     fields["runtime_revision"] = json!({
         "type":["integer","null"],"format":"uint64","minimum":0,
         "description":"运行时最近一次尝试应用的修订号，可能落后于已保存的 revision。首次尝试前为 null。"

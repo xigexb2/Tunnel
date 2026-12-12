@@ -6,7 +6,7 @@
 
 mod schemas;
 
-use super::{Access, error, reference};
+use super::{Access, error, object, path_uuid, reference};
 use serde_json::{Value, json};
 
 /// 注册管理员可使用的兼容客户端设置和证书接口。
@@ -71,6 +71,29 @@ pub(super) fn register(document: &mut Value) {
         paths[format!("{path}/tls-certificate")]["post"] = generate;
     }
     paths["/settings/compat-clients/neutrino/truststore"]["post"] = truststore_operation();
+    let id = [path_uuid("id")];
+    let revision = json!({"type":"integer","format":"uint64","minimum":0});
+    let input_rows =
+        json!({"type":"array","maxItems":512,"items":reference("InstanceNeutrinoMappingInput")});
+    let response = object(
+        &["revision", "mappings", "legacy_count"],
+        json!({
+            "revision":revision, "mappings":{"type":"array","items":reference("CompatNeutrinoMapping")},
+            "legacy_count": {"type":"integer","minimum":0}
+        }),
+    );
+    paths["/clients/{id}/neutrino-mappings"] = json!({
+        "get":Access::Read.operation("neutrinoInstanceMappings","读取当前中微子实例的端口映射",&id,None,response.clone()),
+        "put":Access::Write.operation("saveNeutrinoInstanceMappings","按修订号更新当前实例的端口映射",&id,
+            Some(object(&["revision","mappings"],json!({"revision":revision,"mappings":input_rows}))),response.clone())
+    });
+    paths["/clients/{id}/neutrino-legacy/remove"]["put"] = Access::Write.operation(
+        "removeNeutrinoLegacyCredential",
+        "撤销当前客户端的旧版中微子凭据",
+        &id,
+        Some(object(&["revision"], json!({"revision":revision}))),
+        response,
+    );
 }
 
 /// 描述使用客户端指定密码生成的中微子 JKS 下载。

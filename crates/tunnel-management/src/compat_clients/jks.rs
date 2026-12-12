@@ -15,7 +15,7 @@ const INTEGRITY_LABEL: &[u8] = b"Mighty Aphrodite";
 const MAX_PASSWORD_UNITS: usize = 1024;
 
 /// 仅写入证书条目，按 JKS 格式使用密码校验文件完整性
-pub(super) fn export(cert_pem: &str, password: &str) -> Result<Vec<u8>> {
+pub(crate) fn export(cert_pem: &str, password: &str) -> Result<Vec<u8>> {
     let password_units = password.encode_utf16().take(MAX_PASSWORD_UNITS + 1).count();
     ensure!(
         (1..=MAX_PASSWORD_UNITS).contains(&password_units),

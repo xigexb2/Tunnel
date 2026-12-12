@@ -93,16 +93,9 @@ impl Business {
                 && verify_auth_key(&route.proxy.sk, request.timestamp, &request.sign_key),
             "FRP 私有代理签名无效"
         );
-        let visitor_user = visitor.user();
-        let allowed = if route.proxy.allow_users.is_empty() {
-            visitor_user == route.session.user()
-        } else {
-            route
-                .proxy
-                .allow_users
-                .iter()
-                .any(|user| user == "*" || user == visitor_user)
-        };
+        let allowed = route
+            .session
+            .permits_visitor(visitor, &route.proxy.allow_users);
         ensure!(allowed, "FRP 私有代理来访用户无权访问");
         Ok(route)
     }

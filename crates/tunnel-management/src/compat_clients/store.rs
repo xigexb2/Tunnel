@@ -1,4 +1,6 @@
 //! 以同一个数据库快照校验两个入口，以各自的修订号控制写入
+mod availability;
+pub(super) mod instance_mappings;
 
 use super::{FrpSettings, NeutrinoSettings, Protocol, frp::FrpUpdate, neutrino::NeutrinoUpdate};
 use crate::{ApiError, role_permissions::admin_session};
@@ -12,6 +14,9 @@ use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 use zeroize::Zeroizing;
+
+mod frp_certificates;
+pub(super) use frp_certificates::InvalidFrpClientCertificate;
 
 const NAMESPACE: &str = "compat_clients";
 const KEY: &str = "settings";
@@ -37,9 +42,11 @@ struct PreparedChange {
 pub struct CompatClients(Arc<Inner>);
 
 struct Inner {
+    availability: tokio::sync::RwLock<Option<Arc<crate::client_registry::types::Availability>>>,
     state: Arc<State>,
     cipher: Arc<DeviceKeyCipher>,
     validate: Box<Validator>,
+    control: std::net::SocketAddr,
     writes: Mutex<()>,
     pending: Arc<Semaphore>,
     changes: watch::Sender<u64>,
@@ -58,12 +65,15 @@ impl CompatClients {
     pub fn new(
         state: Arc<State>,
         cipher: Arc<DeviceKeyCipher>,
+        control: std::net::SocketAddr,
         validate: impl Fn(&FrpSettings, &NeutrinoSettings) -> Result<Vec<u16>> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Inner {
+            availability: Default::default(),
             state,
             cipher,
             validate: Box::new(validate),
+            control,
             writes: Mutex::new(()),
             pending: Arc::new(Semaphore::new(8)),
             changes: watch::channel(0).0,
@@ -117,6 +127,7 @@ impl CompatClients {
 
     pub(super) fn with_runtime(&self, protocol: Protocol, mut view: Value) -> Value {
         let status = self.0.runtime.borrow()[protocol.runtime_index()];
+        view["shared_tcp"] = self.0.control.to_string().into();
         view["runtime_revision"] = status.revision.into();
         view["running"] = status.running.into();
         view["runtime_error"] = status.error.into();
@@ -280,6 +291,7 @@ impl CompatClients {
             if !committed {
                 return Err(conflict());
             }
+            store.invalidate_availability().await;
             native.protect_pending_ports(&reserved_ports);
             // 代次可能在收到通知后立即开始关闭，先将成功事件加入审计队列
             store.0.state.history.operation(
@@ -345,15 +357,6 @@ impl CompatClients {
             reserved_ports,
             changed: previous != bytes,
         })
-    }
-}
-
-impl Protocol {
-    fn runtime_index(self) -> usize {
-        match self {
-            Self::Frp => 0,
-            Self::Neutrino => 1,
-        }
     }
 }
 

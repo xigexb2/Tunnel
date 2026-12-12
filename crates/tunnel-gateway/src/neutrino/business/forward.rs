@@ -16,7 +16,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
@@ -42,15 +42,32 @@ const PER_PORT_VISITORS: usize = 128;
 impl NeutrinoBusiness {
     /// 控制通道存活期间持有已授权的映射，控制通道关闭时同步释放。
     pub(super) async fn run_mappings(&self, command: &Arc<Command>) {
-        let mut routes: FuturesUnordered<_> = self
-            .mappings
-            .for_provider(&command.identity.provider_id)
-            .iter()
-            .map(|mapping| self.run_mapping(command, mapping))
-            .collect();
-        while routes.next().await.is_some() {}
-        // 未配置端口的提供端仍可认证和保持控制连接。
-        pending::<()>().await;
+        let mut updates = self.ingress.neutrino_mappings.subscribe();
+        let provider = &command.identity.provider_id;
+        loop {
+            let snapshot = updates.borrow_and_update().clone();
+            let mappings = snapshot
+                .as_deref()
+                .unwrap_or(&self.mappings)
+                .for_provider(provider);
+            let mut routes: FuturesUnordered<_> = mappings
+                .iter()
+                .map(|mapping| self.run_mapping(command, mapping))
+                .collect();
+            loop {
+                tokio::select! {
+                    Some(()) = routes.next(), if !routes.is_empty() => {}
+                    changed = updates.changed() => {
+                        if changed.is_err() { return; }
+                        let current = updates.borrow_and_update();
+                        // 其他实例变更时保留本实例的监听和正在传输的工作连接。
+                        if current.as_deref().unwrap_or(&self.mappings).for_provider(provider) != mappings {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// 在端口重新获得授权或空闲时重新挂载同一条映射。

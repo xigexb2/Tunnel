@@ -31,6 +31,7 @@ pub(super) fn schemas() -> Value {
 }
 
 fn client_schemas(schemas: &mut Value) {
+    schemas["ClientType"] = json!({"type":"string","enum":["native","frp","neutrino"]});
     schemas["ClientPage"] = object(
         &["items", "total", "page", "page_size"],
         json!({
@@ -58,6 +59,9 @@ fn client_schemas(schemas: &mut Value) {
         &[
             "id",
             "label",
+            "client_type",
+            "protocol_enabled",
+            "has_legacy_neutrino",
             "access",
             "rotate",
             "online",
@@ -74,6 +78,8 @@ fn client_schemas(schemas: &mut Value) {
         ],
         json!({
             "id":uuid_schema(),"label":{"type":"string"},
+            "client_type":reference("ClientType"), "protocol_enabled":{"type":"boolean"},
+            "has_legacy_neutrino":{"type":"boolean"},
             "access":reference("ClientAccess"),
                 "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
                 "control_heartbeat_secs":nullable("integer"),

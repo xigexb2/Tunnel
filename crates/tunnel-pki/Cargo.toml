@@ -17,5 +17,6 @@ rustls-pemfile.workspace = true
 serde.workspace = true
 sha2.workspace = true
 time.workspace = true
+uuid.workspace = true
 x509-parser.workspace = true
 zeroize = "1"

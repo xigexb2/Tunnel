@@ -48,6 +48,8 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         ("/clients/{id}/access", "patch"),
         ("/clients/{id}/key", "put"),
         ("/clients/{id}/certificate", "post"),
+        ("/clients/{id}/frp-certificate", "post"),
+        ("/clients/{id}/deployment", "post"),
         ("/clients/{id}/certificate/recover", "post"),
         ("/clients/{id}/revoke", "post"),
         ("/notification-channels", "post"),

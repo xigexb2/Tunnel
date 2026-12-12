@@ -19,8 +19,10 @@ mod account_verification;
 mod active_links;
 mod bandwidth;
 mod client_protocols;
+mod compat_online;
 mod control_health;
 mod device_uses;
+pub mod frp_proxies;
 pub mod history;
 mod managed_visitors;
 pub mod metrics;
@@ -38,6 +40,7 @@ pub use active_links::{
     ActiveLinkSnapshot, ActiveLinkUpdate, ActiveLinks,
 };
 pub use client_protocols::{ClientProtocol, ClientProtocols};
+pub use compat_online::{CompatOnline, CompatOnlineGuard};
 pub use control_health::{ControlHeartbeat, DevicePresence};
 pub use device_uses::DeviceUse;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
@@ -96,7 +99,11 @@ pub struct State {
     pub work_metrics: metrics::WorkMetrics,
     pub controls: Mutex<HashMap<String, Control>>,
     pub client_protocols: ClientProtocols,
-    control_health: std::sync::Mutex<control_health::RecentDisconnects>,
+    /// 已认证且控制连接仍然存活的兼容客户端。
+    pub compat_online: CompatOnline,
+    /// 由 FRP 业务租约维护的已注册代理快照。
+    pub frp_proxies: frp_proxies::FrpProxies,
+    control_health: Arc<std::sync::Mutex<control_health::RecentDisconnects>>,
     pending: std::sync::Mutex<HashMap<Uuid, Pending>>,
     pub sessions: Arc<Mutex<HashMap<String, LoginSession>>>,
     pub login_gate: Arc<tokio::sync::Semaphore>,
@@ -118,6 +125,7 @@ pub struct State {
 impl State {
     /// 使用给定数据库和签发机构初始化空的运行状态
     pub fn new(db: Database, issuer: Arc<Issuer>) -> Self {
+        let control_health = Arc::default();
         Self {
             db: Arc::new(db),
             issuer,
@@ -132,7 +140,9 @@ impl State {
             work_metrics: metrics::WorkMetrics::default(),
             controls: Mutex::default(),
             client_protocols: ClientProtocols::default(),
-            control_health: std::sync::Mutex::default(),
+            compat_online: CompatOnline::new(Arc::clone(&control_health)),
+            frp_proxies: Default::default(),
+            control_health,
             pending: std::sync::Mutex::default(),
             sessions: Arc::default(),
             login_gate: Arc::new(tokio::sync::Semaphore::new(1)),

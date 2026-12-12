@@ -241,7 +241,7 @@ async fn prepare_registration_hook(
     }
     let provider_owned = state
         .db
-        .owns_client(owner, &row.provider)
+        .owns_native_client(owner, &row.provider)
         .await
         .map_err(failure)?;
     if !provider_owned {

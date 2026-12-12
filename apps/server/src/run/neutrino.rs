@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use std::{future::pending, net::SocketAddr, sync::Arc};
 use tokio::{
     net::{TcpListener, TcpStream},
+    sync::mpsc,
     task::JoinSet,
 };
 use tokio_rustls::TlsAcceptor;
@@ -29,11 +30,17 @@ pub(super) struct NeutrinoArgs(Option<Prepared>);
 struct Prepared {
     config: NeutrinoConfig,
     tls: Option<TlsAcceptor>,
+    shared_plain: bool,
     credentials: NeutrinoCredentials,
     mappings: NeutrinoMappings,
 }
 
 impl NeutrinoArgs {
+    /// 共享入口不占用专用监听端口，按配置判断协议是否启用。
+    pub(super) fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// 返回启用的监听端口，供网关预留。
     pub(super) fn reserved_endpoints(&self) -> Vec<(&'static str, Option<SocketAddr>)> {
         let Some(Prepared { config, .. }) = &self.0 else {
@@ -61,8 +68,10 @@ impl TryFrom<&NeutrinoSettings> for NeutrinoArgs {
         };
         let config = NeutrinoConfig {
             enabled: settings.enabled,
-            plain_listen: Some(settings.plain_listen),
-            tls_listen,
+            plain_listen: settings
+                .legacy_tcp_listener
+                .then_some(settings.plain_listen),
+            tls_listen: tls_listen.filter(|_| settings.legacy_tcp_listener),
             max_frame_length: DEFAULT_MAX_FRAME_LENGTH,
         };
         config.validate()?;
@@ -86,7 +95,8 @@ impl TryFrom<&NeutrinoSettings> for NeutrinoArgs {
         Ok(Self(Some(Prepared {
             config,
             tls,
-            credentials: credentials.context("启用中微子入口需要配置凭据")?,
+            shared_plain: settings.shared_plain,
+            credentials: credentials.unwrap_or_default(),
             mappings,
         })))
     }
@@ -98,18 +108,38 @@ pub(super) struct NeutrinoListener(Option<EnabledListener>);
 /// 已启用的监听器及其本代次配置。
 struct EnabledListener {
     plain: Option<TcpListener>,
-    tls: Option<(TcpListener, TlsAcceptor)>,
+    tls_listener: Option<TcpListener>,
+    tls: Option<TlsAcceptor>,
+    shared_plain: bool,
+    shared_tx: mpsc::Sender<(TcpStream, bool)>,
+    shared_rx: mpsc::Receiver<(TcpStream, bool)>,
     runtime: Arc<NeutrinoRuntime>,
     authenticator: Arc<StaticAuthenticator>,
     mappings: NeutrinoMappings,
 }
 
 impl NeutrinoListener {
+    /// 共享 TCP 分流器仅在此入口可完成 TLS 握手时转入中微子。
+    pub(super) fn shared_tls_enabled(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|listener| listener.tls.is_some())
+    }
+
+    /// 返回统一入口的有界队列；布尔值表示是否需要执行中微子 TLS 握手。
+    pub(super) fn shared(&self) -> Option<mpsc::Sender<(TcpStream, bool)>> {
+        self.0
+            .as_ref()
+            .filter(|listener| listener.shared_plain || listener.tls.is_some())
+            .map(|listener| listener.shared_tx.clone())
+    }
+
     /// 使用已验证的 TLS 材料与认证配置，绑定本代次的监听套接字。
     pub(super) async fn bind(args: NeutrinoArgs, db: Arc<Database>) -> Result<Self> {
         let Some(Prepared {
             config,
             tls,
+            shared_plain,
             credentials,
             mappings,
         }) = args.0
@@ -122,6 +152,7 @@ impl NeutrinoListener {
             plain,
             tls: tls_listener,
         } = NeutrinoListeners::bind(&config).await?;
+        let (shared_tx, shared_rx) = mpsc::channel(64);
         tracing::info!(
             plain = ?config.plain_listen,
             tls = ?config.tls_listen,
@@ -129,7 +160,11 @@ impl NeutrinoListener {
         );
         Ok(Self(Some(EnabledListener {
             plain,
-            tls: tls_listener.zip(tls),
+            tls_listener,
+            tls,
+            shared_plain,
+            shared_tx,
+            shared_rx,
             runtime,
             authenticator,
             mappings,
@@ -145,7 +180,11 @@ impl NeutrinoListener {
     ) -> Result<()> {
         let Self(Some(EnabledListener {
             plain,
+            tls_listener,
             tls,
+            shared_plain,
+            shared_tx: _,
+            mut shared_rx,
             runtime,
             authenticator,
             mappings,
@@ -167,9 +206,18 @@ impl NeutrinoListener {
                     Ok((stream, peer)) => (stream, peer, None),
                     Err(error) => break Err(error).context("接受中微子明文连接"),
                 },
-                accepted = accept_tls(tls.as_ref()) => match accepted {
-                    Ok(accepted) => accepted,
-                    Err(error) => break Err(error),
+                accepted = accept(tls_listener.as_ref()) => match accepted {
+                    Ok((stream, peer)) => (stream, peer, tls.clone()),
+                    Err(error) => break Err(error).context("接受中微子 TLS 连接"),
+                },
+                Some((stream, encrypted)) = shared_rx.recv() => {
+                    let Ok(peer) = stream.peer_addr() else { continue };
+                    let acceptor = match (encrypted, tls.as_ref()) {
+                        (true, Some(acceptor)) => Some(acceptor.clone()),
+                        (false, _) if shared_plain => None,
+                        _ => continue,
+                    };
+                    (stream, peer, acceptor)
                 },
                 Some(result) = tasks.join_next() => {
                     log_task_exit(result);
@@ -218,7 +266,8 @@ impl NeutrinoListener {
             });
         };
         drop(plain);
-        drop(tls);
+        drop(tls_listener);
+        drop(shared_rx);
         tasks.shutdown().await;
         result
     }
@@ -230,17 +279,6 @@ async fn accept(listener: Option<&TcpListener>) -> std::io::Result<(TcpStream, S
         Some(listener) => listener.accept().await,
         None => pending().await,
     }
-}
-
-/// 从 TLS 入口接受新连接并取得对应的握手配置。
-async fn accept_tls(
-    listener: Option<&(TcpListener, TlsAcceptor)>,
-) -> Result<(TcpStream, SocketAddr, Option<TlsAcceptor>)> {
-    let Some((listener, acceptor)) = listener else {
-        return pending().await;
-    };
-    let (stream, peer) = listener.accept().await.context("接受中微子 TLS 连接")?;
-    Ok((stream, peer, Some(acceptor.clone())))
 }
 
 /// 记录接入任务异常退出，单连接失败由任务自身处理。

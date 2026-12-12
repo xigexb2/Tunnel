@@ -41,6 +41,11 @@ pub struct GatewayRotation {
 }
 
 impl GatewayRotation {
+    /// 导出当前网关代次使用的公开部署根证书。
+    pub(crate) fn deployment_root(&self) -> &str {
+        &self.root
+    }
+
     pub async fn load(
         db: &Database,
         host: String,

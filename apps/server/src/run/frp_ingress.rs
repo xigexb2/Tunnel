@@ -71,6 +71,11 @@ impl FrpTcpPort {
 }
 
 impl FrpIngress {
+    /// 协议会话按设备归属认证并发布在线状态。
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
     /// 保存部署端口授权和唯一可复用的控制地址。
     pub(super) fn new(
         state: Arc<State>,

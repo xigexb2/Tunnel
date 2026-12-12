@@ -11,6 +11,7 @@ use std::{
 use tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT;
 use tunnel_session as state;
 
+mod advertised;
 mod bootstrap;
 mod compatibility;
 pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
@@ -46,6 +47,8 @@ pub(crate) struct RunArgs {
     /// 设备控制入口
     #[arg(long, default_value = "0.0.0.0:9651")]
     control: SocketAddr,
+    #[command(flatten)]
+    advertised: advertised::Ports,
     #[command(flatten)]
     hooks: hooks::HookArgs,
     #[command(flatten)]

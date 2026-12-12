@@ -58,12 +58,12 @@ pub(crate) async fn create_visitor_mapping(
     }
     if !state
         .db
-        .owns_client(owner, &device)
+        .owns_native_client(owner, &device)
         .await
         .map_err(failure)?
         || !state
             .db
-            .owns_client(owner, &row.provider)
+            .owns_native_client(owner, &row.provider)
             .await
             .map_err(failure)?
     {

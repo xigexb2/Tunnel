@@ -4,7 +4,7 @@
 //! 版本：0.0.1
 //! 作者：xigexb
 
-use super::super::frp_transport::{AcceptedStream, Carrier};
+use super::super::frp_transport::{AcceptedStream, Carrier, TlsPolicy};
 use anyhow::{Context, Result};
 use quinn::{Endpoint, Incoming, TransportConfig, crypto::rustls::QuicServerConfig};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -27,12 +27,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// FRP QUIC 端点，每条物理连接独立拥有逻辑流。
-pub(in super::super) struct FrpQuicListener(Endpoint);
+pub(in super::super) struct FrpQuicListener(Endpoint, TlsPolicy);
 
 impl FrpQuicListener {
     /// 使用 FRP TLS 证书绑定 UDP 端点。
-    pub(in super::super) fn bind(address: SocketAddr, tls: &rustls::ServerConfig) -> Result<Self> {
-        let mut tls = tls.clone();
+    pub(in super::super) fn bind(address: SocketAddr, policy: &TlsPolicy) -> Result<Self> {
+        let mut tls = policy.config.as_ref().clone();
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let crypto = QuicServerConfig::try_from(tls).context("配置 FRP QUIC TLS")?;
         let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -48,7 +48,7 @@ impl FrpQuicListener {
         let endpoint = Endpoint::server(config, address)
             .with_context(|| format!("绑定 FRP QUIC 入口 {address}"))?;
         tracing::info!(address = %endpoint.local_addr()?, "FRP QUIC 兼容入口已启用");
-        Ok(Self(endpoint))
+        Ok(Self(endpoint, policy.clone()))
     }
 
     /// 接受 QUIC 连接。超出连接预算时立即拒绝新连接。
@@ -66,7 +66,7 @@ impl FrpQuicListener {
                         // 先确认客户端能从声明的源地址收到响应，再启动握手任务。
                         let _ = incoming.retry();
                     } else {
-                        tasks.spawn(serve_connection(incoming, listen, streams.clone()));
+                        tasks.spawn(serve_connection(incoming, listen, streams.clone(), self.1.clone()));
                     }
                 }
                 Some(result) = tasks.join_next() => match result {
@@ -86,12 +86,22 @@ async fn serve_connection(
     incoming: Incoming,
     listen: SocketAddr,
     streams: mpsc::Sender<AcceptedStream>,
+    policy: TlsPolicy,
 ) -> Result<()> {
     let connection = timeout(HANDSHAKE_TIMEOUT, incoming)
         .await
         .context("FRP QUIC 握手超时")?
         .context("接受 FRP QUIC 握手")?;
     let local = SocketAddr::new(connection.local_ip().unwrap_or(listen.ip()), listen.port());
+    let certificate = match connection.peer_identity() {
+        Some(identity) => {
+            let chain = identity
+                .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                .map_err(|_| anyhow::anyhow!("FRP QUIC 客户端证书链类型无效"))?;
+            policy.peer(chain.as_slice())
+        }
+        None => policy.peer(&[]),
+    };
     let carrier = Carrier::new();
     let _guard = carrier.drop_guard();
     loop {
@@ -108,6 +118,7 @@ async fn serve_connection(
             connection.remote_address(),
             local,
             Some(carrier.clone()),
+            certificate.clone(),
         );
         tokio::select! {
             _ = carrier.cancelled() => break,

@@ -21,6 +21,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tunnel_frp::NewProxy;
+use tunnel_session::frp_proxies::{FrpProxy, FrpProxyLease};
 
 const MAX_TCP_VISITORS: usize = 128;
 const MAX_PROXIES_PER_SESSION: usize = 256;
@@ -36,6 +37,7 @@ impl ProxyNames {
         Ok(ProxyName {
             names: self.0.clone(),
             name: name.to_owned(),
+            registration: None,
         })
     }
 }
@@ -43,6 +45,7 @@ impl ProxyNames {
 struct ProxyName {
     names: Arc<Mutex<HashSet<String>>>,
     name: String,
+    registration: Option<FrpProxyLease>,
 }
 
 impl Drop for ProxyName {
@@ -99,7 +102,22 @@ impl ProxySet {
         let stop = session.cancellation().child_token();
         let task_stop = stop.clone();
         let name = proxy.proxy_name.clone();
-        let name_lease = service.proxy_names.reserve(&name)?;
+        let mut name_lease = service.proxy_names.reserve(&name)?;
+        let managed_id = session.managed_id();
+        let proxy_type = proxy.proxy_type.clone();
+        let publish_name = |address: &str| {
+            name_lease.registration = managed_id.map(|id| {
+                service.ingress.state().frp_proxies.register(
+                    id,
+                    FrpProxy {
+                        name: name.clone(),
+                        proxy_type,
+                        remote_addr: address.to_owned(),
+                    },
+                )
+            });
+            name_lease
+        };
         let session = session.clone();
         let (address, task) = match proxy.proxy_type.as_str() {
             "tcp" | "udp" => {
@@ -109,7 +127,7 @@ impl ProxySet {
                     reservation,
                     session,
                     proxy,
-                    name_lease,
+                    publish_name(&address),
                     task_stop,
                     service.visitor_slots.clone(),
                 ));
@@ -117,6 +135,7 @@ impl ProxySet {
             }
             "xtcp" => {
                 let lease = service.nat.register(&session, proxy, task_stop.clone())?;
+                let name_lease = publish_name("");
                 let task = tokio::spawn(async move {
                     let _leases = (lease, name_lease);
                     task_stop.cancelled().await;
@@ -125,6 +144,7 @@ impl ProxySet {
             }
             _ => {
                 let (address, lease) = service.business.register(session, proxy).await?;
+                let name_lease = publish_name(&address);
                 let task = tokio::spawn(async move {
                     let _name = name_lease;
                     tokio::select! {

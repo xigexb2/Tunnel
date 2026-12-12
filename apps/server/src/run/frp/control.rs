@@ -2,6 +2,7 @@
 
 use super::{
     BoxStream, Service, TransportOrigin, WRITE_TIMEOUT,
+    auth::Identity,
     proxy::ProxySet,
     session::{FrpSession, SessionParams},
 };
@@ -39,17 +40,19 @@ impl Service {
         }
     }
 
-    fn validate_login(&self, codec: &FrpCodec<BoxStream>, login: &Login) -> Result<Option<String>> {
-        ensure!(
-            codec.protocol() != WireProtocol::V2 || codec.has_client_hello(),
-            "FRP v2 控制连接缺少 ClientHello"
-        );
+    async fn validate_login(
+        &self,
+        valid_hello: bool,
+        login: &Login,
+        origin: &TransportOrigin,
+    ) -> Result<Identity> {
+        ensure!(valid_hello, "FRP v2 控制连接缺少 ClientHello");
         ensure!(
             login.run_id.len() <= 64 && !login.run_id.chars().any(char::is_control),
             "FRP run_id 无效"
         );
-        self.auth
-            .verify(login.timestamp, &login.privilege_key)
+        self.identify(login, origin)
+            .await
             .context("FRP 登录凭据校验失败")
     }
 
@@ -59,8 +62,9 @@ impl Service {
         login: Login,
         origin: TransportOrigin,
     ) -> Result<()> {
-        let subject = match self.validate_login(&codec, &login) {
-            Ok(subject) => subject,
+        let valid_hello = codec.protocol() != WireProtocol::V2 || codec.has_client_hello();
+        let identity = match self.validate_login(valid_hello, &login, &origin).await {
+            Ok(identity) => identity,
             Err(error) => {
                 reject_plain(codec, login_resp(String::new(), "FRP 登录被拒绝")).await?;
                 return Err(error);
@@ -75,10 +79,9 @@ impl Service {
         let session = Arc::new(FrpSession::new(
             SessionParams {
                 origin,
-                subject,
+                identity,
                 protocol: codec.protocol(),
                 udp_binary: codec.udp_packet_codec().is_some(),
-                token: self.auth.key(),
                 user: login.user,
                 client_id: login.client_id,
                 pool_count: login.pool_count,
@@ -101,6 +104,7 @@ impl Service {
         let result = tokio::select! {
             biased;
             _ = self.shutdown.cancelled() => Ok(()),
+            _ = session.identity.revoked() => Ok(()),
             _ = session.cancellation().cancelled() => Ok(()),
             _ = carrier_closed(&session.origin) => Ok(()),
             result = self.run_session(codec, run_id.clone(), command_rx, &session, &mut proxies) => result,
@@ -144,21 +148,13 @@ impl Service {
     ) -> Result<()> {
         let wire = codec.as_ref().context("FRP 工作连接缺失")?;
         ensure!(!wire.has_client_hello(), "FRP 工作连接不接受 ClientHello");
-        let verified_subject = if self.args.frp_auth_new_work_conns {
-            self.auth
-                .verify(work.timestamp, &work.privilege_key)
-                .context("FRP 工作连接凭据校验失败")?
-        } else {
-            None
-        };
+        let authentication = self.args.frp_auth_new_work_conns.then_some((
+            &self.auth,
+            work.timestamp,
+            work.privilege_key.as_str(),
+        ));
         self.registry
-            .register_work(
-                &work.run_id,
-                origin,
-                wire.protocol(),
-                verified_subject.as_deref(),
-                codec,
-            )
+            .register_work(&work.run_id, origin, wire.protocol(), authentication, codec)
             .await
     }
 
@@ -203,6 +199,9 @@ impl Service {
         // 客户端读完 LoginResp 后即可连接工作流，发送前发布可用状态。
         session.activate()?;
         write_plain(&mut codec, login_resp(run_id, "")).await?;
+        let _presence = session
+            .managed_id()
+            .map(|id| self.ingress.state().compat_online.register(id));
         let (reader, writer) = codec
             .into_control(session.token().as_bytes(), ControlRole::Server)?
             .into_split();
@@ -232,15 +231,11 @@ impl Service {
             let response = match message {
                 Message::Ping(ping) => {
                     let valid = if self.args.frp_auth_heartbeats {
-                        self.auth
-                            .verify(ping.timestamp, &ping.privilege_key)
-                            .and_then(|subject| {
-                                ensure!(
-                                    subject == session.subject,
-                                    "FRP 心跳与控制连接的 OIDC 主体不一致"
-                                );
-                                Ok(())
-                            })
+                        session.identity.verify_scope(
+                            &self.auth,
+                            ping.timestamp,
+                            &ping.privilege_key,
+                        )
                     } else {
                         Ok(())
                     };

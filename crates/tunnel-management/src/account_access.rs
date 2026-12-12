@@ -1,6 +1,7 @@
 //! 账号及设备启停，持久提交后撤销已接入的对应会话。
 
 mod device_certificate;
+pub(crate) use device_certificate::archive::encode_entries;
 pub(super) mod device_keys;
 
 use std::sync::Arc;
@@ -215,6 +216,7 @@ async fn update_device(
 pub(super) async fn delete_device(
     AppState(state): AppState<Arc<State>>,
     Extension(permissions): Extension<RolePermissions>,
+    compat: Option<Extension<crate::compat_clients::CompatClients>>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
 ) -> Api {
@@ -234,6 +236,34 @@ pub(super) async fn delete_device(
         .await?;
         let actor = session_account(&state, &headers).await?;
         let owner = auth(&state, &headers, Permission::Configure).await?;
+        let id = device.to_string();
+        if let Some(Extension(store)) = compat {
+            let (_, neutrino) = store.load().await.map_err(failure)?;
+            let referenced = neutrino
+                .mappings
+                .iter()
+                .any(|entry| entry.provider_id == id)
+                || neutrino
+                    .credentials
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.provider_id == id);
+            if referenced {
+                if state
+                    .db
+                    .device_access(&owner.username, &id)
+                    .await
+                    .map_err(failure)?
+                    .is_none()
+                {
+                    return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
+                }
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "请先在客户端详情移除中微子映射和旧凭据绑定",
+                ));
+            }
+        }
         match state
             .db
             .delete_device(&owner.username, &actor.username, device)

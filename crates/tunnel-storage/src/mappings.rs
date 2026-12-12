@@ -33,6 +33,7 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
+        self.ensure_native_provider_in(tx, &row.provider).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
             "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
@@ -96,6 +97,7 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
+        self.ensure_native_provider_in(tx, &row.provider).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
             "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
@@ -212,6 +214,7 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
+        self.ensure_native_provider_in(tx, &row.provider).await?;
         self.lock_visitor_mapping(tx, owner, &row.path).await?;
         self.ensure_visitor_provider(tx, owner, row).await?;
         self.ensure_visitor_transport_change(tx, owner, row).await?;

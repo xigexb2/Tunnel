@@ -150,6 +150,9 @@ impl Database {
         let device = device.to_string();
         let mut tx = self.begin_native_write().await?;
         self.lock_device(&mut tx, &device).await?;
+        if self.client_type_in(&mut tx, &device).await? != crate::ClientType::Native {
+            return Ok(None);
+        }
         let mut now = pki::now();
         let mut record = self
             .read_client_certificate(&mut tx, owner, &device, now, false)

@@ -11,7 +11,8 @@ use std::{
     pin::Pin,
     sync::Arc,
 };
-use tunnel_storage::Database;
+use tunnel_protocol::device_key::valid_client_key;
+use tunnel_storage::{ClientType, Database};
 
 /// 客户端在首个 AUTH 帧中发送的 license 和客户端标识。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub struct NeutrinoIdentity {
     pub client_id: String,
     pub provider_id: String,
     pub owner: String,
+    /// 实例密钥需在登记吊销信号后再核验一次，覆盖并发轮换。
+    pub managed: bool,
 }
 
 /// 首帧凭据匹配与提供端归属查询的异步结果。
@@ -63,6 +66,7 @@ pub struct StaticAuthenticator {
 }
 
 /// 已校验并按 license 组织的中微子凭据。
+#[derive(Default)]
 pub struct NeutrinoCredentials(HashMap<String, LicenseBinding>);
 
 struct LicenseBinding {
@@ -77,7 +81,7 @@ impl NeutrinoCredentials {
     ///
     /// # Errors
     ///
-    /// 缺少记录、license 或提供端，或者同一 license 关联多个提供端时返回错误。
+    /// 行缺少 license 或提供端，或者同一 license 关联多个提供端时返回错误。
     pub fn from_records<'a>(
         records: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
     ) -> Result<Self> {
@@ -102,7 +106,6 @@ impl NeutrinoCredentials {
             );
             binding.client_ids.insert(client_id.to_owned());
         }
-        ensure!(!licenses.is_empty(), "中微子凭据为空");
         Ok(Self(licenses))
     }
 }
@@ -120,7 +123,7 @@ impl StaticAuthenticator {
 impl Authenticator for StaticAuthenticator {
     /// 校验 license 与客户端标识，查询关联设备的当前账号。
     fn authenticate(&self, auth: NeutrinoAuth) -> AuthFuture {
-        let provider_id = self
+        let legacy = self
             .credentials
             .0
             .get(&auth.license_key)
@@ -130,7 +133,26 @@ impl Authenticator for StaticAuthenticator {
             .map(|binding| binding.provider_id.clone());
         let db = self.db.clone();
         Box::pin(async move {
-            let provider_id = provider_id.context("中微子凭据无效")?;
+            if valid_client_key(&auth.license_key)
+                && let Some((id, owner)) = db
+                    .compat_client_for_key(&auth.license_key, ClientType::Neutrino)
+                    .await?
+            {
+                ensure!(auth.client_id == id, "中微子实例标识不匹配");
+                return Ok(NeutrinoIdentity {
+                    license_key: auth.license_key,
+                    client_id: auth.client_id,
+                    provider_id: id,
+                    owner,
+                    managed: true,
+                });
+            }
+            let provider_id = legacy.context("中微子凭据无效")?;
+            // 历史 license 只能关联旧原生提供端，不能作为新实例的备用登录密钥。
+            ensure!(
+                db.client_type(&provider_id).await? == Some(ClientType::Native),
+                "中微子旧凭据关联无效"
+            );
             let owner = db
                 .device_owner(&provider_id)
                 .await?
@@ -140,6 +162,7 @@ impl Authenticator for StaticAuthenticator {
                 client_id: auth.client_id,
                 provider_id,
                 owner,
+                managed: false,
             })
         })
     }

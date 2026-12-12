@@ -58,6 +58,10 @@ pub struct NativeIngress {
     hooks: ServerHooks,
     listeners: Mutex<HashMap<RouteKey, Running>>,
     compat_ports: CompatPorts,
+    /// 实例映射热更新后通知现有中微子连接重新核对该实例的监听。
+    pub neutrino_mappings: watch::Sender<Option<Arc<crate::neutrino::NeutrinoMappings>>>,
+    /// 旧凭据解绑后，使仍持有代次快照的认证器和控制连接同步撤销该提供端。
+    pub neutrino_legacy_removals: watch::Sender<HashSet<String>>,
     tcp_slots: Arc<Semaphore>,
     udp_slots: Arc<Semaphore>,
 }
@@ -138,6 +142,8 @@ impl NativeIngress {
             hooks: ServerHooks::default(),
             listeners: Mutex::default(),
             compat_ports: CompatPorts::default(),
+            neutrino_mappings: watch::channel(None).0,
+            neutrino_legacy_removals: watch::channel(HashSet::new()).0,
             tcp_slots: Arc::new(Semaphore::new(diagnostics::TCP_SLOTS)),
             udp_slots: Arc::new(Semaphore::new(diagnostics::UDP_SLOTS)),
         }
@@ -181,57 +187,6 @@ impl NativeIngress {
             .await
             .get(&(owner.to_owned(), path.to_owned()))
             .is_some_and(|entry| !entry.task.is_finished())
-    }
-
-    pub async fn restore(&self, state: &Arc<State>) -> Result<()> {
-        self.reconcile_ports(state).await?;
-        state.db.recover_released_mapping_receipts().await?;
-        self.recover_group_history(state).await
-    }
-
-    /// 调用方持有映射写锁，先撤下失去端口授权的监听，再恢复可用映射。
-    pub async fn reconcile_ports(&self, state: &Arc<State>) -> Result<()> {
-        let Some(_) = self.config else { return Ok(()) };
-        self.reconcile_compat_ports(state).await?;
-        let active: Vec<_> = {
-            let listeners = self.listeners.lock().await;
-            listeners
-                .values()
-                .map(|entry| entry.route.borrow().clone())
-                .collect()
-        };
-        for route in active {
-            let owner = &route.owner;
-            let path = &route.mapping.path;
-            if !state
-                .db
-                .native_port_permitted_for(owner, &route.mapping, route.backends.extra())
-                .await?
-            {
-                state.stop_route(owner, path).await;
-                self.remove(owner, path.clone()).await;
-            }
-        }
-        let mut offset = 0;
-        loop {
-            let batch = state.db.enabled_native_mappings(offset).await?;
-            if batch.is_empty() {
-                return Ok(());
-            }
-            offset += batch.len() as i64;
-            for (row, owner) in batch {
-                if self.listening(&owner, &row.path).await {
-                    continue;
-                }
-                match self.prepare_managed(state, &owner, &row).await {
-                    Ok(change) => self.publish(state, &owner, row, change).await,
-                    Err(PortError::PoolDenied) => {}
-                    Err(error) => {
-                        tracing::warn!(%owner, path = %row.path, ?error, "原生入口恢复失败")
-                    }
-                }
-            }
-        }
     }
 
     /// 在映射写锁内撤销旧代次，再为已运行的入口发布编译后的规则。

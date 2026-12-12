@@ -4,7 +4,7 @@ use super::super::{Endpoint, open};
 use super::{Phase, RecoveryState, audit, read_state, required_state, sql};
 use crate::{
     Backend,
-    database::connection::{MaintenanceConnection, MaintenanceSession, RuntimeConnection},
+    database::connection::{Bind, MaintenanceConnection, MaintenanceSession, RuntimeConnection},
 };
 use anyhow::{Result, ensure};
 use tunnel_pki as pki;
@@ -66,6 +66,19 @@ pub async fn enter(endpoint: Endpoint<'_>) -> Result<RecoveryState> {
         .statement("DELETE FROM client_certificate_bundles")
         .await?;
     session.statement("DELETE FROM client_keys").await?;
+    // 一并撤销备份中的 FRP 实例身份，保留证书历史供重放检查。
+    session
+        .execute(
+            &sql(
+                backend,
+                "DELETE FROM runtime_state WHERE namespace IN (?,?)",
+            ),
+            &[
+                Bind::Binary(b"frp_client_head"),
+                Bind::Binary(b"frp_client_material"),
+            ],
+        )
+        .await?;
     audit(session, backend, sealed.recovery_id, "recovery_entered", "").await?;
     tx.commit().await?;
     required_state(connection).await

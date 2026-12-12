@@ -21,12 +21,18 @@ pub struct FrpSettings {
     pub tls_cert_pem: Option<Zeroizing<String>>,
     pub tls_key_pem: Option<Zeroizing<String>>,
     pub tls_trusted_ca_pem: Option<Zeroizing<String>>,
+    /// 运行时附加平台托管的 FRP 签发根，不与管理员导入的信任根混存。
+    #[serde(skip)]
+    pub managed_ca_pem: Option<String>,
 }
 
 /// 公开的 FRP 入口参数
 #[derive(Deserialize, Serialize)]
 pub struct FrpOptions {
     pub enabled: bool,
+    /// 保留升级前的独立 TCP 入口，供旧客户端逐台过渡。
+    #[serde(default = "super::legacy_tcp_listener")]
+    pub legacy_tcp_listener: bool,
     pub control: SocketAddr,
     pub kcp: Option<SocketAddr>,
     pub quic: Option<SocketAddr>,
@@ -78,6 +84,7 @@ impl Default for FrpSettings {
             revision: 0,
             options: FrpOptions {
                 enabled: false,
+                legacy_tcp_listener: false,
                 control: SocketAddr::from(([0, 0, 0, 0], 9657)),
                 kcp: None,
                 quic: None,
@@ -101,6 +108,7 @@ impl Default for FrpSettings {
             tls_cert_pem: None,
             tls_key_pem: None,
             tls_trusted_ca_pem: None,
+            managed_ca_pem: None,
         }
     }
 }
@@ -230,6 +238,7 @@ impl FrpUpdate {
             tls_cert_pem: self.tls_cert_pem.apply(current.tls_cert_pem),
             tls_key_pem: self.tls_key_pem.apply(current.tls_key_pem),
             tls_trusted_ca_pem: self.tls_trusted_ca_pem.apply(current.tls_trusted_ca_pem),
+            managed_ca_pem: None,
         }
     }
 }

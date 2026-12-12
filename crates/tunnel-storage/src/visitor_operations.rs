@@ -188,7 +188,10 @@ impl Database {
             .await?
             .is_some()
         });
-        ensure!(owned, "请选择当前账号的客户端");
+        ensure!(
+            owned && self.client_type_in(tx, device).await? == crate::ClientType::Native,
+            "请选择当前账号的原生客户端"
+        );
         let pending = self
             .mapping_change_in(tx, owner, path)
             .await?

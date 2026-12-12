@@ -71,7 +71,7 @@ struct Route {
 pub(super) struct Business {
     routes: Mutex<HashMap<RouteKey, RouteGroup>>,
     http: Option<SocketAddr>,
-    control: SocketAddr,
+    control: Option<SocketAddr>,
     https: Option<SocketAddr>,
     tcpmux: Option<SocketAddr>,
     subdomain_host: Option<String>,
@@ -126,7 +126,7 @@ impl Business {
             http: args.frp_http,
             https: args.frp_https,
             tcpmux: args.frp_tcpmux,
-            control: args.frp_control,
+            control: args.legacy_tcp_listener.then_some(args.frp_control),
             subdomain_host: args.frp_subdomain_host.clone(),
             connect_passthrough: args.frp_tcpmux_passthrough,
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
@@ -154,7 +154,7 @@ impl Business {
             listener: None,
         };
         let uses_control = endpoint.is_some_and(|(protocol, address)| {
-            matches!(protocol, Protocol::Http | Protocol::Https) && address == self.control
+            matches!(protocol, Protocol::Http | Protocol::Https) && Some(address) == self.control
         });
         let listener = match endpoint {
             Some((protocol, address)) => Some(

@@ -50,8 +50,11 @@ const ACCEPT_QUEUE: usize = 128;
 pub(super) struct FrpListener(Option<ActiveListener>);
 
 struct ActiveListener {
-    tcp: TcpListener,
+    tcp: Option<TcpListener>,
+    shared_tx: mpsc::Sender<tokio::net::TcpStream>,
+    shared_rx: mpsc::Receiver<tokio::net::TcpStream>,
     kcp: Option<FrpKcpListener>,
+    shared_kcp: Option<FrpKcpListener>,
     quic: Option<FrpQuicListener>,
     transport: Transport,
     service: Arc<Service>,
@@ -61,6 +64,7 @@ struct ActiveListener {
 struct Service {
     args: FrpArgs,
     auth: Authenticator,
+    settings: tunnel_management::compat_clients::CompatClients,
     registry: Registry,
     nat: nat::NatRendezvous,
     proxy_names: ProxyNames,
@@ -72,14 +76,25 @@ struct Service {
 
 impl FrpListener {
     /// 绑定已验证参数指定的监听套接字。
-    pub(super) async fn bind(mut args: FrpArgs, ingress: Option<Arc<FrpIngress>>) -> Result<Self> {
+    pub(super) async fn bind(
+        mut args: FrpArgs,
+        ingress: Option<Arc<FrpIngress>>,
+        settings: tunnel_management::compat_clients::CompatClients,
+    ) -> Result<Self> {
         let Some(args::Prepared { auth, tls, shared }) = args.prepared.take() else {
             return Ok(Self(None));
         };
         let ingress = ingress.context("FRP 端口池入口未初始化")?;
-        let tcp = TcpListener::bind(args.frp_control)
-            .await
-            .with_context(|| format!("绑定 FRP 控制入口 {}", args.frp_control))?;
+        let tcp = if args.legacy_tcp_listener {
+            Some(
+                TcpListener::bind(args.frp_control)
+                    .await
+                    .with_context(|| format!("绑定 FRP 控制入口 {}", args.frp_control))?,
+            )
+        } else {
+            None
+        };
+        let (shared_tx, shared_rx) = mpsc::channel(ACCEPT_QUEUE);
         let kcp = match args.frp_kcp {
             Some(address) => Some(FrpKcpListener::bind(address).await?),
             None => None,
@@ -91,19 +106,23 @@ impl FrpListener {
         let transport = Transport::new(tls, args.frp_tls_force, args.frp_tcp_mux);
         let business = Business::new(&args, ingress.clone());
         tracing::info!(
-            address = %tcp.local_addr()?,
+            legacy_control = ?tcp.as_ref().map(TcpListener::local_addr),
             wire = ?args.frp_wire_protocol,
             "FRP 兼容入口已启用"
         );
         Ok(Self(Some(ActiveListener {
             tcp,
+            shared_tx,
+            shared_rx,
             kcp,
+            shared_kcp: None,
             quic,
             transport,
             shared,
             service: Arc::new(Service {
                 args,
                 auth,
+                settings,
                 registry: Registry::default(),
                 nat: nat::NatRendezvous::default(),
                 proxy_names: ProxyNames::default(),
@@ -113,6 +132,27 @@ impl FrpListener {
                 business,
             }),
         })))
+    }
+
+    /// 绑定与原生中继共享的 KCP 入口。FRP 关闭时由原生监听器独立接收。
+    pub(super) async fn bind_shared_kcp(
+        &mut self,
+        address: SocketAddr,
+        tuning: tunnel_transport::RelayTransportTuning,
+    ) -> Result<Option<mpsc::Receiver<(tokio::io::DuplexStream, SocketAddr)>>> {
+        let Some(listener) = &mut self.0 else {
+            return Ok(None);
+        };
+        let (sender, receiver) = mpsc::channel(ACCEPT_QUEUE);
+        let mut shared = FrpKcpListener::bind(address).await?;
+        shared.share(sender, tuning);
+        listener.shared_kcp = Some(shared);
+        Ok(Some(receiver))
+    }
+
+    /// 向统一 TCP 控制入口提供本代次有界的 FRP 接收队列。
+    pub(super) fn shared(&self) -> Option<mpsc::Sender<tokio::net::TcpStream>> {
+        self.0.as_ref().map(|listener| listener.shared_tx.clone())
     }
 
     pub(super) async fn run(self, shutdown: CancellationToken) -> Result<()> {
@@ -139,13 +179,24 @@ impl ActiveListener {
                 None => pending().await,
             }
         };
+        let shared_kcp = async {
+            match self.shared_kcp {
+                Some(listener) => {
+                    listener
+                        .run(self.transport.clone().managed_only(), streams.clone())
+                        .await
+                }
+                None => pending().await,
+            }
+        };
         let service = self.service;
         let mut wire = std::pin::pin!(run_streams(accepted, service.clone()));
         let result = tokio::select! {
             biased;
             _ = shutdown.cancelled() => Ok(()),
-            result = tcp::run(self.tcp, self.transport.clone(), streams.clone(), service.business.clone(), self.shared) => result,
+            result = tcp::run(self.tcp, self.shared_rx, self.transport.clone(), streams.clone(), service.business.clone(), self.shared) => result,
             result = kcp => result,
+            result = shared_kcp => result,
             result = quic => result,
             result = &mut wire => return result,
         };
@@ -180,9 +231,9 @@ async fn run_streams(
                 };
                 let service = service.clone();
                 streams.spawn(async move {
-                    let AcceptedStream { io, peer, local, carrier } = stream;
+                    let AcceptedStream { io, peer, local, carrier, peer_certificate, cert_trusted_for_legacy } = stream;
                     let stream = Box::new(LimitedStream { io, _permit: permit });
-                    let origin = TransportOrigin { peer, local, carrier };
+                    let origin = TransportOrigin { peer, local, carrier, peer_certificate, cert_trusted_for_legacy };
                     if let Err(error) = service.handle(stream, origin).await {
                         tracing::debug!(%peer, %error, "FRP 协议连接结束");
                     }
@@ -203,6 +254,8 @@ struct TransportOrigin {
     peer: SocketAddr,
     local: SocketAddr,
     carrier: Option<Carrier>,
+    peer_certificate: Option<String>,
+    cert_trusted_for_legacy: bool,
 }
 
 impl TransportOrigin {
@@ -214,6 +267,9 @@ impl TransportOrigin {
     }
 
     fn owns_work(&self, other: &Self) -> bool {
+        if self.peer_certificate != other.peer_certificate {
+            return false;
+        }
         match (&self.carrier, &other.carrier) {
             (None, None) => self.peer.ip() == other.peer.ip(),
             _ => self.same_carrier(other),

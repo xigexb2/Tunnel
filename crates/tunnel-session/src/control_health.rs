@@ -31,6 +31,26 @@ impl Default for RecentDisconnects {
     }
 }
 
+impl RecentDisconnects {
+    /// 各协议共用清理策略，避免高频重连扩张断线设备集合。
+    fn record_close(&mut self, device: &str, deadline: Deadline) {
+        let now = Instant::now();
+        if now >= self.next_cleanup {
+            self.deadlines
+                .retain(|_, stored| now < stored.instant + RETENTION);
+            self.next_cleanup = now + CLEANUP_INTERVAL;
+        }
+        if self.deadlines.len() < CAPACITY || self.deadlines.contains_key(device) {
+            self.deadlines.insert(device.to_owned(), deadline);
+        }
+    }
+
+    pub(super) fn record_compat_close(&mut self, device: &str) {
+        let timeout = Duration::from_secs(heartbeat_timeout_secs(HEARTBEAT_DEFAULT_SECS));
+        self.record_close(device, Deadline::after(timeout));
+    }
+}
+
 /// 当前进程观测出的在线状态，状态携带的记录时间采用 Unix 秒
 pub enum DevicePresence {
     Connected(i64),
@@ -157,7 +177,6 @@ impl State {
         else {
             return;
         };
-        let now = Instant::now();
         let deadline = control.heartbeat.as_ref().map_or_else(
             || {
                 Deadline::after(Duration::from_secs(heartbeat_timeout_secs(
@@ -166,20 +185,14 @@ impl State {
             },
             |heartbeat| heartbeat.times().confirmation,
         );
-        let mut recent = self.control_health();
-        if now >= recent.next_cleanup {
-            recent
-                .deadlines
-                .retain(|_, deadline| now < deadline.instant + RETENTION);
-            recent.next_cleanup = now + CLEANUP_INTERVAL;
-        }
-        if recent.deadlines.len() < CAPACITY || recent.deadlines.contains_key(device) {
-            recent.deadlines.insert(device.to_owned(), deadline);
-        }
+        self.control_health().record_close(device, deadline);
         controls.remove(device);
     }
 
     pub async fn device_presence(&self, device: &str) -> DevicePresence {
+        if let Some(since) = self.compat_online.connected_since(device) {
+            return DevicePresence::Connected(since);
+        }
         let controls = self.controls.lock().await;
         if let Some(control) = controls.get(device) {
             return control.heartbeat.as_ref().map_or(

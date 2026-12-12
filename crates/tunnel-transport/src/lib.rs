@@ -111,9 +111,10 @@ pub mod udp_packet;
 mod ws_byte_stream;
 pub use relay_transport::{
     BridgeClient, BridgeHandle, BridgeServer, BridgeStreamKind, KcpIo, MultiplexServer, QuicStream,
-    RelayClientTuning, RelayConnector, RelayFeatures, RelayTransportTuning, kcp_config,
-    kcp_listener, kcp_listener_with_tuning, quic_server_config, quic_server_config_with_tuning,
-    read_relay_features, tune_relay_tcp, write_relay_features,
+    RelayClientTuning, RelayConnector, RelayFeatures, RelayTransportTuning,
+    bind_kcp_listener_socket, kcp_config, kcp_listener, kcp_listener_with_tuning,
+    quic_server_config, quic_server_config_with_tuning, read_relay_features, tune_relay_tcp,
+    write_relay_features,
 };
 pub use socket::Socket;
 pub use ws_byte_stream::WsByteStream;

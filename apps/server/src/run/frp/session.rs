@@ -1,6 +1,9 @@
 //! 维护 FRP 控制会话、工作连接池和同 run_id 的接替顺序。
 
-use super::{BoxStream, TransportOrigin, WRITE_TIMEOUT};
+use super::{
+    BoxStream, TransportOrigin, WRITE_TIMEOUT,
+    auth::{Authenticator, Identity},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{HashMap, VecDeque},
@@ -55,14 +58,14 @@ impl Registry {
                     &current.client_id
                 };
                 registered_run != run_id
-                    && current.user == session.user
+                    && (session.managed_id().is_some() || current.user == session.user)
                     && client_id == &session.client_id
             });
             ensure!(!duplicate, "FRP client_id 已在线");
         }
         if let Some(previous) = sessions.get(run_id) {
             ensure!(
-                previous.subject == session.subject,
+                session.identity.can_replace(&previous.identity),
                 "FRP run_id 已由其他登录主体使用"
             );
             previous.cancel();
@@ -86,15 +89,13 @@ impl Registry {
         run_id: &str,
         origin: &TransportOrigin,
         protocol: WireProtocol,
-        verified_subject: Option<&str>,
+        authentication: Option<(&Authenticator, i64, &str)>,
         work: &mut Option<WorkConnection>,
     ) -> Result<()> {
-        let sessions = self.0.lock().await;
-        let session = Self::admit_stream(&sessions, run_id, origin, protocol)?;
-        ensure!(
-            verified_subject.is_none_or(|subject| session.subject.as_deref() == Some(subject)),
-            "FRP 工作连接与控制连接的 OIDC 主体不一致"
-        );
+        let session = self.visitor(run_id, origin, protocol).await?;
+        if let Some((auth, timestamp, proof)) = authentication {
+            session.identity.verify_scope(auth, timestamp, proof)?;
+        }
         session.register_work(work).await
     }
 
@@ -116,6 +117,10 @@ impl Registry {
     ) -> Result<&'a Arc<FrpSession>> {
         let session = sessions.get(run_id).context("FRP 控制连接不存在")?;
         ensure!(
+            session.managed_id().is_some() || origin.cert_trusted_for_legacy,
+            "FRP 子连接未获旧入口授权"
+        );
+        ensure!(
             session.protocol == protocol,
             "FRP 子连接与控制协议版本不一致"
         );
@@ -133,10 +138,9 @@ impl Registry {
 
 pub(super) struct FrpSession {
     pub(super) origin: TransportOrigin,
-    pub(super) subject: Option<String>,
+    pub(super) identity: Identity,
     protocol: WireProtocol,
     udp_binary: bool,
-    token: Arc<str>,
     user: String,
     client_id: String,
     pool_count: usize,
@@ -149,10 +153,9 @@ pub(super) struct FrpSession {
 
 pub(super) struct SessionParams {
     pub(super) origin: TransportOrigin,
-    pub(super) subject: Option<String>,
+    pub(super) identity: Identity,
     pub(super) protocol: WireProtocol,
     pub(super) udp_binary: bool,
-    pub(super) token: Arc<str>,
     pub(super) user: String,
     pub(super) client_id: String,
     pub(super) pool_count: i32,
@@ -162,10 +165,9 @@ impl FrpSession {
     pub(super) fn new(params: SessionParams, commands: mpsc::Sender<Message>) -> Self {
         Self {
             origin: params.origin,
-            subject: params.subject,
+            identity: params.identity,
             protocol: params.protocol,
             udp_binary: params.udp_binary,
-            token: params.token,
             user: params.user,
             client_id: params.client_id,
             pool_count: params.pool_count.clamp(0, MAX_POOL_COUNT) as usize,
@@ -185,11 +187,30 @@ impl FrpSession {
     }
 
     pub(super) fn token(&self) -> &str {
-        &self.token
+        self.identity.token()
+    }
+
+    /// 托管的客户端 UUID 可用于在线状态和运行代理的归属。
+    pub(super) fn managed_id(&self) -> Option<&str> {
+        self.identity.device()
     }
 
     pub(super) fn user(&self) -> &str {
-        &self.user
+        self.identity.user(&self.user)
+    }
+
+    /// 托管客户端使用已验证的账号，无权用旧入口自报的账号代入访问名单。
+    pub(super) fn permits_visitor(&self, visitor: &Self, users: &[String]) -> bool {
+        if users.iter().any(|user| user == "*") {
+            return true;
+        }
+        if self.managed_id().is_some() && visitor.managed_id().is_none() {
+            return false;
+        }
+        if users.is_empty() {
+            return self.user() == visitor.user();
+        }
+        users.iter().any(|user| user == visitor.user())
     }
 
     pub(super) fn udp_binary(&self) -> bool {

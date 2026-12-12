@@ -35,7 +35,7 @@ pub(super) fn accepts(path: &str) -> bool {
             "",
             "clients",
             id,
-            "access" | "revoke" | "certificate" | "key",
+            "access" | "revoke" | "certificate" | "frp-certificate" | "key" | "deployment",
         ]
         | ["", "clients", id, "certificate", "recover"] => {
             Uuid::parse_str(id).is_ok() && uri.query().is_none()

@@ -18,6 +18,7 @@ pub(super) struct Ports {
     tcp: Endpoints,
     udp: Endpoints,
     native_bind: IpAddr,
+    kcp_relay: SocketAddr,
     reserved: Vec<u16>,
 }
 
@@ -28,18 +29,44 @@ pub(super) struct Prepared {
 }
 
 impl Ports {
-    pub(super) fn new(tcp: Endpoints, udp: Endpoints, native_bind: IpAddr) -> Result<Self> {
+    pub(super) fn new(
+        tcp: Endpoints,
+        udp: Endpoints,
+        native_bind: IpAddr,
+        kcp_relay: SocketAddr,
+    ) -> Result<Self> {
         let reserved = ingress::reserved_ports(&tcp, &udp)?;
         Ok(Self {
             tcp,
             udp,
             native_bind,
+            kcp_relay,
             reserved,
         })
     }
 
     pub(super) fn core_reserved(&self) -> &[u16] {
         &self.reserved
+    }
+
+    /// 加载托管证书并检查已有映射，避免启动监听时覆盖已分配的业务端口。
+    pub(super) async fn prepare_active(
+        &self,
+        clients: &CompatClients,
+        mut frp: FrpSettings,
+        neutrino: &NeutrinoSettings,
+    ) -> Result<Prepared> {
+        if frp.enabled {
+            frp.managed_ca_pem = Some(clients.frp_managed_ca().await?);
+        }
+        let prepared = self.prepare(&frp, neutrino)?;
+        ensure!(
+            clients
+                .check_reserved_ports(&self.compatibility_reserved(&prepared))
+                .await?,
+            "兼容客户端入口端口已被原生映射或 Web 入口占用"
+        );
+        Ok(prepared)
     }
 
     pub(super) fn compatibility_reserved(&self, prepared: &Prepared) -> Vec<u16> {
@@ -56,7 +83,8 @@ impl Ports {
         frp_settings: &FrpSettings,
         neutrino_settings: &NeutrinoSettings,
     ) -> Result<Prepared> {
-        let frp = frp::FrpArgs::try_from(frp_settings)?;
+        let mut frp = frp::FrpArgs::try_from(frp_settings)?;
+        frp.use_shared_kcp(self.kcp_relay);
         let neutrino = neutrino::NeutrinoArgs::try_from(neutrino_settings)?;
         let mut tcp = self.tcp.clone();
         let mut udp = self.udp.clone();
@@ -74,7 +102,8 @@ impl Ports {
                     "FRP 业务监听 IP 必须与网关业务监听 IP 一致"
                 );
                 ensure!(
-                    address == frp_settings.control || !reserved.contains(&address.port()),
+                    (frp_settings.legacy_tcp_listener && address == frp_settings.control)
+                        || !reserved.contains(&address.port()),
                     "FRP 业务端口 {} 已被网关入口预留",
                     address.port()
                 );
@@ -110,7 +139,7 @@ pub(super) async fn bind(
         };
     };
     let frp_enabled = frp.frp_enabled;
-    let neutrino_enabled = !neutrino.reserved_endpoints().is_empty();
+    let neutrino_enabled = neutrino.enabled();
     let frp_ingress = frp_enabled.then(|| {
         Arc::new(FrpIngress::new(
             state.clone(),
@@ -123,7 +152,7 @@ pub(super) async fn bind(
         ))
     });
     let (frp, neutrino) = tokio::join!(
-        frp::FrpListener::bind(frp, frp_ingress),
+        frp::FrpListener::bind(frp, frp_ingress, settings.clone()),
         neutrino::NeutrinoListener::bind(neutrino, state.db.clone()),
     );
     let (frp, frp_error) = listener_result(frp, "启动 FRP 入口失败，请检查端口占用和监听地址");

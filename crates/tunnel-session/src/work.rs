@@ -85,6 +85,7 @@ mod tests {
         };
         let mut device = Client {
             id: "b".into(),
+            client_type: tunnel_storage::ClientType::Native,
             label: "设备".into(),
             rotate: 0,
             mqtt_access: None,

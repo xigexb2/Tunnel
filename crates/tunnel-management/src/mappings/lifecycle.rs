@@ -250,7 +250,7 @@ pub(super) async fn validate_edit(
     super::relay::validate_mapping(state, owner, desired).await?;
     if !state
         .db
-        .owns_client(owner, &desired.provider)
+        .owns_native_client(owner, &desired.provider)
         .await
         .map_err(failure)?
     {

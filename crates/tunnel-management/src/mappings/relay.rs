@@ -69,7 +69,12 @@ pub(crate) async fn validate<'a>(
     for id in providers {
         if let Some(protocol) = selected {
             validate_provider_mode(state, owner, id, protocol).await?;
-        } else if !state.db.owns_client(owner, id).await.map_err(failure)? {
+        } else if !state
+            .db
+            .owns_native_client(owner, id)
+            .await
+            .map_err(failure)?
+        {
             return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
         }
         ids.push(id);
@@ -106,6 +111,17 @@ pub(crate) async fn validate_provider_mode(
     provider: &str,
     selected: RelayProtocol,
 ) -> Result<(), ApiError> {
+    if !state
+        .db
+        .owns_native_client(owner, provider)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择本账号的原生客户端作为提供端",
+        ));
+    }
     if selected == RelayProtocol::Mqtt {
         let access = state
             .db

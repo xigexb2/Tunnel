@@ -40,6 +40,7 @@ pub struct RuntimeMetrics {
 impl State {
     /// 短暂借用各运行态索引，分别记录抓取时的快照
     pub async fn runtime_metrics(&self) -> RuntimeMetrics {
+        let compatible = self.compat_online.snapshot();
         let (online_devices, online_providers) = {
             let controls = self.controls.lock().await;
             let providers = controls
@@ -51,7 +52,11 @@ impl State {
                         .is_some_and(|items| !items.is_empty())
                 })
                 .count();
-            (controls.len(), providers)
+            let additional = compatible
+                .iter()
+                .filter(|id| !controls.contains_key(*id))
+                .count();
+            (controls.len() + additional, providers)
         };
         let pending_work = self.pending().len();
         let mut metrics = RuntimeMetrics {

@@ -2,6 +2,7 @@
 
 mod certificate;
 mod cipher;
+pub(crate) mod client_type;
 mod edit;
 pub(crate) mod mqtt_access;
 pub(crate) use certificate::CERTIFICATE_BUNDLE_SCHEMA;
@@ -61,6 +62,18 @@ impl Database {
         owner: &str,
         label: &str,
     ) -> Result<(String, String)> {
+        self.create_keyed_client(cipher, owner, label, crate::ClientType::Native)
+            .await
+    }
+
+    /// 创建独立协议的设备与密钥，类型标记和归属一并提交。
+    pub async fn create_keyed_client(
+        &self,
+        cipher: &DeviceKeyCipher,
+        owner: &str,
+        label: &str,
+        kind: crate::ClientType,
+    ) -> Result<(String, String)> {
         validate_client_label(label)?;
         let device = Uuid::new_v4().to_string();
         let key = generate_client_key()?;
@@ -69,6 +82,10 @@ impl Database {
         self.lock_device_owner(&mut tx, owner).await?;
         self.insert_client(&mut tx, owner, label, &device, &key, &sealed)
             .await?;
+        if kind != crate::ClientType::Native {
+            self.set_runtime_value_in(&mut tx, client_type::NAMESPACE, &device, kind.bytes())
+                .await?;
+        }
         tx.commit().await?;
         Ok((device, key))
     }
@@ -184,22 +201,26 @@ async fn certificate_device(
     allow_candidate: bool,
 ) -> Result<Option<(Client, i64)>> {
     // 轮换状态由设备目录单独读取。
-    let statement = db.sql(concat!(
-        "SELECT d.id,d.label,NULL AS rotate,c.expires,COALESCE(m.profile_id,'') AS mqtt_profile, ",
-        "COALESCE(m.authentication,'') AS mqtt_authentication FROM clients d ",
-        "JOIN certificates c ON c.device=d.id LEFT JOIN device_identities i ON i.device=d.id ",
-        "LEFT JOIN client_mqtt_access m ON m.client_id=d.id WHERE c.fingerprint=? AND c.expires>? ",
-        "AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o ",
-        "WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0) ",
-        "AND o.status IN ('verifying','needs_attention') ",
-        "AND ((o.source='device_key' AND i.generation IS NULL AND o.deadline>?) ",
-        "OR (o.source<>'device_key' AND i.generation IS NOT NULL))))) ",
-        "AND ",
+    let query = format!(
+        "SELECT d.id,d.label,t.state_value AS client_type,NULL AS rotate,c.expires,
+         COALESCE(m.profile_id,'') AS mqtt_profile,COALESCE(m.authentication,'') AS mqtt_authentication
+         FROM clients d {} JOIN certificates c ON c.device=d.id
+         LEFT JOIN device_identities i ON i.device=d.id LEFT JOIN client_mqtt_access m ON m.client_id=d.id
+         WHERE (t.state_value IS NULL OR t.state_value=?) AND c.fingerprint=? AND c.expires>?
+         AND (i.fingerprint=c.fingerprint OR (?=1 AND EXISTS(SELECT 1 FROM device_rotation_operations o
+         WHERE o.device=d.id AND o.candidate_fingerprint=c.fingerprint AND o.expected_generation=COALESCE(i.generation,0)
+         AND o.status IN ('verifying','needs_attention')
+         AND ((o.source='device_key' AND i.generation IS NULL AND o.deadline>?)
+         OR (o.source<>'device_key' AND i.generation IS NOT NULL))))) AND {}",
+        db.client_type_join(),
         admitted_device!("d.id"),
-    ));
+    );
+    let statement = db.adapt_sql(&query);
     let now = pki::now();
     native_read!(db, pool, {
         let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
+            .bind(client_type::NAMESPACE.as_bytes())
+            .bind(crate::ClientType::Native.bytes())
             .bind(fingerprint)
             .bind(now)
             .bind(i64::from(allow_candidate))

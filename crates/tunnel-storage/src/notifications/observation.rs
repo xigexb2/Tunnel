@@ -87,29 +87,31 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<Client>> {
         let exact = exact.unwrap_or("");
+        let query = format!(
+            "SELECT d.id,d.label,t.state_value AS client_type FROM clients d JOIN client_owners o ON o.client_id=d.id {}
+             WHERE o.owner=? AND d.id>? AND (?='' OR d.id=?) ORDER BY d.id LIMIT ?", self.client_type_join());
         Ok(native_read!(self, pool, {
-            query_for(
-                pool,
-                &self.sql(
-                    "SELECT d.id,d.label FROM clients d JOIN client_owners o ON o.client_id=d.id
-             WHERE o.owner=? AND d.id>? AND (?='' OR d.id=?) ORDER BY d.id LIMIT ?",
-                ),
-            )
-            .bind(owner)
-            .bind(after.unwrap_or(""))
-            .bind(exact)
-            .bind(exact)
-            .bind(limit.clamp(1, 500))
-            .try_map(|row| {
-                Ok(Client {
-                    id: text(&row, "id")?,
-                    label: text(&row, "label")?,
-                    rotate: 0,
-                    mqtt_access: None,
+            query_for(pool, &self.adapt_sql(&query))
+                .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
+                .bind(owner)
+                .bind(after.unwrap_or(""))
+                .bind(exact)
+                .bind(exact)
+                .bind(limit.clamp(1, 500))
+                .try_map(|row| {
+                    Ok(Client {
+                        id: text(&row, "id")?,
+                        label: text(&row, "label")?,
+                        client_type: crate::ClientType::from_metadata(
+                            row.try_get_unchecked::<Option<Vec<u8>>, _>("client_type")?
+                                .as_deref(),
+                        )?,
+                        rotate: 0,
+                        mqtt_access: None,
+                    })
                 })
-            })
-            .fetch_all(pool)
-            .await?
+                .fetch_all(pool)
+                .await?
         }))
     }
 

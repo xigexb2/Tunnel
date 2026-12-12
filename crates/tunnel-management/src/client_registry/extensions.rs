@@ -101,7 +101,12 @@ async fn write(
 }
 
 async fn require_owned(state: &State, owner: &str, id: &str) -> Result<(), ApiError> {
-    if !state.db.owns_client(owner, id).await.map_err(failure)? {
+    if !state
+        .db
+        .owns_native_client(owner, id)
+        .await
+        .map_err(failure)?
+    {
         return Err(ApiError(StatusCode::NOT_FOUND, "设备不存在"));
     }
     Ok(())

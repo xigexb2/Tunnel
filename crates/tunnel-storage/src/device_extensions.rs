@@ -57,7 +57,7 @@ impl Database {
                 .await?
                 .is_some()
         });
-        if !owned {
+        if !owned || self.client_type_in(&mut tx, device).await? != crate::ClientType::Native {
             return Ok(ExtensionUpdate::Missing);
         }
         config.validate()?;

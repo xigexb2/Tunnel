@@ -53,6 +53,8 @@ pub(crate) fn router() -> Router<Arc<State>> {
             post(truststore).layer(DefaultBodyLimit::max(MAX_PASSWORD_FORM_BYTES * 2)),
         )
         .merge(certificates::router())
+        .merge(super::store::instance_mappings::router())
+        .merge(super::frp_certificate_routes::router())
 }
 
 async fn settings(
@@ -165,7 +167,10 @@ async fn truststore(
         .into_response())
 }
 
-async fn envelope<T: DeserializeOwned>(request: Request, limit: usize) -> Result<T, ApiError> {
+pub(crate) async fn envelope<T: DeserializeOwned>(
+    request: Request,
+    limit: usize,
+) -> Result<T, ApiError> {
     let (parts, body) = request.into_parts();
     let Json(envelope) =
         Json::<Envelope>::from_request(Request::from_parts(parts.clone(), body), &())

@@ -87,6 +87,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             false => Any(&["accounts.manage"]),
         },
         "clients/options" if read => Any(DEVICES),
+        "clients/types" if read => Any(&["clients.create", "page.clients"]),
         "geox" | "geox/update" => Any(&["page.geox"]),
         path if path == "download-proxies" || path.starts_with("download-proxies/") => {
             Any(&["page.downloadProxies"])
@@ -105,16 +106,26 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         ]),
         "mqtt-relays" | "mqtt-relays/{id}" => Any(&["mqttRelays.manage"]),
         "clients" if read => Any(&["page.clients"]),
+        "clients/{id}/frp-proxies" if read => Any(&["page.clients"]),
         "clients" => Any(&["clients.create"]),
         "clients/{id}/key" if matches!(*method, Method::POST | Method::PUT) => {
             Any(&["clients.key"])
         }
-        "clients/{id}/certificate" if *method == Method::POST => Any(&["clients.key"]),
+        "clients/{id}/certificate" | "clients/{id}/frp-certificate" if *method == Method::POST => {
+            Any(&["clients.key"])
+        }
         "clients/{id}/certificate/recover" if *method == Method::POST => {
             All(&["clients.key", "rotation.manage"])
         }
+        "clients/{id}/deployment" if *method == Method::POST => Any(&["clients.key"]),
+        "clients/{id}/deployment/options" if read => Any(&["clients.key"]),
         "clients/{id}" if *method == Method::DELETE => Any(&["clients.delete"]),
         "clients/{id}" if *method == Method::PATCH => Any(&["clients.configure"]),
+        "clients/{id}/neutrino-mappings" if read => Any(&["page.clients"]),
+        "clients/{id}/neutrino-legacy/remove" => Any(&["clients.key"]),
+        "clients/{id}/neutrino-mappings" => {
+            Any(&["mappings.create", "mappings.edit", "mappings.delete"])
+        }
         "clients/{id}/access" | "clients/{id}/bandwidth" | "clients/{id}/runtime-extensions" => {
             match read {
                 true => Any(&["page.clients"]),

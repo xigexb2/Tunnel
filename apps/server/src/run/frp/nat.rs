@@ -190,14 +190,7 @@ impl NatRendezvous {
             .filter(|route| !route.stop.is_cancelled())
             .cloned()
             .context("FRP XTCP 代理未注册")?;
-        let allowed = if route.allow_users.is_empty() {
-            session.user() == route.owner.user()
-        } else {
-            route
-                .allow_users
-                .iter()
-                .any(|user| user == "*" || user == session.user())
-        };
+        let allowed = route.owner.permits_visitor(session, &route.allow_users);
         ensure!(allowed, "FRP XTCP 访问用户未获授权");
         ensure!(
             input.pre_check || verify_auth_key(&route.secret, input.timestamp, &input.sign_key),

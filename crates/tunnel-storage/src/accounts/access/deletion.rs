@@ -93,7 +93,15 @@ impl Database {
         if let Some(message) = self.device_reference(&mut tx, owner, &device).await? {
             return Ok(DeviceDeletion::Referenced(message));
         }
+        self.delete_frp_certificate_in(&mut tx, &device).await?;
         native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("DELETE FROM runtime_state WHERE namespace=? AND state_key=?"),
+            ))
+            .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
+            .bind(device.as_bytes())
+            .execute(&mut *connection)
+            .await?;
             for statement in REMOVE {
                 sqlx::query(sqlx::AssertSqlSafe(self.sql(statement)))
                     .bind(&device)

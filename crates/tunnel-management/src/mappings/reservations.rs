@@ -27,7 +27,7 @@ pub(super) async fn recheck_reservation(
     if row.port.is_some()
         && !state
             .db
-            .owns_client(owner, &row.provider)
+            .owns_native_client(owner, &row.provider)
             .await
             .map_err(failure)?
     {

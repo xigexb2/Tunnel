@@ -1,10 +1,9 @@
 //! 将管理面保存的 FRP 设置转换为监听代次使用的参数。
 
 use super::{auth::Authenticator, tcp::SharedPorts};
-use crate::run::frp_transport::build_tls_config;
+use crate::run::frp_transport::{TlsPolicy, build_tls_config};
 use anyhow::{Context, Result, ensure};
-use rustls::ServerConfig;
-use std::{net::SocketAddr, ops::RangeInclusive, sync::Arc, time::Duration};
+use std::{net::SocketAddr, ops::RangeInclusive, time::Duration};
 use tunnel_frp::WireProtocol;
 use tunnel_management::compat_clients::{FrpSettings, FrpWireProtocol};
 use tunnel_storage::normalize_public_host;
@@ -14,6 +13,7 @@ pub(in crate::run) struct FrpArgs {
     pub(in crate::run) frp_control: SocketAddr,
     pub(in crate::run) frp_allow_port_groups: Vec<String>,
     pub(in crate::run) frp_allow_ports: Vec<RangeInclusive<u16>>,
+    pub(super) legacy_tcp_listener: bool,
     pub(super) frp_kcp: Option<SocketAddr>,
     pub(super) frp_quic: Option<SocketAddr>,
     pub(super) frp_http: Option<SocketAddr>,
@@ -34,7 +34,7 @@ pub(in crate::run) struct FrpArgs {
 /// 在开启监听前加载并校验完成的凭据和复用方式。
 pub(super) struct Prepared {
     pub(super) auth: Authenticator,
-    pub(super) tls: Arc<ServerConfig>,
+    pub(super) tls: TlsPolicy,
     pub(super) shared: SharedPorts,
 }
 
@@ -44,7 +44,7 @@ impl TryFrom<&FrpSettings> for FrpArgs {
     /// 校验管理设置并准备代次所需参数，不打开监听套接字。
     fn try_from(settings: &FrpSettings) -> Result<Self> {
         let shared = SharedPorts::from_endpoints(
-            settings.control,
+            settings.legacy_tcp_listener.then_some(settings.control),
             settings.http,
             settings.https,
             settings.tcpmux,
@@ -68,13 +68,14 @@ impl TryFrom<&FrpSettings> for FrpArgs {
         let trusted_ca = settings.tls_trusted_ca_pem.as_ref().map(|pem| pem.as_str());
         // 即使入口关闭，管理员保存的 TLS 材料也要通过校验。
         let tls = (settings.enabled || cert.is_some() || key.is_some() || trusted_ca.is_some())
-            .then(|| build_tls_config(cert, key, trusted_ca))
+            .then(|| build_tls_config(cert, key, trusted_ca, settings.managed_ca_pem.as_deref()))
             .transpose()?;
         let prepared = tls
             .filter(|_| settings.enabled)
             .map(|tls| Prepared { auth, tls, shared });
         Ok(Self {
             frp_enabled: settings.enabled,
+            legacy_tcp_listener: settings.legacy_tcp_listener,
             frp_control: settings.control,
             frp_allow_port_groups: settings.allow_port_groups.clone(),
             frp_allow_ports,
@@ -101,9 +102,16 @@ impl TryFrom<&FrpSettings> for FrpArgs {
 }
 
 impl FrpArgs {
+    /// 同地址只绑定一个 KCP 套接字，旧的独立地址在迁移期间继续监听。
+    pub(in crate::run) fn use_shared_kcp(&mut self, native: SocketAddr) {
+        if self.frp_kcp == Some(native) {
+            self.frp_kcp = None;
+        }
+    }
+
     /// 只预留 FRP 专用控制端口，FRP 业务端口仍由端口池管理。
     pub(in crate::run) fn reserved_tcp_endpoints(&self) -> Vec<(&'static str, Option<SocketAddr>)> {
-        if self.frp_enabled {
+        if self.frp_enabled && self.legacy_tcp_listener {
             vec![("FRP 控制", Some(self.frp_control))]
         } else {
             Vec::new()

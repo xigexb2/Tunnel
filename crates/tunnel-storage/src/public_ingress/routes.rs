@@ -221,26 +221,24 @@ impl Database {
         owner: &str,
         config: &PublicRouteConfig,
     ) -> Result<()> {
-        // 主目标已由写入语句核对，此处只检查其余提供端。
-        let providers: HashSet<_> = config
-            .members()
-            .map(|(provider, _)| provider)
-            .filter(|provider| *provider != config.provider)
-            .collect();
-        if providers.is_empty() {
-            return Ok(());
-        }
-        let statement = self.native_count_sql(
-            "FROM clients d JOIN client_owners o ON d.id=o.client_id \
-             WHERE o.owner=? AND d.id IN (?,?,?,?,?,?,?)",
-        );
+        // 在写入路由的同一快照中一次校验主备目标归属及原生协议能力。
+        let providers: HashSet<_> = config.members().map(|(provider, _)| provider).collect();
+        let statement = self.native_count_sql(&format!(
+            "FROM clients d JOIN client_owners o ON d.id=o.client_id {} \
+             WHERE o.owner=? AND (t.state_value IS NULL OR t.state_value=?) \
+             AND d.id IN (?,?,?,?,?,?,?,?)",
+            self.client_type_join()
+        ));
         let expected = providers.len() as i64;
         let matched: i64 = native_transaction!(tx, connection, {
-            let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement)).bind(owner);
+            let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
+                .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
+                .bind(owner)
+                .bind(crate::ClientType::Native.bytes());
             for provider in providers
                 .into_iter()
                 .chain(std::iter::repeat(""))
-                .take(super::MAX_PUBLIC_BACKENDS - 1)
+                .take(super::MAX_PUBLIC_BACKENDS)
             {
                 query = query.bind(provider);
             }
@@ -248,7 +246,7 @@ impl Database {
         });
         ensure!(
             matched == expected,
-            "额外目标的提供端不存在或不属于当前账号"
+            "公网路由的所有目标都须使用当前账号的原生客户端"
         );
         Ok(())
     }

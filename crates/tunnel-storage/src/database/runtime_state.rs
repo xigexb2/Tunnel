@@ -1,6 +1,7 @@
 //! 以二进制键保存运行配置和状态，经原生事务提供原子变更
 
 mod batch;
+mod frp_certificates;
 mod geox;
 
 use crate::{

@@ -2,9 +2,10 @@
 
 mod certificates;
 mod frp;
-mod jks;
+mod frp_certificate_routes;
+pub(crate) mod jks;
 mod neutrino;
-mod routes;
+pub(crate) mod routes;
 mod store;
 
 use anyhow::{Result, ensure};
@@ -25,6 +26,13 @@ enum Protocol {
 }
 
 impl Protocol {
+    fn runtime_index(self) -> usize {
+        match self {
+            Self::Frp => 0,
+            Self::Neutrino => 1,
+        }
+    }
+
     fn resource(self) -> &'static str {
         match self {
             Self::Frp => "frp",
@@ -76,4 +84,9 @@ fn normalize_certificate(value: &mut Option<Zeroizing<String>>) -> Result<()> {
         *pem = Zeroizing::new(normalized);
     }
     Ok(())
+}
+
+/// 旧设置未标注 TCP 接入模式，按当时配置保留独立监听。
+fn legacy_tcp_listener() -> bool {
+    true
 }

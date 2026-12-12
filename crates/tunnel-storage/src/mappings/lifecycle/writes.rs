@@ -17,6 +17,8 @@ impl Database {
         desired: &Mapping,
         action: &str,
     ) -> Result<Option<MappingChange>> {
+        self.ensure_native_provider_in(tx, &desired.provider)
+            .await?;
         if desired.port.is_none() {
             self.lock_visitor_mapping(tx, owner, &desired.path).await?;
             self.ensure_visitor_provider(tx, owner, desired).await?;

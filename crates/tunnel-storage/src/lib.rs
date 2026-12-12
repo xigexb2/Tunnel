@@ -6,6 +6,7 @@ mod accounts;
 pub mod configuration_history;
 pub mod device_extensions;
 mod device_key;
+pub use device_key::client_type::ClientType;
 pub mod device_logs;
 pub mod device_rotation;
 pub mod gateway_rotation;
@@ -161,6 +162,7 @@ impl Database {
 pub struct Client {
     pub id: String,
     pub label: String,
+    pub client_type: ClientType,
     pub rotate: i64,
     #[serde(skip)]
     pub mqtt_access: Option<ClientMqttSummary>,
@@ -266,6 +268,7 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<Option<String>> {
+        self.ensure_native_provider_in(tx, &row.provider).await?;
         let statement = self.sql(
             "INSERT INTO account_routes(owner,path,label,kind,provider,target,enabled)
              SELECT ?,?,?,?,?,?,? FROM client_owners

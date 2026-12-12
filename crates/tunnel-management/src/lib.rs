@@ -24,7 +24,10 @@ mod appearance;
 pub use appearance::Appearance;
 pub mod backup;
 mod bandwidth;
+mod client_deployment;
 mod client_ip;
+mod client_public_endpoints;
+pub use client_public_endpoints::ClientPublicEndpoints;
 mod client_registry;
 pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
 pub mod compat_clients;
@@ -33,6 +36,8 @@ pub use client_ip::{AdminProxySocket, ClientIp};
 pub use console_static::ConsoleAsset;
 mod download_proxy;
 mod events;
+#[path = "client_registry/frp_proxies.rs"]
+mod frp_proxies;
 mod gateway_rotation;
 mod geox;
 pub use download_proxy::DownloadProxies;
@@ -138,6 +143,7 @@ pub fn router(
         .merge(geox::router())
         .merge(download_proxy::router())
         .merge(compat_clients::router())
+        .merge(client_deployment::router())
         .merge(mqtt_deployment::resources::router())
         .route("/api/v1/me", get(profile))
         .merge(accounts::target_presets::router())
@@ -154,6 +160,7 @@ pub fn router(
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route("/api/v1/clients/options", get(client_registry::options))
+        .route("/api/v1/clients/types", get(client_registry::types::list))
         .route(
             "/api/v1/mqtt-profiles",
             get(client_registry::mqtt_profiles::list),
@@ -172,6 +179,7 @@ pub fn router(
         )
         .merge(device_rotation::router())
         .merge(device_extensions::router())
+        .merge(frp_proxies::router())
         .route("/api/v1/mappings", get(mappings).post(create_mapping))
         .route("/api/v1/visitor-mappings", post(create_visitor_mapping))
         .route(
@@ -260,10 +268,11 @@ async fn status(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let devices = state.db.clients(&account.username).await.map_err(failure)?;
+    let compatible = state.compat_online.snapshot();
     let controls = state.controls.lock().await;
     let online = devices
         .iter()
-        .filter(|device| controls.contains_key(&device.id))
+        .filter(|device| controls.contains_key(&device.id) || compatible.contains(&device.id))
         .count();
     let latest_work = devices
         .iter()

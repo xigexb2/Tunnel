@@ -26,6 +26,7 @@ use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
 const CERTIFICATE_CLOCK_SKEW_SECONDS: i64 = 120;
 
 mod compat_certificate;
+pub mod frp_client;
 mod p2p_authority;
 mod pqc;
 mod server_certificate;
@@ -33,6 +34,7 @@ mod tls;
 mod trust_directory;
 pub use compat_certificate::{
     generate_compat_server_certificate, public_certificate_pem, public_certificates,
+    public_gateway_trust,
 };
 pub use pqc::{
     pqc_certificates, pqc_roots, validate_pqc_certificate, validate_pqc_chain,

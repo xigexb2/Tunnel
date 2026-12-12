@@ -121,6 +121,7 @@ struct Snapshot {
 }
 
 struct ConsoleStream {
+    compat: Option<Extension<crate::compat_clients::CompatClients>>,
     permissions: crate::RolePermissions,
     subscription: Subscription,
     limits: Arc<Limits>,
@@ -167,7 +168,11 @@ impl ConsoleStream {
                 Extension(self.native.clone()),
                 self.headers.clone()
             ),
-            client_registry::options(AppState(self.state.clone()), self.headers.clone()),
+            client_registry::options(
+                AppState(self.state.clone()),
+                self.compat.clone(),
+                self.headers.clone()
+            ),
             list_for_account(&self.state, &self.native, &account.username, may_read),
         )?;
         let snapshot = Snapshot {
@@ -251,6 +256,7 @@ pub(super) fn router() -> Router<Arc<State>> {
 
 async fn events(
     AppState(state): AppState<Arc<State>>,
+    compat: Option<Extension<crate::compat_clients::CompatClients>>,
     Extension(permissions): Extension<crate::RolePermissions>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(limits): Extension<Arc<Limits>>,
@@ -266,6 +272,7 @@ async fn events(
     let mut interval = interval(SAMPLE_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let stream = ConsoleStream {
+        compat,
         permissions,
         subscription,
         limits,

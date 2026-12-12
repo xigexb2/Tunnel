@@ -6,7 +6,7 @@ use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
 use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{Semaphore, mpsc, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -27,8 +27,29 @@ const MAX_RELAY_STREAMS: usize = 1024;
 /// 提供端工作中继的可选 QUIC 和 KCP 监听器
 pub struct RelayListeners {
     quic: Option<Endpoint>,
-    kcp: Option<KcpListener>,
+    kcp: Option<KcpIngress>,
     config: QuicTuning,
+}
+
+enum KcpIngress {
+    Direct(KcpListener),
+    Shared(mpsc::Receiver<(tokio::io::DuplexStream, SocketAddr)>),
+}
+
+impl KcpIngress {
+    /// 两种套接字归属均把原始 KCP 对端地址交给同一个原生证书认证流程。
+    async fn accept(&mut self) -> Result<(Box<dyn wire::Io>, SocketAddr)> {
+        match self {
+            Self::Direct(listener) => {
+                let (stream, source) = listener.accept().await?;
+                Ok((Box::new(KcpIo::new(stream)), source))
+            }
+            Self::Shared(receiver) => {
+                let (stream, source) = receiver.recv().await.context("共享 KCP 分发器已结束")?;
+                Ok((Box::new(stream), source))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +100,7 @@ impl RelayListeners {
                 .await
                 .context("绑定 KCP 中继入口")?;
             tracing::info!(address = %listener.local_addr()?, "KCP 中继已绑定");
-            Some(listener)
+            Some(KcpIngress::Direct(listener))
         } else {
             None
         };
@@ -88,6 +109,16 @@ impl RelayListeners {
             kcp,
             config: options,
         })
+    }
+
+    /// 接收共享 UDP 监听器已还原的原生 KCP 字节流，保留现有认证及工作票据检查。
+    pub fn attach_shared_kcp(
+        &mut self,
+        receiver: mpsc::Receiver<(tokio::io::DuplexStream, SocketAddr)>,
+    ) -> Result<()> {
+        ensure!(self.kcp.is_none(), "原生 KCP 已绑定独立监听器");
+        self.kcp = Some(KcpIngress::Shared(receiver));
+        Ok(())
     }
 
     /// 使用默认准入钩子运行已绑定的入口
@@ -247,7 +278,7 @@ async fn quic_connection(
 }
 
 async fn run_kcp(
-    listener: Option<KcpListener>,
+    listener: Option<KcpIngress>,
     state: Arc<State>,
     tls: watch::Receiver<Tls>,
     slots: Arc<Semaphore>,
@@ -270,7 +301,7 @@ async fn run_kcp(
                 tasks.spawn(async move {
                     let result = async {
                         ensure!(config.expires_at > pki::now(), "服务端证书已过期");
-                        let tls = timeout(state.relay_handshake_timeout, TlsAcceptor::from(config.authenticated).accept(KcpIo::new(stream))).await??;
+                        let tls = timeout(state.relay_handshake_timeout, TlsAcceptor::from(config.authenticated).accept(stream)).await??;
                         let peer = tls.get_ref().1.peer_certificates().and_then(|chain| chain.first())
                             .context("KCP 缺少提供端证书")?;
                         let fingerprint = pki::fingerprint(peer.as_ref());

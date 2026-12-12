@@ -154,6 +154,7 @@ pub(super) fn register(document: &mut Value) {
     }
     paths["/clients/{id}/certificate"]["post"] = download;
     paths["/clients/{id}/certificate/recover"]["post"] = recover;
+    paths["/clients/{id}/frp-certificate"]["post"] = frp_certificate(&device);
     paths["/clients/{id}/access"] = json!({
         "get":Access::Read.operation("deviceAccess", "读取设备接入状态及授权版本", std::slice::from_ref(&device), None, reference("DeviceAccess")),
         "patch":Access::SessionWrite.operation("setDeviceAccess", "暂停或恢复设备接入", &[device], Some(verification(object(
@@ -172,6 +173,32 @@ pub(super) fn register(document: &mut Value) {
             "enabled":{"type":"boolean"},"revision":reference("Decimal"),"revoked":{"type":"boolean"}
         }),
     );
+}
+
+fn frp_certificate(device: &Value) -> Value {
+    let fingerprint = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let expected = json!({"oneOf":[fingerprint,{"type":"null"}]});
+    let request = json!({"oneOf":[
+        object(&["action"],json!({"action":{"const":"inspect"}})),
+        object(&["action"],json!({"action":{"const":"generate"},"expected_fingerprint":expected})),
+        object(&["action","certificate_pem","private_key_pem"],json!({
+            "action":{"const":"import"},"expected_fingerprint":expected,
+            "certificate_pem":{"type":"string"},"private_key_pem":{"type":"string","writeOnly":true}
+        })),
+        object(&["action","expected_fingerprint"],json!({"action":{"const":"revoke"},"expected_fingerprint":fingerprint}))
+    ]});
+    let mut operation = Access::SessionWrite.operation(
+        "manageFrpClientCertificate",
+        "查看、签发、导入或吊销所属 FRP 实例证书",
+        std::slice::from_ref(device),
+        Some(request),
+        object(&["fingerprint"], json!({"fingerprint":expected})),
+    );
+    operation["description"] = json!(
+        "需要 clients.key 权限。更新已有证书时提交最近查看的指纹，首次签发时留空或提交 null。"
+    );
+    operation["responses"]["409"] = json!({"description":"证书指纹已变化，请重新查看"});
+    operation
 }
 
 fn mqtt_schemas(schemas: &mut Value) {
