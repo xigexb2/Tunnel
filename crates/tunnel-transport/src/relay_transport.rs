@@ -225,7 +225,7 @@ pub async fn bind_kcp_listener_socket(
     address: SocketAddr,
 ) -> std::io::Result<tokio::net::UdpSocket> {
     let socket = kcp_socket::bind(address).await?;
-    kcp_socket::configure_listener(&socket)?;
+    crate::listener::configure_udp_listener(&socket)?;
     Ok(socket)
 }
 

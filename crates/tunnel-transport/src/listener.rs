@@ -96,7 +96,47 @@ pub fn bind_udp(address: SocketAddr) -> io::Result<net::UdpSocket> {
 pub fn bind_udp_listener(address: SocketAddr) -> io::Result<UdpSocket> {
     let socket = bind_udp(address)?;
     socket.set_nonblocking(true)?;
-    UdpSocket::from_std(socket)
+    let socket = UdpSocket::from_std(socket)?;
+    configure_udp_listener(&socket)?;
+    Ok(socket)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn configure_udp_listener(_: &UdpSocket) -> io::Result<()> {
+    Ok(())
+}
+
+/// 共享监听的回包可能晚于单个访客退出，避免其 ICMP 错误中断其他访客的接收。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn configure_udp_listener(socket: &UdpSocket) -> io::Result<()> {
+    use std::{os::windows::io::AsRawSocket, ptr};
+    use windows_sys::{
+        Win32::Networking::WinSock::{SIO_UDP_CONNRESET, SOCKET_ERROR, WSAGetLastError, WSAIoctl},
+        core::BOOL,
+    };
+
+    let report_unreachable: BOOL = 0;
+    let mut bytes_returned = 0;
+    // 安全：借用保证套接字句柄有效。同步调用仅访问栈上的输入和长度变量。
+    let result = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            ptr::from_ref(&report_unreachable).cast(),
+            size_of::<BOOL>() as u32,
+            ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            ptr::null_mut(),
+            None,
+        )
+    };
+    if result == SOCKET_ERROR {
+        // 安全：立即读取当前线程的 Winsock 错误码，不涉及指针或共享内存。
+        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+    }
+    Ok(())
 }
 
 fn bind(address: SocketAddr, kind: Type, protocol: Protocol) -> io::Result<Socket> {
