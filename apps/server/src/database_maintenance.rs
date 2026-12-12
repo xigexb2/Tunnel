@@ -42,13 +42,20 @@ impl Location {
                 }
             }
             driver => {
-                let (backend, scheme) = match driver {
-                    Driver::Postgres => (Backend::Postgres, "postgres://"),
-                    Driver::Mysql => (Backend::Mysql, "mysql://"),
+                let url = args.connection_url()?;
+                let scheme = url::Url::parse(url)?;
+                let (backend, valid) = match driver {
+                    Driver::Postgres => (
+                        Backend::Postgres,
+                        matches!(scheme.scheme(), "postgres" | "postgresql"),
+                    ),
+                    Driver::Mysql => (
+                        Backend::Mysql,
+                        matches!(scheme.scheme(), "mysql" | "mariadb"),
+                    ),
                     Driver::Sqlite => unreachable!("SQLite 目录已单独处理"),
                 };
-                let url = args.connection_url()?;
-                ensure!(url.starts_with(scheme), "数据库连接字符串协议不匹配");
+                ensure!(valid, "数据库连接字符串协议不匹配");
                 Self {
                     url: url.to_owned(),
                     backend,
