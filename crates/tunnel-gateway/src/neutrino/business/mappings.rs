@@ -27,7 +27,7 @@ pub enum Protocol {
 }
 
 /// 单条监听与客户端目标配置。
-#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Hash, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
     #[serde(default)]

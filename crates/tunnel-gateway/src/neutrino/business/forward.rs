@@ -16,7 +16,12 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
@@ -44,16 +49,23 @@ impl NeutrinoBusiness {
     pub(super) async fn run_mappings(&self, command: &Arc<Command>) {
         let mut updates = self.ingress.neutrino_mappings.subscribe();
         let provider = &command.identity.provider_id;
+        let mut active = HashMap::new();
         loop {
             let snapshot = updates.borrow_and_update().clone();
             let mappings = snapshot
                 .as_deref()
                 .unwrap_or(&self.mappings)
                 .for_provider(provider);
-            let mut routes: FuturesUnordered<_> = mappings
-                .iter()
-                .map(|mapping| self.run_mapping(command, mapping))
-                .collect();
+            let desired: HashSet<_> = mappings.iter().collect();
+            // 仅回收配置已删除或已修改的映射，其余任务继续持有监听和访问连接。
+            active.retain(|mapping, _| desired.contains(mapping));
+            for mapping in mappings {
+                active.entry(mapping.clone()).or_insert_with(|| {
+                    let mapping = mapping.clone();
+                    Box::pin(async move { self.run_mapping(command, &mapping).await })
+                });
+            }
+            let mut routes: FuturesUnordered<_> = active.values_mut().collect();
             loop {
                 tokio::select! {
                     Some(()) = routes.next(), if !routes.is_empty() => {}
