@@ -2,33 +2,46 @@
 
 [文档首页](README.md) · [English](../en/neutrino.md)
 
-本页使用官方中微子 Proxy 2.0.3 客户端。以管理员身份登录后，在「系统 → 兼容客户端」的「中微子穿透」标签页管理服务端设置。中微子穿透默认关闭。 [中微子 Proxy 2.0.3](https://github.com/dromara/neutrino-proxy/releases/tag/2.0.3)
+本页使用官方中微子 Proxy 2.0.3。每个客户端实例使用自己的 Tunnel 客户端 ID 和密钥登录。该协议的所有 TLS 客户端通过系统维护的 JKS 信任中微子入口。 [中微子 Proxy 2.0.3](https://github.com/dromara/neutrino-proxy/releases/tag/2.0.3)
 
-## 配置 Tunnel
+## 开启协议并添加实例
 
-1. 登记一个 Tunnel 提供端，确认其设备和所属账号均已启用，记录设备 ID。在「资源 → 端口资源」登记并启用 `16022`，将其所属端口组授权给该提供端或其账号。对访问者放行 `16022/TCP`。 [安装与上手](setup.md) · [端口池](reference.md#服务端配置)
-2. 在「中微子穿透」标签页打开「启用中微子穿透」。在「客户端凭据」中添加一行，填写该客户端的 License Key 和 Tunnel 提供端 ID，再点击「应用修改」。可指定客户端 ID，或留空让官方客户端首次运行时自动生成。同一个 License Key 可配置多行不同的客户端 ID，但必须关联同一个提供端。留空的客户端 ID 会匹配持有该 License Key 的任意 ID。
-3. 在「端口映射」中添加映射，填写同一提供端 ID，选择 TCP，将业务端口设为 `16022`。目标主机填 `127.0.0.1`，目标端口填 `22`，然后点击「应用映射」。客户端从自己所在的主机访问目标，本例要求该主机运行 SSH 服务。
-4. 将「明文监听地址」设为 `127.0.0.1:9655`，将「TLS 监听地址」设为 `0.0.0.0:9656`。配置证书后，TLS 地址留空也会使用 `0.0.0.0:9656`。对客户端放行 `9656/TCP`。
-5. 在「TLS 证书」中点击「生成 TLS 证书」，将客户端实际访问的域名或 IP 填为证书备用名称（SAN）。生成操作会立即保存新的自签证书和私钥。已有证书时，用「添加证书链」和「添加私钥」分别导入配套的 PEM 材料，并在各自编辑框中点击「应用修改」。点击「保存设置」，Tunnel 将设置写入数据库并应用到入口。
-
-同一 License Key 同时允许一个客户端 ID 在线。同一 ID 重新连接时可替换旧控制连接。提供端通过认证且在线时，获授权的映射可接收连接。使用 UDP 时，选择 UDP 并放行对应的业务 UDP 端口。UDP 响应数和超时默认分别为 `1` 和 `5000` 毫秒，任一项为零或负数时仅向目标投递数据报。客户端可用 `neutrino.proxy.client.udp.puppet-port-range` 设置本地 UDP 傀儡端口范围。 [官方客户端配置](https://github.com/dromara/neutrino-proxy/blob/2.0.3/neutrino-proxy-client/src/main/resources/app.yml)
+1. 管理员在「系统 → 兼容客户端 → 中微子穿透」开启协议。为网关生成证书，SAN 填客户端实际访问的域名或 IP。也可上传已有的服务端 PEM 证书链及其匹配的私钥。保存配置。
+2. 在「客户端 → 列表」添加中微子穿透客户端，填写名称。在该实例详情中预览部署配置。`app.yml` 中的 `client-id` 默认是本实例的 Tunnel 客户端 ID，`license-key` 是本实例的客户端密钥。改显示名称不会改变这两个值。
+3. 在「资源 → 端口资源」登记并启用业务端口，例如 `16022/TCP`，并将端口组授权给本实例或其账号。在客户端详情中添加中微子映射，选择 TCP，业务端口填 `16022`，目标主机和端口填 `127.0.0.1:22`。详情页使用当前客户端作为提供端。示例要求客户端所在机器上运行 SSH 服务。 [端口池](reference.md#服务端配置)
+4. 放行客户端到网关共享 TCP 控制端口的连接，默认 `9651/TCP`。访问者使用映射指定的业务端口，本例为 `16022/TCP`。对外端口经 NAT 或 Docker 转发时，配置中的服务端地址、端口填写客户端实际能访问的值。
 
 ## 导出信任库和客户端配置
 
-1. 点击「下载 JKS 信任库」，设置并记下 JKS 密码。信任库只含公开证书，服务端私钥留在 Tunnel。将信任库保存为 `neutrino-trust.jks`。
-2. 打开「客户端配置预览」，选择该客户端已保存的凭据和 TLS 入口。填写客户端实际可达的域名或 IP。若外部端口与监听端口不同，将端口改为外部端口。
-3. 点击「复制配置」或「下载 app.yml」。配置包含选中的 License Key 和客户端 ID。限制配置文件的读取权限。将 `app.yml` 和 `neutrino-trust.jks` 放在客户端的工作目录。使用默认配置时，在运行环境中将 `STORE_PASS` 设为下载信任库时设置的密码。也可以在预览中填写同一密码写入 `app.yml`。
-4. 从该工作目录启动客户端。官方客户端会读取该目录下的 `app.yml`。 [官方客户端配置](https://github.com/dromara/neutrino-proxy/blob/2.0.3/neutrino-proxy-client/src/main/resources/app.yml)
+在客户端详情的「配置与证书」预览、复制或下载 `app.yml`。选择 TLS 时，将 `app.yml` 和 `neutrino-trust.jks` 下载到同一工作目录，也可以解压该客户端的部署包。导出 JKS 时设置密码，启动官方程序前，将环境变量 `STORE_PASS` 设为同一密码。JKS 含该协议网关的公开证书。客户端密钥用于登录，JKS 密码用于打开信任库。
+
+```yaml
+neutrino:
+  proxy:
+    tunnel:
+      server-ip: "tunnel.example.com"
+      server-port: 9651
+      ssl-enable: true
+      license-key: "REPLACE_WITH_THIS_CLIENT_KEY"
+      client-id: "REPLACE_WITH_TUNNEL_CLIENT_ID"
+      jks-path: "./neutrino-trust.jks"
+      key-store-password: "${STORE_PASS}"
+```
+
+在上述文件的目录执行客户端 JAR。示例假设已将发行包中的 JAR 命名为 `neutrino-proxy-client.jar`。 [官方客户端配置](https://github.com/dromara/neutrino-proxy/blob/2.0.3/neutrino-proxy-client/src/main/resources/app.yml)
 
 ```sh
 java -jar ./neutrino-proxy-client.jar
 ```
 
-映射生效后，从允许访问网关业务端口的主机连接 SSH，使用目标 SSH 服务的账号。
+在管理台确认该实例在线后，从能访问网关业务端口的主机连接映射，并使用目标机器的 SSH 账号验证。
 
 ```sh
 ssh -p 16022 user@tunnel.example.com
 ```
 
-在可信网络使用明文入口时，将「明文监听地址」设为客户端可达的地址，默认端口为 `9655/TCP`。在「客户端配置预览」选择明文入口，下载对应的 `app.yml`。
+## 明文、UDP 业务与旧版部署
+
+- 在可信网络中需要明文接入时，管理员显式启用共享明文接入，再导出该实例的明文配置。明文部署只需 `app.yml`。发布共享明文入口前，核对其实际绑定地址和防火墙范围，特别是原先只绑定回环地址的部署。
+- UDP 映射继续通过客户端与网关之间的 TCP 或 TCP/TLS 工作连接传送数据报，对访问者放行映射的业务 UDP 端口。UDP 响应数和超时默认分别为 `1` 和 `5000` 毫秒，任一值为零或负数时仅向目标投递数据报。客户端可通过 `neutrino.proxy.client.udp.puppet-port-range` 设置本地 UDP 傀儡端口范围。
+- 使用过 `0.0.2` 的部署应先保留旧入口、License Key、客户端 ID 匹配规则和现有映射。分批切换前逐个核对身份。迁移单个实例后，用新配置启动客户端并从访问者侧验证映射；已没有客户端依赖独立监听时，再关闭旧入口。

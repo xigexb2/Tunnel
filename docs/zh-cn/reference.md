@@ -2,7 +2,7 @@
 
 [文档首页](README.md) · [English](../en/reference.md) · [安装与上手](setup.md)
 
-Tunnel 托管 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。QUIC Initial 包按 RFC 9001 使用 AES-128-GCM，握手和应用数据使用协商的套件。公网管理 Web 由前置 Nginx 持有公信证书。业务 HTTPS 透传由目标服务握手。MQTT Broker、业务 HTTPS 上游和指标抓取方按各自的 TLS 边界配置信任与算法。 [TLS 实现](../../crates/tunnel-pki/src/tls.rs) · [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
+Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。QUIC Initial 包按 RFC 9001 使用 AES-128-GCM，握手和应用数据使用协商的套件。公网管理 Web 由前置 Nginx 持有公信证书。业务 HTTPS 透传由目标服务握手。MQTT Broker、业务 HTTPS 上游和指标抓取方按各自的 TLS 边界配置信任与算法。 [TLS 实现](../../crates/tunnel-pki/src/tls.rs) · [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
 
 ## 服务端配置
 
@@ -16,6 +16,8 @@ Tunnel 托管 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024`
 | `managed_pki_seed` | 首次安装导入的 PQC 材料目录。包含 `root.pem`、`issuer.pem` 和 `issuer.key`。可用 `--managed-pki-seed` 或 `TUNNEL_MANAGED_PKI_SEED` 设置。 [离线签发](setup.md#生成根-ca) |
 | `admin_password` | 创建内置管理员 `admin` 时使用的初始密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
 | `admin_password_file` | 可选的初始密码文件，仅首次初始化 `admin` 时读取。 |
+| `advertised_control_port`、`advertised_web_port` | 配置导出使用的对外控制端口和 HTTP/3 领证端口。网关外有 NAT 或 Docker 端口转发时填外部端口，域名使用 `host`。 |
+| `advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 QUIC 和 KCP 公网 UDP 端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
 | `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
@@ -77,7 +79,15 @@ Tunnel 托管 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`MLKEM1024`
 
 ### 兼容客户端
 
-在「系统 → 兼容客户端」的「FRP」和「中微子穿透」标签页管理入口。Tunnel 每次保存配置都会更新修订号。重复保存已生效的相同配置时，现有连接可以继续使用。若入口因端口占用而启动失败，释放端口后再次保存即可重试。两种入口默认关闭，业务监听均使用端口池。 [FRP 接入](frp.md) · [中微子 Proxy 接入](neutrino.md)
+在「系统 → 兼容客户端」分别开启 FRP 和中微子，按协议配置网关证书。两个协议均支持自动生成证书或上传已有证书链与配套私钥。创建实例后，在「客户端 → 列表」的实例详情管理配置、映射与导出文件。协议关闭时保留已有记录，新建表单只显示当前启用的类型。 [FRP 接入](frp.md) · [中微子 Proxy 接入](neutrino.md)
+
+| 类型 | 客户端认证 | 客户端部署所需材料 |
+| --- | --- | --- |
+| 原生 | `client_key` 领证，由原生 Tunnel CA 签发 PQC 设备证书 | `client.yml` 与 `cert/root.pem`（首次领证） |
+| FRP | 实例的 `clientID`、`auth.token` 和配套的客户端证书 | `frpc.toml`、`frp-ca.pem`、`frpc-cert.pem`、`frpc-key.pem` |
+| 中微子 | 新实例将 Tunnel ID 写入 `client-id`，将密钥写入 `license-key` | `app.yml`，TLS 接入再配合中微子统一的 `neutrino-trust.jks` |
+
+共享 TCP 入口跟随 `control`（默认 `9651/TCP`）。两种兼容协议使用各自的 TLS 策略，原生端继续协商其 PQC 握手。业务端口按映射或代理单独登记并授权。更改公网端口只影响配置导出的连接地址，服务器仍在配置的监听地址上接收连接。
 
 ### Web 反向代理
 

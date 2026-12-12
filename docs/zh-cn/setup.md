@@ -55,9 +55,11 @@
 
 ## 添加并启动客户端
 
-客户端通过网关的直连 HTTP/3 领证和获取传输口令。该入口使用 ML-DSA-87 服务端证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。放行网关的 `9650/UDP`，并设置 `web_endpoint`，例如 `https://api.tunnel.example.com:9650`。 [入口配置](../../deploy/README.md#https-管理入口) · [ML-KEM 标准](https://csrc.nist.gov/pubs/fips/203/final)
+在「客户端 → 列表」中为每个程序实例创建一条记录。同机运行两个客户端时，分别登记，名称由用户指定。原生客户端始终可选。FRP 和中微子穿透客户端在管理员开启相应协议后出现在添加表单中。新建后，在该客户端详情的「配置与证书」预览或复制配置、下载单个文件或部署包。 [FRP 客户端](frp.md) · [中微子穿透客户端](neutrino.md)
 
-1. 在管理台「客户端 → 列表」点击「添加客户端」并填写名称。通过「客户端密钥」复制登记密钥。
+原生客户端通过网关的直连 HTTP/3 领证和获取传输口令。该入口使用 ML-DSA-87 服务端证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。放行网关的 `9650/UDP`，并设置 `web_endpoint`，例如 `https://api.tunnel.example.com:9650`。 [入口配置](../../deploy/README.md#https-管理入口) · [ML-KEM 标准](https://csrc.nist.gov/pubs/fips/203/final)
+
+1. 在管理台「客户端 → 列表」点击「添加客户端」，选择原生客户端并填写名称。通过「客户端密钥」复制登记密钥。
 2. 通过受信渠道将公开的部署根证书 `root.pem` 放入客户端的 `cert/`，在 `client.yml` 中设置 `root: cert/root.pem`。采用此方式时，从配置中移除 `certificate`、`certificate_key` 和 `tunnel_ca`。使用 Compose 模板时，在客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。
 3. 在 `client.yml` 设置控制入口 `endpoint`、HTTP/3 领证入口 `web_endpoint` 和登记密钥 `client_key`，或通过 `TUNNEL_CLIENT_KEY` 提供密钥。运行 `client --config ./client.yml run`。
 4. 客户端用预置的根证书验证网关，在本机生成 ML-DSA-87 私钥和 CSR，并通过直连 HTTP/3 领取证书和传输口令。随后通过 `9651/TCP` 建立双向 TLS 控制连接。在管理台确认客户端上线。 [配置参考](reference.md#客户端配置)

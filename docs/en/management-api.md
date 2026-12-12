@@ -49,6 +49,13 @@ The standard management API error body has `code`, `trace_id`, `error`, and `fie
 
 Query runtime status with `GET /api/v1/status`. Subscribe to console snapshots with `GET /api/v1/events`, which responds with `text/event-stream`. Handle `reset` and `snapshot_limit` as described in the contract. The latter tells the client to use regular queries. [Permission implementation](../../crates/tunnel-management/src/role_permissions/) · [API contract source](../../crates/tunnel-management/src/openapi.rs)
 
+## Client registration and deployment
+
+- `GET /api/v1/clients/types` returns the client types available for registration. Use `native`, `frp` or `neutrino` as `client_type` when adding a client. Omitting the field requests a native client. The gateway rechecks the protocol switch when registering the instance.
+- `GET /api/v1/clients/{id}/deployment/options` returns the available deployment options for the instance. Submit `POST /api/v1/clients/{id}/deployment` using a credential challenge. Set `artifact` to `preview`, `file` or `bundle`. A preview includes the configuration filename, its content and the list of files. To download one file, supply its full relative path from the list in `file`. Set `jks_password` when requesting the Neutrino JKS or a bundle that contains it.
+- Use `POST /api/v1/clients/{id}/frp-certificate` to inspect, issue, import or revoke an FRP instance certificate. On changes, pass the last observed `expected_fingerprint` to avoid overwriting a concurrent rotation. List the proxies currently registered by the instance with `GET /api/v1/clients/{id}/frp-proxies`.
+- `GET /api/v1/clients/{id}/neutrino-mappings` returns the instance's mappings and current revision. Use that revision when submitting changes with `PUT`. On a revision conflict, read the current state before applying changes.
+
 ## Backup jobs
 
 The backup API requires a signed-in system administrator. `GET /api/v1/system/backup` returns the policy, archive records, and latest restore status. `POST /api/v1/system/backup/settings` saves the full configuration or updates `schedule` or `storage` separately using `section`.

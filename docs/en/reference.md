@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/reference.md) · [Installation and startup](setup.md)
 
-Tunnel-managed TLS listeners only negotiate TLS 1.3 with ML-DSA-87 certificate authentication, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. QUIC uses AES-128-GCM for Initial packets as specified by RFC 9001 and the negotiated cipher suite for handshake and application data. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](../../crates/tunnel-pki/src/tls.rs) · [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
+Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate authentication, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. QUIC uses AES-128-GCM for Initial packets as specified by RFC 9001 and the negotiated cipher suite for handshake and application data. Front-end Nginx holds the public certificate for the management web interface. With business HTTPS passthrough, the target service completes the handshake. MQTT brokers, business HTTPS upstreams, and metrics scrapers have their own trust and algorithm requirements. [TLS implementation](../../crates/tunnel-pki/src/tls.rs) · [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
 
 ## Server configuration
 
@@ -16,6 +16,8 @@ Tunnel-managed TLS listeners only negotiate TLS 1.3 with ML-DSA-87 certificate a
 | `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
 | `admin_password` | Initial password used to create the built-in administrator account `admin`. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
 | `admin_password_file` | Optional initial password file. The server reads it only when it first initializes `admin`. |
+| `advertised_control_port`, `advertised_web_port` | External control and HTTP/3 enrollment ports for client configuration exports. For NAT or Docker port mappings, use the public port numbers. The hostname comes from `host`. |
+| `advertised_quic_port`, `advertised_kcp_port` | Public UDP ports for QUIC and KCP in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
 | `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
@@ -77,7 +79,15 @@ Nginx terminates public HTTPS. When proxying through `/run/xigexb-tunnel/admin.s
 
 ### Compatibility clients
 
-Manage the listeners on the **FRP** and **Neutrino Proxy** tabs under **System → Compatibility Clients** (系统 → 兼容客户端). Each save records a new configuration revision in the database. Saving the same settings after they have taken effect keeps existing connections open. If a listener failed to start because its port was occupied, free the port and save again to retry. Both are disabled by default and use the port pool for business listeners. [FRP setup](frp.md) · [Neutrino Proxy setup](neutrino.md)
+Enable FRP or Neutrino under **System → Compatibility Clients** and configure the gateway certificate for each enabled protocol. Both protocols support generating a certificate or uploading a certificate chain and matching private key. Create and manage individual instances, mappings and deployment files under **Clients → List**. Disabling a protocol preserves existing records and removes that type from the new-client form. [FRP setup](frp.md) · [Neutrino Proxy setup](neutrino.md)
+
+| Type | Instance authentication | Deployment files |
+| --- | --- | --- |
+| Native | `client_key` enrollment and PQC device certificate issued by the native Tunnel CA | `client.yml` and `cert/root.pem` for first enrollment |
+| FRP | The instance's `clientID`, `auth.token` and matching client certificate | `frpc.toml`, `frp-ca.pem`, `frpc-cert.pem`, `frpc-key.pem` |
+| Neutrino | New instances use the Tunnel ID as `client-id` and client key as `license-key` | `app.yml`, plus the protocol-wide `neutrino-trust.jks` for TLS |
+
+The shared TCP endpoint follows `control` and defaults to `9651/TCP`. The compatibility protocols have their own TLS policies. Native peers negotiate their PQC handshake. Register and authorize business ports separately for each mapping or proxy. Changing an advertised port updates the address used by exported configurations while the server continues to bind its configured listener.
 
 ### Web Reverse Proxy
 

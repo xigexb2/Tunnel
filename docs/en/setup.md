@@ -55,9 +55,11 @@ Configure object storage under **System → System Settings → Backup** before 
 
 ## Add and start a client
 
-Clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens. This listener uses an ML-DSA-87 server certificate, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Allow access to the gateway's `9650/UDP` and set `web_endpoint`, for example to `https://api.tunnel.example.com:9650`. [Listener configuration](../../deploy/README.en.md#https-management-access) · [ML-KEM standard](https://csrc.nist.gov/pubs/fips/203/final)
+Create one record per running instance under **Clients → List**. Register two clients on the same host separately and choose a name for each one. Native clients are always available. FRP and Neutrino appear in the creation form when an administrator enables each protocol. In the client details, open **Configuration and certificates** to preview or copy the configuration and download individual files or a deployment bundle. [FRP clients](frp.md) · [Neutrino clients](neutrino.md)
 
-1. Open **Clients → List**, select **Add Client**, and enter a name. Copy the registration key shown under **Client Key**.
+Native clients use direct HTTP/3 on the gateway to enroll and retrieve transport tokens. This listener uses an ML-DSA-87 server certificate, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Allow access to the gateway's `9650/UDP` and set `web_endpoint`, for example to `https://api.tunnel.example.com:9650`. [Listener configuration](../../deploy/README.en.md#https-management-access) · [ML-KEM standard](https://csrc.nist.gov/pubs/fips/203/final)
+
+1. Open **Clients → List**, select **Add Client**, choose the native type and enter a name. Copy the registration key shown under **Client Key**.
 2. Use a trusted channel to place the public deployment root certificate `root.pem` in the client's `cert/` directory. Set `root: cert/root.pem` in `client.yml`. Remove `certificate`, `certificate_key`, and `tunnel_ca` when using this method. With the Compose template, add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` to the client service's `environment`.
 3. Set the control `endpoint`, HTTP/3 `web_endpoint`, and registration `client_key` in `client.yml`. You can also provide the key through `TUNNEL_CLIENT_KEY`. Run `client --config ./client.yml run`.
 4. The client verifies the gateway with the provisioned root and generates its own ML-DSA-87 private key and CSR. It obtains its certificate and transport token over direct HTTP/3, then connects to the mutual TLS control listener on `9651/TCP`. Check that the client is online in the console. [Configuration reference](reference.md#client-configuration)
