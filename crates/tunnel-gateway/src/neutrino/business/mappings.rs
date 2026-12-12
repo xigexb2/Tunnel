@@ -113,8 +113,8 @@ impl Mapping {
             "目标主机地址无法通过指定协议发送"
         );
         ensure!(
-            (0..=64).contains(&self.udp_responses) && (0..=60_000).contains(&self.udp_timeout_ms),
-            "UDP 响应数必须在 0 至 64 之间，响应时限必须在 0 至 60000 毫秒之间"
+            self.udp_responses <= 64 && self.udp_timeout_ms <= 60_000,
+            "UDP 响应数最多 64 个，响应时限最长 60000 毫秒"
         );
         Ok(())
     }

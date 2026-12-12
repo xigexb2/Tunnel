@@ -115,13 +115,13 @@ function target(row: NeutrinoMapping) {
         </a-form-item>
       </div>
       <div v-if="draft.protocol === 'udp'" class="mapping-fields">
-        <a-form-item label="UDP 响应数" :html-for="`${id}-responses`" extra="设置为 0 时无需响应。">
-          <a-input-number :id="`${id}-responses`" v-model:value="draft.udp_responses" :min="0" :max="64" :precision="0"
-            inputmode="numeric" @change="dirty = true" />
+        <a-form-item label="UDP 响应数" :html-for="`${id}-responses`" extra="设置为 0 或负数时无需响应。">
+          <a-input-number :id="`${id}-responses`" v-model:value="draft.udp_responses" :min="-2147483648" :max="64" :precision="0"
+            @change="dirty = true" />
         </a-form-item>
-        <a-form-item label="UDP 响应超时（毫秒）" :html-for="`${id}-timeout`" extra="设置为 0 时无需响应。">
-          <a-input-number :id="`${id}-timeout`" v-model:value="draft.udp_timeout_ms" :min="0" :max="60000" :precision="0"
-            inputmode="numeric" @change="dirty = true" />
+        <a-form-item label="UDP 响应超时（毫秒）" :html-for="`${id}-timeout`" extra="设置为 0 或负数时无需响应。">
+          <a-input-number :id="`${id}-timeout`" v-model:value="draft.udp_timeout_ms" :min="Number.MIN_SAFE_INTEGER" :max="60000" :precision="0"
+            @change="dirty = true" />
         </a-form-item>
       </div>
     </a-form>

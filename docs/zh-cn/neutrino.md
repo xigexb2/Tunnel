@@ -12,7 +12,7 @@
 4. 将「明文监听地址」设为 `127.0.0.1:9655`，将「TLS 监听地址」设为 `0.0.0.0:9656`。配置证书后，TLS 地址留空也会使用 `0.0.0.0:9656`。对客户端放行 `9656/TCP`。
 5. 在「TLS 证书」中点击「生成 TLS 证书」，将客户端实际访问的域名或 IP 填为证书备用名称（SAN）。生成操作会立即保存新的自签证书和私钥。已有证书时，用「添加证书链」和「添加私钥」分别导入配套的 PEM 材料，并在各自编辑框中点击「应用修改」。点击「保存设置」，Tunnel 将设置写入数据库并应用到入口。
 
-同一 License Key 同时允许一个客户端 ID 在线。同一 ID 重新连接时可替换旧控制连接。提供端通过认证且在线时，获授权的映射可接收连接。使用 UDP 时，选择 UDP 并放行对应的业务 UDP 端口。UDP 响应数和超时默认分别为 `1` 和 `5000` 毫秒，任一项为 `0` 时无需 UDP 响应。客户端可用 `neutrino.proxy.client.udp.puppet-port-range` 设置本地 UDP 傀儡端口范围。 [官方客户端配置](https://github.com/dromara/neutrino-proxy/blob/2.0.3/neutrino-proxy-client/src/main/resources/app.yml)
+同一 License Key 同时允许一个客户端 ID 在线。同一 ID 重新连接时可替换旧控制连接。提供端通过认证且在线时，获授权的映射可接收连接。使用 UDP 时，选择 UDP 并放行对应的业务 UDP 端口。UDP 响应数和超时默认分别为 `1` 和 `5000` 毫秒，任一项为零或负数时仅向目标投递数据报。客户端可用 `neutrino.proxy.client.udp.puppet-port-range` 设置本地 UDP 傀儡端口范围。 [官方客户端配置](https://github.com/dromara/neutrino-proxy/blob/2.0.3/neutrino-proxy-client/src/main/resources/app.yml)
 
 ## 导出信任库和客户端配置
 

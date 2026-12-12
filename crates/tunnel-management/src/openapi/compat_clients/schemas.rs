@@ -114,8 +114,8 @@ fn neutrino(schemas: &mut Value) {
         "listen_port":port(),
         "target_host":{"type":"string","minLength":1,"maxLength":253},
         "target_port":port(),
-        "udp_responses":{"type":"integer","minimum":0,"maximum":64,"default":1},
-        "udp_timeout_ms":{"type":"integer","minimum":0,"maximum":60000,"default":5000}
+        "udp_responses":{"type":"integer","format":"int32","minimum":i32::MIN,"maximum":64,"default":1},
+        "udp_timeout_ms":{"type":"integer","format":"int64","minimum":i64::MIN,"maximum":60000,"default":5000}
     });
     schemas["CompatNeutrinoMapping"] = require_all(mapping.clone());
     schemas["CompatNeutrinoMappingInput"] = object(

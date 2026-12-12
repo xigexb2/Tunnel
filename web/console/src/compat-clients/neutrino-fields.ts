@@ -93,9 +93,9 @@ export function checkedMapping(row: NeutrinoMapping, peers: NeutrinoMapping[]): 
   if (row.protocol === 'tcp') return result
   const udp_responses = row.udp_responses ?? udpDefaults.udp_responses
   const udp_timeout_ms = row.udp_timeout_ms ?? udpDefaults.udp_timeout_ms
-  if (!Number.isInteger(udp_responses) || udp_responses < 0 || udp_responses > 64
-    || !Number.isInteger(udp_timeout_ms) || udp_timeout_ms < 0 || udp_timeout_ms > 60000) {
-    throw new Error('UDP 响应数须为 0 至 64，响应超时须为 0 至 60000 毫秒。')
+  if (!Number.isInteger(udp_responses) || udp_responses < -2147483648 || udp_responses > 64
+    || !Number.isSafeInteger(udp_timeout_ms) || udp_timeout_ms > 60000) {
+    throw new Error('UDP 响应数最多 64 个，响应超时最长 60000 毫秒，均须为有效整数。')
   }
   return { ...result, udp_responses, udp_timeout_ms }
 }
