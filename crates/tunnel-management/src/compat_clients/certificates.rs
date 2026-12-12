@@ -9,7 +9,7 @@ use crate::{Api, ApiError, role_permissions::admin_session, write_guard};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request, State as AppState},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::post,
 };
 use rustls::pki_types::ServerName;
@@ -54,10 +54,11 @@ async fn generate(
     Extension(store): Extension<CompatClients>,
     Extension(protocol): Extension<Protocol>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    headers: HeaderMap,
     request: Request,
 ) -> Api {
-    write_guard(request.headers())?;
-    let admin = admin_session(&state, request.headers()).await?;
+    write_guard(&headers)?;
+    admin_session(&state, &headers).await?;
     let Json(input) = Json::<Generate>::from_request(request, &())
         .await
         .map_err(|error| ApiError(error.status(), "证书生成请求格式无效"))?;
@@ -80,7 +81,7 @@ async fn generate(
             input.revision,
             Zeroizing::new(certificate),
             key,
-            admin.username,
+            headers,
             native,
         )
         .await?;

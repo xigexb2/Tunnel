@@ -75,27 +75,20 @@ async fn update(
     Extension(store): Extension<CompatClients>,
     Extension(protocol): Extension<Protocol>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    headers: HeaderMap,
     request: Request,
 ) -> Api {
-    write_guard(request.headers())?;
-    let admin = admin_session(&state, request.headers()).await?;
+    write_guard(&headers)?;
+    admin_session(&state, &headers).await?;
     let result = match protocol {
         Protocol::Frp => {
             store
-                .update_frp(
-                    envelope(request, MAX_CLEAR_BYTES).await?,
-                    admin.username,
-                    native,
-                )
+                .update_frp(envelope(request, MAX_CLEAR_BYTES).await?, headers, native)
                 .await?
         }
         Protocol::Neutrino => {
             store
-                .update_neutrino(
-                    envelope(request, MAX_CLEAR_BYTES).await?,
-                    admin.username,
-                    native,
-                )
+                .update_neutrino(envelope(request, MAX_CLEAR_BYTES).await?, headers, native)
                 .await?
         }
     };

@@ -1,9 +1,9 @@
 //! 以同一个数据库快照校验两个入口，以各自的修订号控制写入
 
 use super::{FrpSettings, NeutrinoSettings, Protocol, frp::FrpUpdate, neutrino::NeutrinoUpdate};
-use crate::ApiError;
+use crate::{ApiError, role_permissions::admin_session};
 use anyhow::{Context, Result};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{mem, sync::Arc};
@@ -143,13 +143,13 @@ impl CompatClients {
     pub(super) async fn update_frp(
         &self,
         update: FrpUpdate,
-        actor: String,
+        headers: HeaderMap,
         native: Arc<NativeIngress>,
     ) -> Result<Value, ApiError> {
         self.commit(
             Protocol::Frp,
             update.revision,
-            actor,
+            headers,
             "save_compat_client_settings",
             native,
             move |settings, revision| {
@@ -162,13 +162,13 @@ impl CompatClients {
     pub(super) async fn update_neutrino(
         &self,
         update: NeutrinoUpdate,
-        actor: String,
+        headers: HeaderMap,
         native: Arc<NativeIngress>,
     ) -> Result<Value, ApiError> {
         self.commit(
             Protocol::Neutrino,
             update.revision,
-            actor,
+            headers,
             "save_compat_client_settings",
             native,
             move |settings, revision| {
@@ -185,13 +185,13 @@ impl CompatClients {
         expected_revision: u64,
         cert_pem: Zeroizing<String>,
         key_pem: Zeroizing<String>,
-        actor: String,
+        headers: HeaderMap,
         native: Arc<NativeIngress>,
     ) -> Result<Value, ApiError> {
         self.commit(
             protocol,
             expected_revision,
-            actor,
+            headers,
             "generate_compat_client_tls",
             native,
             move |settings, revision| match protocol {
@@ -214,7 +214,7 @@ impl CompatClients {
         &self,
         protocol: Protocol,
         expected_revision: u64,
-        actor: String,
+        headers: HeaderMap,
         action: &'static str,
         native: Arc<NativeIngress>,
         update: impl FnOnce(&mut Settings, u64) + Send + 'static,
@@ -268,6 +268,8 @@ impl CompatClients {
                     "兼容客户端控制端口已分配给业务入口，请更换监听端口",
                 ));
             }
+            // 排队、准备证书期间可能改密或注销，提交时复核原会话。
+            let actor = admin_session(&store.0.state, &headers).await?;
             let committed = store
                 .0
                 .state
@@ -280,11 +282,12 @@ impl CompatClients {
             }
             native.protect_pending_ports(&reserved_ports);
             // 代次可能在收到通知后立即开始关闭，先将成功事件加入审计队列
-            store
-                .0
-                .state
-                .history
-                .operation(&actor, protocol.resource(), action, "success");
+            store.0.state.history.operation(
+                &actor.username,
+                protocol.resource(),
+                action,
+                "success",
+            );
             // 相同设置沿用已成功应用的监听器。上次应用失败或仍在换代时继续重试。
             let applied = !changed
                 && store.0.runtime.send_if_modified(|runtime| {
