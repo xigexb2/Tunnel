@@ -7,8 +7,10 @@
 <script setup lang="ts">
 import { onScopeDispose, ref, useId, watch } from 'vue'
 import { credentialAttachment } from '../accounts/credential-api'
+import { ApiError } from '../api'
 
-const props = defineProps<{ configured: boolean; disabled: boolean }>()
+const props = defineProps<{ configured: boolean; disabled: boolean; revision: number }>()
+const emit = defineEmits<{ conflict: [] }>()
 const id = useId()
 const lifetime = new AbortController()
 const opened = ref(false)
@@ -16,6 +18,7 @@ const busy = ref(false)
 const password = ref('')
 const error = ref('')
 const field = ref<{ focus: () => void }>()
+let staleRevision = false
 
 /** 关闭弹窗时立即释放密码。 */
 function close() {
@@ -30,6 +33,11 @@ watch(field, input => input?.focus(), { flush: 'post' })
 
 /** 弹窗离场后把焦点还给下载入口。 */
 function restoreFocus() {
+  if (staleRevision) {
+    staleRevision = false
+    emit('conflict')
+    return
+  }
   document.getElementById(`${id}-download`)?.focus({ preventScroll: true })
 }
 
@@ -41,6 +49,7 @@ async function download() {
   try {
     const blob = await credentialAttachment('/settings/compat-clients/neutrino/truststore', {
       password: password.value,
+      revision: props.revision,
     }, lifetime.signal)
     if (lifetime.signal.aborted) return
     const url = URL.createObjectURL(blob)
@@ -52,7 +61,14 @@ async function download() {
     busy.value = false
     close()
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法下载 JKS 信任库。'
+    if (lifetime.signal.aborted) return
+    if (reason instanceof ApiError && reason.status === 409) {
+      staleRevision = true
+      busy.value = false
+      close()
+      return
+    }
+    error.value = reason instanceof Error ? reason.message : '无法下载 JKS 信任库。'
   } finally {
     busy.value = false
   }

@@ -118,6 +118,7 @@ async fn reveal(
 #[serde(deny_unknown_fields)]
 struct TruststoreInput {
     password: Zeroizing<String>,
+    revision: Option<u64>,
 }
 
 async fn truststore(
@@ -127,8 +128,14 @@ async fn truststore(
 ) -> Result<Response, ApiError> {
     write_guard(request.headers())?;
     let admin = admin_session(&state, request.headers()).await?;
-    let TruststoreInput { password } = envelope(request, MAX_PASSWORD_FORM_BYTES).await?;
+    let TruststoreInput { password, revision } = envelope(request, MAX_PASSWORD_FORM_BYTES).await?;
     let (_, neutrino) = store.load().await.map_err(unavailable)?;
+    if revision.is_some_and(|expected| expected != neutrino.revision) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "中微子设置已更新，请刷新后重新下载信任库",
+        ));
+    }
     let cert = neutrino
         .tls_cert_pem
         .ok_or(ApiError(StatusCode::NOT_FOUND, "中微子尚未保存 TLS 证书"))?;

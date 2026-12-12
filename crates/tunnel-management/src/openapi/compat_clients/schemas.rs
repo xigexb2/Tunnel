@@ -29,6 +29,10 @@ pub(super) fn register(schemas: &mut Value) {
             "password":{
                 "type":"string","format":"password","minLength":1,"maxLength":1024,"writeOnly":true,
                 "description":"客户端指定的 JKS 密码，长度按 UTF-16 计算为 1 至 1024 个码元。"
+            },
+            "revision":{
+                "type":["integer","null"],"format":"uint64","minimum":0,
+                "description":"最近一次读取的中微子配置修订号。省略或为空时导出最新配置的证书。"
             }
         }),
     );

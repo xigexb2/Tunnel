@@ -41,6 +41,7 @@ const credentials = ref<NeutrinoCredential[]>([])
 const credentialIndex = ref(0)
 const truststorePassword = ref('')
 const preview = ref<HTMLTextAreaElement>()
+const selectEscapes = new WeakSet<KeyboardEvent>()
 let request: AbortController | undefined
 
 /** 上游客户端在工作目录读取的文件名。 */
@@ -222,10 +223,22 @@ function closePreview() {
 }
 
 /** 切换入口时恢复该入口的端口，允许随后手动覆盖。 */
-watch(listenerPort, next => { port.value = next })
+watch([listenerPort, frpTransport, neutrinoTransport], ([next]) => { port.value = next })
 /** 保存或重载得到另一版设置时立即丢弃可能过期的凭据。 */
 watch(() => props.settings.revision, closePreview)
 onScopeDispose(closePreview)
+
+/** 在下拉选项更新展开状态前，记录应由下拉框消费的 Escape。 */
+function rememberSelectEscape(event: KeyboardEvent) {
+  if (event.target instanceof Element && event.target.closest('[role="combobox"][aria-expanded="true"]')) {
+    selectEscapes.add(event)
+  }
+}
+
+/** 先让下拉框处理 Escape，再拦截冒泡，保留预览内容。 */
+function consumeSelectEscape(event: KeyboardEvent) {
+  if (selectEscapes.has(event)) event.stopPropagation()
+}
 
 /** 优先使用系统剪贴板，HTTP 控制台可从已选中的文本复制。 */
 async function copyConfig() {
@@ -278,7 +291,7 @@ function downloadConfig() {
     <a-alert v-else-if="kind === 'frp' && token === null && !settings.auth_oidc_json_configured"
       type="info" show-icon message="请先保存 FRP Token 或 OIDC 策略。" />
     <a-form v-else-if="isOpen" layout="vertical" autocomplete="off" :disabled="false">
-      <div class="config-grid">
+      <div class="config-grid" @keydown.esc.capture="rememberSelectEscape" @keydown.esc="consumeSelectEscape">
         <a-form-item label="服务端地址（客户端可达）" :html-for="`${kind}-export-host`" required
           :validate-status="clientHost(host) ? undefined : 'error'" :help="clientHost(host) ? undefined : '请输入客户端可达的域名或 IP。'">
           <a-input :id="`${kind}-export-host`" v-model:value="host" placeholder="tunnel.example.com" spellcheck="false" />

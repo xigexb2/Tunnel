@@ -5,7 +5,7 @@
   作者：xigexb
 -->
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onScopeDispose, reactive, ref, useId } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onScopeDispose, reactive, ref, useId } from 'vue'
 import { Switch } from 'ant-design-vue'
 import { ApiError } from '../api'
 import {
@@ -29,6 +29,7 @@ const credentials = ref<NeutrinoCredential[] | null>()
 const certificate = ref<string | null>()
 const privateKey = ref<string | null>()
 const loading = ref(false)
+const reloadButton = ref<{ focus: () => void }>()
 const checkingRuntime = ref(false)
 const saving = ref(false)
 const generating = ref(false)
@@ -102,6 +103,13 @@ async function reveal(signal: AbortSignal) {
   return latest
 }
 
+/** 导出的证书版本已过期时，保留草稿并将焦点移到重新加载操作。 */
+async function truststoreConflict() {
+  conflict.value = true
+  await nextTick()
+  reloadButton.value?.focus()
+}
+
 /** 汇总公开字段及明确修改的凭据与证书，校验组合状态。 */
 function submission(current: NeutrinoCompatSettings): NeutrinoCompatUpdate {
   const plain = neutrinoListen(draft.plain_listen, '明文监听地址')
@@ -173,8 +181,8 @@ onScopeDispose(() => lifetime.abort())
 
 <template>
   <div class="neutrino-settings" :aria-busy="busy">
-    <a-alert v-if="conflict" type="warning" message="中微子设置已被其他操作更新。" show-icon>
-      <template #action><a-button size="small" :loading="loading" @click="load">放弃草稿并重新加载</a-button></template>
+    <a-alert v-if="conflict" type="warning" message="中微子设置已被其他操作更新。" show-icon role="alert">
+      <template #action><a-button ref="reloadButton" size="small" :loading="loading" @click="load">放弃草稿并重新加载</a-button></template>
     </a-alert>
     <a-alert v-if="error" type="error" show-icon :message="error" role="alert">
       <template v-if="!settings" #action><a-button size="small" :loading="loading" @click="load">重试加载</a-button></template>
@@ -222,7 +230,8 @@ onScopeDispose(() => lifetime.abort())
         <h2 :id="`${id}-downloads`">客户端配置</h2>
         <div class="neutrino-download-actions">
           <ClientConfigPreview kind="neutrino" :settings="settings" :disabled="disabled" />
-          <NeutrinoTruststore :configured="settings.tls_cert_pem_configured" :disabled="disabled" />
+          <NeutrinoTruststore :configured="settings.tls_cert_pem_configured" :disabled="disabled" :revision="settings.revision"
+            @conflict="truststoreConflict" />
         </div>
       </section>
       <CompatTlsCertificateDialog v-if="generationOpen" :busy="generating" :error="generationError"

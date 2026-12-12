@@ -5,7 +5,7 @@
   作者：xigexb
 -->
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { validAddress } from '../security/source-rules'
 
 /** 调用方负责提交与关闭，弹窗同步生成状态和服务端错误。 */
@@ -15,6 +15,7 @@ const fieldId = 'compat-tls-san-' + useId()
 const field = ref<{ focus: () => void }>()
 const raw = ref('')
 const invalid = ref('')
+let opener: HTMLElement | undefined
 
 // 接受逐行输入和粘贴的逗号分隔列表。
 const names = computed(() => raw.value.trim().split(/[\s,，]+/u).filter(Boolean))
@@ -48,6 +49,13 @@ function submit() {
 
 // 弹窗挂载后将焦点交给名称输入。
 watch(field, input => input?.focus(), { flush: 'post' })
+onMounted(() => {
+  if (document.activeElement instanceof HTMLElement) opener = document.activeElement
+})
+onBeforeUnmount(() => {
+  // 调用方卸载弹窗后，把焦点还给证书生成入口。
+  void nextTick(() => opener?.isConnected && opener.focus({ preventScroll: true }))
+})
 </script>
 
 <template>
