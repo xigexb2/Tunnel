@@ -26,10 +26,10 @@ pub(super) async fn file(file: PublishedFile, request: &HeaderMap, head: bool) -
         .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|time| time.as_secs())
         .filter(|seconds| *seconds <= MAX_HTTP_SECONDS);
-    if let Some(status) = precondition(request, modified) {
+    let encoding = Encoding::from_headers(request);
+    if let Some(status) = precondition(request, modified, &encoding) {
         return file_headers(empty(status), modified);
     }
-    let encoding = Encoding::from_headers(request);
     // Range 按原文件字节定位，编码为 gzip 时发送完整表示
     let selection = if !head && encoding.accepts_identity && if_range_matches(request, modified) {
         request
@@ -106,7 +106,15 @@ fn file_headers(mut response: Response<Body>, modified: Option<u64>) -> Response
     response
 }
 
-fn precondition(headers: &HeaderMap, modified: Option<u64>) -> Option<StatusCode> {
+fn precondition(
+    headers: &HeaderMap,
+    modified: Option<u64>,
+    encoding: &Encoding,
+) -> Option<StatusCode> {
+    // 先选择可接受的表示，再判断该表示是否满足请求前提。
+    if !encoding.prefer_gzip && !encoding.accepts_identity {
+        return Some(StatusCode::NOT_ACCEPTABLE);
+    }
     if let Some(value) = headers.get(header::IF_MATCH) {
         if value != "*" {
             return Some(StatusCode::PRECONDITION_FAILED);
@@ -141,14 +149,19 @@ fn date(headers: &HeaderMap, name: HeaderName) -> Option<u64> {
 }
 
 pub(super) fn listing(bytes: Vec<u8>, headers: &HeaderMap, head: bool) -> Response<Body> {
-    let length = bytes.len() as u64;
-    let mut response = full(
-        Cursor::new(bytes),
-        length,
-        "text/html; charset=utf-8",
-        head,
-        Encoding::from_headers(headers),
-    );
+    let encoding = Encoding::from_headers(headers);
+    let mut response = if let Some(status) = precondition(headers, None, &encoding) {
+        empty(status)
+    } else {
+        let length = bytes.len() as u64;
+        full(
+            Cursor::new(bytes),
+            length,
+            "text/html; charset=utf-8",
+            head,
+            encoding,
+        )
+    };
     response
         .headers_mut()
         .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
@@ -263,9 +276,6 @@ fn full<R: AsyncRead + Send + 'static>(
             .headers_mut()
             .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         return response;
-    }
-    if !encoding.accepts_identity {
-        return empty(StatusCode::NOT_ACCEPTABLE);
     }
     let body = if head {
         Body::empty()

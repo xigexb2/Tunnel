@@ -97,7 +97,8 @@ fn decimal(value: &str) -> Result<u64, ()> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(());
     }
-    value.parse().map_err(|_| ())
+    // 数字语法已经验证。超长偏移超过任何文件，终点和后缀仍按实际文件长度裁剪。
+    Ok(value.parse().unwrap_or(u64::MAX))
 }
 
 pub(super) struct Multipart {
