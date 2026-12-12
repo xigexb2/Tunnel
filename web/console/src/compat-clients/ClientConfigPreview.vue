@@ -6,7 +6,7 @@
 -->
 <script setup lang="ts">
 import { message } from 'ant-design-vue'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { validPort } from '../operations/mapping-editor/mapping-target'
 import { validAddress } from '../security/source-rules'
 import {
@@ -41,6 +41,8 @@ const credentials = ref<NeutrinoCredential[]>([])
 const credentialIndex = ref(0)
 const truststorePassword = ref('')
 const preview = ref<HTMLTextAreaElement>()
+const previewButton = ref<{ focus: () => void }>()
+const closeButton = ref<{ focus: () => void }>()
 const selectEscapes = new WeakSet<KeyboardEvent>()
 let request: AbortController | undefined
 
@@ -189,6 +191,12 @@ async function loadCredentials() {
   }
 }
 
+/** 重试按钮会随加载状态移除，先将焦点移到弹窗内保留的按钮。 */
+function retryCredentials() {
+  closeButton.value?.focus()
+  void loadCredentials()
+}
+
 /** 初始化本次导出的选项，沿用控制台主机名与已保存入口端口。 */
 function openPreview() {
   host.value = clientHost(window.location.hostname)
@@ -201,6 +209,10 @@ function openPreview() {
   neutrinoTransport.value = neutrinoTlsAddress.value ? 'tls' : 'plain'
   port.value = listenerPort.value
   isOpen.value = true
+  // 让取消操作在读取凭据及弹窗入场期间也可通过键盘触发。
+  void nextTick(() => {
+    if (isOpen.value) closeButton.value?.focus()
+  })
   void loadCredentials()
 }
 
@@ -220,6 +232,11 @@ function closePreview() {
   oidcAudience.value = ''
   oidcEndpoint.value = ''
   truststorePassword.value = ''
+}
+
+/** 关闭动画结束后，把焦点还给预览入口。 */
+function restoreFocus() {
+  previewButton.value?.focus()
 }
 
 /** 切换入口时恢复该入口的端口，允许随后手动覆盖。 */
@@ -279,12 +296,13 @@ function downloadConfig() {
 </script>
 
 <template>
-  <a-button html-type="button" :disabled="disabled" @click="openPreview">客户端配置预览</a-button>
+  <a-button ref="previewButton" html-type="button" :disabled="disabled" @click="openPreview">客户端配置预览</a-button>
   <a-modal :open="isOpen" :title="filename + ' 客户端配置预览'" :width="760" centered
+    :after-close="restoreFocus" :focus-trigger-after-close="false"
     :body-style="{ maxBlockSize: 'min(72dvh, calc(100dvh - 164px))', overflowY: 'auto' }" @cancel="closePreview">
     <a-alert v-if="revisionConflict" type="error" message="设置已变更，请关闭预览并重新加载设置。" show-icon />
     <a-alert v-else-if="error" type="error" :message="error" show-icon>
-      <template #action><a-button size="small" @click="loadCredentials">重试</a-button></template>
+      <template #action><a-button size="small" @click="retryCredentials">重试</a-button></template>
     </a-alert>
     <a-spin v-else-if="loading" aria-label="正在读取客户端凭据" />
     <a-alert v-else-if="kind === 'neutrino' && !credentials.length" type="info" show-icon message="请先保存至少一条中微子凭据。" />
@@ -359,7 +377,7 @@ function downloadConfig() {
     </a-form>
     <template #footer>
       <div class="config-actions">
-        <a-button @click="closePreview">关闭</a-button>
+        <a-button ref="closeButton" @click="closePreview">关闭</a-button>
         <a-button :disabled="!canExport" @click="copyConfig">复制配置</a-button>
         <a-button type="primary" :disabled="!canExport" @click="downloadConfig">下载 {{ filename }}</a-button>
       </div>

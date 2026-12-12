@@ -14,6 +14,7 @@ const emit = defineEmits<{ close: []; conflict: [] }>()
 const lifetime = new AbortController()
 const revealed = ref<string | null>()
 const error = ref('')
+const closeButton = ref<{ focus: () => void }>()
 let opener: HTMLElement | undefined
 
 /** 区分用于验证服务端的证书和服务端用于验证客户端证书的 CA。 */
@@ -25,6 +26,10 @@ const pemName = computed(() => {
 /** 弹窗只保留所选材料，取消后中止读取并释放显示状态。 */
 onMounted(async () => {
   if (document.activeElement instanceof HTMLElement) opener = document.activeElement
+  await nextTick()
+  if (lifetime.signal.aborted) return
+  // 将焦点移入弹窗，使入场时也能按 Escape 关闭。
+  closeButton.value?.focus()
   try {
     const current = await revealFrpCompatSettings(lifetime.signal)
     if (lifetime.signal.aborted) return
@@ -66,7 +71,7 @@ function download() {
     <pre v-else class="frp-revealed" tabindex="0">{{ revealed }}</pre>
     <template #footer>
       <a-button v-if="pemName && revealed" type="primary" @click="download">下载 PEM</a-button>
-      <a-button @click="emit('close')">关闭</a-button>
+      <a-button ref="closeButton" @click="emit('close')">关闭</a-button>
     </template>
   </a-modal>
 </template>
