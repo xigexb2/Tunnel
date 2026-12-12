@@ -155,7 +155,8 @@ impl GeoX {
                     } else if source_changed && settings.auto_update {
                         state.queued = true;
                     }
-                    state.status.updating |= state.queued;
+                    // 旧修订的任务已失效，界面和手动更新入口只跟踪新修订的队列。
+                    state.status.updating = state.queued;
                 }
                 state.settings = settings;
             }
