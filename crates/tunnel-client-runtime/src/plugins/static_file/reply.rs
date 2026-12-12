@@ -31,7 +31,7 @@ pub(super) async fn file(file: PublishedFile, request: &HeaderMap, head: bool) -
     }
     let encoding = Encoding::from_headers(request);
     // Range 按原文件字节定位，编码为 gzip 时发送完整表示
-    let selection = if !head && encoding.identity && if_range_matches(request, modified) {
+    let selection = if !head && encoding.accepts_identity && if_range_matches(request, modified) {
         request
             .get(header::RANGE)
             .and_then(|value| value.to_str().ok())
@@ -181,8 +181,8 @@ pub(super) fn redirect(uri: &Uri, append_slash: bool, to_index_parent: bool) -> 
 }
 
 struct Encoding {
-    gzip: bool,
-    identity: bool,
+    prefer_gzip: bool,
+    accepts_identity: bool,
 }
 
 impl Encoding {
@@ -197,40 +197,48 @@ impl Encoding {
                 let Some(coding) = parameters.next().map(str::trim) else {
                     continue;
                 };
-                let accepted = parameters
+                let weight = parameters
                     .find_map(|parameter| {
                         let (key, value) = parameter.trim().split_once('=')?;
                         key.trim()
                             .eq_ignore_ascii_case("q")
-                            .then(|| quality_positive(value.trim()))
+                            .then(|| quality(value.trim()))
                     })
-                    .unwrap_or(true);
+                    .unwrap_or(1000);
                 if coding.eq_ignore_ascii_case("gzip") {
-                    gzip = Some(accepted);
+                    gzip = Some(weight);
                 } else if coding.eq_ignore_ascii_case("identity") {
-                    identity = Some(accepted);
+                    identity = Some(weight);
                 } else if coding == "*" {
-                    wildcard = Some(accepted);
+                    wildcard = Some(weight);
                 }
             }
         }
+        let gzip = gzip.or(wildcard).unwrap_or(0);
         Self {
-            gzip: gzip.or(wildcard).unwrap_or(false),
-            identity: identity.unwrap_or(wildcard != Some(false)),
+            // 请求明确给出原始表示的权重时，完整响应采用优先级更高的编码。
+            prefer_gzip: gzip > 0 && gzip >= identity.unwrap_or(0),
+            accepts_identity: identity.map_or(wildcard != Some(0), |weight| weight > 0),
         }
     }
 }
 
-fn quality_positive(value: &str) -> bool {
+/// 将 HTTP 编码权重换算为千分数，无效权重沿用禁用该编码的处理。
+fn quality(value: &str) -> u16 {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     let digits = fraction.as_bytes();
-    digits.len() <= 3
-        && digits.iter().all(u8::is_ascii_digit)
-        && match whole {
-            "0" => digits.iter().any(|digit| *digit != b'0'),
-            "1" => digits.iter().all(|digit| *digit == b'0'),
-            _ => false,
-        }
+    if digits.len() > 3 || !digits.iter().all(u8::is_ascii_digit) {
+        return 0;
+    }
+    match whole {
+        "0" => digits
+            .iter()
+            .zip([100, 10, 1])
+            .map(|(digit, place)| u16::from(digit - b'0') * place)
+            .sum(),
+        "1" if digits.iter().all(|digit| *digit == b'0') => 1000,
+        _ => 0,
+    }
 }
 
 fn full<R: AsyncRead + Send + 'static>(
@@ -240,7 +248,7 @@ fn full<R: AsyncRead + Send + 'static>(
     head: bool,
     encoding: Encoding,
 ) -> Response<Body> {
-    if encoding.gzip {
+    if encoding.prefer_gzip {
         let body = if head {
             Body::empty()
         } else {
@@ -256,7 +264,7 @@ fn full<R: AsyncRead + Send + 'static>(
             .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         return response;
     }
-    if !encoding.identity {
+    if !encoding.accepts_identity {
         return empty(StatusCode::NOT_ACCEPTABLE);
     }
     let body = if head {
