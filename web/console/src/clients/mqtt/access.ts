@@ -35,9 +35,10 @@ export async function createClient(draft: { label: string; client_type: ClientTy
   const label = draft.label.trim()
   const error = clientLabelError(label)
   if (error) throw new Error(error)
+  const clientType = draft.client_type
+  const access = clientType === 'native' ? clientAccessInput(draft.access) : undefined
   const { id } = await api<{ id: string }>('/clients', 'POST', {
-    label, client_type: draft.client_type,
-    access: draft.client_type === 'native' ? clientAccessInput(draft.access) : undefined,
+    label, client_type: clientType, access,
   }, signal)
-  return { id, label, client_type: draft.client_type, mqtt: draft.client_type === 'native' && draft.access.type === 'mqtt' }
+  return { id, label, client_type: clientType, mqtt: access?.type === 'mqtt' }
 }

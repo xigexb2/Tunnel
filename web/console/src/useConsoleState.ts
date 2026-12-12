@@ -12,7 +12,7 @@ import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress
 import { FormInputError, mappingDraftValue, mappingSubmission } from './operations/mapping-editor/mapping-submission'
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
-import { useConsoleNavigation } from './useConsoleNavigation'
+import { consoleTitles as titles, useConsoleNavigation } from './useConsoleNavigation'
 
 function preserveMappingDraft(reason: unknown): never {
   if (reason instanceof ApiError && reason.status === 409) {
@@ -44,20 +44,6 @@ export function useConsoleState() {
       return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
   })
-  const titles = {
-    overview: '运行概览', monitoring: '运维监控',
-    mappings: '穿透映射', clients: '客户端列表', accounts: '账号与权限',
-    diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
-    targetPresets: '常用目标',
-    protocols: '协议目录',
-    public: '域名与证书',
-    traffic: '历史流量', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',
-    rotation: '证书轮换',
-    notifications: '通知渠道', notificationTemplates: '通知模板',
-    securityManagement: '安全管理', systemSettings: '系统设置',
-    geox: 'GeoX 数据', mqttRelays: '中继 MQTT', downloadProxies: '代理配置',
-    compatClients: '兼容客户端',
-  }
   const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
@@ -81,7 +67,9 @@ export function useConsoleState() {
       mappingDetailPath.value = row?.path
     },
   })
+  let viewRevision = 0
   watch([panel, () => state.account?.username], ([, username], [, previousUsername]) => {
+    viewRevision++
     // 同一账号切换页面时保留双因素设置，以免丢失仅显示一次的恢复码。
     if (dialog.value !== 'twoFactor' || username !== previousUsername) dialog.value = null
     mappingDetail.value = undefined
@@ -214,7 +202,8 @@ export function useConsoleState() {
     if (busy.value) return
     error.value = ''
     busy.value = true
-    try { await action() } catch (reason) { report(reason) } finally { busy.value = false }
+    const revision = viewRevision
+    try { await action() } catch (reason) { if (revision === viewRevision) report(reason) } finally { busy.value = false }
   }
 
   function logout() {
@@ -260,8 +249,9 @@ export function useConsoleState() {
           }
         }
       } else if (dialog.value === 'device') {
+        const revision = viewRevision
         const client = await createClient(newDevice).catch(async reason => {
-          if (reason instanceof ApiError && reason.status === 409) {
+          if (revision === viewRevision && reason instanceof ApiError && reason.status === 409) {
             const selectedType = newDevice.client_type
             await loadClientTypes()
             if (!availableTypes.value.includes(selectedType)) {
@@ -270,6 +260,8 @@ export function useConsoleState() {
           }
           throw reason
         })
+        // 用户离开列表后仍然刷新已保存的数据，部署抽屉只在原页面打开。
+        if (revision !== viewRevision) return refresh(true)
         if (state.can('clients.key')) createdClient.value = client
         message.success('已添加客户端')
       } else if (dialog.value === 'account') {
@@ -305,7 +297,9 @@ export function useConsoleState() {
 
   function openDevice() {
     return perform(async () => {
+      const revision = viewRevision
       await loadClientTypes()
+      if (revision !== viewRevision || !state.can('clients.create')) return
       Object.assign(newDevice, { label: '', client_type: 'native', access: defaultAccess() })
       dialog.value = 'device'
     })

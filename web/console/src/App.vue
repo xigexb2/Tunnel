@@ -330,12 +330,12 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </div>
         </template>
       </a-form>
-      <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
+      <a-form v-else-if="dialog === 'device'" :model="newDevice" :disabled="busy" layout="vertical" @finish="submit">
         <a-form-item v-if="typeOptions.length > 1" label="客户端类型" html-for="new-client-type" required>
           <a-select id="new-client-type" aria-label="客户端类型" v-model:value="newDevice.client_type" :options="typeOptions" />
         </a-form-item>
         <a-form-item label="客户端名称" html-for="new-client-label" required>
-          <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="60" />
+          <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="120" />
         </a-form-item>
         <ClientAccessFields v-if="newDevice.client_type === 'native'" v-model="newDevice.access" :disabled="busy" />
       </a-form>
