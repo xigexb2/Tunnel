@@ -53,7 +53,7 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 - `GET /api/v1/clients/types` 返回当前可创建的协议类型。新建客户端时将 `client_type` 设为 `native`、`frp` 或 `neutrino`，省略时按原生客户端登记。网关在创建时检查当前协议开关。
 - `GET /api/v1/clients/{id}/deployment/options` 返回当前实例可用的部署选项。通过凭据挑战提交 `POST /api/v1/clients/{id}/deployment`。请求体中的 `artifact` 可填 `preview`、`file`、`bundle`。预览返回配置文件名、正文和文件清单。下载单个文件时，`file` 填清单中的完整相对路径。打包或下载中微子 JKS 时提供 `jks_password`。
-- FRP 实例通过 `POST /api/v1/clients/{id}/frp-certificate` 查询、签发、导入或吊销证书。变更时使用上次查询得到的 `expected_fingerprint` 防止覆盖刚轮换的证书。通过 `GET /api/v1/clients/{id}/frp-proxies` 查询当前已注册的代理。
+- FRP 实例通过 `POST /api/v1/clients/{id}/frp-certificate` 管理证书。查询指纹和下载已有证书需要 `clients.key` 权限。签发、导入、吊销以及下载部署包时的首次自动签发还需要 `clients.configure` 权限。变更时使用上次查询得到的 `expected_fingerprint` 防止覆盖刚轮换的证书。通过 `GET /api/v1/clients/{id}/frp-proxies` 查询当前已注册的代理。
 - 通过 `GET /api/v1/clients/{id}/neutrino-mappings` 获取该实例的映射和当前修订号。用 `PUT` 提交修改时携带该修订号。并发修改发生后先重新读取，再合并并保存。
 
 ## 备份任务

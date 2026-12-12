@@ -256,10 +256,13 @@ async fn export(
             files.register("frp-ca.pem", root);
             let (mut cert, mut private_key) = (None, None);
             if input.needs("frpc-cert.pem") || input.needs("frpc-key.pem") {
-                if !store
-                    .ensure_frp_client_certificate(id)
+                if role_permissions::effective(&permissions, &actor)
                     .await
-                    .map_err(failure)?
+                    .contains("clients.configure")
+                    && !store
+                        .ensure_frp_client_certificate(id)
+                        .await
+                        .map_err(failure)?
                 {
                     return Err(unavailable("FRP 实例证书已吊销，请先重新签发"));
                 }
@@ -267,7 +270,9 @@ async fn export(
                     .frp_client_material(id)
                     .await
                     .map_err(failure)?
-                    .ok_or_else(|| unavailable("FRP 实例证书尚未签发"))?;
+                    .ok_or_else(|| {
+                        unavailable("请先由具有客户端配置权限的账号签发 FRP 实例证书")
+                    })?;
                 cert = Some(chain.into_bytes());
                 if input.needs("frpc-key.pem") {
                     private_key = Some(std::mem::take(&mut *pem).into_bytes())
@@ -287,11 +292,12 @@ async fn export(
         &Method::POST,
     )
     .await?;
+    let response = files.respond(&input, id, host, port)?;
     state.history.operation(
         &actor.username,
         &device,
         "export_client_deployment",
         "success",
     );
-    files.respond(&input, id, host, port)
+    Ok(response)
 }

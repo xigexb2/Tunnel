@@ -195,7 +195,7 @@ fn frp_certificate(device: &Value) -> Value {
         object(&["fingerprint"], json!({"fingerprint":expected})),
     );
     operation["description"] = json!(
-        "需要 clients.key 权限。更新已有证书时提交最近查看的指纹，首次签发时留空或提交 null。"
+        "查询需要 clients.key 权限，签发、导入和吊销还需要 clients.configure 权限。更新已有证书时提交最近查看的指纹，首次签发时留空或提交 null。"
     );
     operation["responses"]["409"] = json!({"description":"证书指纹已变化，请重新查看"});
     operation

@@ -19,7 +19,7 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State as AppState},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, StatusCode},
     routing::post,
 };
 use serde::Deserialize;
@@ -71,7 +71,7 @@ async fn manage(
     let device = id.to_string();
     if matches!(&input, Action::Inspect) {
         let _guard = state.mapping_gate.read().await;
-        authorize(&state, &permissions, &headers, &device).await?;
+        authorize(&state, &permissions, &headers, &device, &input).await?;
         let fingerprint = store
             .frp_client_fingerprint(id)
             .await
@@ -81,7 +81,7 @@ async fn manage(
     // 已提交的证书替换及会话失效在同一写锁内完成，浏览器断开也继续处理。
     tokio::spawn(async move {
         let _guard = state.mapping_gate.write().await;
-        let actor = authorize(&state, &permissions, &headers, &device).await?;
+        let actor = authorize(&state, &permissions, &headers, &device, &input).await?;
         let (action, expected, replacement) = match input {
             Action::Generate {
                 expected_fingerprint,
@@ -139,9 +139,18 @@ async fn authorize(
     permissions: &RolePermissions,
     headers: &HeaderMap,
     device: &str,
+    action: &Action,
 ) -> Result<String, ApiError> {
-    role_permissions::authorize(permissions, state, headers, PATH, &Method::POST).await?;
     let owner = auth(state, headers, Permission::Configure).await?;
+    let grants = role_permissions::effective(permissions, &owner).await;
+    if !grants.contains("clients.key")
+        || (!matches!(action, Action::Inspect) && !grants.contains("clients.configure"))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "当前账号未获此证书操作授权",
+        ));
+    }
     if state
         .db
         .device_owner(device)
