@@ -137,7 +137,7 @@ pub(super) async fn run(
                             Purpose::Https => business.serve_shared_https(socket, peer, local).await,
                             Purpose::Control { websocket } => {
                                 let _permit = carriers.try_acquire_owned().context("FRP TCP 承载已达上限")?;
-                                transport.serve_tcp(socket, peer, streams, websocket, deadline).await
+                                transport.serve_tcp(socket, peer, local, streams, websocket, deadline).await
                             }
                         }
                     }.await;

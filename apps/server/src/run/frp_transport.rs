@@ -93,13 +93,24 @@ impl Carrier {
 pub(super) struct AcceptedStream {
     pub(super) io: Box<dyn Io>,
     pub(super) peer: SocketAddr,
+    pub(super) local: SocketAddr,
     pub(super) carrier: Option<Carrier>,
 }
 
 impl AcceptedStream {
     /// 转移字节流的所有权并附上承载标识，独立连接的标识为空
-    pub(super) fn new(io: Box<dyn Io>, peer: SocketAddr, carrier: Option<Carrier>) -> Self {
-        Self { io, peer, carrier }
+    pub(super) fn new(
+        io: Box<dyn Io>,
+        peer: SocketAddr,
+        local: SocketAddr,
+        carrier: Option<Carrier>,
+    ) -> Self {
+        Self {
+            io,
+            peer,
+            local,
+            carrier,
+        }
     }
 }
 
@@ -128,6 +139,7 @@ impl Transport {
         &self,
         io: Box<dyn Io>,
         peer: SocketAddr,
+        local: SocketAddr,
         streams: mpsc::Sender<AcceptedStream>,
         websocket: bool,
         deadline: Instant,
@@ -135,7 +147,7 @@ impl Transport {
         let io = timeout_at(deadline, self.detect_tcp(io, websocket))
             .await
             .context("FRP TCP 承载握手超时")??;
-        self.serve_streams(io, peer, streams).await
+        self.serve_streams(io, peer, local, streams).await
     }
 
     /// 处理 KCP 字节流上的可选 TLS 和复用
@@ -143,12 +155,13 @@ impl Transport {
         &self,
         io: Box<dyn Io>,
         peer: SocketAddr,
+        local: SocketAddr,
         streams: mpsc::Sender<AcceptedStream>,
     ) -> Result<()> {
         let io = timeout(HANDSHAKE_TIMEOUT, self.detect_tls(BufReader::new(io)))
             .await
             .context("FRP KCP 承载握手超时")??;
-        self.serve_streams(io, peer, streams).await
+        self.serve_streams(io, peer, local, streams).await
     }
 
     /// 按首字节选择外层协议，再按 FRP 客户端的顺序解开 TLS 和 WebSocket
@@ -194,11 +207,12 @@ impl Transport {
         &self,
         io: Box<dyn Io>,
         peer: SocketAddr,
+        local: SocketAddr,
         streams: mpsc::Sender<AcceptedStream>,
     ) -> Result<()> {
         if !self.tcp_mux {
             return streams
-                .try_send(AcceptedStream::new(io, peer, None))
+                .try_send(AcceptedStream::new(io, peer, local, None))
                 .map_err(|_| anyhow::anyhow!("FRP 接入队列不可用"));
         }
 
@@ -224,8 +238,12 @@ impl Transport {
             let Some(stream) = stream.transpose().context("FRP yamux 承载中断")? else {
                 return Ok(());
             };
-            let stream =
-                AcceptedStream::new(Box::new(stream.compat()), peer, Some(carrier.clone()));
+            let stream = AcceptedStream::new(
+                Box::new(stream.compat()),
+                peer,
+                local,
+                Some(carrier.clone()),
+            );
             match streams.try_send(stream) {
                 Ok(()) => {}
                 // 丢弃新子流会让 yamux 重置它，其他已移交子流可继续传输

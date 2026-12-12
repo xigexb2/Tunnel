@@ -54,6 +54,7 @@ impl FrpQuicListener {
     /// 接受 QUIC 连接。超出连接预算时立即拒绝新连接。
     pub(in super::super) async fn run(self, streams: mpsc::Sender<AcceptedStream>) -> Result<()> {
         let mut tasks = JoinSet::new();
+        let listen = self.0.local_addr()?;
         loop {
             tokio::select! {
                 _ = streams.closed() => break,
@@ -65,7 +66,7 @@ impl FrpQuicListener {
                         // 先确认客户端能从声明的源地址收到响应，再启动握手任务。
                         let _ = incoming.retry();
                     } else {
-                        tasks.spawn(serve_connection(incoming, streams.clone()));
+                        tasks.spawn(serve_connection(incoming, listen, streams.clone()));
                     }
                 }
                 Some(result) = tasks.join_next() => match result {
@@ -81,11 +82,16 @@ impl FrpQuicListener {
 }
 
 /// 交付 FRP QUIC 的每条双向流，并在物理连接结束时取消该连接上的业务。
-async fn serve_connection(incoming: Incoming, streams: mpsc::Sender<AcceptedStream>) -> Result<()> {
+async fn serve_connection(
+    incoming: Incoming,
+    listen: SocketAddr,
+    streams: mpsc::Sender<AcceptedStream>,
+) -> Result<()> {
     let connection = timeout(HANDSHAKE_TIMEOUT, incoming)
         .await
         .context("FRP QUIC 握手超时")?
         .context("接受 FRP QUIC 握手")?;
+    let local = SocketAddr::new(connection.local_ip().unwrap_or(listen.ip()), listen.port());
     let carrier = Carrier::new();
     let _guard = carrier.drop_guard();
     loop {
@@ -100,6 +106,7 @@ async fn serve_connection(incoming: Incoming, streams: mpsc::Sender<AcceptedStre
         let stream = AcceptedStream::new(
             Box::new(QuicStream::new(send, recv)),
             connection.remote_address(),
+            local,
             Some(carrier.clone()),
         );
         tokio::select! {

@@ -180,9 +180,9 @@ async fn run_streams(
                 };
                 let service = service.clone();
                 streams.spawn(async move {
-                    let AcceptedStream { io, peer, carrier } = stream;
+                    let AcceptedStream { io, peer, local, carrier } = stream;
                     let stream = Box::new(LimitedStream { io, _permit: permit });
-                    let origin = TransportOrigin { peer, carrier };
+                    let origin = TransportOrigin { peer, local, carrier };
                     if let Err(error) = service.handle(stream, origin).await {
                         tracing::debug!(%peer, %error, "FRP 协议连接结束");
                     }
@@ -201,6 +201,7 @@ async fn run_streams(
 
 struct TransportOrigin {
     peer: SocketAddr,
+    local: SocketAddr,
     carrier: Option<Carrier>,
 }
 

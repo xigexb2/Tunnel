@@ -1,6 +1,7 @@
 //! STCP 和 SUDP 来访连接认证及数据转发。
 
 use super::{BoxStream, Business, FrpSession, HEADER_TIMEOUT, Protocol, Route, wrap_payload};
+use crate::run::frp::control::reject_plain;
 use anyhow::{Context, Result, ensure};
 use std::{
     net::SocketAddr,
@@ -26,24 +27,29 @@ impl Business {
         request: NewVisitorConn,
         visitor: Arc<FrpSession>,
         peer: SocketAddr,
+        local: SocketAddr,
     ) -> Result<()> {
-        let route = self.admit_visitor(&request, &visitor);
-        let permit = self.slots.clone().try_acquire_owned();
-        let error = if route.is_err() || permit.is_err() {
+        let admission = self.admit_visitor(&request, &visitor).and_then(|route| {
+            let permit = self.slots.clone().try_acquire_owned()?;
+            Ok((route, permit))
+        });
+        let error = if admission.is_err() {
             "FRP 私有代理来访连接被拒绝"
         } else {
             ""
         };
-        timeout(
-            HEADER_TIMEOUT,
-            connection.write_message(&Message::NewVisitorConnResp(NewVisitorConnResp {
-                proxy_name: request.proxy_name,
-                error: error.into(),
-            })),
-        )
-        .await??;
-        let route = route?;
-        let _permit = permit?;
+        let response = Message::NewVisitorConnResp(NewVisitorConnResp {
+            proxy_name: request.proxy_name,
+            error: error.into(),
+        });
+        let (route, _permit) = match admission {
+            Ok(admission) => admission,
+            Err(error) => {
+                reject_plain(connection, response).await?;
+                return Err(error);
+            }
+        };
+        timeout(HEADER_TIMEOUT, connection.write_message(&response)).await??;
         let visitor_wire = connection.protocol();
         let mut incoming = wrap_payload(
             connection.into_inner(),
@@ -51,7 +57,7 @@ impl Business {
             request.use_encryption,
             request.use_compression,
         )?;
-        let (mut work, provider_wire) = route.open(Some(peer), None).await?;
+        let (mut work, provider_wire) = route.open(Some(peer), Some(local)).await?;
         tokio::select! {
             biased;
             _ = route.stopped.cancelled() => Ok(()),

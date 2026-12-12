@@ -188,7 +188,7 @@ impl Service {
             _ = self.shutdown.cancelled() => Ok(()),
             _ = carrier_closed(&origin) => Ok(()),
             _ = session.cancellation().cancelled() => Ok(()),
-            result = self.business.serve_visitor(codec, request, session.clone(), origin.peer) => result,
+            result = self.business.serve_visitor(codec, request, session.clone(), origin.peer, origin.local) => result,
         }
     }
 
@@ -330,7 +330,7 @@ async fn write_plain(codec: &mut FrpCodec<BoxStream>, message: Message) -> Resul
     Ok(())
 }
 
-async fn reject_plain(mut codec: FrpCodec<BoxStream>, message: Message) -> Result<()> {
+pub(super) async fn reject_plain(mut codec: FrpCodec<BoxStream>, message: Message) -> Result<()> {
     write_plain(&mut codec, message).await?;
     // 发送写方向的 FIN，让复用流交付拒绝帧后再结束。
     let _ = timeout(WRITE_TIMEOUT, codec.into_inner().shutdown()).await;

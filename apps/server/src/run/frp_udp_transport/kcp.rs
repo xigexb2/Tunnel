@@ -209,9 +209,10 @@ async fn serve_peer(
     streams: mpsc::Sender<AcceptedStream>,
 ) -> Result<()> {
     let (app, driver) = duplex(STREAM_BUFFER_BYTES);
+    let local = socket.local_addr()?;
     tokio::try_join!(
         drive(socket, peer, conv, first, receiver, driver),
-        transport.serve_kcp(Box::new(app), peer, streams),
+        transport.serve_kcp(Box::new(app), peer, local, streams),
     )?;
     Ok(())
 }
