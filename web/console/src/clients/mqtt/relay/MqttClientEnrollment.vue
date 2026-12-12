@@ -32,7 +32,7 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
-    registered.value ??= await createClient(draft, request.signal)
+    registered.value ??= await createClient({ ...draft, client_type: 'native' }, request.signal)
     const clients = await api<Client[]>('/clients/options', 'GET', undefined, request.signal)
     if (request.signal.aborted) return
     const client = clients.find(item => item.id === registered.value?.id)

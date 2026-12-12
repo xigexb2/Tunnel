@@ -1,6 +1,7 @@
 import { api } from '../../api'
 import type { ClientAccess, ClientAccessInput, MqttProfileSummary } from '../../generated/openapi'
 import { clientLabelError } from '../client-label'
+import type { ClientType } from '../client-types'
 
 type Authentication = Extract<ClientAccess, { type: 'mqtt' }>['authentication']
 
@@ -30,10 +31,13 @@ function clientAccessInput(draft: AccessDraft): ClientAccessInput | undefined {
   return { ...access, authentication: 'independent', credential_ref: credentialRef }
 }
 
-export async function createClient(draft: { label: string; access: AccessDraft }, signal?: AbortSignal) {
+export async function createClient(draft: { label: string; client_type: ClientType; access: AccessDraft }, signal?: AbortSignal) {
   const label = draft.label.trim()
   const error = clientLabelError(label)
   if (error) throw new Error(error)
-  const { id } = await api<{ id: string }>('/clients', 'POST', { label, access: clientAccessInput(draft.access) }, signal)
-  return { id, label }
+  const { id } = await api<{ id: string }>('/clients', 'POST', {
+    label, client_type: draft.client_type,
+    access: draft.client_type === 'native' ? clientAccessInput(draft.access) : undefined,
+  }, signal)
+  return { id, label, client_type: draft.client_type, mqtt: draft.client_type === 'native' && draft.access.type === 'mqtt' }
 }

@@ -10,7 +10,7 @@ import type { FrpCompatSettings } from './api'
 
 /** FRP 和中微子穿透的配置摘要使用同一组运行状态字段。 */
 const props = defineProps<{
-  settings: Pick<FrpCompatSettings, 'enabled' | 'revision' | 'runtime_revision' | 'running' | 'runtime_error'>
+  settings: Pick<FrpCompatSettings, 'enabled' | 'revision' | 'runtime_revision' | 'running' | 'runtime_error' | 'shared_tcp'>
 }>()
 
 // 保存和监听应用分开完成，只用同一版本的结果确认当前设置已生效。
@@ -29,6 +29,7 @@ const status = computed(() => {
 <template>
   <a-alert class="compat-runtime-status" :type="status.type" :message="status.text"
     :description="status.detail" show-icon role="status" />
+  <p>共享 TCP 入口 <code>{{ settings.shared_tcp }}</code></p>
 </template>
 
 <style scoped>

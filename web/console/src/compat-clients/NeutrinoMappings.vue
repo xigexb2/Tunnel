@@ -6,12 +6,19 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
+import { Popconfirm as APopconfirm } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import type { NeutrinoMapping } from './api'
 import { checkedMapping, maxMappings, udpDefaults } from './neutrino-fields'
 
 defineOptions({ inheritAttrs: false })
-defineProps<{ disabled: boolean }>()
+const props = withDefaults(defineProps<{
+  disabled: boolean
+  providerId?: string
+  canCreate?: boolean
+  canEdit?: boolean
+  canDelete?: boolean
+}>(), { canCreate: true, canEdit: true, canDelete: true })
 const mappings = defineModel<NeutrinoMapping[]>({ required: true })
 const id = useId()
 const draft = ref<NeutrinoMapping>()
@@ -19,6 +26,8 @@ const originalKey = ref<string>()
 const dirty = ref(false)
 const error = ref('')
 const protocols = [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]
+// 更换入口协议或端口会释放旧监听并申请新监听。
+const lockEndpoint = computed(() => !!originalKey.value && (!props.canCreate || !props.canDelete))
 
 /** 同一监听端口可以分别用于 TCP 和 UDP。 */
 function key(row: NeutrinoMapping) {
@@ -34,7 +43,7 @@ function open(mapping?: NeutrinoMapping) {
   error.value = ''
   originalKey.value = mapping ? key(mapping) : undefined
   draft.value = mapping ? { ...udpDefaults, ...mapping } : {
-    provider_id: '', protocol: 'tcp', listen_port: 0, target_host: '127.0.0.1', target_port: 0, ...udpDefaults,
+    provider_id: props.providerId ?? '', protocol: 'tcp', listen_port: 0, target_host: '127.0.0.1', target_port: 0, ...udpDefaults,
   }
 }
 
@@ -69,23 +78,24 @@ function target(row: NeutrinoMapping) {
   <section v-bind="$attrs" :aria-labelledby="`${id}-heading`">
     <div class="mapping-header">
       <h2 :id="`${id}-heading`">端口映射</h2>
-      <a-button :id="`${id}-add`" :disabled="disabled || mappings.length >= maxMappings" @click="open()">添加映射</a-button>
+      <a-button v-if="canCreate" :id="`${id}-add`" :disabled="disabled || mappings.length >= maxMappings" @click="open()">添加映射</a-button>
     </div>
     <p class="mapping-hint">业务端口须在「端口资源」中登记并授权给提供端。目标地址从中微子客户端所在主机访问。</p>
     <business-table :data="rows" :row-config="{ keyField: 'endpoint' }" custom-selection empty-text="暂无端口映射">
-      <vxe-column field="provider_id" title="提供端 ID" min-width="145" show-overflow="title" />
+      <vxe-column v-if="!providerId" field="provider_id" title="提供端 ID" min-width="145" show-overflow="title" />
       <vxe-column title="协议" width="76"><template #default="{ row }">{{ row.protocol.toUpperCase() }}</template></vxe-column>
       <vxe-column field="listen_port" title="业务端口" width="92" />
       <vxe-column title="客户端目标" min-width="135" show-overflow="title">
         <template #default="{ row }"><code>{{ target(row) }}</code></template>
       </vxe-column>
-      <vxe-column title="操作" width="120" fixed="right">
+      <vxe-column v-if="canEdit || canDelete" title="操作" width="120" fixed="right">
         <template #default="{ row }">
           <div class="mapping-actions">
-            <a-button type="link" size="small" :disabled="disabled" :aria-label="`编辑 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`"
+            <a-button v-if="canEdit" type="link" size="small" :disabled="disabled" :aria-label="`编辑 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`"
               @click="open(row)">编辑</a-button>
-            <a-button type="link" size="small" danger :disabled="disabled" :aria-label="`删除 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`"
-              @click="remove(row)">删除</a-button>
+            <a-popconfirm v-if="canDelete" :title="`确认删除 ${row.protocol.toUpperCase()} ${row.listen_port} 映射？`" ok-text="删除" cancel-text="取消" @confirm="remove(row)">
+              <a-button type="link" size="small" danger :disabled="disabled" :aria-label="`删除 ${row.protocol.toUpperCase()} ${row.listen_port} 映射`">删除</a-button>
+            </a-popconfirm>
           </div>
         </template>
       </vxe-column>
@@ -95,14 +105,14 @@ function target(row: NeutrinoMapping) {
   <BusinessDrawer v-if="draft" :title="originalKey ? '编辑中微子端口映射' : '添加中微子端口映射'" :dirty="dirty" @close="draft = undefined">
     <a-alert v-if="error" class="mapping-error" type="error" show-icon :message="error" role="alert" />
     <a-form :model="draft" layout="vertical" :id="`${id}-form`" @finish="apply" @input="dirty = true">
-      <a-form-item label="提供端 ID" :html-for="`${id}-provider`" required extra="填写 Tunnel 中已登记的提供端 ID。">
+      <a-form-item v-if="!providerId" label="提供端 ID" :html-for="`${id}-provider`" required extra="填写 Tunnel 中已登记的提供端 ID。">
         <a-input :id="`${id}-provider`" v-model:value="draft.provider_id" autocomplete="off" aria-required="true" />
       </a-form-item>
       <a-form-item label="协议" :html-for="`${id}-protocol`" required>
-        <a-select :id="`${id}-protocol`" v-model:value="draft.protocol" :options="protocols" aria-label="协议" @change="dirty = true" />
+        <a-select :id="`${id}-protocol`" v-model:value="draft.protocol" :options="protocols" :disabled="lockEndpoint" aria-label="协议" @change="dirty = true" />
       </a-form-item>
       <a-form-item label="业务端口" :html-for="`${id}-listen`" required>
-        <a-input-number :id="`${id}-listen`" v-model:value="draft.listen_port" :min="1" :max="65535" :precision="0"
+        <a-input-number :id="`${id}-listen`" v-model:value="draft.listen_port" :min="1" :max="65535" :precision="0" :disabled="lockEndpoint"
           inputmode="numeric" aria-required="true" @change="dirty = true" />
       </a-form-item>
       <div class="mapping-fields">

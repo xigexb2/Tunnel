@@ -23,7 +23,7 @@ const creating = ref(false)
 const enrolling = ref(false)
 const connecting = ref(false)
 const savedRelay = ref<Pick<MqttRelay, 'id' | 'label' | 'enabled'>>()
-const savedClient = ref<Pick<Client, 'id' | 'label'>>()
+const savedClient = ref<Pick<Client, 'id' | 'label' | 'client_type'>>()
 const profiles = ref<Awaited<ReturnType<typeof mqttProfiles>>>()
 const canCreate = computed(() => state.can('mqttRelays.manage'))
 const canEnroll = computed(() => state.can('clients.create'))
@@ -138,7 +138,7 @@ const help = computed(() => {
   <MqttRelayEditor v-if="creating && canCreate" @close="creating = false" @saved="created" />
   <MqttClientEnrollment v-if="enrolling && canEnroll" :profile-id="savedRelay?.enabled ? savedRelay.id : undefined"
     @close="enrolling = false" @saved="enrolled" />
-  <ClientKeyDialog v-if="connecting && savedClient && state.can('clients.key')" :client="savedClient" @close="connecting = false" />
+  <ClientKeyDialog v-if="connecting && savedClient && state.can('clients.key')" :client="savedClient" mqtt @close="connecting = false" />
 </template>
 
 <style scoped>

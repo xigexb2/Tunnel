@@ -8,7 +8,11 @@ import { useConsole } from '../store'
 import ClientCertificateDownload from './ClientCertificateDownload.vue'
 import ClientDeleteDialog from './ClientDeleteDialog.vue'
 import ClientKeyPanel from './ClientKeyPanel.vue'
+import { clientStatus, clientTypeLabel } from './client-types'
 
+const ClientDeployment = defineAsyncComponent(() => import('./deployment/ClientDeployment.vue'))
+const ClientFrpProxies = defineAsyncComponent(() => import('./ClientFrpProxies.vue'))
+const ClientNeutrinoMappings = defineAsyncComponent(() => import('./neutrino/ClientNeutrinoMappings.vue'))
 const DeviceRuntimeDetails = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeDetails.vue'))
 const DeviceAccessControl = defineAsyncComponent(() => import('../accounts/DeviceAccessControl.vue'))
 const DeviceBandwidth = defineAsyncComponent(() => import('../operations/DeviceBandwidth.vue'))
@@ -20,7 +24,8 @@ const ConfigurationHistory = defineAsyncComponent(() => import('../history/confi
 const props = defineProps<{ client: Client; busy: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const state = useConsole()
-const tab = ref('runtime')
+const isNative = computed(() => props.client.client_type === 'native')
+const tab = ref(isNative.value ? 'runtime' : 'access')
 const saving = ref(false)
 const bandwidthDirty = ref(false)
 const extensionsDirty = ref(false)
@@ -45,10 +50,10 @@ function deleted() {
 
 watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
   if (!canDelete.value) deleteOpen.value = false
-  if ((!canViewKey.value && tab.value === 'key') || (!canReadLogs.value && tab.value === 'logs')
+  if ((!canViewKey.value && ['key', 'deployment'].includes(tab.value)) || (!canReadLogs.value && tab.value === 'logs')
     || (!(canRotate.value || canViewKey.value) && tab.value === 'certificate') || (!canReadHistory.value && tab.value === 'history')) {
     saving.value = false
-    tab.value = 'runtime'
+    tab.value = isNative.value ? 'runtime' : 'access'
   }
 })
 </script>
@@ -58,12 +63,13 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
     :dirty="bandwidthDirty || extensionsDirty" @close="emit('close')">
     <template #summary>
       <div class="client-summary">
-        <a-tag :color="client.online ? 'success' : undefined">{{ client.online ? '在线' : '离线' }}</a-tag>
+        <span>{{ clientTypeLabel(client.client_type) }}</span>
+        <a-tag :color="clientStatus(client).color">{{ clientStatus(client).label }}</a-tag>
         <span>客户端 ID <code>{{ client.id }}</code></span>
       </div>
     </template>
     <a-tabs v-model:active-key="tab" class="client-tabs">
-      <a-tab-pane key="runtime" tab="运行状态" :disabled="saving && tab !== 'runtime'">
+      <a-tab-pane v-if="isNative" key="runtime" tab="运行状态" :disabled="saving && tab !== 'runtime'">
         <DeviceRuntimeDetails :device="client" />
       </a-tab-pane>
       <a-tab-pane key="access" tab="管理" :disabled="saving && tab !== 'access'">
@@ -75,21 +81,31 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
       <a-tab-pane v-if="canViewKey" key="key" tab="客户端密钥" :disabled="saving">
         <ClientKeyPanel v-if="tab === 'key'" :client="client" editable />
       </a-tab-pane>
-      <a-tab-pane key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
+      <a-tab-pane v-if="canViewKey" key="deployment" tab="配置与证书" :disabled="saving">
+        <ClientDeployment v-if="tab === 'deployment'" :key="client.id" :client-id="client.id" :client-type="client.client_type"
+          :can-manage="canConfigure" :mqtt="client.access.type === 'mqtt'" @mqtt-certificate="tab = 'certificate'" />
+      </a-tab-pane>
+      <a-tab-pane v-if="client.client_type === 'frp'" key="proxies" tab="已注册代理" :disabled="saving">
+        <ClientFrpProxies v-if="tab === 'proxies'" :client-id="client.id" />
+      </a-tab-pane>
+      <a-tab-pane v-if="client.client_type === 'neutrino' || client.has_legacy_neutrino" key="neutrino" tab="中微子映射" :disabled="saving">
+        <ClientNeutrinoMappings v-if="tab === 'neutrino'" :client-id="client.id" :legacy="client.has_legacy_neutrino" />
+      </a-tab-pane>
+      <a-tab-pane v-if="isNative" key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
         <DeviceBandwidth :device="client" :can-configure="canConfigure" @saving="saving = $event"
           @dirty="bandwidthDirty = $event" />
       </a-tab-pane>
-      <a-tab-pane key="extensions" tab="插件与虚拟网络" :disabled="saving && tab !== 'extensions'">
+      <a-tab-pane v-if="isNative" key="extensions" tab="插件与虚拟网络" :disabled="saving && tab !== 'extensions'">
         <DeviceRuntimeExtensions :device="client" :can-configure="canConfigure" :can-read-history="canReadHistory"
           :active="tab === 'extensions'" @saving="saving = $event" @dirty="extensionsDirty = $event" @history="showHistory" />
       </a-tab-pane>
-      <a-tab-pane v-if="canRotate || canViewKey" key="certificate" tab="证书" :disabled="saving && tab !== 'certificate'">
+      <a-tab-pane v-if="isNative && (canRotate || canViewKey)" key="certificate" tab="原生证书轮换" :disabled="saving && tab !== 'certificate'">
         <ClientCertificateDownload v-if="tab === 'certificate' && canViewKey" class="certificate-action" :client="client"
           :can-recover="!client.online && state.can('rotation.manage')" />
         <DeviceRotation v-if="tab === 'certificate' && canRotate" :devices="[client]" :initial-device="client.id" fixed-device
           :can-configure="state.can('rotation.manage')" @saving="saving = $event" />
       </a-tab-pane>
-      <a-tab-pane v-if="canReadLogs" key="logs" tab="客户端日志" :disabled="saving">
+      <a-tab-pane v-if="isNative && canReadLogs" key="logs" tab="客户端日志" :disabled="saving">
         <DeviceLogs v-if="tab === 'logs'" :device="client" />
       </a-tab-pane>
       <a-tab-pane v-if="canReadHistory" key="history" tab="配置记录" :disabled="saving">

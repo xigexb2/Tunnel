@@ -19,6 +19,10 @@ const attempted = ref(false)
 const outcomes = ref(new Map<string, DeleteOutcome>())
 const keyword = ref('')
 const client = computed(() => props.clients[0])
+const associated = computed(() => {
+  const ids = new Set(props.clients.map(item => item.id))
+  return state.mappings.filter(mapping => ids.has(mapping.provider))
+})
 const error = computed(() => outcomes.value.get(client.value.id))
 const pending = computed(() => props.clients.filter(({ id }) => {
   const status = outcomes.value.get(id)?.status
@@ -105,6 +109,9 @@ async function submit() {
           : `已选 ${clients.length} 个客户端` }}
       </p>
       <p v-else><strong>{{ client.label }}</strong><br />客户端 ID <code class="client-id">{{ client.id }}</code></p>
+      <a-alert v-if="associated.length" type="warning" show-icon message="删除客户端前请先解除关联映射">
+        <template #description>{{ associated.map(item => item.label || item.path).join('、') }}</template>
+      </a-alert>
       <p>删除后，原客户端密钥和证书会失效，在线连接会断开。如需再次使用，请重新添加客户端。</p>
       <template v-if="batch">
         <div class="delete-review-search">

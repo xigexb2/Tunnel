@@ -5,6 +5,7 @@ import { credentialApi } from './accounts/credential-api'
 import { useSignIn } from './accounts/useSignIn'
 import { verificationInput } from './accounts/verification'
 import { createClient, defaultAccess } from './clients/mqtt/access'
+import { clientTypeOptions, type ClientType } from './clients/client-types'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
@@ -27,8 +28,10 @@ export function useConsoleState() {
   const busy = ref(false)
   const signIn = useSignIn(() => state.phase === 'login', perform, refresh)
   const newAccount = reactive({ username: '', password: '' })
-  const createdClient = ref<Pick<Client, 'id' | 'label'>>()
-  const newDevice = reactive({ label: '', access: defaultAccess() })
+  const createdClient = ref<Pick<Client, 'id' | 'label' | 'client_type'> & { mqtt: boolean }>()
+  const newDevice = reactive({ label: '', client_type: 'native' as ClientType, access: defaultAccess() })
+  const availableTypes = ref<ClientType[]>([])
+  const typeOptions = computed(() => clientTypeOptions(availableTypes.value))
   const change = reactive({ current: '', password: '' })
   const passwordVerification = computed(() => verificationInput(change.current, state.account?.two_factor_enabled === true))
   const isAdmin = computed(() => state.account?.role === 'admin')
@@ -118,7 +121,7 @@ export function useConsoleState() {
   }
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
-    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.access.type !== 'direct')
+    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
     if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password)
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
@@ -144,7 +147,8 @@ export function useConsoleState() {
   watch(() => [mapping.provider, mapping.kind], () => {
     if (dialog.value === 'mapping' && ingress.value === 'native') mapping.port = currentNativePort.value
   }, { flush: 'sync' })
-  const clientOptions = computed(() => state.devices.map(device => ({ value: device.id, label: device.label })))
+  const nativeClients = computed(() => state.devices.filter(device => device.client_type === 'native'))
+  const clientOptions = computed(() => nativeClients.value.map(device => ({ value: device.id, label: device.label })))
   const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
   let pendingRefresh: { work: Promise<void>; metadataOnly: boolean } | undefined
 
@@ -256,7 +260,16 @@ export function useConsoleState() {
           }
         }
       } else if (dialog.value === 'device') {
-        const client = await createClient(newDevice)
+        const client = await createClient(newDevice).catch(async reason => {
+          if (reason instanceof ApiError && reason.status === 409) {
+            const selectedType = newDevice.client_type
+            await loadClientTypes()
+            if (!availableTypes.value.includes(selectedType)) {
+              throw new Error(`${reason.message}。名称已保留，当前选择为原生客户端，请确认类型后重新提交。`)
+            }
+          }
+          throw reason
+        })
         if (state.can('clients.key')) createdClient.value = client
         message.success('已添加客户端')
       } else if (dialog.value === 'account') {
@@ -284,10 +297,18 @@ export function useConsoleState() {
     })
   }
 
+  async function loadClientTypes() {
+    const { types } = await api<{ types: ClientType[] }>('/clients/types')
+    availableTypes.value = types
+    if (!types.includes(newDevice.client_type)) newDevice.client_type = 'native'
+  }
+
   function openDevice() {
-    error.value = ''
-    Object.assign(newDevice, { label: '', access: defaultAccess() })
-    dialog.value = 'device'
+    return perform(async () => {
+      await loadClientTypes()
+      Object.assign(newDevice, { label: '', client_type: 'native', access: defaultAccess() })
+      dialog.value = 'device'
+    })
   }
 
   function openMapping(row?: Mapping, mode: 'visitor' | 'native' = 'native', fromDetails = false) {
@@ -352,7 +373,7 @@ export function useConsoleState() {
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
     portHint, publicPort, editingMapping, originalNativeMapping,
     currentNativePort,
-    clientOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, logout, submit,
+    clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, logout, submit,
     openDevice, openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }

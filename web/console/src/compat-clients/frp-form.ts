@@ -13,7 +13,7 @@ export const frpListeners = [
   { key: 'http', label: 'HTTP 监听地址' },
   { key: 'https', label: 'HTTPS 监听地址' },
   { key: 'tcpmux', label: 'TCPMUX 监听地址' },
-  { key: 'kcp', label: 'KCP 监听地址（UDP）' },
+  { key: 'kcp', label: '旧版独立 KCP 地址（清空后关闭）' },
   { key: 'quic', label: 'QUIC 监听地址（UDP）' },
 ] as const
 
@@ -35,12 +35,12 @@ type FrpDraft = Omit<FrpCompatUpdate, FrpCredentialKey | 'allow_ports'> & { allo
 /** 创建独立草稿，只保留更新接口接收的公开字段。 */
 export function createFrpDraft(settings: FrpCompatSettings): FrpDraft {
   const {
-    revision, enabled, control, http, https, tcpmux, kcp, quic, wire_protocol, subdomain_host,
+    revision, enabled, control, legacy_tcp_listener, http, https, tcpmux, kcp, quic, wire_protocol, subdomain_host,
     allow_port_groups, allow_ports, auth_oidc_subject, auth_heartbeats, auth_new_work_conns,
     tcp_mux, tls_force, tcpmux_passthrough, heartbeat_timeout_secs,
   } = settings
   return {
-    revision, enabled, control, http, https, tcpmux, kcp, quic, wire_protocol, subdomain_host,
+    revision, enabled, control, legacy_tcp_listener, http, https, tcpmux, kcp, quic, wire_protocol, subdomain_host,
     allow_port_groups: [...allow_port_groups], allow_ports: allow_ports.join('\n'),
     auth_oidc_subject, auth_heartbeats, auth_new_work_conns, tcp_mux, tls_force,
     tcpmux_passthrough, heartbeat_timeout_secs,

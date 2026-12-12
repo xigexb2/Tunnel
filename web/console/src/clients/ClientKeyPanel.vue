@@ -68,9 +68,8 @@ async function copyKey() {
 
 <template>
   <section aria-label="客户端密钥">
-    <p class="key-description">解压证书包，配置服务器地址、证书文件和客户端密钥。</p>
     <a-alert v-if="error" type="error" :message="error" show-icon />
-    <a-alert v-if="updated" type="success" message="客户端密钥已更新。请同步修改客户端配置中的 client_key。" show-icon />
+    <a-alert v-if="updated" type="success" message="客户端密钥已更新，请重新导出该实例的配置。" show-icon />
     <code v-if="clientKey" class="key-value" aria-label="完整客户端密钥">{{ clientKey }}</code>
     <div class="key-actions">
       <a-button :type="clientKey ? 'default' : 'primary'" :loading="loading" :disabled="editing" :aria-expanded="Boolean(clientKey)"
@@ -84,7 +83,6 @@ async function copyKey() {
 </template>
 
 <style scoped>
-.key-description { color: var(--console-muted); }
 .key-value {
   display: block;
   padding: 12px 14px;

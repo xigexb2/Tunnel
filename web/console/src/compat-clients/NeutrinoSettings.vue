@@ -1,31 +1,27 @@
 <!--
-  中微子穿透管理页，统一保存监听设置、客户端凭据、TLS 材料和业务映射。
+  管理中微子协议入口及供客户端验证网关的 TLS 材料。
   创建时间：2026-12-11T22:37:03+08:00
   版本：0.0.1
   作者：xigexb
 -->
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onScopeDispose, reactive, ref, useId } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, reactive, ref, useId } from 'vue'
 import { Switch } from 'ant-design-vue'
 import { ApiError } from '../api'
 import {
   generateNeutrinoCompatTlsCertificate, getNeutrinoCompatSettings, revealNeutrinoCompatSettings, saveNeutrinoCompatSettings,
-  type NeutrinoCompatSettings, type NeutrinoCompatUpdate, type NeutrinoCredential, type NeutrinoMapping,
+  type NeutrinoCompatSettings, type NeutrinoCompatUpdate,
 } from './api'
 import CompatRuntimeStatus from './CompatRuntimeStatus.vue'
 import CompatTlsCertificateDialog from './CompatTlsCertificateDialog.vue'
-import NeutrinoCredentials from './NeutrinoCredentials.vue'
-import NeutrinoMappings from './NeutrinoMappings.vue'
 import NeutrinoTlsFields from './NeutrinoTlsFields.vue'
 import NeutrinoTruststore from './NeutrinoTruststore.vue'
 import { checkNeutrinoPayload, neutrinoListen } from './neutrino-fields'
 
-const ClientConfigPreview = defineAsyncComponent(() => import('./ClientConfigPreview.vue'))
 const id = useId()
 const lifetime = new AbortController()
 const settings = ref<NeutrinoCompatSettings>()
-const draft = reactive({ enabled: false, plain_listen: '', tls_listen: '', mappings: [] as NeutrinoMapping[] })
-const credentials = ref<NeutrinoCredential[] | null>()
+const draft = reactive({ enabled: false, legacy_tcp_listener: false, shared_plain: false, plain_listen: '', tls_listen: '' })
 const certificate = ref<string | null>()
 const privateKey = ref<string | null>()
 const loading = ref(false)
@@ -44,8 +40,8 @@ const clearTls = computed(() => certificate.value === null && privateKey.value =
 const tlsChanged = computed(() => certificate.value !== undefined || privateKey.value !== undefined)
 const dirty = computed(() => !!settings.value && (draft.enabled !== settings.value.enabled
   || draft.plain_listen !== settings.value.plain_listen || draft.tls_listen !== (settings.value.tls_listen ?? '')
-  || JSON.stringify(draft.mappings) !== JSON.stringify(settings.value.mappings)
-  || credentials.value !== undefined || tlsChanged.value))
+  || draft.legacy_tcp_listener !== settings.value.legacy_tcp_listener
+  || draft.shared_plain !== settings.value.shared_plain || tlsChanged.value))
 
 /** 用服务端返回的摘要初始化表单，释放上一次保存或编辑的凭据。 */
 function applySettings(value: NeutrinoCompatSettings) {
@@ -53,8 +49,8 @@ function applySettings(value: NeutrinoCompatSettings) {
   draft.enabled = value.enabled
   draft.plain_listen = value.plain_listen
   draft.tls_listen = value.tls_listen ?? ''
-  draft.mappings = value.mappings.map(mapping => ({ ...mapping }))
-  credentials.value = undefined
+  draft.legacy_tcp_listener = value.legacy_tcp_listener
+  draft.shared_plain = value.shared_plain
   certificate.value = undefined
   privateKey.value = undefined
   conflict.value = false
@@ -117,13 +113,11 @@ function submission(current: NeutrinoCompatSettings): NeutrinoCompatUpdate {
   const hasCertificate = certificate.value === undefined ? current.tls_cert_pem_configured : Boolean(certificate.value)
   const hasKey = privateKey.value === undefined ? current.tls_key_pem_configured : Boolean(privateKey.value)
   if (hasCertificate !== hasKey || (tls && !hasCertificate)) throw new Error('使用 TLS 监听须同时配置 PEM 证书链和私钥。')
-  if (hasCertificate && plain === (tls ?? '0.0.0.0:9656')) throw new Error('明文与 TLS 监听地址须使用不同的监听端点。')
-  const hasCredentials = credentials.value === undefined ? current.credentials_configured : !!credentials.value?.length
-  if (draft.enabled && !hasCredentials) throw new Error('启用中微子穿透前请至少配置一条客户端凭据。')
+  if (draft.legacy_tcp_listener && hasCertificate && plain === (tls ?? '0.0.0.0:9656')) throw new Error('独立明文与 TLS 监听地址须使用不同的端口。')
   const input: NeutrinoCompatUpdate = {
-    revision: current.revision, enabled: draft.enabled, plain_listen: plain, tls_listen: tls, mappings: draft.mappings,
+    revision: current.revision, enabled: draft.enabled, plain_listen: plain, tls_listen: tls,
+    legacy_tcp_listener: draft.legacy_tcp_listener, shared_plain: draft.shared_plain,
   }
-  if (credentials.value !== undefined) input.credentials = credentials.value
   if (certificate.value !== undefined) input.tls_cert_pem = certificate.value
   if (privateKey.value !== undefined) input.tls_key_pem = privateKey.value
   checkNeutrinoPayload(input)
@@ -199,7 +193,14 @@ onScopeDispose(() => lifetime.abort())
           <a-form-item label="启用中微子穿透" :html-for="`${id}-enabled`">
             <Switch :id="`${id}-enabled`" v-model:checked="draft.enabled" :disabled="disabled" aria-label="启用中微子穿透" />
           </a-form-item>
-          <div class="neutrino-listeners">
+          <a-form-item label="允许共享 TCP 入口使用明文" :html-for="`${id}-shared-plain`">
+            <Switch :id="`${id}-shared-plain`" v-model:checked="draft.shared_plain" :disabled="disabled" />
+          </a-form-item>
+          <a-form-item v-if="settings.legacy_tcp_listener" label="保留旧版独立 TCP 入口" :html-for="`${id}-legacy`"
+            extra="已有客户端切换到共享入口后即可关闭。">
+            <Switch :id="`${id}-legacy`" v-model:checked="draft.legacy_tcp_listener" :disabled="disabled" />
+          </a-form-item>
+          <div v-if="draft.legacy_tcp_listener" class="neutrino-listeners">
             <a-form-item label="明文监听地址" :html-for="`${id}-plain`" required>
               <a-input :id="`${id}-plain`" v-model:value="draft.plain_listen" :disabled="disabled"
                 placeholder="0.0.0.0:9655" autocomplete="off" aria-required="true" spellcheck="false" />
@@ -211,8 +212,6 @@ onScopeDispose(() => lifetime.abort())
             </a-form-item>
           </div>
         </section>
-        <NeutrinoCredentials v-model="credentials" class="neutrino-card" :configured="settings.credentials_configured"
-          :disabled="disabled" :reveal="reveal" />
         <NeutrinoTlsFields v-model:certificate="certificate" v-model:private-key="privateKey" class="neutrino-card"
           :cert-configured="settings.tls_cert_pem_configured" :key-configured="settings.tls_key_pem_configured"
           :disabled="disabled" :reveal="reveal">
@@ -220,16 +219,14 @@ onScopeDispose(() => lifetime.abort())
             <a-button :disabled="disabled || tlsChanged" @click="generationError = ''; generationOpen = true">生成 TLS 证书</a-button>
           </template>
         </NeutrinoTlsFields>
-        <NeutrinoMappings v-model="draft.mappings" class="neutrino-card" :disabled="disabled" />
         <div class="neutrino-save">
           <a-button type="primary" html-type="submit" :disabled="disabled || !dirty" :loading="saving">保存设置</a-button>
           <span role="status">{{ feedback }}</span>
         </div>
       </a-form>
       <section class="neutrino-card neutrino-downloads" :aria-labelledby="`${id}-downloads`">
-        <h2 :id="`${id}-downloads`">客户端配置</h2>
+        <h2 :id="`${id}-downloads`">JKS 信任库</h2>
         <div class="neutrino-download-actions">
-          <ClientConfigPreview kind="neutrino" :settings="settings" :disabled="disabled" />
           <NeutrinoTruststore :configured="settings.tls_cert_pem_configured" :disabled="disabled" :revision="settings.revision"
             @conflict="truststoreConflict" />
         </div>

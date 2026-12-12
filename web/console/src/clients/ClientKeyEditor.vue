@@ -87,8 +87,7 @@ onUnmounted(() => {
 <template>
   <IdentityConfirmationDialog v-if="confirming" title="确认修改客户端密钥" confirm-text="验证并保存"
     :busy="saving" :error="confirmError" @confirm="save" @cancel="back">
-    <p>保存后，客户端「{{ client.label }}」的旧密钥将失效。已签发证书和当前连接可以继续使用。</p>
-    <p>请同步更新客户端配置中的 <code>client_key</code>，供后续领证或恢复使用。</p>
+    <p>保存后，客户端「{{ client.label }}」的旧密钥将失效。请重新导出并部署该实例的配置。</p>
   </IdentityConfirmationDialog>
   <a-modal v-else :open="true" centered title="编辑客户端密钥" ok-text="下一步" cancel-text="取消"
     :ok-button-props="{ disabled: !valid }" @ok="next" @cancel="close">

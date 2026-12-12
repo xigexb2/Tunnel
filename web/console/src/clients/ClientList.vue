@@ -9,6 +9,7 @@ import { useConsole } from '../store'
 import ClientDeleteDialog from './ClientDeleteDialog.vue'
 import ClientDetailsDrawer from './ClientDetailsDrawer.vue'
 import ClientNameEditor from './ClientNameEditor.vue'
+import { clientStatus, clientTypeLabel, clientTypeOptions, type ClientType } from './client-types'
 
 const props = defineProps<{ devices: Client[]; busy: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -26,6 +27,8 @@ type TableSelection = { getCheckboxRecords(): Client[]; clearCheckboxRow(): Prom
 let tableSelection: TableSelection | undefined
 const keyword = ref('')
 const status = ref('')
+const clientType = ref<ClientType | ''>('')
+const types = [{ label: '全部类型', value: '' }, ...clientTypeOptions(['native', 'frp', 'neutrino'])]
 const page = ref(1)
 const pageSize = ref(10)
 const rows = ref<Client[]>([])
@@ -41,7 +44,7 @@ const current = computed(() => {
 const statusOptions = [
   { label: '全部状态', value: '' }, { label: '在线', value: 'online' }, { label: '离线', value: 'offline' },
 ]
-const empty = computed(() => keyword.value || status.value ? '暂无匹配的客户端' : '添加客户端后即可创建映射')
+const empty = computed(() => keyword.value || status.value || clientType.value ? '暂无匹配的客户端' : '添加客户端后即可创建映射')
 
 function setPage(current: number, size: number) {
   page.value = pageSize.value === size ? current : 1
@@ -58,10 +61,11 @@ function clearChecked() {
   void tableSelection?.clearCheckboxRow()
 }
 
-watch([keyword, status, page, pageSize], clearChecked)
-watch([keyword, status], () => { page.value = 1 })
-const clientRevision = computed(() => JSON.stringify(props.devices.map(({ id, label, online }) => [id, label, online])))
-watch([keyword, status, page, pageSize, revision, clientRevision, () => state.account?.username], (_, previous, cleanup) => {
+watch([keyword, status, clientType, page, pageSize], clearChecked)
+watch([keyword, status, clientType], () => { page.value = 1 })
+const clientRevision = computed(() => JSON.stringify(props.devices.map(device =>
+  [device.id, device.label, device.online, device.protocol_enabled, device.client_type, device.has_legacy_neutrino])))
+watch([keyword, status, clientType, page, pageSize, revision, clientRevision, () => state.account?.username], (_, previous, cleanup) => {
   const request = new AbortController()
   const filtersChanged = previous?.[0] !== keyword.value
   loading.value = true
@@ -70,6 +74,7 @@ watch([keyword, status, page, pageSize, revision, clientRevision, () => state.ac
       const query = new URLSearchParams({ page: String(page.value), page_size: String(pageSize.value) })
       if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
       if (status.value) query.set('status', status.value)
+      if (clientType.value) query.set('client_type', clientType.value)
       const result = await api<{ items: Client[]; total: number }>('/clients?' + query, 'GET', undefined, request.signal)
       if (request.signal.aborted) return
       total.value = result.total
@@ -139,6 +144,7 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
     <div class="client-list-filters">
       <a-input-search v-model:value="keyword" aria-label="搜索客户端" placeholder="搜索名称、客户端 ID" allow-clear :maxlength="128" />
       <a-select v-model:value="status" :options="statusOptions" aria-label="客户端连接状态" />
+      <a-select v-model:value="clientType" :options="types" aria-label="筛选客户端类型" />
       <a-button :loading="loading" @click="revision++">刷新</a-button>
       <div v-if="$slots.actions" class="client-list-actions"><slot name="actions" /></div>
     </div>
@@ -158,14 +164,18 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
             <a-button class="client-name" type="link" :aria-label="`查看客户端 ${row.label}`"
               @click="selected = row">{{ row.label }}</a-button>
             <span v-if="compact" class="client-cell-status">
-              <a-tag :color="row.online ? 'success' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
+              {{ clientTypeLabel(row.client_type) }}
+              <a-tag :color="clientStatus(row).color">{{ clientStatus(row).label }}</a-tag>
             </span>
           </div>
         </template>
       </vxe-column>
-      <vxe-column v-if="!compact" title="状态" width="80">
+      <vxe-column v-if="!compact" field="client_type" title="类型" width="145">
+        <template #default="{ row }">{{ clientTypeLabel(row.client_type) }}</template>
+      </vxe-column>
+      <vxe-column v-if="!compact" title="状态" width="105">
         <template #default="{ row }">
-          <a-tag :color="row.online ? 'success' : undefined">{{ row.online ? '在线' : '离线' }}</a-tag>
+          <a-tag :color="clientStatus(row).color">{{ clientStatus(row).label }}</a-tag>
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" class-name="wrap-table-cell" />

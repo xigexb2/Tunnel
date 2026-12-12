@@ -12,7 +12,6 @@ import type { PortGroup } from '../ingress/api'
 import {
   generateFrpCompatTlsCertificate, getFrpCompatSettings, saveFrpCompatSettings, type FrpCompatSettings,
 } from './api'
-import ClientConfigPreview from './ClientConfigPreview.vue'
 import CompatRuntimeStatus from './CompatRuntimeStatus.vue'
 import CompatTlsCertificateDialog from './CompatTlsCertificateDialog.vue'
 import FrpCredentialReveal from './FrpCredentialReveal.vue'
@@ -52,6 +51,12 @@ const busy = computed(() => loading.value || saving.value || readingFile.value |
 const disabled = computed(() => busy.value || conflict.value)
 const editingCertificate = computed(() => credentials.value.tls_cert_pem !== undefined
   || credentials.value.tls_key_pem !== undefined)
+// 已配置的旧 KCP 地址可在迁移后清空；新部署的 KCP 与原生工作中继共享端口。
+const listeners = computed(() => frpListeners.filter(field => {
+  if (field.key === 'control') return draft.value?.legacy_tcp_listener
+  if (field.key === 'kcp') return Boolean(settings.value?.kcp)
+  return true
+}))
 
 /** 包含本地凭据编辑才启用同配置下的保存。 */
 const dirty = computed(() => settings.value != null && (
@@ -233,9 +238,12 @@ onScopeDispose(() => lifetime.abort())
             <a-select id="frp-wire-protocol" v-model:value="draft.wire_protocol" :options="wireOptions" />
           </a-form-item>
         </div>
-        <p>填写 IP 和端口，例如 0.0.0.0:9657 或 [::]:9657。可选地址留空时关闭对应监听。</p>
+        <a-form-item v-if="settings?.legacy_tcp_listener" label="保留旧版独立 TCP 入口" html-for="frp-legacy-control"
+          extra="已有客户端切换到共享入口后即可关闭。">
+          <Switch id="frp-legacy-control" v-model:checked="draft.legacy_tcp_listener" :disabled="disabled" />
+        </a-form-item>
         <div class="frp-grid">
-          <a-form-item v-for="field in frpListeners" :key="field.key" :label="field.label"
+          <a-form-item v-for="field in listeners" :key="field.key" :label="field.label"
             :html-for="'frp-listener-' + field.key" :required="field.key === 'control'">
             <a-input :id="'frp-listener-' + field.key" v-model:value="draft[field.key]"
               :placeholder="field.key === 'control' ? '0.0.0.0:9657' : undefined"
@@ -246,7 +254,6 @@ onScopeDispose(() => lifetime.abort())
               autocomplete="off" spellcheck="false" />
           </a-form-item>
         </div>
-        <p>HTTP 和 HTTPS 可与控制入口共用地址。使用 WSS 控制连接时，HTTPS 业务需使用独立地址。TCPMUX 始终使用独立地址。</p>
         <div class="frp-grid">
           <a-form-item label="Yamux（TCP 复用）" html-for="frp-tcp-mux">
             <Switch id="frp-tcp-mux" v-model:checked="draft.tcp_mux" :disabled="disabled" aria-label="Yamux（TCP 复用）" />
@@ -287,11 +294,11 @@ onScopeDispose(() => lifetime.abort())
 
       <section class="frp-card" aria-labelledby="frp-auth-title">
         <h2 id="frp-auth-title">客户端认证</h2>
-        <div class="frp-grid">
-          <FrpSecretField v-for="field in frpCredentials.slice(0, 2)" :key="field.key"
+        <div v-if="settings?.auth_token_configured || settings?.auth_oidc_json_configured" class="frp-grid">
+          <FrpSecretField v-for="field in frpCredentials.slice(0, 2).filter(field => configured(field))" :key="field.key"
             v-model="credentials[field.key]" :field="field" :configured="configured(field)"
             :disabled="disabled" @reveal="reveal(field)" />
-          <a-form-item label="OIDC 主体（sub）" html-for="frp-oidc-subject">
+          <a-form-item v-if="settings?.auth_oidc_json_configured" label="旧版 OIDC 主体（sub）" html-for="frp-oidc-subject">
             <a-input id="frp-oidc-subject" v-model:value="draft.auth_oidc_subject" autocomplete="off" spellcheck="false" />
           </a-form-item>
         </div>
@@ -326,7 +333,6 @@ onScopeDispose(() => lifetime.abort())
       </a-alert>
       <a-space wrap>
         <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || !dirty">保存 FRP 设置</a-button>
-        <ClientConfigPreview v-if="settings" kind="frp" :settings="settings" :disabled="disabled" />
       </a-space>
     </a-form>
 

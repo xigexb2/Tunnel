@@ -14,9 +14,11 @@ export type Client = {
   access: ClientAccess
   capabilities: ((ClientCapabilities) | (null))
   certificate: (string | null)
+  client_type: ClientType
   control_heartbeat_secs: (number | null)
   default_relay_compression: (boolean | null)
   default_relay_protocol: ((RelayProtocol) | (null))
+  has_legacy_neutrino: boolean
   id: string
   label: string
   last_connected_at: (number | null)
@@ -24,6 +26,7 @@ export type Client = {
   online: boolean
   peer_generation: (number | null)
   profile: ((ClientProfile) | (null))
+  protocol_enabled: boolean
   relay_protocols: Array<RelayProtocol>
   rotate: boolean
 }
@@ -73,6 +76,8 @@ export type ClientProfile = {
   metadata: Record<string, string>
 }
 
+export type ClientType = ("native" | "frp" | "neutrino")
+
 export type CompatFrpMaterials = {
   auth_oidc_json: (string | null)
   auth_token: (string | null)
@@ -95,11 +100,13 @@ export type CompatFrpSettings = {
   http: (string | null)
   https: (string | null)
   kcp: (string | null)
+  legacy_tcp_listener: boolean
   quic: (string | null)
   revision: number
   running: boolean
   runtime_error: (string | null)
   runtime_revision: (number | null)
+  shared_tcp: string
   subdomain_host: (string | null)
   tcp_mux: boolean
   tcpmux: (string | null)
@@ -125,6 +132,7 @@ export type CompatFrpSettingsInput = {
   http?: (string | null)
   https?: (string | null)
   kcp?: (string | null)
+  legacy_tcp_listener?: boolean
   quic?: (string | null)
   revision: number
   subdomain_host?: (string | null)
@@ -173,12 +181,15 @@ export type CompatNeutrinoMaterials = {
 export type CompatNeutrinoSettings = {
   credentials_configured: boolean
   enabled: boolean
+  legacy_tcp_listener: boolean
   mappings: Array<CompatNeutrinoMapping>
   plain_listen: string
   revision: number
   running: boolean
   runtime_error: (string | null)
   runtime_revision: (number | null)
+  shared_plain: boolean
+  shared_tcp: string
   tls_cert_pem_configured: boolean
   tls_key_pem_configured: boolean
   tls_listen: (string | null)
@@ -187,9 +198,11 @@ export type CompatNeutrinoSettings = {
 export type CompatNeutrinoSettingsInput = {
   credentials?: ((Array<CompatNeutrinoCredential>) | (null))
   enabled: boolean
-  mappings: Array<CompatNeutrinoMappingInput>
+  legacy_tcp_listener?: boolean
+  mappings?: Array<CompatNeutrinoMappingInput>
   plain_listen: string
   revision: number
+  shared_plain?: boolean
   tls_cert_pem?: (string | null)
   tls_key_pem?: (string | null)
   tls_listen?: (string | null)

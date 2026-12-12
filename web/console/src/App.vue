@@ -73,7 +73,7 @@ const {
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
   portHint, publicPort, editingMapping, originalNativeMapping,
   currentNativePort,
-  clientOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+  clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleState()
@@ -191,15 +191,15 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             <a-tab-pane key="route" tab="路由穿透">
               <a-tabs v-if="state.can('page.public') && state.account" v-model:active-key="routeTab">
                 <a-tab-pane key="http" tab="业务路由">
-                  <PublicIngress :account="state.account" :devices="state.devices" :can-configure="state.can('public.manage')"
+                  <PublicIngress :account="state.account" :devices="nativeClients" :can-configure="state.can('public.manage')"
                     :create-revision="webRouteCreateRevision" @history="showConfigurationHistory"
                     @domains="selectPanel({ key: 'public' })" />
                 </a-tab-pane>
                 <a-tab-pane key="websocket" tab="WebSocket TCP/UDP">
-                  <RouteIngressList :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
+                  <RouteIngressList :owner="currentOwner" :clients="nativeClients" :create-revision="routeCreateRevision" />
                 </a-tab-pane>
               </a-tabs>
-              <RouteIngressList v-else :owner="currentOwner" :clients="state.devices" :create-revision="routeCreateRevision" />
+              <RouteIngressList v-else :owner="currentOwner" :clients="nativeClients" :create-revision="routeCreateRevision" />
             </a-tab-pane>
             <a-tab-pane key="visitor" tab="访问者穿透">
               <MappingTable :mappings="visitorMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
@@ -220,7 +220,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <a-button type="primary" @click="openDevice">添加客户端</a-button>
             </template>
           </ClientList>
-          <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="state.devices" :can-configure="state.can('diagnostics.run')" />
+          <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="nativeClients" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <TargetPresets v-else-if="panel === 'targetPresets'"
             :can-manage="state.can('targetPresets.manage')" />
@@ -235,7 +235,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           <NotificationCenter v-else-if="panel === 'notifications'" :is-admin="isAdmin"
             :devices="state.devices" :mappings="state.mappings" />
           <NotificationTemplates v-else-if="panel === 'notificationTemplates'" />
-          <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="state.devices"
+          <RotationCenter v-else-if="panel === 'rotation'" :key="rotationDevice ?? 'rotation'" :devices="nativeClients"
             :initial-device="rotationDevice" :can-configure="state.can('rotation.manage')" :can-view-gateway="isAdmin"
             :can-manage-gateway="isAdmin && state.can('rotation.manage')" />
           <div v-else-if="panel === 'accounts'" class="account-settings">
@@ -258,7 +258,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
     <TwoFactorSettings v-if="state.phase === 'ready' && dialog === 'twoFactor'"
       @close="dialog = null" @changed="updateTwoFactorStatus" />
     <MappingDetailsDrawer v-if="mappingDetail" :key="mappingDetail.path"
-      :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="state.devices" :busy="busy"
+      :mapping="mappingDetail" :details-tab="mappingDetailTab" :detail-metrics="detailMetrics" :devices="nativeClients" :busy="busy"
       :observed-at="state.statusObservedAt" :native="Boolean(native)" :public-port="publicPort"
       @close="mappingDetail = undefined" @edit="openMapping(mappingDetail, undefined, true)" @retry="retryMapping(mappingDetail)"
       @versions="mappingVersionsPath = mappingDetail.path" @disable="disablingMappingPath = mappingDetail.path"
@@ -270,7 +270,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
     <MappingTypePicker v-if="chooseMappingType && state.can('mappings.create')" :initial="mappingTab === 'activeLinks' ? 'native' : mappingTab" :native-available="Boolean(native)"
       :visitor-available="state.can('mappings.configureVisitors')"
       @select="startMapping" @close="chooseMappingType = false" />
-    <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" @close="createdClient = undefined" />
+    <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" :mqtt="createdClient.mqtt" @close="createdClient = undefined" />
     <BusinessDrawer v-if="dialog !== null && canSubmitDialog" :dirty="dialogDirty"
       :title="dialog === 'mapping' ? (editingMapping ? '编辑穿透映射' : '新建穿透映射') : dialog === 'device' ? '添加客户端' : dialog === 'account' ? '新建用户' : '修改密码'"
       :busy="busy" @close="dialog = null">
@@ -298,7 +298,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               { value: 'direct', label: '优先直连（XTCP）', disabled: ingressProtocol !== 'tcp' },
             ]" />
           </a-form-item>
-          <VisitorSourceFields v-if="!editingMapping" v-model="source" :devices="state.devices" :provider="mapping.provider" />
+          <VisitorSourceFields v-if="!editingMapping" v-model="source" :devices="nativeClients" :provider="mapping.provider" />
         </template>
         <a-form-item label="目标客户端" html-for="mapping-provider" required>
           <a-select id="mapping-provider" aria-label="目标客户端" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
@@ -331,10 +331,13 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         </template>
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" layout="vertical" @finish="submit">
+        <a-form-item v-if="typeOptions.length > 1" label="客户端类型" html-for="new-client-type" required>
+          <a-select id="new-client-type" aria-label="客户端类型" v-model:value="newDevice.client_type" :options="typeOptions" />
+        </a-form-item>
         <a-form-item label="客户端名称" html-for="new-client-label" required>
           <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="60" />
         </a-form-item>
-        <ClientAccessFields v-model="newDevice.access" :disabled="busy" />
+        <ClientAccessFields v-if="newDevice.client_type === 'native'" v-model="newDevice.access" :disabled="busy" />
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号" html-for="new-account-name" required><a-input id="new-account-name" v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
