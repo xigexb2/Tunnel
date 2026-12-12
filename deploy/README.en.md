@@ -12,7 +12,7 @@ The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain
 
 ## Start with Docker Compose
 
-Run one gateway instance on Linux. Use separate deployment directories for the gateway and each client, then copy the corresponding Compose files. Both images include `/app/app.yml`. Replace `RELEASE_TAG` in both templates with the tag for the same release. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
+Run one gateway instance on Linux. Use separate deployment directories for the gateway and each client, then copy the corresponding Compose files. Both images include `/app/app.yml`. The release archive already contains the image tags. When using the source templates, replace `RELEASE_TAG` with the same release tag in both files. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
 
 When switching to the current cryptographic policy, use a dedicated empty database and new CA material for the gateway. Enroll each client again with an empty identity directory. [Fresh installation](../docs/en/setup.md)
 
@@ -45,12 +45,14 @@ Tunnel uses the following default listeners.
 | --- | --- |
 | `9650/TCP` | Web console and management API over HTTP/1.1 and cleartext HTTP/2. |
 | `9650/UDP` | Client enrollment and transport token retrieval over PQC HTTP/3. |
-| `9651/TCP` | Business control protocol (MessagePack). Mutual TLS control connection with device-certificate and transport-token verification. |
+| `9651/TCP` | Native clients establish a MessagePack control session over mutual TLS. FRP and Neutrino clients can share this port when their protocols are enabled. |
 | `9652/TCP`, `9652/UDP` | Work relay protocol (MessagePack). TCP carries TCP/TLS, WS with inner TLS, and WSS. UDP carries QUIC. Work connections use a device certificate, transport token, and work ticket. |
 | `9653/TCP`, `9653/UDP` | Visitor protocol (MessagePack). TCP carries WSS and TCP/TLS. UDP carries QUIC and XTCP probing. Application traffic requires a device certificate, transport token, and mapping grant. |
-| `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. Allow UDP from other hosts. |
+| `9654/UDP` | Native KCP work relay and FRP KCP share this listener. Allow UDP from other hosts. |
 
-For FRP or Neutrino Proxy, sign in as an administrator and open **System → Compatibility Clients** (系统 → 兼容客户端). Configure listeners, credentials, and TLS on the corresponding tab. Both are disabled by default. Tunnel retains saved settings in the database. Allow access to the control and business ports in use. With bridge networking, publish those ports too. [FRP setup](../docs/en/frp.md) · [Neutrino Proxy setup](../docs/en/neutrino.md)
+FRP and Neutrino Proxy are disabled by default. Enable the protocol and configure its gateway certificate under **System → Compatibility Clients**. Create each instance under **Clients → List** and open its details to obtain its configuration and certificate files. FRP uses the instance's client ID, key, and individual certificate. Neutrino uses the instance's key and the protocol's shared JKS truststore. FRP QUIC requires a dedicated UDP listener. [FRP setup](../docs/en/frp.md) · [Neutrino Proxy setup](../docs/en/neutrino.md)
+
+Allow access to the control and business ports in use. With bridge networking, publish those ports. If NAT translates port numbers, set the corresponding `TUNNEL_ADVERTISED_CONTROL_PORT`, `TUNNEL_ADVERTISED_WEB_PORT`, `TUNNEL_ADVERTISED_QUIC_PORT`, and `TUNNEL_ADVERTISED_KCP_PORT` variables in the server's `.env` so exported client configurations use the reachable ports. [Server settings](../docs/en/reference.md#server-configuration)
 
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Tunnel-controlled TLS 1.3 and QUIC listeners use ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 

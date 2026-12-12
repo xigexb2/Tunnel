@@ -134,7 +134,16 @@ def package_native(revision, version, cross_compiled):
 
 def package_compose(revision, version):
     entries = [("LICENSE", ROOT / "LICENSE", 0o644)]
-    for filename in ("README.md", "README.en.md", "nginx-console.conf", "server.yml", "client.yml"):
+    workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    repository = workspace["workspace"]["package"]["repository"]
+    for filename in ("README.md", "README.en.md"):
+        # 发布包保留部署模板的本地链接，其他资料链接到本次构建对应的源码提交。
+        guide = (ROOT / "deploy" / filename).read_text(encoding="utf-8")
+        guide = guide.replace("](../docs/", f"]({repository}/blob/{revision}/docs/")
+        guide = guide.replace("](monitor/)", f"]({repository}/tree/{revision}/deploy/monitor)")
+        guide = guide.replace("](smoke/", f"]({repository}/blob/{revision}/deploy/smoke/")
+        entries.append((f"deploy/{filename}", guide.encode("utf-8"), 0o644))
+    for filename in ("nginx-console.conf", "server.yml", "client.yml"):
         entries.append((f"deploy/{filename}", ROOT / "deploy" / filename, 0o644))
     for role in ROLES:
         relative = f"deploy/{role}/docker-compose.yml"

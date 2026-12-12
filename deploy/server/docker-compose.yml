@@ -10,6 +10,11 @@ services:
       - "no-new-privileges:true"
     environment:
       TUNNEL_HOST: "${TUNNEL_HOST:?请设置客户端使用的网关域名或地址}"
+      # 网关经端口转发时，客户端配置使用对应的对外端口。
+      TUNNEL_ADVERTISED_CONTROL_PORT:
+      TUNNEL_ADVERTISED_WEB_PORT:
+      TUNNEL_ADVERTISED_QUIC_PORT:
+      TUNNEL_ADVERTISED_KCP_PORT:
       TUNNEL_DATABASE_URL:
       # 仅用于空库安装时创建 admin，初始化成功后可移除。
       TUNNEL_INIT_ADMIN_PASSWORD:

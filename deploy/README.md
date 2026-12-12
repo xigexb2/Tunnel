@@ -12,7 +12,7 @@
 
 ## Docker Compose 启动
 
-在 Linux 部署一个网关实例，并在网关和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。将模板中的 `RELEASE_TAG` 替换为同一版本的实际镜像标签。在各自的部署目录运行 `docker compose pull server` 或 `docker compose pull client`，也可加载已构建的对应镜像。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
+在 Linux 部署一个网关实例，并在网关和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。发布包已填入镜像标签。使用源码模板时，将两端的 `RELEASE_TAG` 替换为同一版本的镜像标签。在各自的部署目录运行 `docker compose pull server` 或 `docker compose pull client`，也可加载已构建的对应镜像。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
 启用当前密码套件时，为网关准备专用空库和新的 CA 材料，为各客户端准备空的身份目录并重新登记。 [全新安装](../docs/zh-cn/setup.md)
 
@@ -45,12 +45,14 @@
 | --- | --- |
 | `9650/TCP` | 管理台和管理 API，提供 HTTP/1.1 和明文 HTTP/2。 |
 | `9650/UDP` | 客户端领证和传输口令领取，使用 PQC HTTP/3。 |
-| `9651/TCP` | 业务控制协议（MessagePack）。双向 TLS 控制连接，校验设备证书和通信口令。 |
+| `9651/TCP` | 原生客户端通过双向 TLS 建立 MessagePack 控制连接。启用 FRP 或中微子后，这些客户端也可从此端口接入。 |
 | `9652/TCP`、`9652/UDP` | 工作中继协议（MessagePack）。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。工作连接需要设备证书、通信口令和工作票据。 |
 | `9653/TCP`、`9653/UDP` | 访问者协议（MessagePack）。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。业务连接按设备证书、通信口令和映射授权校验。 |
-| `9654/UDP` | KCP 工作中继，默认监听 `0.0.0.0:9654`。跨主机使用时放行 UDP。 |
+| `9654/UDP` | 原生 KCP 工作中继与 FRP KCP 共享此入口。跨主机使用时放行 UDP。 |
 
-接入 FRP 或中微子 Proxy 时，以管理员身份打开「系统 → 兼容客户端」，在各自标签页配置入口、凭据和 TLS。两种入口默认关闭，保存的设置由数据库保留。放行实际使用的控制端口和业务端口。使用桥接网络时，另行发布这些端口。 [FRP 接入](../docs/zh-cn/frp.md) · [中微子 Proxy 接入](../docs/zh-cn/neutrino.md)
+FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端」开启对应协议并配置网关证书，随后在「客户端 → 列表」添加实例。打开实例详情即可取得配置和证书。FRP 使用该实例的客户端 ID、密钥和独立证书，中微子使用该实例的密钥及协议共享的 JKS 信任库。FRP QUIC 需要单独启用 UDP 监听。 [FRP 接入](../docs/zh-cn/frp.md) · [中微子 Proxy 接入](../docs/zh-cn/neutrino.md)
+
+放行实际使用的控制端口和业务端口。使用桥接网络时发布对应端口。外部端口经 NAT 转换时，可在服务端部署目录的 `.env` 中分别设置 `TUNNEL_ADVERTISED_CONTROL_PORT`、`TUNNEL_ADVERTISED_WEB_PORT`、`TUNNEL_ADVERTISED_QUIC_PORT` 和 `TUNNEL_ADVERTISED_KCP_PORT`，使导出的客户端配置使用可达的端口号。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
 
 业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。Tunnel 控制的 TLS 1.3 和 QUIC 入口采用 ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
 
