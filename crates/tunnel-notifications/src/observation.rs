@@ -105,24 +105,22 @@ async fn observe_devices(state: &State, event: &str, cursor: &mut Cursor, now: i
             .await?;
         let count = devices.len() as i64;
         for device in devices {
-            let lease = state
+            if event == "device_offline" {
+                observe_device_presence(state, &rule, &device.id, now).await?;
+            } else if let Some(expires) = state
                 .db
                 .notification_certificate_expiry(&rule.owner, &device.id)
-                .await?;
-            if let Some(expires) = lease {
-                if event == "device_offline" {
-                    observe_device_presence(state, &rule, &device.id, now).await?;
-                } else {
-                    let observation = event_record(
-                        &rule,
-                        &device.id,
-                        expires.saturating_sub(now) <= CERT_WARNING_SECS,
-                        now,
-                        "客户端证书即将到期",
-                        "客户端证书恢复有效期",
-                    );
-                    state.db.observe_alert(&rule, &observation).await?;
-                }
+                .await?
+            {
+                let observation = event_record(
+                    &rule,
+                    &device.id,
+                    expires.saturating_sub(now) <= CERT_WARNING_SECS,
+                    now,
+                    "客户端证书即将到期",
+                    "客户端证书恢复有效期",
+                );
+                state.db.observe_alert(&rule, &observation).await?;
             }
             cursor.after_resource = Some(device.id);
         }
@@ -150,7 +148,15 @@ async fn observe_device_presence(
         DevicePresence::Waiting => return Ok(()),
         DevicePresence::Disconnected(since) => (true, since),
         DevicePresence::Unobserved(since) => {
-            // 网关冷启动时按默认心跳周期确认缺少现场基准的设备。
+            // 只有已领证的原生设备可在冷启动时推断离线，兼容客户端以实际控制连接为准。
+            if state
+                .db
+                .notification_certificate_expiry(&rule.owner, device)
+                .await?
+                .is_none()
+            {
+                return Ok(());
+            }
             let wait = heartbeat_timeout_secs(HEARTBEAT_DEFAULT_SECS) as i64;
             let mut effective = rule.clone();
             effective.fire_after_secs = rule.fire_after_secs.saturating_add(wait);
