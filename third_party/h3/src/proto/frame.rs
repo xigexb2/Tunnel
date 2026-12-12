@@ -18,6 +18,7 @@ use super::{
 #[derive(Debug, PartialEq)]
 pub enum FrameError {
     Malformed,
+    ExcessiveLoad,
     UnsupportedFrame(u64), // Known frames that should generate an error
     UnknownFrame(u64),     // Unknown frames that should be ignored
     InvalidFrameValue,
@@ -33,6 +34,7 @@ impl fmt::Display for FrameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FrameError::Malformed => write!(f, "frame is malformed"),
+            FrameError::ExcessiveLoad => write!(f, "frame exceeds the receive limit"),
             FrameError::UnsupportedFrame(c) => write!(f, "frame 0x{:x} is not allowed h3", c),
             FrameError::UnknownFrame(c) => write!(f, "frame 0x{:x} ignored", c),
             FrameError::InvalidFrameValue => write!(f, "frame value is invalid"),
@@ -77,6 +79,8 @@ impl From<usize> for PayloadLen {
 
 impl Frame<PayloadLen> {
     pub const MAX_ENCODED_SIZE: usize = VarInt::MAX_SIZE * 7;
+    // Tunnel 的解码字段段上限为 32 KiB，为 QPACK 编码及控制帧留出余量。
+    const MAX_BUFFERED_PAYLOAD: u64 = 256 * 1024;
 
     /// Decodes a Frame from the stream according to <https://www.rfc-editor.org/rfc/rfc9114#section-7.1>
     pub fn decode<T: Buf>(buf: &mut T) -> Result<Self, FrameError> {
@@ -98,9 +102,14 @@ impl Frame<PayloadLen> {
             .map_err(|_| FrameError::Incomplete(remaining + 1))?;
 
         if ty == FrameType::DATA {
-            return Ok(Frame::Data((len as usize).into()));
+            let len = usize::try_from(len).map_err(|_| FrameError::ExcessiveLoad)?;
+            return Ok(Frame::Data(len.into()));
         }
 
+        // 需要完整缓存的帧在继续读取载荷前检查长度。DATA 载荷由流逐块读取。
+        if len > Self::MAX_BUFFERED_PAYLOAD {
+            return Err(FrameError::ExcessiveLoad);
+        }
         if buf.remaining() < len as usize {
             return Err(FrameError::Incomplete(2 + len as usize));
         }

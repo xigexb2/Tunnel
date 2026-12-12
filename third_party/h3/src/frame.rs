@@ -282,6 +282,9 @@ impl FrameDecoder {
                 Err(frame::FrameError::Malformed) => {
                     return Err(FrameStreamError::Proto(FrameProtocolError::Malformed));
                 }
+                Err(frame::FrameError::ExcessiveLoad) => {
+                    return Err(FrameStreamError::Proto(FrameProtocolError::ExcessiveLoad));
+                }
             }
         }
     }
@@ -299,6 +302,7 @@ pub enum FrameStreamError {
 /// Protocol specific errors that can occur while decoding frames in a stream
 pub enum FrameProtocolError {
     Malformed,
+    ExcessiveLoad,
     ForbiddenFrame(u64), // Known (http2) frames that should generate an error
     InvalidFrameValue,
     Settings(SettingsError),
