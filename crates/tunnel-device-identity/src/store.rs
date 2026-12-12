@@ -31,8 +31,8 @@ impl<'a> IdentityStore<'a> {
             create.mode(0o700);
         }
         create.create(dir).context("创建设备身份目录")?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
+        let mut options = identity_open_options();
+        options.write(true).create(true).truncate(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -41,6 +41,7 @@ impl<'a> IdentityStore<'a> {
         let lock = options
             .open(dir.join("identity.lock"))
             .context("打开设备身份轮换锁")?;
+        ensure!(lock.metadata()?.is_file(), "设备身份轮换锁须为普通文件");
         lock.try_lock()
             .context("设备身份正在签发或轮换，稍后重试")?;
         Ok(Self { dir, _lock: lock })
@@ -154,7 +155,7 @@ pub(super) fn read_identity_file(
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    let file = File::open(path)?;
+    let file = identity_open_options().open(path)?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "设备身份必须为普通文件");
     #[cfg(unix)]
@@ -175,4 +176,16 @@ pub(super) fn read_identity_file(
         limit
     );
     Ok(Some(bytes))
+}
+
+/// 在打开时约束最终路径组件，由调用方核对已打开句柄的类型和权限。
+fn identity_open_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options
 }

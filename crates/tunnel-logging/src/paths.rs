@@ -170,6 +170,14 @@ pub(crate) fn open_regular(path: &Path, options: &OpenOptions) -> io::Result<Fil
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    #[cfg(unix)]
+    let options = {
+        use std::os::unix::fs::OpenOptionsExt;
+        // 在内核打开文件时再次约束末级链接和特殊文件，避免检查与打开之间的路径替换。
+        let mut options = options.clone();
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options
+    };
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(non_regular(path));

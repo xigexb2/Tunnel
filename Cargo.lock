@@ -5046,6 +5046,7 @@ name = "tunnel-device-identity"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -5130,6 +5131,7 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "flate2",
+ "libc",
  "serde",
  "time",
  "tracing",
