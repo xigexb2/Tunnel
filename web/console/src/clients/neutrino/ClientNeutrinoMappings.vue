@@ -35,19 +35,29 @@ async function request(suffix = 'neutrino-mappings', method = 'GET', payload?: u
   error.value = ''
   try {
     const next = await api<Snapshot>(path, method, payload, controller.signal)
-    if (!controller.signal.aborted) data.value = next
+    if (controller.signal.aborted) return false
+    data.value = next
+    return true
   } catch (reason) {
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted) return false
     error.value = reason instanceof Error ? reason.message : '操作失败，请刷新后重试'
-    if (reason instanceof ApiError && reason.status === 409) data.value = undefined
+    if (method !== 'GET' && reason instanceof ApiError && reason.status === 409) {
+      try {
+        const latest = await api<Snapshot>('/clients/' + encodeURIComponent(props.clientId) + '/neutrino-mappings', 'GET', undefined, controller.signal)
+        if (!controller.signal.aborted) data.value = latest
+      } catch (refreshError) {
+        if (!controller.signal.aborted && refreshError instanceof Error) error.value = refreshError.message
+      }
+    }
+    return false
   } finally {
     if (!controller.signal.aborted) busy.value = false
   }
 }
 
-function save(mappings: NeutrinoMapping[]) {
-  if (!data.value || busy.value) return
-  void request('neutrino-mappings', 'PUT', { revision: data.value.revision, mappings })
+async function save(mappings: NeutrinoMapping[]) {
+  if (!data.value || busy.value) return false
+  return request('neutrino-mappings', 'PUT', { revision: data.value.revision, mappings })
 }
 
 function removeLegacy() {
@@ -68,9 +78,9 @@ onScopeDispose(() => current?.abort())
       <template #action><a-button size="small" :disabled="busy" @click="request()">刷新</a-button></template>
     </a-alert>
     <a-spin :spinning="busy">
-      <NeutrinoMappings v-if="data" :provider-id="clientId" :model-value="data.mappings" :disabled="busy"
+      <NeutrinoMappings v-if="data" :provider-id="clientId" :mappings="data.mappings" :disabled="busy" :save="save" :save-error="error"
         :can-create="state.can('mappings.create')" :can-edit="state.can('mappings.edit')" :can-delete="state.can('mappings.delete')"
-        @update:model-value="save" />
+      />
     </a-spin>
     <a-alert v-if="legacy && data?.legacy_count" type="info" show-icon :message="`已关联 ${data.legacy_count} 条旧版中微子凭据`">
       <template v-if="state.can('clients.key')" #action>

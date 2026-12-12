@@ -4,12 +4,6 @@
   data: 2026-12-12T13:33:24+08:00
   since: 0.0.2
 -->
-<!--
-  编辑写入 frpc.toml 的 TCP 和 UDP 代理条目。
-  创建时间：2026-12-12T13:33:24+08:00
-  版本：0.0.2
-  作者：xigexb
--->
 <script setup lang="ts">
 import { useId } from 'vue'
 import type { DeploymentProxy } from './api'

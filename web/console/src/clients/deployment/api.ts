@@ -4,12 +4,6 @@
  * data: 2026-12-12T13:33:24+08:00
  * since: 0.0.2
  */
-/**
- * 交换客户端部署选项、敏感配置及下载附件。
- * 创建时间：2026-12-12T13:33:24+08:00
- * 版本：0.0.2
- * 作者：xigexb
- */
 import { api } from '../../api'
 import { credentialApi, credentialAttachment } from '../../accounts/credential-api'
 

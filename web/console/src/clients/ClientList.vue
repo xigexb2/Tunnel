@@ -63,6 +63,11 @@ function clearChecked() {
 
 watch([keyword, status, clientType, page, pageSize], clearChecked)
 watch([keyword, status, clientType], () => { page.value = 1 })
+// 全量快照中的客户端可能已在另一窗口删除，及时关闭旧实例的详情和编辑表单。
+watch(() => props.devices, devices => {
+  if (selected.value && !devices.some(row => row.id === selected.value?.id)) selected.value = undefined
+  if (editing.value && !devices.some(row => row.id === editing.value?.id)) editing.value = undefined
+})
 const clientRevision = computed(() => JSON.stringify(props.devices.map(device =>
   [device.id, device.label, device.online, device.protocol_enabled, device.client_type, device.has_legacy_neutrino])))
 watch([keyword, status, clientType, page, pageSize, revision, clientRevision, () => state.account?.username], (_, previous, cleanup) => {
@@ -145,7 +150,7 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
       <a-input-search v-model:value="keyword" aria-label="搜索客户端" placeholder="搜索名称、客户端 ID" allow-clear :maxlength="128" />
       <a-select v-model:value="status" :options="statusOptions" aria-label="客户端连接状态" />
       <a-select v-model:value="clientType" :options="types" aria-label="筛选客户端类型" />
-      <a-button :loading="loading" @click="revision++">刷新</a-button>
+      <a-button :loading="loading" @click="reloadClients">刷新</a-button>
       <div v-if="$slots.actions" class="client-list-actions"><slot name="actions" /></div>
     </div>
     <div v-if="canDelete && checkedClients.length" class="client-list-selection">

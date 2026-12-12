@@ -14,15 +14,18 @@ import { checkedMapping, maxMappings, udpDefaults } from './neutrino-fields'
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{
   disabled: boolean
+  mappings: NeutrinoMapping[]
+  save: (mappings: NeutrinoMapping[]) => Promise<boolean>
+  saveError: string
   providerId?: string
   canCreate?: boolean
   canEdit?: boolean
   canDelete?: boolean
 }>(), { canCreate: true, canEdit: true, canDelete: true })
-const mappings = defineModel<NeutrinoMapping[]>({ required: true })
 const id = useId()
 const draft = ref<NeutrinoMapping>()
-const originalKey = ref<string>()
+const originalMapping = ref<NeutrinoMapping>()
+const originalKey = computed(() => originalMapping.value && key(originalMapping.value))
 const dirty = ref(false)
 const error = ref('')
 const protocols = [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]
@@ -35,27 +38,32 @@ function key(row: NeutrinoMapping) {
 }
 
 /** 将表格行与持久化设置分开，避免提交界面字段。 */
-const rows = computed(() => mappings.value.map(mapping => ({ ...mapping, endpoint: key(mapping) })))
+const rows = computed(() => props.mappings.map(mapping => ({ ...mapping, endpoint: key(mapping) })))
 
 /** 从当前设置复制映射，新增时采用常见的本机目标和 UDP 默认值。 */
 function open(mapping?: NeutrinoMapping) {
   dirty.value = false
   error.value = ''
-  originalKey.value = mapping ? key(mapping) : undefined
+  originalMapping.value = mapping && props.mappings.find(row => key(row) === key(mapping))
   draft.value = mapping ? { ...udpDefaults, ...mapping } : {
     provider_id: props.providerId ?? '', protocol: 'tcp', listen_port: 0, target_host: '127.0.0.1', target_port: 0, ...udpDefaults,
   }
 }
 
 /** 验证端口和目标，将映射写入待保存列表。 */
-function apply() {
-  if (!draft.value) return
+async function apply() {
+  if (!draft.value || props.disabled) return
   try {
+    error.value = ''
     const original = originalKey.value
-    const peers = mappings.value.filter(mapping => key(mapping) !== original)
+    if (original && JSON.stringify(props.mappings.find(row => key(row) === original)) !== JSON.stringify(originalMapping.value)) {
+      throw new Error('这条映射已被其他操作修改或删除，请关闭编辑框并核对最新记录。')
+    }
+    const peers = props.mappings.filter(mapping => key(mapping) !== original)
     const updated = checkedMapping(draft.value, peers)
-    mappings.value = original ? mappings.value.map(mapping => key(mapping) === original ? updated : mapping) : [...peers, updated]
-    draft.value = undefined
+    const next = original ? props.mappings.map(mapping => key(mapping) === original ? updated : mapping) : [...peers, updated]
+    if (await props.save(next)) draft.value = undefined
+    else error.value = props.saveError || '映射未保存，请重试。'
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '映射格式有误。'
   }
@@ -63,7 +71,7 @@ function apply() {
 
 /** 删除待保存列表中的一行，并将焦点移回添加操作。 */
 async function remove(row: NeutrinoMapping) {
-  mappings.value = mappings.value.filter(mapping => key(mapping) !== key(row))
+  if (props.disabled || !await props.save(props.mappings.filter(mapping => key(mapping) !== key(row)))) return
   await nextTick()
   document.getElementById(`${id}-add`)?.focus()
 }
@@ -102,9 +110,9 @@ function target(row: NeutrinoMapping) {
     </business-table>
   </section>
 
-  <BusinessDrawer v-if="draft" :title="originalKey ? '编辑中微子端口映射' : '添加中微子端口映射'" :dirty="dirty" @close="draft = undefined">
+  <BusinessDrawer v-if="draft" :title="originalKey ? '编辑中微子端口映射' : '添加中微子端口映射'" :dirty="dirty" :busy="disabled" @close="draft = undefined">
     <a-alert v-if="error" class="mapping-error" type="error" show-icon :message="error" role="alert" />
-    <a-form :model="draft" layout="vertical" :id="`${id}-form`" @finish="apply" @input="dirty = true">
+    <a-form :model="draft" :disabled="disabled" layout="vertical" :id="`${id}-form`" @finish="apply" @input="dirty = true">
       <a-form-item v-if="!providerId" label="提供端 ID" :html-for="`${id}-provider`" required extra="填写 Tunnel 中已登记的提供端 ID。">
         <a-input :id="`${id}-provider`" v-model:value="draft.provider_id" autocomplete="off" aria-required="true" />
       </a-form-item>
@@ -136,8 +144,8 @@ function target(row: NeutrinoMapping) {
       </div>
     </a-form>
     <template #footer="{ requestClose }">
-      <a-button @click="requestClose">取消</a-button>
-      <a-button type="primary" html-type="submit" :form="`${id}-form`">应用映射</a-button>
+      <a-button :disabled="disabled" @click="requestClose">取消</a-button>
+      <a-button type="primary" :loading="disabled" html-type="submit" :form="`${id}-form`">应用映射</a-button>
     </template>
   </BusinessDrawer>
 </template>

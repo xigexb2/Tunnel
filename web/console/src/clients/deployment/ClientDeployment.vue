@@ -4,15 +4,10 @@
   data: 2026-12-12T13:36:03+08:00
   since: 0.0.2
 -->
-<!--
-  在当前客户端范围内预览、复制和下载可部署配置及证书。
-  创建时间：2026-12-12T13:36:03+08:00
-  版本：0.0.2
-  作者：xigexb
--->
 <script setup lang="ts">
 import { message } from 'ant-design-vue'
 import { computed, nextTick, onMounted, onScopeDispose, ref, useId, watch } from 'vue'
+import { ApiError } from '../../api'
 import { deploymentApi, maskedConfiguration, saveAttachment } from './api'
 import type { ClientKind, DeploymentDraft, DeploymentOptions, DeploymentPreview, DeploymentProxy, FrpTransport } from './api'
 import FrpInstanceCertificate from './FrpInstanceCertificate.vue'
@@ -179,7 +174,12 @@ async function download(file?: string, jksPassword?: string) {
   } catch (reason) {
     if (current.signal.aborted) return
     const detail = reason instanceof Error ? reason.message : '下载文件失败'
-    if (secretFile.value !== undefined) downloadError.value = detail
+    // 设置或证书已变更，关闭密码框并撤下过期的预览和下载入口。
+    if (reason instanceof ApiError && reason.status === 409) {
+      clearPreview()
+      options.value = undefined
+      error.value = detail
+    } else if (secretFile.value !== undefined) downloadError.value = detail
     else error.value = detail
   } finally {
     if (active === current) { active = undefined; busy.value = false }

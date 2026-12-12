@@ -4,12 +4,6 @@
   data: 2026-12-12T13:34:11+08:00
   since: 0.0.2
 -->
-<!--
-  管理当前 FRP 实例的证书签发、导入和吊销。
-  创建时间：2026-12-12T13:34:11+08:00
-  版本：0.0.2
-  作者：xigexb
--->
 <script setup lang="ts">
 import { message } from 'ant-design-vue'
 import { onMounted, onScopeDispose, ref, useId } from 'vue'
