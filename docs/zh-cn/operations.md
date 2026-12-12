@@ -77,4 +77,6 @@
 3. 用 `devices --recovery-id <编号>` 列出待核验设备。执行 `reset --recovery-id <编号> --admin-password-file <文件>` 废止旧凭据与授权，清除双因素认证绑定，并暂停现有映射及通知渠道。对已完成核验、归属账号有权接入的设备，用 `issue-device-key --recovery-id <编号> --device <设备编号> --output <新文件>` 签发登记密钥，并通过可信渠道交付。
 4. 从 `enter` 记录的隔离时间起至少等待 30 秒，再运行 `finish --recovery-id <编号> --confirm-isolation`。在隔离网络中启动网关，按核验结果恢复成员与设备授权，重新领证，逐项验证映射和通知后开放入口。 [受控恢复实现](../../crates/tunnel-storage/src/database/maintenance/recovery.rs) · [CLI 参数](../../apps/server/src/database_maintenance/recovery.rs)
 
+受控恢复的 `reset` 同时停用 FRP 和中微子入口，清除旧 FRP 共享 Token、OIDC 策略和中微子 License Key。入口 TLS 配置和中微子业务映射保留供复核。恢复服务前，为核验过的客户端签发新密钥，检查对应映射与证书，再按需启用兼容入口。
+
 客户端保留自身的数据目录、登记密钥、信任材料与连接配置。受控恢复重新签发登记密钥时，按核验后的客户端配置重新领证。 [客户端初始化](setup.md#添加并启动客户端)

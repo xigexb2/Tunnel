@@ -111,7 +111,8 @@ pub(crate) async fn recover(args: RecoveryArgs) -> Result<()> {
                 recovery::reset(
                     database,
                     recovery_id.parse().context("恢复编号无效")?,
-                    &hash
+                    &hash,
+                    tunnel_management::compat_clients::reset_credentials,
                 )
                 .await?
             )

@@ -7,6 +7,9 @@ use zeroize::Zeroizing;
 const MAX_SETTINGS_BYTES: usize = 2 * 1024 * 1024;
 
 impl DeviceKeyCipher {
+    /// 管理接口及离线恢复共同使用的兼容入口配置记录
+    pub const COMPAT_CLIENT_SETTINGS: (&str, &str) = ("compat_clients", "settings");
+
     /// 将 FRP 签发材料绑定至 CA 或指定设备及其证书指纹。
     pub fn seal_frp_material(&self, binding: &str, material: &[u8]) -> Result<Vec<u8>> {
         ensure!(

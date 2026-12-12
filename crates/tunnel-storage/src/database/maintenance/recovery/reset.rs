@@ -1,10 +1,45 @@
 //! 重新建立授权前，清除恢复点中的旧凭据并暂停业务配置。
 
 use super::sql;
-use crate::Backend;
 use crate::accounts::{ACCOUNT_LAYOUT, accounts_need_admin};
-use crate::database::connection::{MaintenanceSession, RuntimeConnection};
+use crate::database::connection::{Bind, MaintenanceSession, RuntimeConnection};
+use crate::{Backend, DEVICE_KEY_SECRET, DeviceKeyCipher};
 use anyhow::{Result, ensure};
+use zeroize::Zeroizing;
+
+/// 仅重写已配置的兼容入口，损坏的密文或部署密钥会中止整个恢复事务
+pub(super) async fn compat_clients(
+    tx: &mut MaintenanceSession<'_>,
+    backend: Backend,
+    reset: impl FnOnce(&DeviceKeyCipher, &[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let (namespace, key) = DeviceKeyCipher::COMPAT_CLIENT_SETTINGS;
+    let sealed = match tx.runtime_bytes(namespace, key).await {
+        Ok(value) => value,
+        Err(sqlx::Error::RowNotFound) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let secret = Zeroizing::new(
+        tx.runtime_bytes(DEVICE_KEY_SECRET.0, DEVICE_KEY_SECRET.1)
+            .await?,
+    );
+    let replacement = reset(&DeviceKeyCipher::new(&secret)?, &sealed)?;
+    let changed = tx
+        .execute(
+            &sql(
+                backend,
+                "UPDATE runtime_state SET state_value=? WHERE namespace=? AND state_key=?",
+            ),
+            &[
+                Bind::Binary(&replacement),
+                Bind::Binary(namespace.as_bytes()),
+                Bind::Binary(key.as_bytes()),
+            ],
+        )
+        .await?;
+    ensure!(changed == 1, "兼容客户端恢复记录已变更");
+    Ok(())
+}
 
 /// 在调用方持有的维护事务中重置认证材料与相关恢复状态
 pub(super) async fn reset(

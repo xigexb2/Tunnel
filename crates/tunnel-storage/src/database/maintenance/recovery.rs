@@ -178,6 +178,7 @@ pub async fn reset(
     endpoint: Endpoint<'_>,
     recovery_id: Uuid,
     password_hash: &str,
+    reset_compat: impl FnOnce(&DeviceKeyCipher, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<RecoveryState> {
     let backend = endpoint.backend;
     let (mut locked, state) = active(endpoint, recovery_id).await?;
@@ -191,6 +192,7 @@ pub async fn reset(
     let mut tx = locked.connection.begin(false).await?;
     let session = &mut tx.session();
     reset::reset(session, backend, password_hash).await?;
+    reset::compat_clients(session, backend, reset_compat).await?;
     transition(session, backend, "reenrollment").await?;
     audit(session, backend, recovery_id, "recovery_reset", "").await?;
     tx.commit().await?;

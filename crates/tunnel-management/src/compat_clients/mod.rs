@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 pub use frp::{FrpOptions, FrpSettings, FrpWireProtocol};
 pub use neutrino::{NeutrinoCredential, NeutrinoMapping, NeutrinoProtocol, NeutrinoSettings};
 pub(super) use routes::router;
-pub use store::CompatClients;
+pub use store::{CompatClients, reset_credentials};
 
 const MAX_CERTIFICATE_PEM_BYTES: usize = 64 * 1024;
 

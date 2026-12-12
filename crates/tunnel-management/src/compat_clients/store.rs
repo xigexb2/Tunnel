@@ -1,12 +1,14 @@
 //! 以同一个数据库快照校验两个入口，以各自的修订号控制写入
 mod availability;
 pub(super) mod instance_mappings;
+mod snapshot;
+use snapshot::Settings;
+pub use snapshot::reset_credentials;
 
 use super::{FrpSettings, NeutrinoSettings, Protocol, frp::FrpUpdate, neutrino::NeutrinoUpdate};
 use crate::{ApiError, role_permissions::admin_session};
 use anyhow::{Context, Result};
 use axum::http::{HeaderMap, StatusCode};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{mem, sync::Arc};
 use tokio::sync::{Mutex, Semaphore, watch};
@@ -18,17 +20,10 @@ use zeroize::Zeroizing;
 mod frp_certificates;
 pub(super) use frp_certificates::InvalidFrpClientCertificate;
 
-const NAMESPACE: &str = "compat_clients";
-const KEY: &str = "settings";
+const NAMESPACE: &str = DeviceKeyCipher::COMPAT_CLIENT_SETTINGS.0;
+const KEY: &str = DeviceKeyCipher::COMPAT_CLIENT_SETTINGS.1;
 
 type Validator = dyn Fn(&FrpSettings, &NeutrinoSettings) -> Result<Vec<u16>> + Send + Sync;
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    frp: FrpSettings,
-    neutrino: NeutrinoSettings,
-}
 
 struct PreparedChange {
     sealed: Vec<u8>,
@@ -139,10 +134,7 @@ impl CompatClients {
         let cipher = self.0.cipher.clone();
         tokio::task::spawn_blocking(move || {
             let settings = match &raw {
-                Some(bytes) => {
-                    let clear = cipher.open_compat_clients(bytes)?;
-                    serde_json::from_slice(&clear).context("解析兼容客户端配置失败")?
-                }
+                Some(bytes) => Settings::open(&cipher, bytes)?,
                 None => Settings::default(),
             };
             Ok((raw, settings))
