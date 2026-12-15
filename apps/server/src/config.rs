@@ -1,6 +1,6 @@
 //! 以启动命令的参数定义校验服务端配置，保持配置、环境和命令行一致。
 
-use super::Cli;
+use super::{Cli, Command};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 use serde::Deserialize;
@@ -11,6 +11,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
+use zeroize::Zeroize;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -68,6 +69,7 @@ pub(super) fn parse() -> Result<Cli> {
         }
         path.get_or_insert_with(|| run_path.clone());
     }
+    let mut legacy_password = false;
     if let Some(path) = tunnel_config::select_startup(path, "server.yml")? {
         let path = path
             .canonicalize()
@@ -76,10 +78,14 @@ pub(super) fn parse() -> Result<Cli> {
         let parent = path.parent().context("配置缺少父目录")?;
         let spec = command.find_subcommand("run").context("缺少服务启动定义")?;
         for (key, value) in settings {
-            ensure!(
-                key != "admin_password",
-                "初始管理员密码仅支持 --admin-password 或 TUNNEL_INIT_ADMIN_PASSWORD"
-            );
+            // 旧版配置可能保留管理员初始凭据。只标记来源，不加入命令行或恢复为密码。
+            if matches!(key.as_str(), "admin_password" | "admin_password_file") {
+                legacy_password = true;
+                if let Value::Text(mut secret) = value {
+                    secret.zeroize();
+                }
+                continue;
+            }
             let option = spec
                 .get_arguments()
                 .chain(
@@ -104,7 +110,16 @@ pub(super) fn parse() -> Result<Cli> {
             }
         }
     }
-    Ok(Cli::from_arg_matches(&command.get_matches_from(arguments))?)
+    let matches = command.get_matches_from(arguments);
+    let explicit_database = matches
+        .subcommand_matches("run")
+        .and_then(|args| args.value_source("database"))
+        .is_some_and(|source| source != ValueSource::DefaultValue);
+    let mut cli = Cli::from_arg_matches(&matches)?;
+    if let Command::Run(run) = &mut cli.command {
+        run.finish_config(explicit_database, legacy_password)?;
+    }
+    Ok(cli)
 }
 
 fn append(arguments: &mut Vec<OsString>, option: &Arg, value: Value, parent: &Path) -> Result<()> {

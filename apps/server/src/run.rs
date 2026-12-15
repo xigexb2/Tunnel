@@ -31,6 +31,7 @@ mod neutrino;
 mod relay_args;
 pub(crate) mod signal;
 mod supervisor;
+mod upgrade;
 use ingress::DeviceWebArgs;
 pub(crate) use supervisor::supervise;
 

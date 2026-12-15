@@ -29,6 +29,8 @@ pub(crate) fn verify_recovery_material(materials: &[u8], digest: &str) -> Result
 /// 用于首次导入部署身份及创建管理员的材料来源
 #[derive(Args, Clone)]
 pub(super) struct BootstrapArgs {
+    #[command(flatten)]
+    pub(super) upgrade: super::upgrade::LegacyArgs,
     /// 首次导入外部签发 CA 的目录，须同时提供初始通信口令
     #[arg(long)]
     pki: Option<PathBuf>,
@@ -124,6 +126,7 @@ impl BootstrapArgs {
     /// 从原子登记的数据库快照重建安全材料并完成管理员初始化
     pub(super) async fn load(mut self, database: &Database) -> Result<DeploymentSecurity> {
         let mut binding = database.bootstrap_binding().await?;
+        self.upgrade.check_installation(binding.is_some())?;
         if binding.is_none() {
             self.prepare_certificate_directory().await?;
         }
