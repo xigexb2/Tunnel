@@ -28,6 +28,8 @@ impl Default for AcmeAuthority {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AcmeOptions {
+    /// 首次申请不占用重试次数，零表示失败后仅允许手动重新发起。
+    pub max_retries: u8,
     pub additional_domains: Vec<String>,
     pub key_source: String,
     pub key_algorithm: String,
@@ -47,6 +49,7 @@ pub struct AcmeOptions {
 impl Default for AcmeOptions {
     fn default() -> Self {
         Self {
+            max_retries: 5,
             additional_domains: Vec::new(),
             key_source: "random".into(),
             key_algorithm: "EC256".into(),
@@ -89,6 +92,7 @@ impl AcmeOptions {
 
     /// 写入配置和执行签发前均校验，禁止透传未知选项或无效的服务商参数。
     pub fn validate(&self, provider: DomainAcmeProvider) -> Result<()> {
+        ensure!(self.max_retries <= 10, "自动重试次数须为 0–10 次");
         ensure!(
             self.additional_domains.len() < 100,
             "同一张证书最多包含 100 个域名"

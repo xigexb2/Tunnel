@@ -90,6 +90,10 @@ async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob)
             prepared.next.max(stamp.saturating_add(RETRY_SECS)),
             DomainAcmeOutcome::Issued(&prepared.members),
         ),
+        // failure_count 为本次尝试前的失败数。首次失败不占重试次数。
+        Err(error) if job.policy.failure_count >= i64::from(job.policy.options.max_retries) => {
+            (i64::MAX, DomainAcmeOutcome::Failed(*error))
+        }
         Err(error) => {
             let failures = job.policy.failure_count.clamp(0, 7) as u32;
             let delay = (RETRY_SECS * (1 << failures)).min(MAX_RETRY_SECS) + jitter;
@@ -113,6 +117,9 @@ async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob)
                         .operation(&job.owner, host, "renew", "public_domain_certificate");
                 }
                 tracing::info!(domain = %job.host, provider = job.policy.provider.as_str(), "域名证书 ACME 签发成功");
+            }
+            Err(error) if next == i64::MAX => {
+                tracing::warn!(domain = %job.host, code = error.as_str(), "域名证书签发自动重试已结束，可手动重试")
             }
             Err(error) => {
                 tracing::warn!(domain = %job.host, provider = job.policy.provider.as_str(), code = error.as_str(), "域名证书 ACME 签发待重试")

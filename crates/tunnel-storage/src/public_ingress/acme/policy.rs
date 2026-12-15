@@ -2,7 +2,7 @@
 
 use super::{
     DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, MANUAL_RETRY_COOLDOWN,
-    MAX_SEALED_CREDENTIALS, POLICY_COLUMNS, next_renewal_at, renewal_days, require_dns_name,
+    MAX_SEALED_CREDENTIALS, POLICY_COLUMNS, renewal_days, require_dns_name,
 };
 use crate::{
     Database, NativeTransaction,
@@ -88,8 +88,12 @@ impl Database {
             "SELECT {POLICY_COLUMNS} FROM public_domain_acme_policies WHERE host=? AND owner=?"
         );
         let select = self.adapt_sql(&statement);
-        let certificate = self.sql(
-            "SELECT uploaded_at,expires_at FROM public_domain_certificates WHERE host=? AND owner=?",
+        let (mut next_attempt_at, installed) = self
+            .group_renewal_at(&mut tx, owner, host, &issue, input.renew_before_days, stamp)
+            .await?;
+        ensure!(
+            installed || input.options.key_source != "reuse",
+            "复用私钥要求当前域名已有证书"
         );
         let update = self.sql(
             "UPDATE public_domain_acme_policies SET enabled=?,provider=?,email=?,renew_before_days=?,issue_options=?,sealed_secrets=?,revision=?,
@@ -102,19 +106,6 @@ impl Database {
              VALUES(?,?,?,?,?,?,?,?,?,1,?,0)",
         );
         let policy = native_transaction!(&mut tx, connection, {
-            // 在域名锁内读取实际证书，避免并发换证后继续使用管理入口的旧快照。
-            let installed: Option<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*certificate))
-                .bind(host)
-                .bind(owner)
-                .fetch_optional(&mut *connection)
-                .await?;
-            ensure!(
-                installed.is_some() || input.options.key_source != "reuse",
-                "复用私钥要求当前域名已有证书"
-            );
-            let mut next_attempt_at = installed.map_or(stamp, |(uploaded, expires)| {
-                next_renewal_at(uploaded, expires, input.renew_before_days).max(stamp)
-            });
             let current: Option<DomainAcmePolicy> = sqlx::query_as(sqlx::AssertSqlSafe(&*select))
                 .bind(host)
                 .bind(owner)
@@ -221,9 +212,11 @@ impl Database {
             tx.commit().await?;
             return Ok(false);
         }
+        // 手动申请开启新一轮。仅清理过期租约，已排队或仍在执行的任务不会重复重置。
         let statement = self.sql(
-            "UPDATE public_domain_acme_policies SET next_attempt_at=? WHERE host=? AND owner=?
-             AND revision=? AND enabled=1 AND next_attempt_at>?
+            "UPDATE public_domain_acme_policies SET next_attempt_at=?,failure_count=0,
+             last_error=NULL,claim_id=NULL,running_until=NULL WHERE host=? AND owner=?
+             AND revision=? AND enabled=1 AND (next_attempt_at>? OR failure_count>0)
              AND (running_until IS NULL OR running_until<=?)
              AND (last_attempt_at IS NULL OR last_attempt_at<=?)",
         );
@@ -331,16 +324,21 @@ impl Database {
         let primary = self.acme_group_host(tx, owner, host).await?;
         let host = primary.as_deref().unwrap_or(host);
         let select = self.sql(
-            "SELECT renew_before_days,last_attempt_at FROM public_domain_acme_policies WHERE host=? AND owner=?",
+            "SELECT renew_before_days,last_attempt_at,issue_options FROM public_domain_acme_policies WHERE host=? AND owner=?",
         );
-        let policy: Option<(i64, Option<i64>)> = native_transaction!(tx, connection, {
-            sqlx::query_as(sqlx::AssertSqlSafe(&*select))
+        let policy: Option<(i64, Option<i64>, String)> = native_transaction!(tx, connection, {
+            use sqlx::Row;
+            sqlx::query(sqlx::AssertSqlSafe(&*select))
                 .bind(host)
                 .bind(owner)
                 .fetch_optional(connection)
                 .await?
+                .map(|row| -> sqlx::Result<_> {
+                    Ok((row.try_get(0)?, row.try_get(1)?, row.try_get_unchecked(2)?))
+                })
+                .transpose()?
         });
-        let Some((days, last_attempt)) = policy else {
+        let Some((days, last_attempt, options)) = policy else {
             return Ok(());
         };
         let days = renewal_days(days)?;
@@ -353,12 +351,17 @@ impl Database {
         };
         let sql = self.sql(statement);
         let now = now();
-        let next_attempt_at = certificate.map_or(now, |current| {
-            let next = next_renewal_at(current.uploaded_at, current.expires_at, days).max(now);
+        let next_attempt_at = if certificate.is_some() {
+            let options = serde_json::from_str(&options)?;
+            let (next, _) = self
+                .group_renewal_at(tx, owner, host, &options, days, now)
+                .await?;
             last_attempt.map_or(next, |last| {
                 next.max(last.saturating_add(MANUAL_RETRY_COOLDOWN))
             })
-        });
+        } else {
+            now
+        };
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(next_attempt_at)

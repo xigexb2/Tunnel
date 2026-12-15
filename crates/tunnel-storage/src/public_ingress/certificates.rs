@@ -174,8 +174,6 @@ impl Database {
             tx.commit().await?;
             return Ok(false);
         }
-        self.clear_domain_certificate_history(&mut tx, host, owner)
-            .await?;
         let sql = self.sql("DELETE FROM public_domain_certificates WHERE host=? AND owner=?");
         let changed = native_transaction!(&mut tx, connection, {
             let result = sqlx::query(sqlx::AssertSqlSafe(&*sql))
@@ -185,8 +183,13 @@ impl Database {
                 .await?;
             result.rows_affected() == 1
         });
-        self.update_acme_after_manual_certificate(&mut tx, host, owner, None)
-            .await?;
+        // 空解绑不应停用尚未完成首签的订单，也不能释放其他域名的签发权。
+        if changed {
+            self.clear_domain_certificate_history(&mut tx, host, owner)
+                .await?;
+            self.update_acme_after_manual_certificate(&mut tx, host, owner, None)
+                .await?;
+        }
         tx.commit().await?;
         Ok(changed)
     }

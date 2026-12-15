@@ -121,7 +121,9 @@ async fn schedule(
         if policy.revision != input.revision || !policy.enabled {
             return Err(conflict());
         }
-        if policy.running_until.is_some_and(|limit| limit > stamp) || policy.next_attempt_at > stamp
+        if policy.running_until.is_some_and(|limit| limit > stamp)
+            || policy.next_attempt_at > stamp
+            || policy.retries_exhausted()
         {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -185,6 +187,8 @@ fn response(
             "idle"
         } else if policy.running_until.is_some_and(|limit| limit > stamp) {
             "running"
+        } else if policy.retries_exhausted() {
+            "exhausted"
         } else if policy.next_attempt_at <= stamp {
             "scheduled"
         } else if policy.last_error.is_some() {
@@ -199,7 +203,8 @@ fn response(
             "renew_before_days": policy.renew_before_days, "options":policy.options,
             "eab_configured":eab_configured, "custom_key_configured":custom_key_configured,
             "revision": policy.revision, "status": status,
-            "next_attempt_at": policy.enabled.then_some(policy.next_attempt_at),
+            "failure_count": policy.failure_count,
+            "next_attempt_at": (policy.enabled && !policy.retries_exhausted()).then_some(policy.next_attempt_at),
             "last_attempt_at": policy.last_attempt_at, "last_success_at": policy.last_success_at,
             "last_error": policy.last_error.map(DomainAcmeFailure::as_str)
         })

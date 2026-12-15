@@ -2,7 +2,9 @@ import type { AcmeAuthority, AcmeEab } from './acme-authority'
 import type { RenewalPolicyInput } from './certificate-renewal-api'
 
 export const algorithms = ['EC256', 'EC384', 'RSA2048', 'RSA3072', 'RSA4096', 'RSA8192'] as const
+export const defaultMaxRetries = 5
 export type AcmeOptions = {
+  max_retries?: number
   additional_domains: string[]
   key_source: 'random' | 'reuse' | 'custom'
   key_algorithm: typeof algorithms[number]
@@ -29,6 +31,7 @@ export function minimumTtl(provider: Provider) {
 
 export function signingDraft(current?: AcmeOptions): AcmeOptions {
   return {
+    max_retries: current?.max_retries ?? defaultMaxRetries,
     additional_domains: current?.additional_domains?.slice() ?? [],
     key_source: current?.key_source ?? 'random', key_algorithm: current?.key_algorithm ?? 'EC256',
     authority: current?.authority ?? null, validity_hours: current?.validity_hours ?? null,

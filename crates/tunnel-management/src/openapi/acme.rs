@@ -98,6 +98,7 @@ pub(super) fn register(document: &mut Value) {
             "last_attempt_at",
             "last_success_at",
             "last_error",
+            "failure_count",
             "options",
             "eab_configured",
             "custom_key_configured",
@@ -108,7 +109,8 @@ pub(super) fn register(document: &mut Value) {
             "options":reference("AcmeOptions"),
             "eab_configured":{"type":"boolean","readOnly":true,"description":"是否已保存该域名的独立 EAB 凭据"},
             "custom_key_configured":{"type":"boolean","readOnly":true,"description":"是否已保存该域名的自定义私钥"},
-            "status":{"type":"string","enum":["idle","scheduled","running","succeeded","failed"]},
+            "status":{"type":"string","enum":["idle","scheduled","running","succeeded","failed","exhausted"]},
+            "failure_count":{"type":"integer","minimum":0,"description":"本轮连续失败次数，含首次申请。自动重试用完后仍可手动重试。"},
             "next_attempt_at":nullable("integer"), "last_attempt_at":nullable("integer"),
             "last_success_at":nullable("integer"),
             "last_error":{"enum":["credential","provider","timeout","certificate","unavailable",null]}

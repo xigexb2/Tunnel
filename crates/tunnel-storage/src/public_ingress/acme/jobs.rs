@@ -1,6 +1,6 @@
 //! 领取到期任务，在租约及配置版本仍有效时发布续签结果。
 
-use super::{DUE, DomainAcmeJob, DomainAcmeOutcome, DomainAcmeScope, POLICY_COLUMNS};
+use super::{AcmeOptions, DUE, DomainAcmeJob, DomainAcmeOutcome, DomainAcmeScope, POLICY_COLUMNS};
 use crate::{
     Database,
     repository::{native_read, native_transaction},
@@ -16,29 +16,76 @@ impl Database {
     ) -> Result<Option<DomainAcmeJob>> {
         ensure!((1..=3_600).contains(&lease_secs), "续签任务租期无效");
         let due = format!(
-            "SELECT host,owner FROM public_domain_acme_policies WHERE {DUE}
-             ORDER BY next_attempt_at,host LIMIT 1"
+            "SELECT host,owner,revision,failure_count,issue_options
+             FROM public_domain_acme_policies WHERE {DUE}
+             ORDER BY next_attempt_at,host LIMIT 16"
         );
         let select = self.adapt_sql(&due);
-        let candidate: Option<DomainAcmeScope> = native_read!(self, pool, {
+        let candidates: Vec<DomainAcmeScope> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*select))
                 .bind(now)
                 .bind(now)
-                .fetch_optional(pool)
+                .fetch_all(pool)
                 .await?
         });
-        let Some(DomainAcmeScope { host, owner }) = candidate else {
-            return Ok(None);
-        };
+        // 旧库中已超出新限额的任务到期时就地暂停，继续检查同批其他任务。
+        for candidate in candidates {
+            if let Some(job) = self.try_claim_acme_job(candidate, now, lease_secs).await? {
+                return Ok(Some(job));
+            }
+        }
+        Ok(None)
+    }
 
+    async fn try_claim_acme_job(
+        &self,
+        candidate: DomainAcmeScope,
+        now: i64,
+        lease_secs: i64,
+    ) -> Result<Option<DomainAcmeJob>> {
+        let DomainAcmeScope {
+            host,
+            owner,
+            revision,
+            failure_count,
+            issue_options,
+        } = candidate;
+        let exhausted = failure_count > 0
+            && failure_count
+                > i64::from(serde_json::from_str::<AcmeOptions>(&issue_options)?.max_retries);
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_domain(&mut tx, &host, &owner).await? {
             tx.commit().await?;
             return Ok(None);
         }
+        // 读取候选后可能发生手动重试、配置变更或同名重建，只有同一版本和失败次数可更新。
+        let condition = format!(
+            "WHERE host=? AND owner=? AND revision=? AND failure_count=? AND issue_options=? AND {DUE}"
+        );
+        if exhausted {
+            let pause = format!(
+                "UPDATE public_domain_acme_policies SET claim_id=NULL,running_until=NULL,
+                 next_attempt_at=? {condition}"
+            );
+            let pause = self.adapt_sql(&pause);
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(&*pause))
+                    .bind(i64::MAX)
+                    .bind(&host)
+                    .bind(&owner)
+                    .bind(revision)
+                    .bind(failure_count)
+                    .bind(&issue_options)
+                    .bind(now)
+                    .bind(now)
+                    .execute(connection)
+                    .await?;
+            });
+            tx.commit().await?;
+            return Ok(None);
+        }
         let update = format!(
-            "UPDATE public_domain_acme_policies SET claim_id=?,running_until=?,last_attempt_at=?
-             WHERE host=? AND owner=? AND {DUE}"
+            "UPDATE public_domain_acme_policies SET claim_id=?,running_until=?,last_attempt_at=? {condition}"
         );
         let update = self.adapt_sql(&update);
         let job = format!(
@@ -54,6 +101,9 @@ impl Database {
                 .bind(now)
                 .bind(&host)
                 .bind(&owner)
+                .bind(revision)
+                .bind(failure_count)
+                .bind(&issue_options)
                 .bind(now)
                 .bind(now)
                 .execute(&mut *connection)
@@ -100,6 +150,11 @@ impl Database {
                 job.policy.failure_count.saturating_add(1),
                 Some(failure.as_str()),
             ),
+        };
+        let next_attempt_at = if failures > i64::from(job.policy.options.max_retries) {
+            i64::MAX
+        } else {
+            next_attempt_at
         };
         let finish = self.sql(
             "UPDATE public_domain_acme_policies SET next_attempt_at=?,

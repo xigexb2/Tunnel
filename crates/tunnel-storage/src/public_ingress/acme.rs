@@ -198,6 +198,13 @@ pub struct DomainAcmePolicy {
     pub running_until: Option<i64>,
 }
 
+impl DomainAcmePolicy {
+    /// 连续失败计数包含首次申请，因此达到重试次数时仍有最后一次尝试。
+    pub fn retries_exhausted(&self) -> bool {
+        self.failure_count > i64::from(self.options.max_retries)
+    }
+}
+
 pub struct DomainAcmeJob {
     pub host: String,
     pub owner: String,
@@ -213,12 +220,15 @@ pub enum DomainAcmeOutcome<'a> {
 
 const POLICY_COLUMNS: &str = "enabled,provider,email,renew_before_days,issue_options,sealed_secrets,revision,next_attempt_at,last_attempt_at,\
     last_success_at,failure_count,last_error,running_until";
-const DUE: &str =
-    "enabled=1 AND next_attempt_at<=? AND (running_until IS NULL OR running_until<=?)";
+const DUE: &str = "enabled=1 AND next_attempt_at<=? AND next_attempt_at<9223372036854775807
+    AND (running_until IS NULL OR running_until<=?)";
 
 struct DomainAcmeScope {
     host: String,
     owner: String,
+    revision: i64,
+    failure_count: i64,
+    issue_options: String,
 }
 
 macro_rules! rows {
@@ -259,6 +269,9 @@ macro_rules! rows {
                 Ok(Self {
                     host: row.$text("host")?,
                     owner: row.$text("owner")?,
+                    revision: row.try_get("revision")?,
+                    failure_count: row.try_get("failure_count")?,
+                    issue_options: row.$text("issue_options")?,
                 })
             }
         }

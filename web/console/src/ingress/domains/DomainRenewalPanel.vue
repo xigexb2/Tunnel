@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import DomainRenewalEditor from './DomainRenewalEditor.vue'
+import { defaultMaxRetries } from './acme-options'
 import { issuerInfo } from './acme-authority'
 import {
   deleteRenewal, dnsProviders, readRenewal, runRenewal, saveRenewal,
@@ -21,7 +22,10 @@ const feedback = ref<HTMLElement>()
 watch(error, value => { if (value) feedback.value?.focus() }, { flush: 'post' })
 const policy = computed(() => view.value?.policy)
 const http = computed(() => policy.value?.provider === 'http01')
-const issueLabel = computed(() => props.certificateUploadedAt == null ? '立即签发' : '立即重签')
+const maxRetries = computed(() => policy.value?.options?.max_retries ?? defaultMaxRetries)
+const exhausted = computed(() => policy.value?.status === 'exhausted')
+const issueLabel = computed(() => exhausted.value ? '手动重试'
+  : props.certificateUploadedAt == null ? '立即签发' : '立即重签')
 const cooldownEnd = ref<number>()
 watch([() => policy.value?.last_attempt_at, () => props.active], ([last, active], _, cleanup) => {
   const until = last ? last * 1000 + 300_000 : 0
@@ -45,6 +49,7 @@ const statuses: Record<RenewalPolicy['status'], { label: string; color?: string 
   running: { label: '正在签发', color: 'processing' },
   succeeded: { label: '签发成功', color: 'green' },
   failed: { label: '签发失败', color: 'red' },
+  exhausted: { label: '自动重试已用完', color: 'red' },
 }
 const failureLabels: Record<string, string> = {
   credential: 'DNS 凭据无效，请检查权限或替换凭据。',
@@ -118,6 +123,15 @@ watch([() => props.active, pending, writing], ([active, waiting, saving], _, cle
   cleanup(() => window.clearInterval(timer))
 }, { immediate: true })
 
+// 等待下一次重试时只在到期后读取一次策略，避免数小时的无效轮询。
+watch([() => props.active, view, writing], ([active, current, saving], _, cleanup) => {
+  const saved = current?.policy
+  if (!active || saving || !current?.available || !saved?.enabled || saved.status !== 'failed' || !saved.next_attempt_at) return
+  const delay = Math.max(5000, saved.next_attempt_at * 1000 - Date.now())
+  const timer = window.setTimeout(() => void load(true), delay)
+  cleanup(() => window.clearTimeout(timer))
+})
+
 onBeforeUnmount(() => scope.abort())
 
 async function mutate(action: () => Promise<void>, fallback: string) {
@@ -165,7 +179,7 @@ function run() {
     const next = await runRenewal(props.host, saved.revision, scope.signal)
     if (scope.signal.aborted) return
     applyView(next)
-    message.success('签发任务已提交')
+    message.success(saved.status === 'exhausted' ? '已提交手动重试，开始新一轮签发' : '签发任务已提交')
   }, '提交签发任务失败，请重试。')
 }
 
@@ -210,18 +224,21 @@ function remove() {
           <div v-if="policy.provider !== 'http01'"><dt>DNS 服务商</dt><dd>{{ dnsProviders[policy.provider]?.label ?? '未知服务商' }}</dd></div>
           <div><dt>续签时间</dt><dd>到期前 {{ policy.renew_before_days ?? 10 }} 天</dd></div>
           <div><dt>自动续签</dt><dd>{{ policy.enabled ? '已启用' : '已停用' }}</dd></div>
+          <div><dt>失败后自动重试</dt><dd>{{ maxRetries ? '最多 ' + maxRetries + ' 次' : '不自动重试' }}</dd></div>
+          <div><dt>连续失败</dt><dd>{{ policy.failure_count == null ? '—' : policy.failure_count + ' 次' }}</dd></div>
           <div><dt>执行状态</dt><dd><a-tag :color="policyStatus.color">{{ policyStatus.label }}</a-tag></dd></div>
           <div><dt>最近尝试</dt><dd>{{ dateTime(policy.last_attempt_at) }}</dd></div>
           <div><dt>最近签发</dt><dd>{{ dateTime(policy.last_success_at) }}</dd></div>
-          <div><dt>下次尝试</dt><dd>{{ dateTime(policy.next_attempt_at) }}</dd></div>
+          <div><dt>下次尝试</dt><dd>{{ exhausted ? '等待手动重试' : dateTime(policy.next_attempt_at) }}</dd></div>
           <div><dt>联系邮箱</dt><dd>{{ policy.email }}</dd></div>
         </dl>
         <p v-else class="compact-empty">尚未配置自动签发。{{ host.startsWith('*.') ? '通配域名需通过 DNS-01 验证。' : '可通过 DNS-01 或 HTTP-01 验证域名所有权。' }}</p>
         <a-alert v-if="policy?.last_error" type="warning" show-icon
+          :description="exhausted ? '本轮签发已停止。排查原因后，可由管理员手动重试，开始新一轮签发。' : undefined"
           :message="http && ['provider', 'timeout'].includes(policy.last_error) ? '请检查域名解析和公网 80 端口的验证路径。'
             : failureLabels[policy.last_error] ?? '签发失败，请检查续签配置。'" />
         <span v-if="canManage && policy?.enabled && cooldownEnd && policy.status !== 'scheduled' && policy.status !== 'running'">
-          {{ new Date(cooldownEnd).toLocaleTimeString('zh-CN') }} 后可再次手动签发。
+          手动签发需间隔 5 分钟，{{ new Date(cooldownEnd).toLocaleTimeString('zh-CN') }} 后可再次提交。
         </span>
         <div class="renewal-actions">
           <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
@@ -253,6 +270,7 @@ function remove() {
   border-radius: 10px;
 }
 .renewal-details dd { margin-block-start: 4px; }
+.renewal-details :deep(.ant-tag) { margin-inline-end: 0; white-space: normal; }
 .extra-hosts { grid-column: 1 / -1; max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
 .renewal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 @media (max-width: 480px) {

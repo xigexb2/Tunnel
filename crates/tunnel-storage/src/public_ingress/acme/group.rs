@@ -1,12 +1,65 @@
 //! 多域名续签按账号和域名顺序加锁，只有启用的策略占用各域名的签发权。
 
-use super::{AcmeOptions, DomainCertificate, DomainCertificateMaterial};
+use super::{AcmeOptions, DomainCertificate, DomainCertificateMaterial, next_renewal_at};
 use crate::{Backend, Database, NativeTransaction, repository::native_transaction};
 use anyhow::{Result, ensure};
 use sqlx::Row;
 use std::collections::HashSet;
 
 impl Database {
+    /// 手动换证可能使各成员有效期不同，整组必须按最早的续签窗口调度。
+    /// 一次查询全部成员，缺证立即申请，复用私钥则单独检查主域名是否有证书。
+    pub(super) async fn group_renewal_at(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        host: &str,
+        options: &AcmeOptions,
+        days: u16,
+        stamp: i64,
+    ) -> Result<(i64, bool)> {
+        let count = options.additional_domains.len() + 1;
+        ensure!(count <= 100, "同一张证书最多包含 100 个域名");
+        let slots = vec!["?"; count].join(",");
+        let select = format!(
+            "SELECT host,uploaded_at,expires_at FROM public_domain_certificates
+             WHERE owner=? AND host IN ({slots})"
+        );
+        let select = self.adapt_sql(&select);
+        let certificates = native_transaction!(tx, connection, {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(&*select))
+                .bind(owner)
+                .bind(host);
+            for member in &options.additional_domains {
+                query = query.bind(member);
+            }
+            query
+                .fetch_all(connection)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    Ok((
+                        row.try_get_unchecked::<String, _>("host")?,
+                        row.try_get::<i64, _>("uploaded_at")?,
+                        row.try_get::<i64, _>("expires_at")?,
+                    ))
+                })
+                .collect::<sqlx::Result<Vec<_>>>()?
+        });
+        let primary = certificates.iter().any(|(name, _, _)| name == host);
+        let next = if certificates.len() == count {
+            certificates
+                .into_iter()
+                .map(|(_, uploaded, expires)| next_renewal_at(uploaded, expires, days))
+                .min()
+                .unwrap_or(stamp)
+                .max(stamp)
+        } else {
+            stamp
+        };
+        Ok((next, primary))
+    }
+
     /// 单账号内的策略改组、换证及删除先串行化，避免手工更新附加域名与整组发布互相等待。
     pub(in crate::public_ingress) async fn lock_acme_owner(
         &self,

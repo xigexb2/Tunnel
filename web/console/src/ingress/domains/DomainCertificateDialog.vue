@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../../layout/useCompactContent'
 import type { PublicDomain } from '../public-api'
 import DomainCertificateForm from './DomainCertificateForm.vue'
 import DomainRenewalPanel from './DomainRenewalPanel.vue'
@@ -12,6 +13,7 @@ import DomainIssuanceLogs from './DomainIssuanceLogs.vue'
 const props = defineProps<{ domain: PublicDomain; otherHosts: string[]; canManage: boolean }>()
 const emit = defineEmits<{ close: []; changed: []; renewed: [] }>()
 const tab = ref('renewal')
+const compact = useCompactContent()
 const busy = ref(false)
 const manualDirty = ref(false)
 const renewalDirty = ref(false)
@@ -34,8 +36,8 @@ const expiry = computed(() => props.domain.certificate ? dateTime.format(props.d
       <CertificateDownload v-if="canManage && domain.certificate" :key="domain.certificate.fingerprint"
         :host="domain.host" :certificate="domain.certificate" :disabled="busy" @busy="busy = $event" @refresh="emit('renewed')" />
     </template>
-    <a-tabs v-model:active-key="tab">
-      <a-tab-pane key="renewal" tab="自动签发与续签" :disabled="busy && tab !== 'renewal'">
+    <a-tabs v-model:active-key="tab" :tab-bar-gutter="compact ? 12 : undefined">
+      <a-tab-pane key="renewal" :tab="compact ? '自动签发' : '自动签发与续签'" :disabled="busy && tab !== 'renewal'">
         <DomainRenewalPanel :host="domain.host" :other-hosts="otherHosts" :active="watchPolicy" :can-manage="canManage"
           :certificate-uploaded-at="domain.certificate?.uploaded_at" @busy="busy = $event" @dirty="renewalDirty = $event"
           @pending="pending = $event" @renewed="emit('renewed')" />

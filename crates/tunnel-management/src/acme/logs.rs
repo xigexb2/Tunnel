@@ -52,7 +52,7 @@ pub(super) async fn finish(
     }
     match accepted {
         Some(true) => {
-            log.next_attempt_at = Some(next);
+            log.next_attempt_at = (next != i64::MAX).then_some(next);
             if let Some(error) = error {
                 log.status = "failed".into();
                 log.reason.get_or_insert_with(|| error.as_str().into());

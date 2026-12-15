@@ -101,6 +101,7 @@ fn options() -> Value {
             "dns_ttl_seconds":{"type":["integer","null"],"minimum":1,"maximum":86400,
                 "description":"Cloudflare 最少 120 秒，GoDaddy 最少 600 秒，Porkbun、Linode、Gandi 最少 300 秒，其余最少 1 秒"},
             "disable_cname":{"type":"boolean","default":false},
+            "max_retries":{"type":"integer","minimum":0,"maximum":10,"default":5,"description":"首次签发或续签失败后的自动重试次数。设为 0 时仅手动重试。"},
             "disable_ari":{"type":"boolean","default":true,"description":"关闭 ACME 续期建议。允许 ARI 时，机构建议只能提前本地续期时间。"}
         }
     })

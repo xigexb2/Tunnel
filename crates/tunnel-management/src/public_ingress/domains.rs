@@ -4,7 +4,7 @@ use super::{Api, ApiError, auth, failure, write_guard};
 use crate::acme::IssuedCertificate;
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, State as AppState},
+    extract::{DefaultBodyLimit, Path, State as AppState, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::{get, put},
 };
@@ -172,10 +172,13 @@ async fn upload_certificate(
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     headers: HeaderMap,
     Path(host): Path<String>,
-    Json(input): Json<CertificateInput>,
+    payload: Result<Json<CertificateInput>, JsonRejection>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Accounts).await?;
+    // 解析错误可能包含刚提交的证书或私钥，统一只返回固定提示。
+    let Json(input) =
+        payload.map_err(|error| ApiError(error.status(), "证书材料格式或长度无效"))?;
     let domain = registered_domain(&state, &host).await?;
     let (certificate, material) = prepare_certificate(
         cipher,

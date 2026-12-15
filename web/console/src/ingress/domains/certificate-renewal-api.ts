@@ -44,7 +44,8 @@ export type RenewalPolicy = RenewalPolicyInput & {
   options: AcmeOptions
   eab_configured: boolean
   custom_key_configured: boolean
-  status: 'idle' | 'scheduled' | 'running' | 'succeeded' | 'failed'
+  status: 'idle' | 'scheduled' | 'running' | 'succeeded' | 'failed' | 'exhausted'
+  failure_count?: number
   next_attempt_at: number | null
   last_attempt_at: number | null
   last_success_at: number | null
