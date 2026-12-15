@@ -11,8 +11,6 @@ import { allocatePorts, host, listen, loopback, reverseProxy, udpListen } from '
 
 const environment = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/^(TUNNEL_|XIGEXB_|ROOT_CA_|DATABASE_URL$)/i.test(name)))
-const adminSocket = '/run/xigexb-tunnel/admin.sock'
-
 export async function artifact(file) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
@@ -98,7 +96,6 @@ export async function fixture(work, {
 
   async function startServer(overrides = {}, environmentOverrides = {}) {
     assert(!server, '上一个服务端已退出')
-    const useSocket = process.platform !== 'win32' && !localMac
     const path = join(work, 'server.yml')
     const settings = {
       host, database: 'sqlite', admin: loopback(web), control: loopback(control),
@@ -111,7 +108,7 @@ export async function fixture(work, {
       ...overrides,
     }
     writeConfig(path, settings)
-    adminTarget = useSocket ? { socketPath: adminSocket } : { host, port: web }
+    adminTarget = { host, port: web }
     server = launch(serverBinary, path, join(work, 'server.log'),
       { TUNNEL_BACKUP_DIR: join(work, 'backups'), ...environmentOverrides, TUNNEL_INIT_ADMIN_PASSWORD: password }, work)
     await waitFor(async () => {

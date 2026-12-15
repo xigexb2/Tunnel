@@ -1,9 +1,8 @@
 # 传输与协议验收
 
-在隔离环境的项目根目录执行。需要支持 ML-DSA-87 的 Node.js 24、Python 3 和 OpenSSL 3。Linux 上，为运行验收的用户准备权限为 `0700` 的 `/run/xigexb-tunnel` 目录，服务端在其中监听 `admin.sock`。
+在隔离环境的项目根目录执行。需要支持 ML-DSA-87 的 Node.js 24、Python 3 和 OpenSSL 3。管理台验收通过服务端的 `9650/TCP` 回环监听完成，无需准备 Unix 套接字目录。
 
 ```sh
-sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /run/xigexb-tunnel
 node deploy/smoke/check.mjs target/debug/server target/debug/client
 ```
 

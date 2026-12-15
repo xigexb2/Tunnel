@@ -8,9 +8,6 @@ use tower::ServiceExt;
 use tunnel_gateway::{AdminHttp3, Http3RequestBody, Tls};
 use tunnel_management::AdminCookiePolicy;
 
-#[cfg(unix)]
-mod proxy_socket;
-
 /// 标识直接由设备领证 HTTP/3 监听接收的请求
 #[derive(Clone, Copy)]
 pub(in crate::run) struct DirectAdminHttp3;
@@ -19,8 +16,6 @@ pub(in crate::run) struct DirectAdminHttp3;
 pub(in crate::run) struct ManagementListeners {
     tcp: TcpListener,
     http3: AdminHttp3,
-    #[cfg(unix)]
-    proxy: Option<proxy_socket::Listener>,
 }
 
 use tokio_util::sync::CancellationToken;
@@ -35,14 +30,7 @@ impl ManagementListeners {
             .await
             .context("绑定管理 TCP 入口")?;
         let http3 = AdminHttp3::bind(tcp.local_addr()?, certificate)?;
-        #[cfg(unix)]
-        let proxy = proxy_socket::Listener::bind_if_provisioned().await?;
-        Ok(Self {
-            tcp,
-            http3,
-            #[cfg(unix)]
-            proxy,
-        })
+        Ok(Self { tcp, http3 })
     }
 
     /// 取得管理 Web TCP 套接字实际绑定地址
@@ -57,20 +45,6 @@ impl ManagementListeners {
         enrollment: Router,
         shutdown: CancellationToken,
     ) -> Result<()> {
-        #[cfg(unix)]
-        let proxy = {
-            let router = router.clone();
-            let shutdown = shutdown.clone();
-            async move {
-                match self.proxy {
-                    Some(listener) => listener.run(router, shutdown).await,
-                    None => {
-                        shutdown.cancelled().await;
-                        Ok(())
-                    }
-                }
-            }
-        };
         let tcp = async {
             axum::serve(
                 self.tcp,
@@ -105,9 +79,6 @@ impl ManagementListeners {
                 result = serve_http3 => result,
             }
         };
-        #[cfg(unix)]
-        tokio::try_join!(tcp, http3, proxy)?;
-        #[cfg(not(unix))]
         tokio::try_join!(tcp, http3)?;
         Ok(())
     }

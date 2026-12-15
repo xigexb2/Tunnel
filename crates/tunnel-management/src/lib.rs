@@ -32,7 +32,7 @@ mod client_registry;
 pub use client_registry::mqtt_profiles::{MqttProfile, MqttProfiles};
 pub mod compat_clients;
 mod console_static;
-pub use client_ip::{AdminProxySocket, ClientIp};
+pub use client_ip::ClientIp;
 pub use console_static::ConsoleAsset;
 mod download_proxy;
 mod events;
