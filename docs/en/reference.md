@@ -11,9 +11,9 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | Key | Purpose and default |
 | --- | --- |
 | `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
-| `database` | Defaults to `sqlite`. For `postgres` or `mysql`, set `TUNNEL_DATABASE_URL`. Startup creates the complete current schema in an empty database. The server rejects unsupported database formats. |
+| `database` | Defaults to `sqlite` without a connection URL. For `postgres` or `mysql`, select the engine with `TUNNEL_DATABASE` or `--database` and supply `TUNNEL_DATABASE_URL`. Startup creates tables in an empty database. Changing databases does not migrate existing data. [Database examples](../../deploy/README.en.md#optional-databases) |
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
-| `tunnel_cert_path` | The server creates the root CA directory if missing. It defaults to `cert/` under the working directory or `/app/cert` in the image. Supply the root certificate and private key. To use another directory, set `TUNNEL_CERT_PATH` or `--tunnel-cert-path`. [Generate a root CA](setup.md#generate-a-root-ca) |
+| `tunnel_cert_path` | Root CA directory. Defaults to `cert/` under the working directory or `/app/cert` in the image. Run `server init-ca` to generate the root certificate and private key. To use another directory, set `TUNNEL_CERT_PATH` or `--tunnel-cert-path`. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `root_ca_pem_path` | Root certificate file, default `cert/root.pem`. Use `ROOT_CA_PEM_PATH` or `--root-ca-pem-path`. |
 | `root_ca_key_path` | Root private key file, default `cert/root.key`. Use `ROOT_CA_KEY_PATH` or `--root-ca-key-path`. |
 | `native_bind` | Local IP address for native TCP/UDP mappings and dynamic route listeners. Defaults to `0.0.0.0`. Each mapping or route selects its port from the pool. |
@@ -216,12 +216,12 @@ For a SQLite server, `data_path` holds only `state.db` and its WAL, SHM, and loc
 
 ## Backup and restore
 
-A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database and a separate writable backup working directory. Ordinary backups run online. An in-place restore temporarily closes gateway listeners.
+A system administrator can open **System → System Settings → Backup**. Full backup and restore require a single gateway with exclusive use of its database. Ordinary backups run online. An in-place restore temporarily closes gateway listeners.
 
 - **Storage and schedule.** Store archives in S3-compatible object storage. Configure the endpoint, region, bucket, and credentials. Prefix and path-style addressing are optional. Use an HTTPS endpoint. A loopback IP can use path-style HTTP. Test upload, read, and cleanup access before saving. After configuring storage, scheduled backups run daily at midnight in `Asia/Shanghai` by default. Expiration is checked after each successful backup, with a default retention period of seven days.
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
 - **Archive contents.** Each `.tar.gz` contains `database.sql`, a complete logical dump of the dedicated database, and an integrity manifest. SQLite storage files, logs, and the backup directory are separate from the archive. Restrict read access because the database contains managed certificates and keys. Keep separate backups of startup configuration and explicitly referenced external inputs. Store the root private key offline.
-- **Backup catalog.** The database holds the backup settings and archive catalog. An in-place restore reverts the settings and retains the current archive records. The separate working directory holds temporary job files and restore checkpoints. Set `TUNNEL_BACKUP_DIR` to override `/app/backups` in Docker. [Restore from S3 on a new host](operations.md#restore-from-s3-on-a-new-host)
+- **Backup catalog.** The database holds the backup settings and archive catalog. An in-place restore reverts the settings and retains the current archive records. Set `TUNNEL_BACKUP_DIR` to customize the location of temporary job files and restore checkpoints. [Restore from S3 on a new host](operations.md#restore-from-s3-on-a-new-host)
 - **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restore requires an archive from the same database engine and with the current schema. It replaces the database and removes application records created after the backup. Use the software version that created an older archive to restore it. When the gateway returns, check the restore result, client connections, and mappings.
 - **Delete an archive.** The gateway sends an S3 single-object delete request to the original bucket before removing the database record. If remote deletion fails, you can retry from that record. [Delete a backup](operations.md#delete-a-backup)
 
@@ -258,7 +258,7 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 | Command | Purpose |
 | --- | --- |
 | `server --config server.yml run` | Start the gateway, console, and configured listeners. |
-| `server init-pki-root --output DIR` | This command can also generate the ML-DSA-87 root certificate and private key offline. The deployment workflow uses OpenSSL. [Generate a root CA](setup.md#generate-a-root-ca) |
+| `server init-ca` | Generate an ML-DSA-87 root certificate valid for 36,500 days and its private key in the certificate directory. Refuses to overwrite existing files. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Optional offline signing utility. A standard installation issues the Tunnel CA automatically on first startup. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
 | `server init-admin` | Initialize the local administrator with `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. |

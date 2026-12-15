@@ -73,7 +73,7 @@ OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups =
 
 用 Docker Compose 在空库首次导入 MQTT 配置时，将接入配置、Broker CA 和密码文件放在服务端部署目录的 `./mqtt`。在服务端模板增加 `./mqtt:/app/mqtt:ro` 和 `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`。通过管理台配置中继时，可直接使用原服务端模板。
 
-将证书 ZIP 解压到客户端部署目录的 `./mqtt-client`，并将 `RELEASE_TAG` 换成实际镜像标签。设置挂载目录的所有权和权限。启用了 Broker 双向 TLS 时，另将 `mqtt-client/mqtt-client.key` 的权限设为 `0600`。
+将证书 ZIP 解压到客户端部署目录的 `./mqtt-client`，设置挂载目录的所有权和权限。启用了 Broker 双向 TLS 时，另将 `mqtt-client/mqtt-client.key` 的权限设为 `0600`。
 
 ```sh
 sudo install -d -m 0700 -o 10001 -g 10001 data
@@ -85,7 +85,7 @@ sudo chmod 0600 ./mqtt-client/client.key ./mqtt-client/mqtt-password
 ```yaml
 services:
   client:
-    image: xigexb/xigexb-tunnelc:RELEASE_TAG
+    image: xigexb/xigexb-tunnelc:latest
     environment:
       TUNNEL_CLIENT_CONFIG: /app/mqtt-client/app.yml
     network_mode: host

@@ -39,13 +39,13 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-87 certifica
 
 ## Quick start
 
-Install matching server and client builds into a fresh deployment. Run one gateway instance with a dedicated empty database, an ML-DSA-87 root certificate and private key, and a separate backup working directory. Start each client with a new identity directory and registration key.
+The server defaults to SQLite and creates `data/state.db` on first startup. [PostgreSQL and MySQL](deploy/README.en.md#optional-databases) are also available. Use matching server and client builds.
 
-1. Get the server and client binaries or images. The server binary includes the web console. Before starting the server, set the gateway hostname or IP address that clients will use, and prepare the initial administrator password and [root CA files](docs/en/setup.md#generate-a-root-ca) `cert/root.pem` and `cert/root.key`. On first startup, the server automatically issues the Tunnel CA and saves it in the database. [Deployment guide](deploy/README.en.md) · [Build from source](docs/en/build.md)
+1. Set the gateway address and initial administrator password. Check that `xigexb/xigexb-tunnels:latest` or your server binary supports `init-ca`. On first installation, follow the [Compose guide](deploy/README.en.md#server) and run `docker compose run --rm init-ca`, or run `./server init-ca` for a native deployment. Start the server to issue the Tunnel CA. [Generate a root CA](docs/en/setup.md#generate-a-root-ca) · [Build from source](docs/en/build.md)
 2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the public root certificate `root.pem`, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
-With SQLite, the server stores its database files in `data/`. MySQL and PostgreSQL deployments keep server runtime state in the dedicated database. The client keeps its local identity in `data/`. [Directory settings](deploy/README.en.md#data-and-log-directories)
+Keep `./data:/app/data` mounted on the server to preserve SQLite data across container recreation. Each client stores its identity in its own `data/` directory. [Directory settings](deploy/README.en.md#data-and-log-directories)
 
 ## Use cases
 
@@ -62,7 +62,7 @@ With SQLite, the server stores its database files in `data/`. MySQL and PostgreS
 - Authenticate devices with certificates and transport tokens. Manage devices, mappings, and account permissions in the web console.
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
 - Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
-- View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. The server supports SQLite, PostgreSQL, and MySQL. [Features](docs/en/features.md)
+- View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. [Features](docs/en/features.md)
 - On a single gateway, create manual or scheduled database archives in S3-compatible object storage and restore the complete database to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)
 
 [Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Management API](docs/en/management-api.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

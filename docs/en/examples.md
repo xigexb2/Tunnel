@@ -73,7 +73,7 @@ After rotating the Tunnel CA, distribute the new public `issuer.pem` from the ac
 
 To import MQTT settings on the first Compose startup with an empty database, put the server catalogue, broker CA, and password files in `./mqtt`. Add `./mqtt:/app/mqtt:ro` to the server template and set `TUNNEL_MQTT_PROFILES: /app/mqtt/mqtt-profiles.yml`. Relays created in the console use the base server template.
 
-Extract the deployment ZIP to `./mqtt-client` in the client deployment directory and replace `RELEASE_TAG` with the actual image tag. Set the bind mount ownership and permissions. When the broker uses mutual TLS, also set `mqtt-client/mqtt-client.key` to mode `0600`.
+Extract the deployment ZIP to `./mqtt-client` in the client deployment directory. Set the bind mount ownership and permissions. When the broker uses mutual TLS, also set `mqtt-client/mqtt-client.key` to mode `0600`.
 
 ```sh
 sudo install -d -m 0700 -o 10001 -g 10001 data
@@ -85,7 +85,7 @@ sudo chmod 0600 ./mqtt-client/client.key ./mqtt-client/mqtt-password
 ```yaml
 services:
   client:
-    image: xigexb/xigexb-tunnelc:RELEASE_TAG
+    image: xigexb/xigexb-tunnelc:latest
     environment:
       TUNNEL_CLIENT_CONFIG: /app/mqtt-client/app.yml
     network_mode: host

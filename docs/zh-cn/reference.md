@@ -11,9 +11,9 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | 配置键 | 作用与默认值 |
 | --- | --- |
 | `host` | 必填。填写客户端实际连接的网关域名或 IP，网关证书将其写入 SAN。优先读取 `--host`，其次是 `TUNNEL_HOST` 和配置文件中的 `host`。缺少此值时服务端拒绝启动。 |
-| `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 提供连接串。空库首次启动时直接建立完整当前结构。服务端拒绝不支持的数据库格式。 |
+| `database` | 默认 `sqlite`，无需连接串。也可通过 `TUNNEL_DATABASE` 或 `--database` 选择 `postgres` 或 `mysql`，同时设置 `TUNNEL_DATABASE_URL`。首次启动自动建表，更换数据库不会迁移数据。 [数据库示例](../../deploy/README.md#可选数据库) |
 | `data_path`、`log_path` | [数据和日志目录](#数据和日志目录)，两端共用。 |
-| `tunnel_cert_path` | 根证书目录，默认是工作目录下的 `cert/`，容器内为 `/app/cert`。目录不存在时自动创建，根证书和私钥由部署者提供。可用 `TUNNEL_CERT_PATH` 或 `--tunnel-cert-path` 指定其他目录。[生成根 CA](setup.md#生成根-ca) |
+| `tunnel_cert_path` | 根证书目录，默认是工作目录下的 `cert/`，容器内为 `/app/cert`。执行 `server init-ca` 生成根证书和私钥。可用 `TUNNEL_CERT_PATH` 或 `--tunnel-cert-path` 指定其他目录。[生成根 CA](setup.md#生成根-ca) |
 | `root_ca_pem_path` | 根证书文件，默认 `cert/root.pem`。环境变量 `ROOT_CA_PEM_PATH`，命令行 `--root-ca-pem-path`。 |
 | `root_ca_key_path` | 根私钥文件，默认 `cert/root.key`。环境变量 `ROOT_CA_KEY_PATH`，命令行 `--root-ca-key-path`。 |
 | `native_bind` | 原生 TCP/UDP 映射与路由穿透动态监听共用的本地绑定 IP，默认为 `0.0.0.0`。端口由各业务从端口池选择。 |
@@ -216,12 +216,12 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 ## 备份与恢复
 
-系统管理员打开「系统 → 系统设置 → 备份」。完整备份和恢复要求单网关独占数据库，并使用独立、可写的备份工作目录。普通备份在线执行。覆盖恢复期间会暂时关闭网关监听。
+系统管理员打开「系统 → 系统设置 → 备份」。完整备份和恢复要求单网关独占数据库。普通备份在线执行。覆盖恢复期间会暂时关闭网关监听。
 
 - **存储与计划**归档统一保存在 S3 兼容对象存储。配置服务地址、区域、存储桶和访问凭据，可以选择对象前缀和路径风格寻址。服务地址使用 HTTPS，回环 IP 可使用路径风格 HTTP。保存前可测试上传、读取和清理权限。配置存储后，定时备份默认按 `Asia/Shanghai` 时区每天 00:00 执行。每次备份成功后检查过期记录，默认保留期为 7 天。
 - **计划延后**到点时如有备份或恢复任务，计划备份会在当天空闲后执行。服务启动或计划时间变更后从下一个到点时刻开始执行。夏令时跳过计划时刻时，当天延至第一个有效时刻。夏令时回拨时采用首次出现的计划时刻。
 - **归档内容**每份 `.tar.gz` 包含专用数据库完整的逻辑导出 `database.sql` 和完整性清单。SQLite 存储文件、日志和备份目录独立于归档。限制归档读取权限，因为托管证书和密钥包含在数据库中。单独保管启动配置及显式引用的外部材料，将根私钥存入离线环境。
-- **备份索引**备份设置和归档索引保存在数据库。覆盖恢复会还原备份设置，并保留现有归档记录。独立工作目录用于任务暂存和恢复检查点，容器内默认为 `/app/backups`，由 `TUNNEL_BACKUP_DIR` 配置。 [从 S3 恢复到新主机](operations.md#从-s3-恢复到新主机)
+- **备份索引**备份设置和归档索引保存在数据库。覆盖恢复会还原备份设置，并保留现有归档记录。`TUNNEL_BACKUP_DIR` 可指定任务暂存和恢复检查点目录。 [从 S3 恢复到新主机](operations.md#从-s3-恢复到新主机)
 - **创建、下载与恢复**点击「手动备份」提交任务，记录显示完成后可下载。服务端校验下载归档的大小和 SHA-256 摘要，恢复前再次验证归档。选择已完成的记录，先确认覆盖范围，再输入管理员的双因素动态码。未启用双因素认证的管理员输入当前密码。恢复要求使用同一数据库引擎和当前数据库结构。归档覆盖数据库，删除备份后新增的业务记录。旧格式归档需使用生成它的软件版本恢复。网关重新可用后，在页面检查恢复结果并核对客户端和映射。
 - **删除归档**从备份记录中删除归档时，网关先向原桶发出 S3 单对象删除请求，再移除数据库记录。存储删除失败时可按原记录重试。 [删除备份](operations.md#删除备份)
 
@@ -258,7 +258,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | 命令 | 用途 |
 | --- | --- |
 | `server --config server.yml run` | 启动网关、管理台和已配置的入口。 |
-| `server init-pki-root --output DIR` | 此命令也可离线生成 ML-DSA-87 根证书和私钥。部署流程使用 OpenSSL。 [生成根 CA](setup.md#生成根-ca) |
+| `server init-ca` | 在证书目录生成有效期 36500 天的 ML-DSA-87 根证书和私钥，拒绝覆盖已有文件。 [生成根 CA](setup.md#生成根-ca) |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 可选的离线签发工具。常规首次部署由服务端自动签发 Tunnel CA。 |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
 | `server init-admin` | 初始化本机管理员，使用 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `--admin-password` 提供初始密码。 |

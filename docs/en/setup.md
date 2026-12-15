@@ -5,17 +5,23 @@
 ## Prepare binaries or images
 
 - **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
-- **Docker images.** Use the Linux host-network Compose templates. Set the dedicated MySQL database URL in the server `.env` and prepare its certificate and backup working directories. Set connection parameters in the client `.env` and prepare its certificate and identity directories. Give container UID `10001` the required read and write access. [Compose deployment](../../deploy/README.en.md#start-with-docker-compose) · [Build both images](../../deploy/README.en.md#deploy-from-source)
+- **Docker images.** Use the Linux host-network templates. Follow the [Compose steps](../../deploy/README.en.md#server) to set up `.env`, `cert/`, and `data/`. [Build both images](../../deploy/README.en.md#deploy-from-source)
 
-Build the server and client from the same source commit and use the matching deployment templates. [Build from source](build.md)
-
-The server defaults to `data/state.db` for SQLite, or `/app/data/state.db` in Docker. MySQL and PostgreSQL store server runtime state in the configured database. The client keeps its identity locally in `data/`. [Data and log directories](reference.md#data-and-log-directories)
-
-For a fresh installation, prepare a dedicated empty database or an empty SQLite data directory for the gateway. Enroll each client with an empty identity directory and a new registration key.
+The server defaults to SQLite and creates `data/state.db` beside the executable. Compose mounts `./data` at `/app/data` to preserve the database when recreating the container. Give each client a separate identity directory and registration key. [Data and log directories](reference.md#data-and-log-directories)
 
 ## Generate a root CA
 
-From the server deployment directory, use OpenSSL 3.5 or later to generate `cert/root.pem` and `cert/root.key`. If you already have these files, reuse them to preserve the existing root identity.
+Check that the `xigexb/xigexb-tunnels:latest` image or your server binary supports `init-ca`. From the server deployment directory, run one command to generate an ML-DSA-87 root certificate valid for 36,500 days at `cert/root.pem` and its private key at `cert/root.key`. The command refuses to overwrite existing files. Skip this step if you already have both files.
+
+| Deployment | Command |
+| --- | --- |
+| Native binary | `./server init-ca` |
+| [Current Compose template](../../deploy/README.en.md#server) | `docker compose run --rm init-ca` |
+
+Container user `10001` needs write access to `cert/` for generation. The running server mounts this directory read-only. For Docker without Compose, see [Start with Docker](../../deploy/README.en.md#start-with-docker).
+
+<details>
+<summary>Optional generation with OpenSSL 3.5 or later</summary>
 
 ```sh
 (
@@ -34,19 +40,21 @@ From the server deployment directory, use OpenSSL 3.5 or later to generate `cert
 )
 ```
 
+</details>
+
 `root.key` is an unencrypted private key. Restrict access to the server account, set mode `0600` on Linux, and keep a separate encrypted backup offline. For root-based enrollment, distribute only the public certificate `root.pem` to clients. Never send clients `root.key` or mount the server certificate directory on a client. [ML-DSA in X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 ## Start the server for the first time
 
 Set the required gateway hostname or IP address that clients will connect to. Use `--host`, `TUNNEL_HOST`, or `host` in the configuration file. The server requires this value at startup and includes it in the gateway certificate's SAN. The Compose template requires `TUNNEL_HOST`. [Server configuration](reference.md#server-configuration) · [Server configuration template](../../deploy/server.yml)
 
-For MySQL or PostgreSQL, create a dedicated empty database and an account with schema permissions. The server creates the complete current schema on first startup and rejects unsupported database formats.
+SQLite needs no connection URL. For [PostgreSQL or MySQL](../../deploy/README.en.md#optional-databases), create a dedicated empty database and configure its connection URL. Changing databases does not migrate existing data.
 
 The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Before first startup, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. After initialization, you can remove this setting. Later starts use the stored password hash. [Server settings](reference.md#server-configuration)
 
 On first startup, the server uses the root certificate and private key to issue the Tunnel CA automatically. It saves the signing material in the database and reloads it on subsequent starts. The gateway certificate rotates every six hours by default.
 
-For native deployment, run `server --config ./server.yml run` from the same working directory. Compose mounts `./cert` read-only at `/app/cert`. Container user `10001` needs permission to enter this directory and read both files. The image supplies its startup command. [Compose server and file permissions](../../deploy/README.en.md#server)
+For a native installation, run `./server --config ./server.yml run`. With Compose, run `docker compose up -d server`. The template mounts `./cert` read-only at `/app/cert`.
 
 If the files have their default names and share a directory, set `TUNNEL_CERT_PATH=/srv/ca` or `--tunnel-cert-path /srv/ca`. To specify individual files, use either example below. Supply paths readable by the server and omit the directory option. [Certificate paths](reference.md#server-configuration)
 

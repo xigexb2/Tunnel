@@ -39,13 +39,13 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 ## 快速开始
 
-以下步骤使用同一代码版本的服务端和客户端进行全新安装。部署一个网关实例，为其准备专用空数据库、ML-DSA-87 根证书和私钥和独立的备份工作目录。各客户端使用新的身份目录和登记密钥。
+服务端默认使用 SQLite，首次启动自动创建 `data/state.db`。也可选择 [PostgreSQL 或 MySQL](deploy/README.md#可选数据库)。请使用同一版本的服务端和客户端。
 
-1. 获取服务端和客户端。服务端内置 Web 管理台。启动前必须配置客户端实际连接的网关域名或 IP，准备初始管理员密码及 [根证书和私钥](docs/zh-cn/setup.md#生成根-ca) `cert/root.pem`、`cert/root.key`。首次启动自动签发 Tunnel CA 并保存到数据库。 [部署指南](deploy/README.md) · [从源码编译](docs/zh-cn/build.md)
+1. 设置网关地址和管理员初始密码。首次部署时，按 [Compose 指南](deploy/README.md#服务端) 执行 `docker compose run --rm init-ca`，或在原生部署目录执行 `./server init-ca`。随后启动服务端，自动签发 Tunnel CA。[生成根 CA](docs/zh-cn/setup.md#生成根-ca) · [从源码编译](docs/zh-cn/build.md)
 2. 首次安装只创建 `admin`。通过可信网络中的 `http://服务器地址:9650/` 或前置 Nginx 的 HTTPS 入口，用初始密码登录并在「客户端 → 列表」添加客户端。原生接入可用公开根证书 `root.pem`、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
-服务端使用 SQLite 时，`data/` 保存数据库文件及其附属文件。MySQL 和 PostgreSQL 部署将服务端运行状态保存在独立数据库。客户端继续在本机 `data/` 保存身份。 [目录设置](deploy/README.md#数据和日志目录)
+使用 Docker 时保留服务端的 `./data:/app/data` 挂载，避免重建容器时丢失数据库。各客户端在自己的 `data/` 中保存身份。 [目录设置](deploy/README.md#数据和日志目录)
 
 ## 使用场景
 
@@ -62,7 +62,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 - 使用设备证书与通信口令认证，在管理台集中配置设备、映射和账号权限。
 - 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。
 - 通过受控 MQTT Broker 承载客户端控制和工作流。 [MQTT 接入](https://tunnel-projects.xigexb.top/docs/examples.html#native-mqtt)
-- 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。服务端支持 SQLite、PostgreSQL 和 MySQL。 [功能说明](docs/zh-cn/features.md)
+- 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。 [功能说明](docs/zh-cn/features.md)
 - 单网关可在控制台配置手动和定时备份，将数据库归档保存在 S3 兼容对象存储，并按备份时点完整恢复数据库。 [运行与恢复](docs/zh-cn/operations.md#备份与恢复)
 
 [仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [管理 API](docs/zh-cn/management-api.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

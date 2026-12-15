@@ -5,17 +5,23 @@
 ## 准备安装包或镜像
 
 - **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
-- **Docker 镜像**在 Linux 使用宿主机网络 Compose 模板。服务端在 `.env` 配置专用 MySQL 库，准备证书和备份工作目录。客户端在 `.env` 配置连接参数，准备证书和身份目录。确保容器 UID `10001` 具有所需读写权限。 [Compose 部署](../../deploy/README.md#docker-compose-启动) · [构建两端镜像](../../deploy/README.md#从源码部署)
+- **Docker 镜像**使用 Linux 宿主机网络。先按 [Compose 部署](../../deploy/README.md#服务端) 填写 `.env` 并准备 `cert/` 和 `data/`。 [构建两端镜像](../../deploy/README.md#从源码部署)
 
-从同一源码提交构建服务端和客户端，使用本页对应的部署模板。 [从源码编译](build.md)
-
-服务端的 SQLite 数据库默认位于 `data/state.db`，Docker 中位于 `/app/data/state.db`。MySQL 和 PostgreSQL 直接保存服务端运行状态。客户端仍在本机 `data/` 保存身份。 [数据和日志目录](reference.md#数据和日志目录)
-
-全新安装时，为网关准备专用空数据库或空 SQLite 数据目录。每个客户端使用空身份目录和新的登记密钥。
+服务端默认使用 SQLite，在可执行文件同级创建 `data/state.db`。Compose 将 `./data` 挂载到 `/app/data` 以便重建容器后保留数据库。每个客户端使用独立的身份目录和登记密钥。 [数据和日志目录](reference.md#数据和日志目录)
 
 ## 生成根 CA
 
-在服务端部署目录使用 OpenSSL 3.5 或更高版本生成 `cert/root.pem` 和 `cert/root.key`。已有这两个文件时直接使用，避免覆盖原有根证书和私钥。
+请确认所用的 `xigexb/xigexb-tunnels:latest` 镜像或服务端程序支持 `init-ca`。在服务端部署目录选择一条命令，生成有效期 36500 天的 ML-DSA-87 根证书 `cert/root.pem` 和私钥 `cert/root.key`。已有文件时会拒绝覆盖。已有这对文件的部署直接跳过。
+
+| 部署方式 | 生成命令 |
+| --- | --- |
+| 原生程序 | `./server init-ca` |
+| [新版 Compose 模板](../../deploy/README.md#服务端) | `docker compose run --rm init-ca` |
+
+容器用户 `10001` 在生成时需要对 `cert/` 有写权限，正常运行时以只读方式挂载该目录。单独使用 Docker 时参见 [Docker 启动](../../deploy/README.md#docker-启动)。
+
+<details>
+<summary>可选的 OpenSSL 3.5 及以上版本生成方式</summary>
 
 ```sh
 (
@@ -34,19 +40,21 @@
 )
 ```
 
+</details>
+
 `root.key` 是未加密的根私钥。仅允许服务端运行账号读取，在 Linux 上设为 `0600`，另行加密备份并离线保管。使用根证书领证的客户端只需收到公开证书 `root.pem`，严禁向客户端分发 `root.key` 或挂载服务端的证书目录。 [ML-DSA 的 X.509 编码](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 ## 首次启动服务端
 
 必须设置客户端实际连接的网关域名或 IP。可通过 `--host`、`TUNNEL_HOST` 或配置文件中的 `host` 设置。服务端缺少此值时拒绝启动，网关证书的 SAN 使用这个值。Compose 模板要求填写 `TUNNEL_HOST`。 [服务端配置](reference.md#服务端配置) · [服务端配置模板](../../deploy/server.yml)
 
-使用 MySQL 或 PostgreSQL 时，创建专用空数据库并为服务账号授予建表权限。首次启动会建立完整的当前结构。服务端发现不支持的旧格式会拒绝启动。
+SQLite 无需连接串。选择 [PostgreSQL 或 MySQL](../../deploy/README.md#可选数据库) 时，先创建专用空库并配置连接串。更换数据库不会自动迁移已有数据。
 
 系统内置两个角色，管理员（`admin`）和用户（`user`）。空库安装只创建管理员账号 `admin`。首次启动前，通过环境变量 `TUNNEL_INIT_ADMIN_PASSWORD` 或命令行参数 `--admin-password` 设置 12–256 字节的初始密码。初始化成功后即可移除该设置，后续启动从数据库读取已保存的密码哈希。 [服务端配置](reference.md#服务端配置)
 
 服务端首次启动时用根证书和私钥自动签发 Tunnel CA，将签发材料写入数据库。后续启动从数据库加载签发材料。网关证书默认每 6 小时轮换一次。
 
-原生部署在上述工作目录执行 `server --config ./server.yml run`。Compose 将 `./cert` 只读挂载到 `/app/cert`，需让容器用户 `10001` 能进入目录并读取两个文件。镜像内置启动命令。 [Compose 服务端与权限设置](../../deploy/README.md#服务端)
+原生部署执行 `./server --config ./server.yml run`。Compose 部署执行 `docker compose up -d server`，模板已将 `./cert` 只读挂载到 `/app/cert`。
 
 根证书与私钥放在同一目录且文件名保持默认时，只需设置 `TUNNEL_CERT_PATH=/srv/ca` 或 `--tunnel-cert-path /srv/ca`。若要分别指定文件，以下两行任选其一。参数值为服务端可读的文件路径，不能与目录选项混用。 [证书路径](reference.md#服务端配置)
 

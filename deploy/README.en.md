@@ -2,47 +2,52 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-The server binary includes the web console. Use binaries or images built from the same source commit and the matching templates. [Build both images](#deploy-from-source)
+The server includes the web console. Docker deployments use `xigexb/xigexb-tunnels:latest` and `xigexb/xigexb-tunnelc:latest`. Before first installation, run `docker run --rm xigexb/xigexb-tunnels:latest init-ca --help` to check that the server image supports `init-ca`.
 
 ## Data and log directories
 
-The server database holds runtime state, including accounts, roles, managed certificates and keys, and state snapshots. SQLite keeps `state.db` and auxiliary files in `data/`, or `/app/data` in a container. MySQL and PostgreSQL servers use a dedicated database. Clients keep their identities locally in `data/`.
+SQLite is the default. The server creates `data/state.db` on first startup. Compose mounts `./data` at `/app/data` for accounts, mappings, managed certificates, and keys. Retain this directory when recreating the container. Each client uses its own `data/` directory for its identity.
 
-The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain them across container recreation. Place SQLite server file logs outside its data directory. The server stages backups and writes restore checkpoints in `/app/backups` by default. Completed `.tar.gz` archives live in S3-compatible object storage. [Directory settings](../docs/en/reference.md#data-and-log-directories) · [Backup settings](../docs/en/reference.md#backup-and-restore)
+The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain them across container recreation. Place SQLite server file logs outside its data directory. Completed `.tar.gz` archives live in S3-compatible object storage. [Directory settings](../docs/en/reference.md#data-and-log-directories) · [Backup settings](../docs/en/reference.md#backup-and-restore)
 
 ## Start with Docker Compose
 
-Run one gateway instance on Linux. Use separate deployment directories for the gateway and each client, then copy the corresponding Compose files. Both images include `/app/app.yml`. The release archive already contains the image tags. When using the source templates, replace `RELEASE_TAG` with the same release tag in both files. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
-
-For a fresh installation, prepare a dedicated empty database, a root certificate, and its private key for the gateway. Use a separate identity directory and registration key for each client. [Fresh installation](../docs/en/setup.md)
+On Linux, copy the [server template](server/docker-compose.yml) and [client template](client/docker-compose.yml) into separate deployment directories.
 
 ### Server
 
-1. Create a dedicated empty MySQL database and grant its account schema and write permissions. Put the gateway hostname or IP address that clients connect to, the database URL, and a 12–256 byte initial admin password in `.env` alongside the Compose file. Replace the example values and set the file mode to `0600`.
+1. Create `.env` next to the server Compose file and set its mode to `0600`. Supply a reachable gateway hostname or IP address and an initial password of 12–256 bytes. SQLite is the default. For an existing external database, retain [its settings](#optional-databases).
 
    ```dotenv
    TUNNEL_HOST=api.tunnel.example.com
-   TUNNEL_DATABASE_URL='mysql://tunnel:REPLACE_ME@127.0.0.1:3306/tunnel'
+   TUNNEL_DATABASE=sqlite
    TUNNEL_INIT_ADMIN_PASSWORD='REPLACE_WITH_ADMIN_PASSWORD'
    ```
 
-2. Follow [Generate a root CA](../docs/en/setup.md#generate-a-root-ca) to create `cert/root.pem` and `cert/root.key` in the server deployment directory. The template mounts `./cert:/app/cert:ro` read-only at the default location. Give container user `10001` read access and restrict the private key to its owner. Keep a separate encrypted backup of the root key offline.
+2. Give container user `10001` write access to the certificate and data directories, then generate the root CA on the first installation.
 
    ```sh
-   sudo install -d -m 0700 -o 10001 -g 10001 backups
-   sudo chown 10001:10001 cert cert/root.pem cert/root.key
-   sudo chmod 0700 cert
-   sudo chmod 0644 cert/root.pem
-   sudo chmod 0600 cert/root.key
+   sudo install -d -m 0700 -o 10001 -g 10001 cert data
+   docker compose run --rm init-ca
    ```
 
-   For custom locations, set either `TUNNEL_CERT_PATH` for the directory or `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` for individual files. Use paths inside the container. Both images supply their startup commands.
+   `init-ca` creates `./cert/root.pem` and `./cert/root.key` on the host and refuses to overwrite existing files. Keep an encrypted backup of the root key offline. The running server mounts `./cert:/app/cert:ro` read-only. [Custom certificate paths](../docs/en/setup.md#start-the-server-for-the-first-time)
 
 3. Run `docker compose up -d server`. On first startup the server issues the Tunnel CA automatically and saves the signing material in the database. Open `http://127.0.0.1:9650/` on the server host and sign in as `admin` using the initial password. Use Nginx for HTTPS access from remote browsers. After initialization, you can remove the initial password from `.env`. Later starts use the stored password hash. [Configure HTTPS](#https-management-access)
 
-The template uses Linux host networking. For SQLite, add `TUNNEL_DATABASE: sqlite` under `environment`, remove `TUNNEL_DATABASE_URL`, create a `data/` directory writable by UID `10001`, and add `./data:/app/data`. For PostgreSQL, add `TUNNEL_DATABASE: postgres` and use a PostgreSQL database URL. [Database settings](../docs/en/reference.md#server-configuration)
+#### Optional databases
 
-Tunnel uses the following default listeners.
+For PostgreSQL or MySQL, create a dedicated empty database with schema, read, and write permissions before the first start. Select the engine in `.env` and supply its connection URL.
+
+| Database | `TUNNEL_DATABASE` | Example `TUNNEL_DATABASE_URL` |
+| --- | --- | --- |
+| SQLite (default) | `sqlite` | Leave unset |
+| PostgreSQL | `postgres` | `postgres://tunnel:REPLACE_ME@127.0.0.1:5432/tunnel` |
+| MySQL | `mysql` | `mysql://tunnel:REPLACE_ME@127.0.0.1:3306/tunnel` |
+
+Changing databases does not migrate existing data. On redeployment, keep the original database engine and connection settings or the original SQLite data directory. [Database settings](../docs/en/reference.md#server-configuration)
+
+#### Default listeners
 
 | Tunnel listener | Purpose |
 | --- | --- |
@@ -55,7 +60,7 @@ Tunnel uses the following default listeners.
 
 FRP and Neutrino Proxy are disabled by default. Enable the protocol and configure its gateway certificate under **System → Compatibility Clients**. Create each instance under **Clients → List** and open its details to obtain its configuration and certificate files. FRP uses the instance's client ID, key, and individual certificate. Neutrino uses the instance's key and the protocol's shared JKS truststore. FRP QUIC requires a dedicated UDP listener. [FRP setup](../docs/en/frp.md) · [Neutrino Proxy setup](../docs/en/neutrino.md)
 
-Allow access to the control and business ports in use. With bridge networking, publish those ports. If NAT translates port numbers, set the corresponding `TUNNEL_ADVERTISED_CONTROL_PORT`, `TUNNEL_ADVERTISED_WEB_PORT`, `TUNNEL_ADVERTISED_QUIC_PORT`, and `TUNNEL_ADVERTISED_KCP_PORT` variables in the server's `.env` so exported client configurations use the reachable ports. [Server settings](../docs/en/reference.md#server-configuration)
+Allow access to the control and business ports in use. With bridge networking, publish those ports. If NAT translates port numbers, set the corresponding `TUNNEL_ADVERTISED_CONTROL_PORT`, `TUNNEL_ADVERTISED_WEB_PORT`, `TUNNEL_ADVERTISED_QUIC_PORT`, and `TUNNEL_ADVERTISED_KCP_PORT` variables in the server service’s Compose `environment` so exported client configurations use the reachable ports. [Server settings](../docs/en/reference.md#server-configuration)
 
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Tunnel-controlled TLS 1.3 and QUIC listeners use ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
@@ -107,23 +112,30 @@ For direct enrollment, place only the public root certificate at `./cert/root.pe
 ### Redeploy and verify
 
 1. Record the deployed images and startup configuration. Confirm that object storage contains a readable archive of the current database. Keep a separate copy of explicitly configured external inputs and retain each client's local identity and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)
-2. Prepare images built from the same source commit for the target host architectures, then run `docker compose config --quiet` in the respective deployment directories. Let active backup or restore jobs finish. Run `docker compose up -d --pull never --force-recreate server` first, then `docker compose up -d --pull never --force-recreate client` for each client. Connections are interrupted while services are recreated.
+2. Run `docker compose config --quiet` and `docker compose pull` in the respective deployment directories. Let active backup or restore jobs finish. Run `docker compose up -d server` first, then `docker compose up -d client` for each client. Connections are interrupted while containers are recreated.
 3. Request `http://127.0.0.1:9650/api/v1/openapi.json` on the server host to verify the management listener. With Nginx, validate its configuration, request the same path through the deployed HTTPS host, and sign in to verify devices and mappings. The console and local client status should agree, with the client reporting `phase` as `online`. Test forwarding through an enabled mapping.
 
 If a dedicated metrics listener is configured, use `/healthz` to confirm the listener is up and `/readyz` to check database reachability. An in-place restore or other offline maintenance can temporarily close the listener. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics) · [Prometheus and forwarding alerts](monitor/)
 
-Reuse the existing database instance when its format matches. If the server reports an unsupported format, preserve the original database and check the image version. When a rollback spans database formats, use a recovery point that matches the earlier server, clients, and startup configuration. For a fresh installation, use a dedicated empty database. [Setup](../docs/en/setup.md) · [Restore workflow](../docs/en/operations.md#backup-and-restore)
+If the server reports an unsupported database format, preserve the original database and check the image version. For a rollback, use a recovery point matching the database engine, binaries, and configuration. [Restore workflow](../docs/en/operations.md#backup-and-restore)
 
 ## Start with Docker
 
-Use the MySQL deployment directory and certificate files from the Compose steps and build the local images from source. In the server deployment directory, export `TUNNEL_HOST`, `TUNNEL_DATABASE_URL`, and the initial `TUNNEL_INIT_ADMIN_PASSWORD` before the first start.
+In the deployment directory, set permissions and generate the root CA. Skip the generation command if you already have the root certificate and key.
+
+```sh
+sudo install -d -m 0700 -o 10001 -g 10001 cert data
+docker run --rm --network none -v "$PWD/cert:/app/cert" xigexb/xigexb-tunnels:latest init-ca
+```
+
+Export `TUNNEL_HOST` and `TUNNEL_INIT_ADMIN_PASSWORD`, then start the server with a read-only certificate mount.
 
 ```sh
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_HOST -e TUNNEL_DATABASE_URL -e TUNNEL_INIT_ADMIN_PASSWORD \
-  -v "$PWD/cert:/app/cert:ro" -v "$PWD/backups:/app/backups" \
-  tunnel-local/server:dev
+  -e TUNNEL_HOST -e TUNNEL_DATABASE=sqlite -e TUNNEL_INIT_ADMIN_PASSWORD \
+  -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" \
+  xigexb/xigexb-tunnels:latest
 ```
 
 In the client deployment directory, prepare the PEM files from the certificate ZIP and the data directory. Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, and `TUNNEL_CLIENT_KEY`.
@@ -133,12 +145,12 @@ docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" \
-  tunnel-local/client:dev
+  xigexb/xigexb-tunnelc:latest
 ```
 
 ## Start native binaries
 
-Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. For a fresh database, prepare `cert/root.pem` and `cert/root.key` under the working directory and supply the initial administrator password through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. The server automatically issues the Tunnel CA. Later starts load signing material and the password hash from the database. To use another certificate directory, set `tunnel_cert_path`, `TUNNEL_CERT_PATH`, or `--tunnel-cert-path`.
+On first installation, run `./server init-ca` in the working directory to generate `cert/root.pem` and `cert/root.key`. Set `TUNNEL_HOST` and `TUNNEL_INIT_ADMIN_PASSWORD`, then start the server. It issues the Tunnel CA and stores it in the database. [Custom paths and options](../docs/en/setup.md#start-the-server-for-the-first-time)
 
 Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
@@ -149,11 +161,11 @@ Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign
 
 ## Deploy from source
 
-Build both images at the root of the same source checkout and use the corresponding tag in each Compose file.
+To build locally, run these commands from the repository root. They use the same image names as the Compose templates.
 
 ```sh
-docker build -f deploy/Dockerfile --target server -t tunnel-local/server:dev .
-docker build -f deploy/Dockerfile --target client -t tunnel-local/client:dev .
+docker build -f deploy/Dockerfile --target server -t xigexb/xigexb-tunnels:latest .
+docker build -f deploy/Dockerfile --target client -t xigexb/xigexb-tunnelc:latest .
 ```
 
 When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. Include `deploy/server/app.yml` at that path when packaging the server. Each image includes its role’s template as `/app/app.yml`.
