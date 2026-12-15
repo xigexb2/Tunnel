@@ -39,7 +39,8 @@ impl HealthSnapshot {
         elapsed: std::time::Duration,
     ) {
         self.checked_at_ms = Some(tunnel_session::history::now_ms());
-        let latency = elapsed.as_millis().min(u32::MAX as u128) as u32;
+        // 配置上限以整毫秒计，向上取整避免掩盖不足一毫秒的超限。
+        let latency = elapsed.as_nanos().div_ceil(1_000_000).min(u32::MAX as u128) as u32;
         self.latency_ms = Some(latency);
         let result = result.and_then(|code| {
             if check.max_latency_ms.is_some_and(|max| latency > max) {

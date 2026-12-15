@@ -32,12 +32,7 @@ impl DomainTls {
 
     async fn lookup(&self, state: &State, name: &str) -> Result<Option<Generation>> {
         let name = normalize_public_host(name)?;
-        let mut names = vec![name.clone()];
-        if let Some((_, suffix)) = name.split_once('.')
-            && suffix.contains('.')
-        {
-            names.push(format!("*.{suffix}"));
-        }
+        let names = certificate_candidates(&name);
         let matched = state.db.public_domain_candidates(&names).await?;
         let Some(domain) = select_domain(&names, &matched) else {
             return Ok(None);
@@ -128,6 +123,37 @@ pub(in crate::public_ingress) async fn load(
         Ok(generation)
     })
     .await?
+}
+
+/// WSS 在升级前复查精确域名归属，证书选择与 TLS 握手一致。
+pub(in crate::public_ingress) async fn active_for_owner(
+    state: &State,
+    name: &str,
+    owner: &str,
+) -> Result<bool> {
+    let names = certificate_candidates(name);
+    let matched = state.db.public_domain_candidates(&names).await?;
+    if !matched
+        .iter()
+        .any(|domain| domain.host == name && domain.owner == owner)
+    {
+        return Ok(false);
+    }
+    Ok(select_domain(&names, &matched)
+        .and_then(|domain| domain.certificate.as_ref())
+        .is_some_and(|cert| cert.expires_at > tunnel_pki::now()))
+}
+
+/// 证书只允许一级通配匹配，且仅在精确域名未配置证书时回退。
+fn certificate_candidates(name: &str) -> Vec<String> {
+    let mut names = vec![name.to_owned()];
+    if name.parse::<std::net::Ipv4Addr>().is_err()
+        && let Some((_, suffix)) = name.split_once('.')
+        && suffix.contains('.')
+    {
+        names.push(format!("*.{suffix}"));
+    }
+    names
 }
 
 fn select_domain<'a>(names: &[String], matched: &'a [PublicDomain]) -> Option<&'a PublicDomain> {

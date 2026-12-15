@@ -78,14 +78,7 @@ impl PublicIngress {
         );
         if kind == PublicKind::Wss {
             ensure!(
-                self.state
-                    .db
-                    .public_domain(host)
-                    .await?
-                    .is_some_and(|domain| domain.owner == route.owner
-                        && domain
-                            .certificate
-                            .is_some_and(|cert| cert.expires_at > tunnel_pki::now())),
+                super::https::domain_tls::active_for_owner(&self.state, host, &route.owner).await?,
                 crate::server_hooks::AccessRejection::rejected()
             );
         }

@@ -255,13 +255,26 @@ where
             );
         }
     };
+    let exchange = async {
+        tokio::pin!(send);
+        tokio::select! {
+            biased;
+            Some(target) = tasks.join_next(), if inputs.len() > 1 => {
+                // 广播不能缺少成员。停止其余目标，限时发完已入队的回包，期间仍可撤权。
+                tasks.abort_all();
+                timeout(WRITE_TIMEOUT, send).await??;
+                target?
+            }
+            result = receive => result,
+            result = &mut send => result,
+        }
+    };
     let result = tokio::select! {
         biased;
         _ = ActiveLink::wait_closed(link.as_ref()) => Ok(()),
         _ = revoked.changed() => Ok(()),
         result = watch_permissions => result,
-        result = receive => result,
-        result = send => result,
+        result = exchange => result,
     };
     tasks.shutdown().await;
     // 发送关闭帧，向外部客户端结束会话；已收到关闭帧时完成握手。
