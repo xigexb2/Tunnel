@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chownSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chownSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { admin, ok, waitFor } from './admin.mjs'
-import { createAuthorities } from './identity.mjs'
 import { allocatePorts, echo, echoDatagram, echoTargets, host, loopback } from './network.mjs'
 
 const args = process.argv.slice(2)
@@ -56,48 +55,61 @@ function composeRun(run, args) {
 function configure(label, server, client) {
   const directory = fixtureDirectory(join(work, label))
   const project = `${basename(work)}-${label}`.toLowerCase()
-  const pki = fixtureDirectory(join(directory, 'pki'))
   const state = fixtureDirectory(join(directory, 'server-data'))
   const identity = fixtureDirectory(join(directory, 'client-data'))
-  const fixturePath = `${directory}:${directory}`
-  // 用待验镜像生成两套独立的测试材料，上一版无需实现新命令。
-  const signer = args => docker(['run', '--rm', '--network', 'none', '--pull', 'never',
-    '--user', '0:0', '-v', fixturePath, images[0].tag, ...args])
-  const authorities = createAuthorities(pki, signer)
-  chownSync(authorities.certPath, 10001, 10001)
-  for (const name of ['root.pem', 'issuer.pem', 'issuer.key']) {
-    chownSync(join(authorities.certPath, name), 10001, 10001)
-  }
+  const cert = join(directory, 'cert')
   const password = `Smoke!9-${randomBytes(18).toString('base64url')}`
   const serverFile = join(directory, 'server.yml')
   const clientFile = join(directory, 'client.yml')
-  // 上一版单独使用外部导入模式，当前镜像直接从默认挂载目录读取签发材料。
+  // 在隔离目录使用待验镜像生成材料，旧镜像仅接收离线签发的中间 CA。
   const external = {}
   if (label === 'previous') {
-    const token = 'transport-token'
-    writeOwned(join(authorities.certPath, token), randomBytes(32).toString('base64url'))
+    const signer = (...args) => docker(['run', '--rm', '--network', 'none', '--pull', 'never',
+      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+      '-v', `${directory}:/fixture`, images[0].tag, ...args])
+    signer('init-ca', '--tunnel-cert-path', '/fixture/offline')
+    signer('init-pki', '--pki', '/fixture/cert', '--offline-root', '/fixture/offline')
+    writeOwned(join(cert, 'transport-token'), randomBytes(32).toString('base64url'))
     external.pki = '/app/cert'
-    external.transport_token_file = '/app/cert/' + token
+    external.transport_token_file = '/app/cert/transport-token'
+  } else {
+    fixtureDirectory(cert)
   }
   writeOwned(serverFile, JSON.stringify({
-    host, database: 'sqlite', data_path: state, ...external,
+    host, database: 'sqlite', ...external,
     admin: loopback(web), control: loopback(control), relay: loopback(relay), gateway: loopback(gateway),
-    kcp_relay: loopback(kcp), native_bind: host, log_path: fixtureDirectory(join(directory, 'server-logs')),
+    kcp_relay: loopback(kcp), native_bind: host,
   }))
-  const settings = (image, file, path, target) => ({
+  // 复用镜像默认目录，SQLite 的备份暂存目录位于 /app/data 的同级目录。
+  const settings = (image, file, path, target, logs) => ({
     image: image.tag, network_mode: 'host', pull_policy: 'never',
-    user: '10001:10001', cap_drop: ['ALL'], security_opt: ['no-new-privileges:true'],
-    volumes: [`${file}:/app/app.yml:ro`, `${path}:${path}:rw`, `${target}:ro`],
+    cap_drop: ['ALL'], security_opt: ['no-new-privileges:true'],
+    volumes: [`${file}:/app/app.yml:ro`, `${path}:/app/data:rw`, `${target}:ro`,
+      `${fixtureDirectory(join(directory, logs))}:/app/logs:rw`],
   })
-  const serverService = settings(server, serverFile, state, `${authorities.certPath}:/app/cert`)
-  serverService.volumes.push(`${join(directory, 'server-logs')}:${join(directory, 'server-logs')}:rw`)
+  const serverService = settings(server, serverFile, state, `${cert}:/app/cert`, 'server-logs')
   serverService.environment = { TUNNEL_INIT_ADMIN_PASSWORD: null }
-  const clientService = settings(client, clientFile, identity, `${authorities.root}:/app/cert/root.pem`)
-  const clientLog = fixtureDirectory(join(directory, 'client-logs'))
-  clientService.volumes.push(`${clientLog}:${clientLog}:rw`)
+  const clientService = settings(client, clientFile, identity, `${cert}/root.pem:/app/cert/root.pem`, 'client-logs')
+  const services = { server: serverService, client: clientService }
+  if (label === 'candidate') {
+    services['init-ca'] = {
+      image: server.tag, profiles: ['init'], network_mode: 'none', pull_policy: 'never',
+      cap_drop: ['ALL'], security_opt: ['no-new-privileges:true'],
+      command: ['init-ca'], volumes: [`${cert}:/app/cert:rw`],
+    }
+  }
   const file = join(directory, 'compose.json')
-  writeOwned(file, JSON.stringify({ services: { server: serverService, client: clientService } }))
-  return { project, file, password, clientFile, clientLog, identity, state }
+  writeOwned(file, JSON.stringify({ services }))
+  const run = { project, file, password, clientFile, state }
+  if (label === 'candidate') {
+    composeRun(run, ['run', '--rm', '--no-deps', 'init-ca'])
+    for (const name of ['root.pem', 'root.key']) {
+      const material = statSync(join(cert, name))
+      assert(material.isFile() && material.size > 0 && material.uid === 10001, '镜像默认用户创建根 CA')
+      if (name === 'root.key') assert.equal(material.mode & 0o077, 0, '根私钥仅属主可读写')
+    }
+  }
+  return run
 }
 
 async function ready(run) {
@@ -116,7 +128,6 @@ async function provision(run, session, label) {
   writeOwned(run.clientFile, JSON.stringify({
     endpoint: 'tls://' + loopback(control), web_endpoint: 'https://' + loopback(web),
     relay_endpoint: 'tls://' + loopback(relay), root: '/app/cert/root.pem', client_key,
-    data_path: run.identity, log_path: run.clientLog,
   }))
   const { id: group } = ok(await session.request('/port-resources/groups', 'POST', {
     name: 'Compose smoke', enabled: true, scope: 'global',
