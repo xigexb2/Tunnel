@@ -17,7 +17,7 @@ mod console_assets {
     include!(concat!(env!("OUT_DIR"), "/console_assets.rs"));
 }
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use run::RunArgs;
 use std::{
@@ -88,12 +88,12 @@ enum Command {
         #[arg(long)]
         verify_only: bool,
     },
-    /// 通过交互输入初始化本机管理员
+    /// 使用环境变量或命令行参数初始化本机管理员
     InitAdmin {
         #[command(flatten)]
         database: DatabaseArgs,
-        #[arg(long)]
-        password_file: Option<PathBuf>,
+        #[command(flatten)]
+        password: run::AdminPasswordArgs,
     },
     /// 启动服务端和本机管理后台
     Run(Box<RunArgs>),
@@ -233,22 +233,8 @@ async fn execute(command: Command) -> Result<()> {
             );
             Ok(())
         }
-        Command::InitAdmin {
-            database,
-            password_file,
-        } => {
-            let password = match password_file {
-                Some(path) => std::fs::read_to_string(path)?
-                    .trim_end_matches(['\n', '\r'])
-                    .to_owned(),
-                None => {
-                    let password = rpassword::prompt_password("管理员密码：")?;
-                    let confirm = rpassword::prompt_password("再次输入密码：")?;
-                    ensure!(password == confirm, "两次输入的密码不一致");
-                    password
-                }
-            };
-            let hash = admin::hash(&password)?;
+        Command::InitAdmin { database, password } => {
+            let hash = password.hash().await?;
             let db = database.open().await?;
             db.init_password(&hash)
                 .await

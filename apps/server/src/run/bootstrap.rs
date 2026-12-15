@@ -1,7 +1,7 @@
 //! 核对数据库中的安全材料，完成管理员初始化后再启用监听
 
 use anyhow::{Context, Result, ensure};
-use clap::{Args, builder::TypedValueParser};
+use clap::Args;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -16,10 +16,10 @@ mod material;
 mod password;
 mod publisher;
 use material::Materials;
-pub(crate) use password::InitialPassword;
+pub(crate) use password::AdminPasswordArgs;
 use publisher::Publisher;
 
-const ROOT_CA_DIRECTORY: &str = "cert";
+const DEFAULT_CERT_PATH: &str = "cert";
 
 /// 用数据库恢复点登记的摘要验证完整的托管安全材料
 pub(crate) fn verify_recovery_material(materials: &[u8], digest: &str) -> Result<()> {
@@ -32,19 +32,19 @@ pub(super) struct BootstrapArgs {
     /// 首次导入外部签发 CA 的目录，须同时提供初始通信口令
     #[arg(long)]
     pki: Option<PathBuf>,
-    /// 首次托管安装使用的已签 PKI 目录，只含公开根和在线签发材料
+    /// 首次安装的证书目录，默认读取当前工作目录下的 cert/。
     #[arg(
         long,
-        env = "TUNNEL_MANAGED_PKI_SEED",
+        env = "TUNNEL_CERT_PATH",
         conflicts_with = "pki",
         value_name = "DIR"
     )]
-    managed_pki_seed: Option<PathBuf>,
+    cert_path: Option<PathBuf>,
     /// 生成或轮换 Tunnel CA 时使用的根证书，默认读取 cert/root.pem
     #[arg(
         long,
         env = "ROOT_CA_PEM_PATH",
-        conflicts_with_all = ["pki", "managed_pki_seed"],
+        conflicts_with_all = ["pki", "cert_path"],
         value_name = "FILE"
     )]
     root_ca_pem_path: Option<PathBuf>,
@@ -52,7 +52,7 @@ pub(super) struct BootstrapArgs {
     #[arg(
         long,
         env = "ROOT_CA_KEY_PATH",
-        conflicts_with_all = ["pki", "managed_pki_seed"],
+        conflicts_with_all = ["pki", "cert_path"],
         value_name = "FILE"
     )]
     root_ca_key_path: Option<PathBuf>,
@@ -62,23 +62,8 @@ pub(super) struct BootstrapArgs {
     /// 首次导入隧道入口口令环的文件
     #[arg(long, requires = "pki", value_name = "FILE")]
     transport_token_ring_file: Option<PathBuf>,
-    /// 首次部署的管理员密码，已有管理员时忽略
-    #[arg(
-        long,
-        env = "TUNNEL_INIT_ADMIN_PASSWORD",
-        hide_env_values = true,
-        value_name = "PASSWORD",
-        value_parser = clap::builder::OsStringValueParser::new().map(InitialPassword::from_cli)
-    )]
-    admin_password: Option<InitialPassword>,
-    /// 首次启动的管理员密码文件，已有管理员时忽略
-    #[arg(
-        long,
-        env = "TUNNEL_ADMIN_PASSWORD_FILE",
-        value_name = "FILE",
-        value_parser = clap::builder::OsStringValueParser::new().map(PathBuf::from)
-    )]
-    admin_password_file: Option<PathBuf>,
+    #[command(flatten)]
+    password: AdminPasswordArgs,
     /// 首次导入设备凭据包装密钥，默认在数据库初始化时生成
     #[arg(long, env = "TUNNEL_DEVICE_KEY_SECRET_FILE", value_name = "FILE")]
     device_key_secret_file: Option<PathBuf>,
@@ -103,17 +88,6 @@ struct InitialMaterials {
 }
 
 impl BootstrapArgs {
-    /// 解析当前启动的初始管理员密码来源
-    pub(super) fn select_admin_password(
-        &mut self,
-        configured: Option<InitialPassword>,
-        prefer_file: bool,
-    ) {
-        let file = self.admin_password_file.take().map(InitialPassword::File);
-        let direct = self.admin_password.take();
-        self.admin_password = configured.or(if prefer_file { file } else { direct.or(file) });
-    }
-
     /// 在访问或生成密钥前验证首次外部导入选项
     pub(super) fn validate(&self) -> Result<()> {
         if self.pki.is_some() {
@@ -127,10 +101,10 @@ impl BootstrapArgs {
 
     /// 从原子登记的数据库快照重建安全材料并完成管理员初始化
     pub(super) async fn load(mut self, database: &Database) -> Result<DeploymentSecurity> {
-        let admin_password = self.admin_password.take();
+        let admin_password = std::mem::take(&mut self.password);
         let initial_hash: Option<Zeroizing<String>> = if database.needs_admin_password().await? {
             let source = admin_password.clone();
-            Some(tokio::task::spawn_blocking(move || password::initial_hash(source)).await??)
+            Some(source.hash().await?)
         } else {
             None
         };
@@ -181,9 +155,7 @@ impl BootstrapArgs {
         database
             .bootstrap_admin(initial_hash.as_ref().map(|hash| hash.as_str()))
             .await?;
-        if let Some(password) = admin_password {
-            password.clear();
-        }
+        admin_password.clear();
         Ok(DeploymentSecurity {
             trust,
             issuer,
@@ -201,10 +173,7 @@ impl BootstrapArgs {
     }
 
     fn initialize(self) -> Result<InitialMaterials> {
-        let trust = match self.pki.as_ref().or(self.managed_pki_seed.as_ref()) {
-            Some(path) => TrustMaterial::load(path).context("导入首次安装 PKI 材料")?,
-            None => TrustMaterial::from_issued(self.rotation_root().issue()?)?,
-        };
+        let trust = self.initial_trust()?;
         let keyring = env::var_os("TUNNEL_NOTIFICATION_KEYRING_FILE").map(PathBuf::from);
         let material = Materials::initial(
             trust,
@@ -219,8 +188,35 @@ impl BootstrapArgs {
         })
     }
 
+    fn cert_directory(&self) -> &Path {
+        self.cert_path
+            .as_deref()
+            .unwrap_or_else(|| Path::new(DEFAULT_CERT_PATH))
+    }
+
+    /// 优先导入已签发材料。两份在线签发文件只要出现一份，就必须完整校验，禁止回退到根私钥重签。
+    fn initial_trust(&self) -> Result<TrustMaterial> {
+        if let Some(path) = &self.pki {
+            return TrustMaterial::load(path).context("导入首次安装 PKI 材料");
+        }
+        if self.root_ca_pem_path.is_none() && self.root_ca_key_path.is_none() {
+            let directory = self.cert_directory();
+            for name in ["issuer.pem", "issuer.key"] {
+                match directory.join(name).symlink_metadata() {
+                    Ok(_) => {
+                        return TrustMaterial::load(directory)
+                            .context("导入证书目录中的在线签发材料");
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error).context("检查在线签发材料"),
+                }
+            }
+        }
+        TrustMaterial::from_issued(self.rotation_root().issue()?)
+    }
+
     fn rotation_root(&self) -> RootCaFiles {
-        let directory = Path::new(ROOT_CA_DIRECTORY);
+        let directory = self.cert_directory();
         RootCaFiles::new(
             self.root_ca_pem_path
                 .clone()

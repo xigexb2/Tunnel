@@ -49,7 +49,8 @@ function writeOwned(file, contents) {
 }
 
 function composeRun(run, args) {
-  return command(compose, [...composeArgs, '--project-name', run.project, '--file', run.file, ...args])
+  return command(compose, [...composeArgs, '--project-name', run.project, '--file', run.file, ...args],
+    { env: { ...process.env, TUNNEL_INIT_ADMIN_PASSWORD: run.password } })
 }
 
 function configure(label, server, client) {
@@ -63,32 +64,40 @@ function configure(label, server, client) {
   const signer = args => docker(['run', '--rm', '--network', 'none', '--pull', 'never',
     '--user', '0:0', '-v', fixturePath, server.tag, ...args])
   const authorities = createAuthorities(pki, signer)
-  chownSync(authorities.pkiSeed, 10001, 10001)
+  chownSync(authorities.certPath, 10001, 10001)
   for (const name of ['root.pem', 'issuer.pem', 'issuer.key']) {
-    chownSync(join(authorities.pkiSeed, name), 10001, 10001)
+    chownSync(join(authorities.certPath, name), 10001, 10001)
   }
   const password = `Smoke!9-${randomBytes(18).toString('base64url')}`
   const serverFile = join(directory, 'server.yml')
   const clientFile = join(directory, 'client.yml')
+  // 上一版单独使用外部导入模式，当前镜像直接从默认挂载目录读取签发材料。
+  const external = {}
+  if (label === 'previous') {
+    const token = 'transport-token'
+    writeOwned(join(authorities.certPath, token), randomBytes(32).toString('base64url'))
+    external.pki = '/app/cert'
+    external.transport_token_file = '/app/cert/' + token
+  }
   writeOwned(serverFile, JSON.stringify({
-    host, database: 'sqlite', data_path: state, managed_pki_seed: authorities.pkiSeed,
+    host, database: 'sqlite', data_path: state, ...external,
     admin: loopback(web), control: loopback(control), relay: loopback(relay), gateway: loopback(gateway),
     kcp_relay: loopback(kcp), native_bind: host, log_path: fixtureDirectory(join(directory, 'server-logs')),
   }))
   const settings = (image, file, path, target) => ({
-    image: image.tag, command: ['run', '--config', file], network_mode: 'host', pull_policy: 'never',
+    image: image.tag, network_mode: 'host', pull_policy: 'never',
     user: '10001:10001', cap_drop: ['ALL'], security_opt: ['no-new-privileges:true'],
-    volumes: [`${file}:${file}:ro`, `${path}:${path}:rw`, `${target}:${target}:ro`],
+    volumes: [`${file}:/app/app.yml:ro`, `${path}:${path}:rw`, `${target}:ro`],
   })
-  const serverService = settings(server, serverFile, state, authorities.pkiSeed)
+  const serverService = settings(server, serverFile, state, `${authorities.certPath}:/app/cert`)
   serverService.volumes.push(`${backups}:${backups}:rw`, `${join(directory, 'server-logs')}:${join(directory, 'server-logs')}:rw`)
-  serverService.environment = { TUNNEL_INIT_ADMIN_PASSWORD: password, TUNNEL_BACKUP_DIR: backups }
-  const clientService = settings(client, clientFile, identity, authorities.root)
+  serverService.environment = { TUNNEL_INIT_ADMIN_PASSWORD: null, TUNNEL_BACKUP_DIR: backups }
+  const clientService = settings(client, clientFile, identity, `${authorities.root}:/app/cert/root.pem`)
   const clientLog = fixtureDirectory(join(directory, 'client-logs'))
   clientService.volumes.push(`${clientLog}:${clientLog}:rw`)
   const file = join(directory, 'compose.json')
   writeOwned(file, JSON.stringify({ services: { server: serverService, client: clientService } }))
-  return { project, file, password, clientFile, clientLog, identity, root: authorities.root, state }
+  return { project, file, password, clientFile, clientLog, identity, state }
 }
 
 async function ready(run) {
@@ -106,7 +115,7 @@ async function provision(run, session, label) {
   const { client_key } = ok(await session.request(`/clients/${id}/key`, 'POST', {}), '签发隔离登记凭据')
   writeOwned(run.clientFile, JSON.stringify({
     endpoint: 'tls://' + loopback(control), web_endpoint: 'https://' + loopback(web),
-    relay_endpoint: 'tls://' + loopback(relay), root: run.root, client_key,
+    relay_endpoint: 'tls://' + loopback(relay), root: '/app/cert/root.pem', client_key,
     data_path: run.identity, log_path: run.clientLog,
   }))
   const { id: group } = ok(await session.request('/port-resources/groups', 'POST', {

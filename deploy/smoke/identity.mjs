@@ -23,18 +23,18 @@ export function createAuthorities(work, pqcServer) {
   const req = ['req', '-config', options, '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
     '-pkeyopt', 'ec_param_enc:named_curve', '-nodes']
   const offline = join(work, 'offline-root')
-  const pkiSeed = join(work, 'pki-seed')
+  const certPath = join(work, 'cert')
   const run = typeof pqcServer === 'function' ? pqcServer : args =>
     execFileSync(pqcServer, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   run(['init-pki-root', '--output', offline])
-  run(['init-pki', '--pki', pkiSeed, '--offline-root', offline])
+  run(['init-pki', '--pki', certPath, '--offline-root', offline])
   ssl([...req, '-x509', '-days', '3650', '-subj', '/CN=Web smoke root', '-addext',
     'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
     '-out', webRoot, '-keyout', webKey])
   ssl([...req, '-subj', '/CN=127.0.0.1', '-out', csr, '-keyout', webLeafKey])
   ssl(['x509', '-req', '-days', '1', '-sha256', '-in', csr, '-CA', webRoot, '-CAkey', webKey,
     '-set_serial', '91', '-extfile', extensions, '-out', webCert])
-  return { root: join(pkiSeed, 'root.pem'), pkiSeed, webRoot,
+  return { root: join(certPath, 'root.pem'), certPath, webRoot,
     front: { cert: readFileSync(webCert), key: readFileSync(webLeafKey) } }
 }
 

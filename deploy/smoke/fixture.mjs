@@ -101,7 +101,6 @@ export async function fixture(work, {
     const settings = {
       host, database: 'sqlite', admin: loopback(web), control: loopback(control),
       relay: loopback(relay), gateway: loopback(gateway), native_bind: host,
-      managed_pki_seed: authorities.pkiSeed,
       log_level: process.env.TUNNEL_SMOKE_LOG_LEVEL ?? 'info',
       kcp_relay: loopback(kcp),
       // macOS 未预置第二个 IPv4 回环地址，使用同族探测端点不可用的配置。

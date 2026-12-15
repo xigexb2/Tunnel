@@ -23,10 +23,23 @@ export function remote(host) {
   }
 
   function launch(name, ...args) {
+    launchProcess(name, args)
+  }
+
+  // 隔离网关的初始密码经 SSH 标准输入传递，避免写入文件和子进程命令行。
+  function launchServer(password, ...args) {
+    assert.doesNotMatch(password, /[\r\n\0]/, '初始密码不能包含换行或空字符')
+    launchProcess('server', args, password)
+  }
+
+  function launchProcess(name, args, password) {
     assert(!jobs.has(name), '同名测试进程仍然存在')
     const log = path(name + '.log')
     const command = args.map(quote).join(' ')
-    const pid = shell(`umask 077; nohup timeout --kill-after=5s 20m ${command} </dev/null >${quote(log)} 2>&1 & echo $!`)
+    const init = password === undefined ? '' :
+      'IFS= read -r TUNNEL_INIT_ADMIN_PASSWORD || exit 1; export TUNNEL_INIT_ADMIN_PASSWORD; '
+    const pid = shell(`umask 077; ${init}nohup timeout --kill-after=5s 20m ${command} </dev/null >${quote(log)} 2>&1 & echo $!`,
+      password === undefined ? undefined : password + '\n')
     assert.match(pid, /^\d+$/)
     jobs.set(name, pid)
   }
@@ -46,7 +59,7 @@ export function remote(host) {
   }
 
   return {
-    root, path, run, launch, stop,
+    root, path, run, launch, launchServer, stop,
     write(name, data) { shell(`umask 077; cat > ${quote(path(name))}`, data) },
     upload(file, name) {
       execFileSync('scp', ['-q', ...flags, file, `${host}:${path(name)}`], {

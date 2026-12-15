@@ -18,8 +18,7 @@ services:
       TUNNEL_DATABASE_URL:
       # 仅用于空库安装时创建 admin，初始化成功后可移除。
       TUNNEL_INIT_ADMIN_PASSWORD:
-      # 首次安装导入 ML-DSA-87 公开根证书、Tunnel CA 证书和 Tunnel CA 私钥。
-      TUNNEL_MANAGED_PKI_SEED: /app/cert
     volumes:
+      # 首次安装从默认目录导入 root.pem、issuer.pem 和 issuer.key。
       - ./cert:/app/cert:ro
       - ./backups:/app/backups

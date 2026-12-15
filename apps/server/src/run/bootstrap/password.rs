@@ -1,84 +1,69 @@
-//! 初始管理员密码有界读取，且仅用于生成入库哈希
+//! 启动服务和独立初始化命令共用同一套管理员密码参数。
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail};
+use clap::{Args, builder::TypedValueParser};
 use std::{
     ffi::OsString,
-    fs::File,
-    io::Read,
-    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const PASSWORD_BYTES: u64 = 256;
+/// 密码值仅来自命令行或环境，已有管理员时无需检查。
+#[derive(Args, Clone, Default)]
+pub(crate) struct AdminPasswordArgs {
+    /// 首次部署的管理员密码，已有管理员时忽略
+    #[arg(
+        long,
+        env = "TUNNEL_INIT_ADMIN_PASSWORD",
+        hide_env_values = true,
+        value_name = "PASSWORD",
+        value_parser = clap::builder::OsStringValueParser::new().map(InitialPassword::from_cli)
+    )]
+    admin_password: Option<InitialPassword>,
+}
 
-/// 保存首次安装使用的密码来源，等确认空库后再检查输入
+/// 使用可清零缓冲区在监督器各代之间共享口令。
 #[derive(Clone)]
-pub(crate) enum InitialPassword {
+enum InitialPassword {
     Utf8(Arc<Mutex<Zeroizing<String>>>),
-    File(PathBuf),
     InvalidEncoding,
-    InvalidConfig(&'static str),
 }
 
 impl InitialPassword {
-    /// 接收命令行密码并交由可清零对象管理
-    pub(super) fn from_cli(value: OsString) -> Self {
+    fn from_cli(value: OsString) -> Self {
         match value.into_string() {
-            Ok(value) => Self::from_config(Zeroizing::new(value)),
+            Ok(value) => Self::Utf8(Arc::new(Mutex::new(Zeroizing::new(value)))),
             Err(_) => Self::InvalidEncoding,
         }
     }
+}
 
-    /// 接管已从配置文件读取的密码缓冲区
-    pub(crate) fn from_config(value: Zeroizing<String>) -> Self {
-        Self::Utf8(Arc::new(Mutex::new(value)))
+impl AdminPasswordArgs {
+    /// 仅在需要初始化管理员时提取密码，在阻塞线程中计算哈希。
+    pub(crate) async fn hash(self) -> Result<Zeroizing<String>> {
+        let password = match self.admin_password {
+            Some(InitialPassword::Utf8(value)) => value,
+            Some(InitialPassword::InvalidEncoding) => bail!("初始管理员密码必须使用 UTF-8"),
+            None => bail!(
+                "首次启动请通过 --admin-password 或 TUNNEL_INIT_ADMIN_PASSWORD 设置初始管理员密码"
+            ),
+        };
+        tokio::task::spawn_blocking(move || {
+            let value = password
+                .lock()
+                .map_err(|_| anyhow::anyhow!("初始管理员密码状态不可用"))?;
+            tunnel_management::hash(&value).map(Zeroizing::new)
+        })
+        .await?
     }
 
-    /// 初始化成功后清理监督进程各代共用的初始口令。
+    /// 成功初始化后同时清空监督器保留的副本。
     pub(super) fn clear(&self) {
-        if let Self::Utf8(value) = self {
+        if let Some(InitialPassword::Utf8(value)) = &self.admin_password {
             value
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .zeroize();
         }
     }
-}
-
-/// 仅在需要初始化管理员时提取并哈希初始密码
-pub(super) fn initial_hash(source: Option<InitialPassword>) -> Result<Zeroizing<String>> {
-    let hash = match source {
-        Some(InitialPassword::Utf8(password)) => {
-            let value = password
-                .lock()
-                .map_err(|_| anyhow::anyhow!("初始管理员密码状态不可用"))?;
-            tunnel_management::hash(&value)?
-        }
-        Some(InitialPassword::InvalidEncoding) => bail!("初始管理员密码必须使用 UTF-8"),
-        Some(InitialPassword::InvalidConfig(key)) => bail!("首次启动配置键 {key} 需要字符串"),
-        Some(InitialPassword::File(path)) => {
-            ensure!(
-                !path.as_os_str().is_empty(),
-                "初始管理员密码文件路径不能为空"
-            );
-            ensure!(
-                path.metadata().context("检查初始管理员密码文件")?.is_file(),
-                "初始管理员密码必须使用普通文件"
-            );
-            let file = File::open(path).context("打开初始管理员密码文件")?;
-            ensure!(file.metadata()?.is_file(), "初始管理员密码必须使用普通文件");
-            let mut value = Zeroizing::new(String::new());
-            file.take(PASSWORD_BYTES + 3)
-                .read_to_string(&mut value)
-                .context("读取初始管理员密码文件")?;
-            let password = value
-                .strip_suffix("\r\n")
-                .or_else(|| value.strip_suffix('\n'))
-                .unwrap_or(&value);
-            tunnel_management::hash(password)?
-        }
-        None => bail!("首次启动需要设置初始管理员密码或密码文件"),
-    };
-    Ok(Zeroizing::new(hash))
 }

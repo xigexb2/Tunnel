@@ -96,17 +96,16 @@ try {
   const address = port => `${host}:${port}`
   gateway.run(gateway.path('server'), 'init-pki-root', '--output', gateway.path('offline'))
   gateway.run(gateway.path('server'), 'init-pki', '--pki', gateway.path('pki'), '--offline-root', gateway.path('offline'))
-  gateway.write('admin-password', password + '\n')
   const root = gateway.run('cat', gateway.path('pki') + '/root.pem')
 
   async function startGateway(discardUdp) {
     configure(gateway, 'server.yml', {
       host, admin: address(web), control: address(control), relay: address(relay), gateway: address(visitor),
-      kcp_relay: address(kcp), database: 'sqlite', managed_pki_seed: gateway.path('pki'),
-      data_path: gateway.path('data'), log_path: gateway.path('logs'), admin_password_file: gateway.path('admin-password'),
+      kcp_relay: address(kcp), database: 'sqlite', cert_path: gateway.path('pki'),
+      data_path: gateway.path('data'), log_path: gateway.path('logs'),
       ...(discardUdp && { p2p_probe: `127.0.0.2:${discard}` }),
     })
-    gateway.launch('server', 'env', `TUNNEL_BACKUP_DIR=${gateway.path('backups')}`, gateway.path('server'),
+    gateway.launchServer(password, 'env', `TUNNEL_BACKUP_DIR=${gateway.path('backups')}`, gateway.path('server'),
       'run', '--config', gateway.path('server.yml'))
     await waitFor(async () => (await session.request('/openapi.json').catch(() => null))?.status === 200, '隔离网关未就绪')
     await session.login(password)

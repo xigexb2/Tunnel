@@ -1,7 +1,6 @@
 //! 以启动命令的参数定义校验服务端配置，保持配置、环境和命令行一致。
 
-use super::{Cli, Command};
-use crate::run::InitialPassword;
+use super::Cli;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, error::ErrorKind, parser::ValueSource};
 use serde::Deserialize;
@@ -12,7 +11,6 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -64,10 +62,6 @@ pub(super) fn parse() -> Result<Cli> {
         ensure!(path.is_none(), "--config 用于 server run");
         return Ok(Cli::from_arg_matches(&command.get_matches_from(arguments))?);
     };
-    let direct_password = run.value_source("admin_password");
-    let password_file = run.value_source("admin_password_file");
-    let explicit_password = direct_password.is_some() || password_file.is_some();
-    let mut configured_password = None;
     if let Some(run_path) = run.get_one::<PathBuf>("config") {
         if run.value_source("config") == Some(ValueSource::CommandLine) {
             ensure!(path.is_none(), "只能指定一份服务端启动配置");
@@ -82,14 +76,10 @@ pub(super) fn parse() -> Result<Cli> {
         let parent = path.parent().context("配置缺少父目录")?;
         let spec = command.find_subcommand("run").context("缺少服务启动定义")?;
         for (key, value) in settings {
-            // 密码来源和类型错误都交给首次安装流程，敏感值不进入合成命令行
-            if matches!(key.as_str(), "admin_password" | "admin_password_file") {
-                let source = configured_initial_password(&key, value, parent);
-                if !explicit_password && configured_password.is_none() {
-                    configured_password = Some(source);
-                }
-                continue;
-            }
+            ensure!(
+                key != "admin_password",
+                "初始管理员密码仅支持 --admin-password 或 TUNNEL_INIT_ADMIN_PASSWORD"
+            );
             let option = spec
                 .get_arguments()
                 .chain(
@@ -114,25 +104,7 @@ pub(super) fn parse() -> Result<Cli> {
             }
         }
     }
-    let mut cli = Cli::from_arg_matches(&command.get_matches_from(arguments))?;
-    if let Command::Run(run) = &mut cli.command {
-        run.select_admin_password(configured_password, password_file > direct_password);
-    }
-    Ok(cli)
-}
-
-fn configured_initial_password(key: &str, value: Value, parent: &Path) -> InitialPassword {
-    match (key, value) {
-        ("admin_password", Value::Text(password)) => {
-            InitialPassword::from_config(Zeroizing::new(password))
-        }
-        ("admin_password_file", Value::Text(path)) if !path.is_empty() => {
-            InitialPassword::File(parent.join(path))
-        }
-        ("admin_password_file", Value::Text(_)) => InitialPassword::File(PathBuf::new()),
-        ("admin_password", _) => InitialPassword::InvalidConfig("admin_password"),
-        _ => InitialPassword::InvalidConfig("admin_password_file"),
-    }
+    Ok(Cli::from_arg_matches(&command.get_matches_from(arguments))?)
 }
 
 fn append(arguments: &mut Vec<OsString>, option: &Arg, value: Value, parent: &Path) -> Result<()> {

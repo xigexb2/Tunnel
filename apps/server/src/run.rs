@@ -14,7 +14,7 @@ use tunnel_session as state;
 mod advertised;
 mod bootstrap;
 mod compatibility;
-pub(crate) use bootstrap::{InitialPassword, verify_recovery_material};
+pub(crate) use bootstrap::{AdminPasswordArgs, verify_recovery_material};
 mod enrollment;
 mod frp;
 mod frp_ingress;
@@ -136,16 +136,6 @@ impl RunArgs {
                 None,
             )),
         }
-    }
-
-    /// 在异步运行开始前，按配置优先级选择初始管理员密码来源
-    pub(crate) fn select_admin_password(
-        &mut self,
-        configured: Option<InitialPassword>,
-        prefer_file: bool,
-    ) {
-        self.bootstrap
-            .select_admin_password(configured, prefer_file);
     }
 }
 
