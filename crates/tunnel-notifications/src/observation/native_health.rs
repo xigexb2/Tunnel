@@ -43,12 +43,12 @@ pub(super) async fn observe(
                         None
                     }
                 };
-                results.push((path, active));
+                results.push((path, active, enabled == 1));
             }
             results
         };
         let count = observations.len() as i64;
-        for (path, active) in observations {
+        for (path, active, enabled) in observations {
             if let Some(active) = active {
                 state
                     .db
@@ -60,7 +60,11 @@ pub(super) async fn observe(
                             active,
                             now,
                             "原生映射目标健康异常",
-                            "原生映射目标健康告警已解除",
+                            if enabled {
+                                "映射的所有目标均已通过健康检查。"
+                            } else {
+                                "当前映射已不再检测目标健康状态。"
+                            },
                         ),
                     )
                     .await?;

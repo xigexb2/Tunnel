@@ -30,7 +30,11 @@ pub(super) async fn observe(state: &State, cursor: &mut Cursor, now: i64) -> Res
                         active,
                         now,
                         "映射硬配额预留达到阈值",
-                        "映射硬配额告警已解除",
+                        if row.enabled == 1 {
+                            "当前流量预留未达到配额告警阈值。"
+                        } else {
+                            "当前映射已不再检测流量配额。"
+                        },
                     ),
                 )
                 .await?;

@@ -214,8 +214,7 @@ pub(super) fn sample(
     phase: &str,
     channel_name: Option<&str>,
 ) -> Result<NotificationMessage, ApiError> {
-    let title = templates::scenario_title(event_type)
-        .filter(|_| phases(event_type).contains(&phase))
+    let title = templates::phase_title(event_type, phase)
         .ok_or_else(|| bad_request("通知场景或阶段无效"))?;
     let resource = match event_type {
         "device_offline" | "certificate_expiry" => "上海分公司客户端",
@@ -224,10 +223,12 @@ pub(super) fn sample(
             "仓库管理系统"
         }
         "p2p_fallback" => "分公司文件共享",
-        "job_failed" => "每日数据备份",
-        "database_unavailable" => "业务数据库",
+        "job_failed" => "归集历史流量",
+        "database_unavailable" => "服务端数据库",
+        "flow_collection_delayed" => "流量统计",
+        "gateway_certificate_expiry" | "gateway_rotation_failed" => "网关证书",
         "channel_test" => channel_name.unwrap_or("示例通知渠道"),
-        _ => "华东网关",
+        _ => "隧道网关",
     };
     let body = example::description(event_type, phase);
     let severity = if phase == "test" { "info" } else { "warning" };

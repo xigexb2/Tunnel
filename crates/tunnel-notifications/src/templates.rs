@@ -7,7 +7,7 @@ mod webhook;
 
 use crate::Notice;
 use anyhow::{Result, bail, ensure};
-pub use catalog::{SCENARIOS, built_in_template, scenario_title};
+pub use catalog::{SCENARIOS, built_in_template, phase_title, scenario_title};
 pub use email_layout::MAX_RENDERED_BYTES as MAX_EMAIL_MESSAGE_BYTES;
 use tunnel_storage::notifications::{ChannelTemplate, NotificationMessage};
 

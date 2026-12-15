@@ -8,10 +8,10 @@ pub(super) fn description(event: &str, phase: &str) -> &'static str {
             "已连续 3 分钟未收到客户端心跳。",
             "已重新收到客户端心跳，连接正常。",
         ),
-        "certificate_expiry" => ("客户端证书将在 7 天后到期。", "客户端已使用新证书连接。"),
+        "certificate_expiry" => ("客户端证书将在 3 小时后到期。", "客户端已使用新证书连接。"),
         "public_domain_certificate_expiry" => ("域名证书将在 7 天后到期。", "新域名证书已生效。"),
-        "job_failed" => ("最近一次定时备份未完成。", "最近一次定时备份已成功完成。"),
-        "gateway_certificate_expiry" => ("网关证书将在 7 天后到期。", "网关证书已更新。"),
+        "job_failed" => ("最近一次定时任务执行失败。", "最近一次定时任务已成功完成。"),
+        "gateway_certificate_expiry" => ("网关证书将在 3 小时后到期。", "网关证书已更新。"),
         "gateway_rotation_failed" => (
             "网关无法载入新证书，当前证书仍在使用。",
             "新证书已通过校验并生效。",

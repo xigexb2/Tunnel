@@ -225,19 +225,23 @@ async fn observe_mappings(
             let mut observations = Vec::with_capacity(rows.len());
             for (path, enabled) in rows {
                 let active = enabled == 1 && !native.listening(&rule.owner, &path).await;
-                observations.push((path, active));
+                observations.push((path, active, enabled == 1));
             }
             observations
         };
         let count = observations.len() as i64;
-        for (path, active) in observations {
+        for (path, active, enabled) in observations {
             let observation = event_record(
                 &rule,
                 &path,
                 active,
                 now,
                 "原生映射未能发布监听",
-                "原生映射监听故障已解除",
+                if enabled {
+                    "原生映射已成功绑定监听端口。"
+                } else {
+                    "当前映射已不需要监听端口。"
+                },
             );
             state.db.observe_alert(&rule, &observation).await?;
             cursor.after_resource = Some(path);
@@ -269,12 +273,12 @@ async fn observe_xtcp(state: &State, cursor: &mut Cursor, now: i64) -> Result<()
                 } else {
                     Some(false)
                 };
-                observations.push((path, active));
+                observations.push((path, active, enabled == 1));
             }
             observations
         };
         let count = observations.len() as i64;
-        for (path, active) in observations {
+        for (path, active, enabled) in observations {
             if let Some(active) = active {
                 let observation = event_record(
                     &rule,
@@ -282,7 +286,11 @@ async fn observe_xtcp(state: &State, cursor: &mut Cursor, now: i64) -> Result<()
                     active,
                     now,
                     "XTCP 直连失败，已切换中继",
-                    "XTCP 回落告警已解除",
+                    if enabled {
+                        "XTCP 直连已恢复。"
+                    } else {
+                        "当前映射已不再检测直连状态。"
+                    },
                 );
                 state.db.observe_alert(&rule, &observation).await?;
             }

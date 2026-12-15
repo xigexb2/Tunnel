@@ -6,7 +6,7 @@ pub const MAX_RENDERED_BYTES: usize = 12_288;
 /// 组合已验证的正文片段与按阶段选择的显示样式
 pub(super) fn render(body: &str, phase: &str, severity: &str) -> String {
     let (status, accent, badge) = match (phase, severity) {
-        ("recovery", _) => ("已恢复", "#067455", "#e8f8ef"),
+        ("recovery", _) => ("已解除", "#067455", "#e8f8ef"),
         ("test", _) => ("测试", "#2457b7", "#edf4ff"),
         (_, "critical") => ("严重", "#b42336", "#fff0f1"),
         (_, "info") => ("运行通知", "#2758a5", "#e9f1ff"),

@@ -111,20 +111,32 @@ pub fn scenario_title(event_type: &str) -> Option<&'static str> {
         .map(|(_, title, _)| *title)
 }
 
-/// 恢复通知直接说明恢复后的状态，避免手机横幅仍然显示故障描述。
+/// 预览中的标题变量与默认模板共用阶段文案，场景名称仍用于列表分组。
+pub fn phase_title(event: &str, phase: &str) -> Option<&'static str> {
+    let title = scenario_title(event)?;
+    match (event, phase) {
+        ("channel_test", "test") => Some(title),
+        ("channel_test", _) => None,
+        (_, "fault") => Some(title),
+        (_, "recovery") => Some(recovered(event)),
+        _ => None,
+    }
+}
+
+/// 证书移除或映射停用也会解除告警，不能据此宣称资源已经恢复可用。
 fn recovered(event: &str) -> &'static str {
     match event {
         "device_offline" => "客户端已重新上线",
         "certificate_expiry" => "客户端证书有效期已恢复",
-        "public_domain_certificate_expiry" => "域名证书有效期已恢复",
+        "public_domain_certificate_expiry" => "域名证书到期告警已解除",
         "job_failed" => "定时任务已恢复",
         "gateway_certificate_expiry" => "网关证书有效期已恢复",
         "gateway_rotation_failed" => "网关证书轮换已恢复",
         "database_unavailable" => "数据库连接已恢复",
-        "mapping_apply_failed" => "映射监听已恢复",
-        "p2p_fallback" => "XTCP 直连已恢复",
-        "route_quota_threshold" => "映射用量已回到阈值内",
-        "native_target_unhealthy" => "映射目标已恢复健康",
+        "mapping_apply_failed" => "映射监听告警已解除",
+        "p2p_fallback" => "XTCP 回落告警已解除",
+        "route_quota_threshold" => "映射配额告警已解除",
+        "native_target_unhealthy" => "映射目标健康告警已解除",
         "flow_collection_delayed" => "流量统计已恢复",
         "gateway_access_failure_rate" => "工作连接失败率已回落",
         "gateway_active_sessions" => "活跃会话数已恢复正常",
@@ -140,20 +152,21 @@ fn recovered(event: &str) -> &'static str {
 
 /// 为不同渠道生成适配其原生能力的默认模板，内容始终可在编辑器中修改。
 pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(String, String)> {
-    let (_, title, action) = SCENARIOS
-        .iter()
-        .find(|(event, _, _)| *event == event_type)?;
-    let (headline, instruction, label, icon, color) = match (event_type, phase) {
-        ("channel_test", "test") => ("通知渠道测试", "", "测试", "🔵", "comment"),
-        ("channel_test", _) => return None,
-        (_, "fault") => (
-            *title,
-            *action,
-            "{{severity_label}}",
-            "{{severity_icon}}",
-            "warning",
-        ),
-        (_, "recovery") => (recovered(event_type), "", "已恢复", "🟢", "info"),
+    let headline = phase_title(event_type, phase)?;
+    let (instruction, label, icon, color) = match phase {
+        "test" => ("", "测试", "🔵", "comment"),
+        "fault" => {
+            let (_, _, action) = SCENARIOS
+                .iter()
+                .find(|(event, _, _)| *event == event_type)?;
+            (
+                *action,
+                "{{severity_label}}",
+                "{{severity_icon}}",
+                "warning",
+            )
+        }
+        "recovery" => ("", "已解除", "🟢", "info"),
         _ => return None,
     };
     let subject = format!("{headline} · {{{{resource}}}}");
