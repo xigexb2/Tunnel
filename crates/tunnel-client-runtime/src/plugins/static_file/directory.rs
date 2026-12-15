@@ -6,7 +6,7 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode
 use std::{fs, time::SystemTime};
 
 const MAX_PATH: usize = 4096;
-const MAX_DEPTH: usize = 32;
+pub(super) const MAX_DEPTH: usize = 32;
 const MAX_LISTED_ENTRIES: usize = 1024;
 
 pub(super) struct RequestPath {

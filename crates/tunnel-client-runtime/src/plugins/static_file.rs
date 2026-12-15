@@ -44,7 +44,9 @@ impl StaticFile {
     pub fn prepare(path: &Path, prefix: &str, auth: Option<StaticFileAuth<'_>>) -> Result<Self> {
         let prefix = prefix.trim_matches('/');
         ensure!(
-            prefix.len() <= 256 && (prefix.is_empty() || prefix.split('/').all(valid_component)),
+            prefix.len() <= 256
+                && prefix.split('/').count() <= directory::MAX_DEPTH
+                && (prefix.is_empty() || prefix.split('/').all(valid_component)),
             "静态插件的路径前缀无效"
         );
         let path = path.canonicalize().context("解析静态插件发布根目录")?;
