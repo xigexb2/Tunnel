@@ -101,7 +101,7 @@ try {
   async function startGateway(discardUdp) {
     configure(gateway, 'server.yml', {
       host, admin: address(web), control: address(control), relay: address(relay), gateway: address(visitor),
-      kcp_relay: address(kcp), database: 'sqlite', cert_path: gateway.path('pki'),
+      kcp_relay: address(kcp), database: 'sqlite', tunnel_cert_path: gateway.path('pki'),
       data_path: gateway.path('data'), log_path: gateway.path('logs'),
       ...(discardUdp && { p2p_probe: `127.0.0.2:${discard}` }),
     })

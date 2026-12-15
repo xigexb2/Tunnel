@@ -32,19 +32,19 @@ pub(super) struct BootstrapArgs {
     /// 首次导入外部签发 CA 的目录，须同时提供初始通信口令
     #[arg(long)]
     pki: Option<PathBuf>,
-    /// 首次安装的证书目录，默认读取当前工作目录下的 cert/。
+    /// 根证书和私钥所在的目录，默认为工作目录下的 cert/，首次启动自动签发 Tunnel CA。
     #[arg(
         long,
         env = "TUNNEL_CERT_PATH",
         conflicts_with = "pki",
         value_name = "DIR"
     )]
-    cert_path: Option<PathBuf>,
+    tunnel_cert_path: Option<PathBuf>,
     /// 生成或轮换 Tunnel CA 时使用的根证书，默认读取 cert/root.pem
     #[arg(
         long,
         env = "ROOT_CA_PEM_PATH",
-        conflicts_with_all = ["pki", "cert_path"],
+        conflicts_with_all = ["pki", "tunnel_cert_path"],
         value_name = "FILE"
     )]
     root_ca_pem_path: Option<PathBuf>,
@@ -52,7 +52,7 @@ pub(super) struct BootstrapArgs {
     #[arg(
         long,
         env = "ROOT_CA_KEY_PATH",
-        conflicts_with_all = ["pki", "cert_path"],
+        conflicts_with_all = ["pki", "tunnel_cert_path"],
         value_name = "FILE"
     )]
     root_ca_key_path: Option<PathBuf>,
@@ -88,13 +88,25 @@ struct InitialMaterials {
 }
 
 impl BootstrapArgs {
-    /// 在访问或生成密钥前验证首次外部导入选项
-    pub(super) fn validate(&self) -> Result<()> {
+    /// 首次运行自动准备证书目录，不改动现有目录或只读挂载的权限。
+    pub(super) fn prepare(&self) -> Result<()> {
         if self.pki.is_some() {
             ensure!(
                 self.transport_token_file.is_some() || self.transport_token_ring_file.is_some(),
                 "指定 --pki 时须同时提供初始通信口令文件或口令环文件"
             );
+        } else if self.root_ca_pem_path.is_none() || self.root_ca_key_path.is_none() {
+            let directory = self.cert_directory();
+            ensure!(!directory.as_os_str().is_empty(), "证书目录不能为空");
+            if !directory.is_dir() {
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(true);
+                #[cfg(unix)]
+                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                builder
+                    .create(directory)
+                    .with_context(|| format!("创建证书目录 {}", directory.display()))?;
+            }
         }
         Ok(())
     }
@@ -189,17 +201,20 @@ impl BootstrapArgs {
     }
 
     fn cert_directory(&self) -> &Path {
-        self.cert_path
+        self.tunnel_cert_path
             .as_deref()
             .unwrap_or_else(|| Path::new(DEFAULT_CERT_PATH))
     }
 
-    /// 优先导入已签发材料。两份在线签发文件只要出现一份，就必须完整校验，禁止回退到根私钥重签。
+    /// 根私钥就绪时直接签发。离线签发部署只提供在线材料，不需要挂载根私钥。
     fn initial_trust(&self) -> Result<TrustMaterial> {
         if let Some(path) = &self.pki {
             return TrustMaterial::load(path).context("导入首次安装 PKI 材料");
         }
-        if self.root_ca_pem_path.is_none() && self.root_ca_key_path.is_none() {
+        if self.root_ca_pem_path.is_none()
+            && self.root_ca_key_path.is_none()
+            && !self.cert_directory().join("root.key").try_exists()?
+        {
             let directory = self.cert_directory();
             for name in ["issuer.pem", "issuer.key"] {
                 match directory.join(name).symlink_metadata() {

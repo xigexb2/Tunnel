@@ -18,7 +18,11 @@ services:
       TUNNEL_DATABASE_URL:
       # 仅用于空库安装时创建 admin，初始化成功后可移除。
       TUNNEL_INIT_ADMIN_PASSWORD:
+      # 可选。更改容器内目录时设置 TUNNEL_CERT_PATH，或单独指定文件路径，两种方式任选其一。
+      # TUNNEL_CERT_PATH: /app/cert
+      # ROOT_CA_PEM_PATH: /app/cert/root.pem
+      # ROOT_CA_KEY_PATH: /app/cert/root.key
     volumes:
-      # 首次安装从默认目录导入 root.pem、issuer.pem 和 issuer.key。
+      # 首次启动用 root.pem 和 root.key 自动签发 Tunnel CA，容器用户 10001 需可读。
       - ./cert:/app/cert:ro
       - ./backups:/app/backups

@@ -95,7 +95,7 @@ pub(super) async fn run(
         kcp_relay,
     )?;
     let hooks = hooks.build()?;
-    bootstrap.validate()?;
+    bootstrap.prepare()?;
     let acme = acme::Renewal::load(acme_lego, acme_staging)?;
     let disk_path = match database.database {
         crate::Driver::Sqlite => database.data.resolve()?,

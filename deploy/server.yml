@@ -3,6 +3,9 @@
 # host: api.tunnel.example.com
 database: sqlite
 # 空库首次启动时通过 TUNNEL_INIT_ADMIN_PASSWORD 或 --admin-password 设置管理员密码。
-# 默认从工作目录的 cert/ 读取离线签发的 root.pem、issuer.pem 和 issuer.key。
-# 若使用其他目录，可设置 TUNNEL_CERT_PATH、--cert-path 或取消下一行注释。
-# cert_path: ./pki
+# 首次启动从工作目录读取 cert/root.pem 和 cert/root.key，自动签发 Tunnel CA 并存入数据库。
+# 自定义目录可用 TUNNEL_CERT_PATH、--tunnel-cert-path 或下列配置。
+# tunnel_cert_path: /srv/ca
+# 若分别指定根证书和私钥，请省略目录配置。以下两个值均为文件路径。
+# root_ca_pem_path: /srv/ca/root.pem
+# root_ca_key_path: /srv/keys/root.key
