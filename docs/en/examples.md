@@ -103,7 +103,7 @@ Save the file as `docker-compose.yml`. The client uses the image’s default sta
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-87 certificate chain and private key for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, choose their client, protocol, and target address, and enable the paths.
+Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-87 certificate chain and private key for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
@@ -121,7 +121,7 @@ Enable and assign port `62500` under **Resources → Port Resources** and allow 
 | --- | --- | --- |
 | Business Routes · HTTPS passthrough | `https://git.example.com:62500/` | The Git service at `192.168.1.10:443` holds its site certificate. |
 | Web Reverse Proxy · HTTPS | `https://app.example.com:62500/` | Forward to `192.168.1.20:3000`. Configure the certificate for `app.example.com` in Tunnel. |
-| WebSocket TCP/UDP · WSS | `wss://app.example.com:62500/device` | Match upgrades on the exact path `/device`, use the application’s certificate, and forward messages to TCP `192.168.1.30:8080`. |
+| WebSocket to TCP/UDP · WSS | `wss://app.example.com:62500/device` | Match upgrades on the exact path `/device`, use the application’s certificate, and forward messages to TCP `192.168.1.30:8080`. |
 | Business Routes · TCPMUX | Send HTTP CONNECT for `ssh.example.com:22` to the gateway on `62500`. | Forward to `192.168.1.40:22`. |
 
 Once these routes are enabled, Tunnel uses SNI to pass Git connections through and terminate TLS for the application. Disable the Git route and the other three services keep using `62500/TCP`. Tunnel releases the listener only when the last route is disabled or removed.
@@ -130,9 +130,45 @@ Once these routes are enabled, Tunnel uses SNI to pass Git connections through a
 
 1. In **Resources → Port Resources**, register and enable port `62500` and grant access to the corresponding account or provider if needed. Allow public access to `62500/TCP`.
 2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-87 certificate when Tunnel terminates HTTPS.
-3. Create a route under **Mappings → Route Tunnels → Web Reverse Proxy**. Select `62500` from the port pool, choose the domain, and set path `/`. Select the target client, set the internal destination address to `127.0.0.1` and the port to `3000`. Turn on HTTPS, enable the route, and open `https://app.example.com:62500/`.
+3. Open **Mappings → Route Tunnels → Business Routes**, select **New Route**, and choose **Web Reverse Proxy**. Select HTTPS/WSS, port `62500`, domain `app.example.com`, and path prefix `/`.
+4. Choose a client that can reach the application, or select [Server direct](reference.md#server-direct) if the gateway can reach it. Set the upstream to `http://127.0.0.1:3000`. Here `127.0.0.1` refers to the host or container making the connection. For an application on another machine, use its reachable address.
+5. Save and enable the route, then open `https://app.example.com:62500/`. You can also route `/chat` on the same port to `wss://chat.example.net`. Use Web Reverse Proxy to preserve the WebSocket protocol. Use **WebSocket to TCP/UDP** only when forwarding message payloads to a TCP or UDP service.
 
 Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. When Tunnel terminates HTTPS or HTTP/3, the caller needs the issued trust root and support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. Tunnel serves its management Web UI over HTTP on `9650/TCP` and device enrollment over PQC HTTP/3 on `9650/UDP`. [Listener reference](reference.md#server-configuration)
+
+## Import and export web routes
+
+Both examples route HTTP requests for `app.example.com:62500` to `http://127.0.0.1:3000`. Choose either format to populate the same route.
+
+```nginx
+server {
+    listen 62500;
+    server_name app.example.com;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+```
+
+The Pingora YAML example uses Tunnel’s `tunnel.routes` extension. Pingora’s `ServerConf` alone describes process settings and does not define application routes.
+
+```yaml
+tunnel:
+  routes:
+    - label: App
+      host: app.example.com
+      listen: 62500
+      path: /
+      upstream: http://127.0.0.1:3000
+```
+
+1. Expand **Import configuration** in the Web Reverse Proxy editor. Paste text or select a local file up to 256 KiB. The browser parses the configuration locally. Keep private keys out of the input.
+2. Select **Parse and preview** and choose one route at a time. Review warnings and unsupported directives by line. Correct any errors and select **Apply to form**. The changes remain in the form until saved.
+3. Check the domain, listener port, provider, upstream address, and access permissions. For HTTPS, configure the entry certificate under **Domains and Certificates**. Save and enable the route when ready.
+
+Select **Export** in the Business Routes list or **Export configuration** in the editor. Choose Nginx `.conf` or Pingora YAML `.yaml`, review the preview, then copy or download the result. Conversion covers supported route fields only. Configure certificates and private keys, client bindings, authentication, security groups, relays, and health checks separately in the destination environment.
+
+Place the exported Nginx snippet in the `http` block. Check that Nginx can reach the upstreams directly and replace the example certificate paths before deployment. Split upstreams that use different protocols or paths into separate groups before exporting to Nginx.
 
 ## Share a TCP entry point with TCPMUX
 

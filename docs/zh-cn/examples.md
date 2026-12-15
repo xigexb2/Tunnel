@@ -109,7 +109,7 @@ services:
 
 ## 将 WebSocket 消息转发到 TCP 或 UDP
 
-在「资源 → 域名与证书」登记域名。使用 Tunnel 的 WSS 监听时，上传对应域名的 ML-DSA-87 证书链和私钥。在「穿透映射 → 路由穿透 → WebSocket TCP/UDP」创建入口，选择 WS 或 WSS 和端口池中已授权的端口。打开「详情 → URL 路径」，添加以 `/` 开头的精确路径，选择目标客户端、协议和内网地址，再启用路径。每条路径最多配置八个目标。
+在「资源 → 域名与证书」登记域名。使用 Tunnel 的 WSS 监听时，上传对应域名的 ML-DSA-87 证书链和私钥。在「穿透映射 → 路由穿透 → WebSocket 转 TCP/UDP」创建入口，选择 WS 或 WSS 和端口池中已授权的端口。打开「详情 → URL 路径」，添加以 `/` 开头的精确路径，选择客户端或「服务器直连」，填写目标协议和地址，再启用路径。每条路径最多配置八个目标。
 
 到达路径的 WebSocket 消息会投递给其全部目标。TCP 目标收到原始字节流，UDP 目标每条消息收到一个数据报。各目标收到的原始响应会以 WebSocket 二进制消息返回。不同目标的回复可能交错，TCP 回包的分段取决于目标输出及网络读取。
 
@@ -127,7 +127,7 @@ Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器�
 | --- | --- | --- |
 | 业务路由 · HTTPS 透传 | `https://git.example.com:62500/` | `192.168.1.10:443` 持有 Git 站点证书 |
 | Web 反向代理 · HTTPS | `https://app.example.com:62500/` | 转到 `192.168.1.20:3000`，在 Tunnel 为 `app.example.com` 配置证书 |
-| WebSocket TCP/UDP · WSS | `wss://app.example.com:62500/device` | 匹配升级请求的精确路径 `/device`，沿用应用域名证书，将消息转到 TCP `192.168.1.30:8080` |
+| WebSocket 转 TCP/UDP · WSS | `wss://app.example.com:62500/device` | 匹配升级请求的精确路径 `/device`，沿用应用域名证书，将消息转到 TCP `192.168.1.30:8080` |
 | 业务路由 · TCPMUX | 经网关 `62500` 发送 HTTP CONNECT 请求，目标为 `ssh.example.com:22` | 转到 `192.168.1.40:22` |
 
 启用路由后，网关按 SNI 区分 Git 站点的透传连接与应用的 TLS 终止连接。禁用 Git 站点的路由，其他三项仍可使用 `62500/TCP`。只有最后一条路由停用或删除后，网关才会释放该监听。
@@ -136,9 +136,45 @@ Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器�
 
 1. 在「资源 → 端口资源」登记并启用业务端口 `62500`，按需授权给账号或提供端。公网客户端需能访问 `62500/TCP`。
 2. 在「资源 → 域名与证书」登记并分配 `app.example.com`，将 DNS 指向业务入口。由 Tunnel 终止 HTTPS 时，为该域名配置 ML-DSA-87 证书。
-3. 在「穿透映射 → 路由穿透 → Web 反向代理」新建路由。从端口池选择 `62500`，选择域名，路径填 `/`，再选择目标客户端，填写内网目的地址 `127.0.0.1`、端口 `3000`。开启 HTTPS 并启用路由后，访问 `https://app.example.com:62500/`。
+3. 打开「穿透映射 → 路由穿透 → 业务路由」，点击「新建路由」，选择「Web 反向代理」。入口选 HTTPS/WSS、端口 `62500`、域名 `app.example.com`，路径前缀填 `/`。
+4. 选择能访问应用的客户端，或在网关能直接访问应用时选[服务器直连](reference.md#服务器直连)。回源地址填 `http://127.0.0.1:3000`。`127.0.0.1` 指发起连接的主机或容器，应用在另一台主机时请改用它的可达地址。
+5. 保存并启用路由，访问 `https://app.example.com:62500/`。同一个端口还可以为 `/chat` 新建路由，回源到 `wss://chat.example.net`。代理现有 WebSocket 服务时保留 WebSocket 协议，只有将消息内容转发到 TCP 或 UDP 服务时才使用「WebSocket 转 TCP/UDP」。
 
 多条 Web 路由可共用同一个业务端口，按域名和路径分流。HTTP、HTTPS 和普通 WebSocket 共用 TCP 入口。启用 HTTP/3 需要先开启 HTTPS，还要让同号的 `62500/UDP` 可达并空闲。由 Tunnel 终止 HTTPS 或 HTTP/3 时，使用支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384` 的客户端，并预置信任根。Tunnel 管理 Web 使用 `9650/TCP` HTTP，设备领证使用 `9650/UDP` PQC HTTP/3。 [入口配置参考](reference.md#服务端配置)
+
+## 导入和导出 Web 路由
+
+以下两份配置都将 `app.example.com:62500` 的 HTTP 请求转到 `http://127.0.0.1:3000`。任选一种格式试填同一条路由。
+
+```nginx
+server {
+    listen 62500;
+    server_name app.example.com;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+```
+
+Pingora YAML 示例使用 Tunnel 的 `tunnel.routes` 扩展。单独的 Pingora `ServerConf` 只包含进程设置，无法推断业务路由。
+
+```yaml
+tunnel:
+  routes:
+    - label: App
+      host: app.example.com
+      listen: 62500
+      path: /
+      upstream: http://127.0.0.1:3000
+```
+
+1. 打开「Web 反向代理」编辑表单，展开「导入配置」。粘贴文本或选择本地文件，最大 256 KiB。管理台在浏览器中解析，请勿粘贴私钥。
+2. 点击「解析并预览」，每次选择一条路由。按行核对警告和未支持的配置，修正错误后点击「应用到表单」。此时只更新表单。
+3. 检查域名、监听端口、提供端、回源地址和访问权限。若启用 HTTPS，在「域名与证书」配置入口证书。确认后再保存并启用。
+
+在业务路由列表点击「导出」，或在编辑器点击「导出配置」，选择 Nginx `.conf` 或 Pingora YAML `.yaml`，核对预览后复制或下载。转换仅覆盖支持的路由字段。证书与私钥、客户端绑定、认证、安全组、中继和健康检查需在目标环境另行配置。
+
+导出的 Nginx 片段放在 `http` 块中。部署前确认 Nginx 能直接访问上游，替换示例证书路径。同一 Nginx 上游组须使用相同的回源协议和路径，协议或路径不同的成员请拆分后导出。
 
 ## 仅向指定设备开放服务
 

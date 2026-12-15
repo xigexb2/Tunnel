@@ -22,7 +22,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 ## 工作方式
 
-在可达的主机运行 `server`，在提供或访问内网服务的主机运行 `client`。客户端统一注册，同一客户端可在不同映射中提供服务或发起访问。原生穿透使用网关的 TCP / UDP 端口，路由穿透使用网关的域名和路径，访问者穿透为逐台授权的设备提供本机入口。
+在可达的主机运行 `server`。如果网关能直接访问业务目标，可选择「服务器直连」，无需部署客户端。其他内网服务由运行 `client` 的设备提供。同一客户端可在不同映射中提供服务或发起访问。原生穿透使用网关的 TCP / UDP 端口，路由穿透使用网关的域名和路径，访问者穿透为逐台授权的设备提供本机入口。
 
 ## 默认服务协议
 
@@ -42,7 +42,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 服务端默认使用 SQLite，首次启动自动创建 `data/state.db`。也可选择 [PostgreSQL 或 MySQL](deploy/README.md#可选数据库)。请使用同一版本的服务端和客户端。
 
 1. 设置网关地址和管理员初始密码。首次部署时，按 [Compose 指南](deploy/README.md#服务端) 执行 `docker compose run --rm init-ca`，或在原生部署目录执行 `./server init-ca`。随后启动服务端，自动签发 Tunnel CA。[生成根 CA](docs/zh-cn/setup.md#生成根-ca) · [从源码编译](docs/zh-cn/build.md)
-2. 首次安装只创建 `admin`。通过可信网络中的 `http://服务器地址:9650/` 或前置 Nginx 的 HTTPS 入口，用初始密码登录并在「客户端 → 列表」添加客户端。原生接入可用公开根证书 `root.pem`、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
+2. 首次安装只创建 `admin`。通过可信网络中的 `http://服务器地址:9650/` 或前置 Nginx 的 HTTPS 入口，用初始密码登录。需要客户端时，在「客户端 → 列表」添加客户端。原生接入可用公开根证书 `root.pem`、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
 原生客户端可将控制地址写为 `tls://api.tunnel.example.com`，领证地址写为 `https://api.tunnel.example.com`。保留协议前缀，使用反向代理的 443 端口时显式填写 `:443`。 [客户端默认端口](docs/zh-cn/reference.md#客户端配置)
@@ -54,7 +54,8 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | 场景 | 功能 |
 | --- | --- |
 | 访问内网 SSH 或转发 UDP 服务 | TCP / UDP 端口映射 |
-| 通过域名访问内网 Web 应用 | Web 反向代理，支持 HTTP、HTTPS、WebSocket 和 HTTP/3 |
+| 通过域名访问内网 Web 应用 | [Web 反向代理](docs/zh-cn/examples.md#用-web-反向代理发布内网应用)支持 HTTP、HTTPS、WS、WSS 回源，入口可开启 HTTP/3 |
+| 复用已有 Web 反代配置 | 在管理台[导入或导出 Nginx 和 Pingora YAML 路由](docs/zh-cn/examples.md#导入和导出-web-路由) |
 | 仅向授权设备开放内网服务 | STCP / SUDP，或使用 XTCP 尝试直连 |
 | 通过同一 TCP 入口访问多个服务 | 在管理台选择端口池中的端口，让 Web 反向代理、WS/WSS、HTTPS 透传和 TCPMUX [共享监听](docs/zh-cn/examples.md#在同一端口接入多种协议) |
 | 在授权设备之间转发 IP 流量 | 虚拟网络 |

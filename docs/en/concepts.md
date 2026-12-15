@@ -6,7 +6,7 @@
 | --- | --- |
 | Gateway | Runs `server`, accepts device connections, and provides service ingress and the web console. |
 | Client | A device added in the console and running `client`. |
-| Provider | The client that connects to the private target for a mapping. |
+| Provider | The client that connects to the target. With **Server direct** (服务器直连), the gateway connects to the target itself. |
 | Visitor | A client authorized to use a private mapping through its own local listener. |
 | Mapping | Defines the entry point, provider, and private target. Native mappings use gateway TCP or UDP ports. Routed mappings use domains and paths. Visitor mappings open local listeners on authorized clients. |
 | Account | The built-in administrator `admin` and users the administrator creates as needed. Users manage devices and mappings according to role grants and resource ownership. |

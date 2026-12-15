@@ -92,9 +92,29 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 共享 TCP 入口跟随 `control`（默认 `9651/TCP`）。两种兼容协议使用各自的 TLS 策略，原生端继续协商其 PQC 握手。业务端口按映射或代理单独登记并授权。更改公网端口只影响配置导出的连接地址，服务器仍在配置的监听地址上接收连接。
 
+### 服务器直连
+
+网关可以通过 IPv4 访问目标时，在提供端选择「服务器直连」（`provider: "server"`）。由服务端解析目标域名并建立连接，无需注册客户端。目标地址中的 `127.0.0.1` 指服务端所在的网络环境。普通用户的角色已启用且具备相应配置权限时，可使用全局端口或授权给本账号的端口。仅授权给某台客户端的端口不能用于服务器直连，域名仍需授权。
+
+支持原生 TCP 到 TCP、UDP 到 UDP、Web 反向代理、HTTPS 透传、TCPMUX 和 WebSocket 转 TCP/UDP。同一组后端统一使用服务器直连或客户端。直连时省略工作中继协议和压缩配置。
+
 ### Web 反向代理
 
 在路由上设置 `listen_port`，值为端口池中已启用并授权的端口号。多个域名和路径可共用这个 TCP 入口。设置 `web_tls` 开启 HTTPS/WSS，并在「域名与证书」配置证书。设置 `web_http3` 后再监听同号 UDP，要求开启 TLS 且 UDP 未被原生映射占用。`force_https` 要求同一端口启用 `web_tls`。由 Nginx 终止 TLS 时，将业务站点转发到业务 TCP 入口，保留 `Host` 和 WebSocket 升级头。 [路由示例](examples.md)
+
+入口协议与回源协议分别配置。Web 路由使用 `kind: "http"`，主目标 `target` 和后端 `backends[].target` 遵循下表。同组可以混用 HTTP 和 HTTPS，或混用 WS 和 WSS。两组不能合并到同一条路由。
+
+| 回源地址 | 默认端口 | 请求类型 |
+| --- | --- | --- |
+| `http://`、`https://` | 80、443 | 普通 HTTP 请求和 WebSocket 升级请求 |
+| `ws://`、`wss://` | 80、443 | 仅 WebSocket 升级请求 |
+| `主机:端口` | 必填 | 按 HTTP 回源，默认保留来访 `Host` |
+
+- 目标最长 512 字节，主机可填 IPv4 或 ASCII 域名。URL 可带最长 128 字节的路径前缀，不接受用户信息、查询参数或片段。
+- 省略回源路径时保留请求路径。显式路径替换匹配前缀，原请求的查询参数保留。例如路由前缀为 `/api/`，目标为 `https://origin.example.com/v2/`，则 `/api/items?id=1` 转为 `/v2/items?id=1`。
+- URL 默认使用目标主机和非默认端口作为 `Host`。可用 `web_proxy.host_mode` 改变策略，显式请求头改写优先。HTTPS/WSS 默认按目标主机校验源站证书，可用 `web_proxy.ssl_name` 指定证书校验名和 SNI。改写 `Host` 不会改变证书校验名。
+
+网关沿用 Hyper 处理共享 TCP 入口的 HTTP/1.1 和 HTTP/2，统一管理业务域名与入口证书。回源使用 [Pingora 的 HTTP/1 客户端会话](../../crates/tunnel-gateway/src/public_ingress/http/upstream.rs)（`pingora-core`、`pingora-http` 0.9.1）处理请求、响应和 WebSocket 升级。[导入和导出 Web 路由](examples.md#导入和导出-web-路由)
 
 ### 动态监听与端口复用
 
@@ -104,7 +124,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | --- | --- | --- |
 | 业务路由 · TCPMUX | `listen_port` | 明文 HTTP CONNECT 按目标名称和可选用户名分流。 |
 | 业务路由 · HTTPS 透传 | `listen_port` | 按 TLS 握手中的 SNI 选择目标，由目标服务持有证书并完成握手。 |
-| WebSocket TCP/UDP · WS 或 WSS | `port` | WebSocket 升级请求优先匹配协议、精确域名和精确路径，再查找 Web 反向代理路由。 |
+| WebSocket 转 TCP/UDP · WS 或 WSS | `port` | WebSocket 升级请求优先匹配协议、精确域名和精确路径，再查找 Web 反向代理路由。 |
 | Web 反向代理 | `listen_port` | 按域名和路径转发 HTTP 请求。开启 `web_tls` 时由 Tunnel 终止 TLS。 |
 
 同一端口上，HTTPS 透传与 Tunnel 终止 TLS 的 HTTPS 或 WSS 路由不能匹配同一个 SNI。TLS 握手早于 HTTP 请求，换 URL 路径无法区分这两种处理方式。请使用不同域名或端口。由 Tunnel 终止 TLS 时，在「域名与证书」上传对应域名的 ML-DSA-87 证书链和私钥，对端须支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。

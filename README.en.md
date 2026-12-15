@@ -22,7 +22,7 @@ xigexb-tunnel connects private services such as SSH and web applications to a re
 
 ## How it works
 
-Run `server` on a reachable host and `client` on hosts that provide or access private services. Enroll each client once. A client can provide a service for one mapping and access a service through another. Native tunnels use gateway TCP or UDP ports. Route tunnels use gateway domains and paths. Visitor tunnels open a local listener on each authorized client.
+Run `server` on a reachable host. For targets the gateway can reach directly, select **Server direct** (服务器直连) without installing a client. Run `client` on devices that provide or access private services through the tunnel. A client can provide a service for one mapping and access a service through another. Native tunnels use gateway TCP or UDP ports. Route tunnels use gateway domains and paths. Visitor tunnels open a local listener on each authorized client.
 
 ## Default service protocols
 
@@ -42,7 +42,7 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-87 certifica
 The server defaults to SQLite and creates `data/state.db` on first startup. [PostgreSQL and MySQL](deploy/README.en.md#optional-databases) are also available. Use matching server and client builds.
 
 1. Set the gateway address and initial administrator password. Check that `xigexb/xigexb-tunnels:latest` or your server binary supports `init-ca`. On first installation, follow the [Compose guide](deploy/README.en.md#server) and run `docker compose run --rm init-ca`, or run `./server init-ca` for a native deployment. Start the server to issue the Tunnel CA. [Generate a root CA](docs/en/setup.md#generate-a-root-ca) · [Build from source](docs/en/build.md)
-2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the public root certificate `root.pem`, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
+2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. If you need a client, add one under **Clients → List**. Native access can enroll with the public root certificate `root.pem`, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
 For a native client, use `tls://api.tunnel.example.com` for control and `https://api.tunnel.example.com` for enrollment. Keep the scheme and specify `:443` if a reverse proxy uses port 443. [Client port defaults](docs/en/reference.md#client-configuration)
@@ -54,7 +54,8 @@ Keep `./data:/app/data` mounted on the server to preserve SQLite data across con
 | Scenario | Feature |
 | --- | --- |
 | Reach a private SSH server or forward a UDP service | TCP / UDP port mapping |
-| Reach an internal web application through your own domain | Web Reverse Proxy for HTTP, HTTPS, WebSocket, and HTTP/3 |
+| Reach an internal web application through your own domain | [Web Reverse Proxy](docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy) supports HTTP, HTTPS, WS, and WSS upstreams and optional HTTP/3 at the gateway. |
+| Reuse an existing reverse proxy configuration | [Import and export Nginx and Pingora YAML routes](docs/en/examples.md#import-and-export-web-routes) in the console. |
 | Give only authorized devices access to a private service | STCP / SUDP, or XTCP for direct connection attempts |
 | Reach several services through one TCP entry point | Select a port from the pool in the console and [share it across Web Reverse Proxy, WS/WSS, HTTPS passthrough, and TCPMUX](docs/en/examples.md#share-one-port-across-protocols) |
 | Forward IP traffic between authorized devices | Virtual networking |

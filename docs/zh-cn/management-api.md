@@ -30,6 +30,12 @@ Windows 可用 `./server.exe`。契约的 `servers[0].url` 为 `/api/v1`，因�
 curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/api/v1/clients'
 ```
 
+## 业务路由
+
+用 `GET /api/v1/public-routes/ports` 查询当前账号可选的共享端口，`GET /api/v1/public-routes` 查询路由和监听状态。新建时向 `POST /api/v1/public-routes` 提交 `config`，更新时向 `PUT /api/v1/public-routes/{id}` 提交 `config` 和当前 `revision`。
+
+[Web 反向代理](reference.md#web-反向代理)使用 `config.kind: "http"`，通过 `target` 和 `backends[].target` 指定回源协议。设置 `config.provider: "server"` 选择[服务器直连](reference.md#服务器直连)。有资源配置权限的普通账号可以管理已授权的路由。域名登记与证书上传由管理员完成。[Nginx 与 Pingora YAML 转换](examples.md#导入和导出-web-路由)在浏览器中执行，保存路由时提交结构化配置。
+
 ## 双因素认证 {#two-factor-authentication}
 
 账号双因素认证采用 RFC 6238 TOTP。动态码为 6 位 ASCII 数字，每 30 秒更新。启用后，服务端先验证密码，再验证动态码或一次性恢复码。两项均通过后服务端创建会话。

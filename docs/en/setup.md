@@ -50,6 +50,8 @@ Set the required gateway hostname or IP address that clients will connect to. Us
 
 SQLite needs no connection URL. For [PostgreSQL or MySQL](../../deploy/README.en.md#optional-databases), create a dedicated empty database and configure its connection URL. Changing databases does not migrate existing data.
 
+Start with an empty database for a fresh installation. The server creates the current schema with support for direct connections from the gateway. If it finds an incompatible older schema, startup stops with an error and preserves the original data. There is no automatic schema migration or data backfill.
+
 The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Before first startup, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. After initialization, you can remove this setting. Later starts use the stored password hash. [Server settings](reference.md#server-configuration)
 
 On first startup, the server uses the root certificate and private key to issue the Tunnel CA automatically. It saves the signing material in the database and reloads it on subsequent starts. The gateway certificate rotates every six hours by default.
@@ -70,6 +72,8 @@ To give other users access, open **System → Accounts and Permissions**, create
 Configure object storage under **System → System Settings → Backup** before creating the first archive. By default, online backups run at midnight in `Asia/Shanghai` and archives remain in object storage for seven days. An in-place restore interrupts console and client connections. [Backup and restore](operations.md#backup-and-restore)
 
 ## Add and start a client
+
+If the gateway connects directly to every target, skip this section and assign ports and domains as described under [Server direct](reference.md#server-direct).
 
 Create one record per running instance under **Clients → List**. Register two clients on the same host separately and choose a name for each one. Native clients are always available. FRP and Neutrino appear in the creation form when an administrator enables each protocol. In the client details, open **Configuration and certificates** to preview or copy the configuration and download individual files or a deployment bundle. [FRP clients](frp.md) · [Neutrino clients](neutrino.md)
 

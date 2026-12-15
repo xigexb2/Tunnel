@@ -92,9 +92,29 @@ Enable FRP or Neutrino under **System → Compatibility Clients** and configure 
 
 The shared TCP endpoint follows `control` and defaults to `9651/TCP`. The compatibility protocols have their own TLS policies. Native peers negotiate their PQC handshake. Register and authorize business ports separately for each mapping or proxy. Changing an advertised port updates the address used by exported configurations while the server continues to bind its configured listener.
 
+### Server direct
+
+Select **Server direct** (服务器直连, `provider: "server"`) if the gateway can reach the target over IPv4. The server resolves the target name and connects without a registered client. Here `127.0.0.1` refers to the server’s network environment. Regular users with an enabled role and the relevant configuration permissions can use global ports or ports granted to their account. Client-specific port grants do not apply. Domain grants still apply.
+
+Supported routes include native TCP to TCP and UDP to UDP, Web Reverse Proxy, HTTPS passthrough, TCPMUX, and WebSocket to TCP/UDP. Use either direct connections or clients throughout a backend group. Omit work relay protocol and compression settings for direct connections.
+
 ### Web Reverse Proxy
 
 Set the route's `listen_port` to an enabled and assigned port from the pool. Multiple domains and paths can share the TCP listener. Enable `web_tls` for HTTPS/WSS and configure the business certificate under **Domains and Certificates**. Set `web_http3` to listen on UDP on the same port. HTTP/3 requires TLS and the UDP port must be available for routing. Using `force_https` requires `web_tls` on that port. When Nginx terminates TLS, forward requests to the business TCP listener and retain the `Host` and WebSocket upgrade headers. [Routing examples](examples.md)
+
+Choose the public protocol and upstream protocol independently. For Web routes (`kind: "http"`), the rules below apply to both `target` and `backends[].target`. A route can mix HTTP with HTTPS or WS with WSS. Keep the two groups on separate routes.
+
+| Upstream | Default ports | Accepted requests |
+| --- | --- | --- |
+| `http://`, `https://` | 80, 443 | HTTP requests and WebSocket upgrades |
+| `ws://`, `wss://` | 80, 443 | WebSocket upgrades only |
+| `host:port` | Explicit port required | HTTP with the incoming `Host` preserved by default |
+
+- Targets may contain up to 512 bytes. Use an IPv4 address or ASCII domain name. URLs can include a path prefix of up to 128 bytes. Omit credentials, query strings, and fragments.
+- Omitting the upstream path preserves the request path. An explicit path replaces the matching prefix and keeps the incoming query string. For example, with route prefix `/api/` and target `https://origin.example.com/v2/`, the gateway forwards `/api/items?id=1` as `/v2/items?id=1`.
+- URLs default to the upstream host and any non-default port for `Host`. Use `web_proxy.host_mode` to change this behavior. Explicit header rewrites take precedence. HTTPS/WSS verifies the upstream certificate against the target host by default. Set `web_proxy.ssl_name` to override the verification name and SNI. Rewriting `Host` leaves the verification name unchanged.
+
+Hyper handles HTTP/1.1 and HTTP/2 on the shared TCP listener. The gateway manages domains and entry certificates centrally. Upstream requests, responses, and WebSocket upgrades use [Pingora’s HTTP/1 client session](../../crates/tunnel-gateway/src/public_ingress/http/upstream.rs) (`pingora-core` and `pingora-http` 0.9.1). [Import and export web routes](examples.md#import-and-export-web-routes)
 
 ### Dynamic listeners and port sharing
 
@@ -104,7 +124,7 @@ Register, enable, and assign ports under **Resources → Port Resources**. Selec
 | --- | --- | --- |
 | Business Routes · TCPMUX | `listen_port` | Plain HTTP CONNECT requests match the target name and optional username. |
 | Business Routes · HTTPS passthrough | `listen_port` | Tunnel reads the SNI in the TLS handshake. The target service holds the certificate and completes the handshake. |
-| WebSocket TCP/UDP · WS or WSS | `port` | WebSocket upgrades match the protocol, exact domain, and exact path before falling back to Web Reverse Proxy. |
+| WebSocket to TCP/UDP · WS or WSS | `port` | WebSocket upgrades match the protocol, exact domain, and exact path before falling back to Web Reverse Proxy. |
 | Web Reverse Proxy | `listen_port` | HTTP requests match by domain and path. Tunnel terminates TLS when `web_tls` is enabled. |
 
 On a given port, HTTPS passthrough and TLS termination for HTTPS or WSS must use non-overlapping SNI names. The TLS handshake precedes the HTTP request, so different URL paths cannot distinguish the two modes. Use different domains or ports. When Tunnel terminates TLS, upload each domain’s ML-DSA-87 certificate chain and private key under **Domains and Certificates**. Peers need support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`.

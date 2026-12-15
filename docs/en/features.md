@@ -6,9 +6,9 @@
 
 | Ingress | Use |
 | --- | --- |
-| Native tunnels | Publish a TCP or UDP port on the gateway. The client forwards traffic to the selected internal target. |
-| Route tunnels · Web Reverse Proxy | Select a business port from the pool and publish pages, APIs, and WebSocket services by domain and path. HTTPS and HTTP/3 can share the port number over TCP and UDP. |
-| Route tunnels · WebSocket byte forwarding | Match WS or WSS messages by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
+| Native tunnels | Publish a TCP or UDP port on the gateway. For TCP to TCP or UDP to UDP, either the client or the gateway can connect to the target. |
+| Route tunnels · Web Reverse Proxy | Publish pages, APIs, and WebSockets by domain and path. Use HTTP, HTTPS, or HTTP/3 at the gateway and HTTP, HTTPS, WS, or WSS upstreams. [Import and export Nginx and Pingora YAML routes](examples.md#import-and-export-web-routes). |
+| Route tunnels · WebSocket to TCP/UDP | Match WS or WSS messages by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
 | Route tunnels · HTTPS passthrough and TCPMUX | Both select a port from the pool and can [share a TCP listener with Web Reverse Proxy and WS/WSS](examples.md#share-one-port-across-protocols). HTTPS passthrough routes by SNI and the target handles TLS. TCPMUX routes by HTTP CONNECT target name and optional username. |
 | Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP tries a direct connection and can keep a second path ready. New connections try the standby path if the primary fails, then fall back to the gateway relay. |
 
@@ -20,7 +20,8 @@ Work relays default to TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, and 
 
 - Assign devices, mappings, and public domains in the console. Control access through account roles and resource ownership.
 - Native connections authenticate with client certificates and a transport token. Download each client's certificate ZIP after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
-- The mapping takes effect after the provider acknowledges it. View the active revision, listener status, and revision history in the mapping details.
+- With [Server direct](reference.md#server-direct), the gateway connects to reachable targets without a registered client. Regular users need the corresponding configuration permissions and resource grants.
+- Mappings that use a client take effect after that client acknowledges them. View the active revision, listener status, and revision history in the mapping details.
 - Configure multiple backends for native-port mappings or public routes. Native TCP mappings and public routes support health checks. Use mapping-wide and per-connection limits to control bandwidth.
 
 ## Managed extensions and virtual networking

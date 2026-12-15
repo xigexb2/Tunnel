@@ -30,6 +30,12 @@ An account with client read permission can use a saved session to list the clien
 curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/api/v1/clients'
 ```
 
+## Business routes
+
+Use `GET /api/v1/public-routes/ports` for the account's available shared ports and `GET /api/v1/public-routes` for routes and listener status. Send `config` to `POST /api/v1/public-routes` to create a route. Send `config` and the current `revision` to `PUT /api/v1/public-routes/{id}` to update it.
+
+[Web Reverse Proxy](reference.md#web-reverse-proxy) uses `config.kind: "http"`. Set the upstream protocols in `target` and `backends[].target`. Select [Server direct](reference.md#server-direct) with `config.provider: "server"`. Regular users with resource configuration permissions can manage authorized routes. Administrators register domains and upload certificates. The browser [converts Nginx and Pingora YAML files](examples.md#import-and-export-web-routes) locally and submits structured configuration when saving.
+
 ## Two-factor authentication {#two-factor-authentication}
 
 Account two-factor authentication uses RFC 6238 TOTP. Codes use six ASCII digits and change every 30 seconds. Once enabled, the server verifies the password first, then checks an authenticator code or a single-use recovery code. It creates a session after verifying both factors.
