@@ -89,6 +89,10 @@ impl Database {
         action: &str,
         enabled: bool,
     ) -> Result<()> {
+        // 服务端自行发布直连目标，无需任何设备分配记录。
+        if device == crate::SERVER_PROVIDER {
+            return Ok(());
+        }
         let previous: Option<MappingAssignment> = native_transaction!(tx, connection, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql(
             "SELECT a.* FROM mapping_device_assignments a \

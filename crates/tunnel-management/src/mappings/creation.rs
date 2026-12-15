@@ -144,7 +144,7 @@ pub(crate) async fn create_mapping(
 }
 
 async fn create(
-    state: &State,
+    state: &Arc<State>,
     native: &NativeIngress,
     hooks: &ServerHooks,
     Actor {
@@ -222,7 +222,7 @@ async fn create(
     {
         return Err(pool_denied());
     }
-    let _reservation = reserve(state, native, owner, &row).await?;
+    let reservation = reserve(state, native, owner, &row).await?;
     let _inactive = if !row.enabled && row.port.is_some() {
         Some(
             native
@@ -233,6 +233,24 @@ async fn create(
     } else {
         None
     };
+    // 服务端直连只需提交本地配置和监听，无需等待设备配置回执。
+    if row.provider == tunnel_storage::SERVER_PROVIDER {
+        state
+            .db
+            .create_native_mapping(owner, &row)
+            .await
+            .map_err(failure)?;
+        native.publish(state, owner, row.clone(), reservation).await;
+        let mut result = view(
+            state,
+            &row,
+            native.listening(owner, &row.path).await,
+            std::iter::empty(),
+        )
+        .await;
+        lifecycle::attach(state, owner, &row.path, &mut result).await?;
+        return Ok(Json(result));
+    }
     let secret = if row.enabled || visitor.is_some() {
         state
             .db
@@ -251,7 +269,7 @@ async fn create(
             .await
             .map_err(failure)?
     };
-    // 首次开放同样等待提供端回执，响应中的启用状态表示当前实际入口。
+    // 客户端首次开放同样等待提供端回执，响应中的启用状态表示当前实际入口。
     let mut current = row;
     current.enabled = false;
     let mut result = view(state, &current, false, std::iter::empty()).await;

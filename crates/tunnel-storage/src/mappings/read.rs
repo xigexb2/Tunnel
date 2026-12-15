@@ -254,7 +254,7 @@ impl Database {
         owner: &str,
     ) -> Result<HashMap<String, Vec<String>>> {
         let statement = self.sql(
-            "SELECT b.path,b.provider FROM native_route_backends b
+            "SELECT b.path,COALESCE(b.provider,'server') AS provider FROM native_route_backends b
              JOIN (SELECT owner,path FROM native_routes WHERE owner=? ORDER BY path LIMIT 500) r
              ON b.owner=r.owner AND b.path=r.path",
         );

@@ -1,5 +1,6 @@
 //! 公共入口业务选项及规范化
 
+use super::origin::{WebOrigin, valid_prefix};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -135,6 +136,8 @@ pub struct PublicRouteConfig {
     pub web_tls: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub web_http3: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_proxy: Option<super::WebProxyOptions>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<PublicSocketTarget>,
     pub enabled: bool,
@@ -215,6 +218,7 @@ impl PublicRouteConfig {
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
         self.validate_listener_port()?;
+        self.normalize_web_proxy()?;
         ensure!(
             (!self.web_tls || self.kind == PublicKind::Http)
                 && (!self.web_http3 || self.web_tls)
@@ -238,15 +242,7 @@ impl PublicRouteConfig {
             self.normalize_backends()?;
         }
         ensure!(
-            self.path.starts_with('/')
-                && self.path.len() <= 128
-                && !self.path.contains("//")
-                && self.path.split('/').all(|segment| {
-                    !matches!(segment, "." | "..")
-                        && segment.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte)
-                        })
-                }),
+            valid_prefix(&self.path),
             "HTTP 路径需要规范的绝对路径，最多 128 字节"
         );
         for user in [self.username.as_deref(), self.route_user.as_deref()]
@@ -287,6 +283,7 @@ impl PublicRouteConfig {
             self.registered_hook_headers.is_empty() || self.kind == PublicKind::Http,
             "仅 HTTP 支持注册钩子注解"
         );
+        crate::mappings::provider::validate_public(self)?;
         self.registered_hook_headers.validate()?;
         self.normalize_route_headers()?;
         if let Some(check) = &mut self.health_check {
@@ -323,18 +320,28 @@ impl PublicRouteConfig {
             "单个公网路由最多配置 8 个目标"
         );
         let mut targets = HashSet::with_capacity(self.backends.len() + 1);
+        let mut websocket = None;
         for (provider, target) in std::iter::once((&mut self.provider, &mut self.target)).chain(
             self.backends
                 .iter_mut()
                 .map(|member| (&mut member.provider, &mut member.target)),
         ) {
-            let id = uuid::Uuid::parse_str(provider).context("提供端 ID 无效")?;
-            *provider = id.to_string();
-            *target = target
-                .parse::<SocketAddr>()
-                .context("公网路由目标地址无效")?
-                .to_string();
-            tunnel_protocol::validate_target(target.parse()?)?;
+            let id = crate::mappings::provider::normalize(provider)?;
+            *target = if self.kind == PublicKind::Http {
+                let origin = WebOrigin::parse(target)?;
+                // 同一组的全部成员必须接受相同类型的请求，避免轮询后随机拒绝普通 HTTP。
+                ensure!(
+                    *websocket.get_or_insert(origin.websocket) == origin.websocket,
+                    crate::WebProxyError("WS/WSS 专用目标不能与普通 Web 目标混用")
+                );
+                origin.normalized()
+            } else {
+                let address = target
+                    .parse::<SocketAddr>()
+                    .context("公网路由目标地址无效")?;
+                tunnel_protocol::validate_target(address)?;
+                address.to_string()
+            };
             ensure!(targets.insert((id, target.clone())), "公网路由目标重复");
         }
         Ok(())

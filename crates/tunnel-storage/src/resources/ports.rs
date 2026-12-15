@@ -41,7 +41,7 @@ impl PortScope {
         match self {
             Self::Global => true,
             Self::Account => assignee == owner,
-            Self::Provider => assignee == provider,
+            Self::Provider => provider != crate::SERVER_PROVIDER && assignee == provider,
         }
     }
 }

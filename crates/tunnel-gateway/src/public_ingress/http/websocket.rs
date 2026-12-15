@@ -1,6 +1,7 @@
 //! WebSocket 升级后的字节流和多目标业务转发。
 
-use super::{HEAD_TIMEOUT, ProxyResponse, body::AbortDriver, error_response};
+use super::super::work::PublicWorkTask;
+use super::{HEAD_TIMEOUT, ProxyResponse, error_response, upstream::Upstream};
 use crate::public_ingress::{
     PublicIngress, ResolvedRoute, socket_route::SocketSession, work::PublicRevocation,
 };
@@ -12,8 +13,14 @@ use hyper::{
     upgrade::OnUpgrade,
 };
 use hyper_util::rt::TokioIo;
+use pingora_core::protocols::http::v1::client::HttpSession;
 use std::{sync::Mutex, time::Duration};
-use tokio::{io::copy_bidirectional, sync::mpsc, task::JoinSet, time::timeout};
+use tokio::{
+    io::{AsyncWriteExt, copy},
+    sync::mpsc,
+    task::JoinSet,
+    time::timeout,
+};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
@@ -34,8 +41,9 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 pub(super) enum Switched {
     Proxied {
         frontend: OnUpgrade,
-        backend: OnUpgrade,
-        _driver: AbortDriver,
+        backend: Box<HttpSession>,
+        writer: Upstream,
+        _task: Option<PublicWorkTask>,
         revoked: PublicRevocation,
     },
     Socket {
@@ -98,19 +106,36 @@ impl Switched {
             }
             Self::Proxied {
                 frontend,
-                backend,
-                _driver,
+                mut backend,
+                mut writer,
+                _task,
                 mut revoked,
             } => {
                 tokio::select! {
                     biased;
                     _ = revoked.changed() => Ok(()),
                     result = async {
-                        let (client, target) = timeout(HEAD_TIMEOUT, async {
-                            tokio::try_join!(frontend, backend)
-                        }).await??;
-                        copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(target)).await?;
-                        Ok(())
+                        let client=timeout(HEAD_TIMEOUT,frontend).await??;
+                        let (mut incoming,mut outgoing)=tokio::io::split(TokioIo::new(client));
+                        // 升级响应可能和首帧同包到达，必须先消费 Pingora 保存的预读数据。
+                        let down=async {
+                            while let Some(bytes)=backend.read_body_bytes().await? {
+                                outgoing.write_all(&bytes).await?;
+                                outgoing.flush().await?;
+                            }
+                            outgoing.shutdown().await?;
+                            Ok::<_,anyhow::Error>(())
+                        };
+                        let up=async {
+                            copy(&mut incoming,&mut writer).await?;
+                            writer.shutdown().await?;
+                            Ok::<_,anyhow::Error>(())
+                        };
+                        tokio::pin!(up,down);
+                        tokio::select!{
+                            result=&mut up=>{result?;timeout(CLOSE_TIMEOUT,down).await?},
+                            result=&mut down=>{result?;timeout(CLOSE_TIMEOUT,up).await?},
+                        }
                     } => result,
                 }
             }
@@ -132,11 +157,11 @@ where
     } = session;
     let transport = targets
         .first()
-        .map(|target| target.bound.protocol)
+        .and_then(|target| target.transport())
         .filter(|protocol| {
             targets
                 .iter()
-                .all(|target| target.bound.protocol == *protocol)
+                .all(|target| target.transport() == Some(*protocol))
         });
     let provider = (targets.len() == 1).then(|| targets[0].provider.clone());
     let link = state.active_links.register(ActiveLinkMetadata {

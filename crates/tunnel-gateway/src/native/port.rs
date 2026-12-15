@@ -10,7 +10,7 @@ use std::{
 };
 use tunnel_protocol::Kind;
 use tunnel_session::State;
-use tunnel_storage::{Mapping, NativeBackend, validate_native_backends};
+use tunnel_storage::{Mapping, NativeBackend, SERVER_PROVIDER, validate_native_backends};
 
 const LISTENER_LIMIT: usize = 512;
 
@@ -59,6 +59,7 @@ impl NativeIngress {
             total += 1;
             let providers: HashSet<_> = std::iter::once(&row.provider)
                 .chain(backends.iter().map(|backend| &backend.provider))
+                .filter(|provider| provider.as_str() != SERVER_PROVIDER)
                 .collect();
             for provider in providers {
                 *counts.entry(provider.clone()).or_insert(0_usize) += 1;
@@ -253,7 +254,8 @@ impl NativeIngress {
         let previous = listeners
             .get(&route_key)
             .filter(|entry| !entry.task.is_finished());
-        if config.max_ports_per_provider > 0 {
+        // 直连只占用端口池和监听总量，不跨账号合并成同一台虚拟设备。
+        if config.max_ports_per_provider > 0 && row.provider != SERVER_PROVIDER {
             let providers = std::iter::once(row.provider.as_str())
                 .chain(backends.iter().map(|entry| entry.provider.as_str()));
             for provider in providers {

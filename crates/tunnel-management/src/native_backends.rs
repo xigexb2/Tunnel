@@ -254,7 +254,7 @@ async fn view(
             json!({
                 "provider": provider,
                 "target": target,
-                "online": controls.contains_key(provider),
+                "online": provider == tunnel_storage::SERVER_PROVIDER || controls.contains_key(provider),
                 "health": snapshots.get(index),
             })
         })

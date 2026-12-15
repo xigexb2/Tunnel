@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tunnel_gateway::{PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{
-    PublicRoute, PublicRouteChange, PublicRouteConfig,
+    PublicRoute, PublicRouteChange, PublicRouteConfig, SERVER_PROVIDER,
     configuration_history::{Operation, Phase},
 };
 
@@ -22,8 +22,11 @@ pub(super) fn require_listener_port(config: &PublicRouteConfig) -> Result<(), Ap
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "请从端口池选择业务监听端口"))
 }
 
-/// 只向管理端暴露预定义的路由冲突原因，保留数据库内部错误的统一处理。
+/// 只向管理端暴露预定义的校验和冲突原因，保留数据库内部错误的统一处理。
 pub(super) fn write_error(error: anyhow::Error) -> ApiError {
+    if let Some(invalid) = error.downcast_ref::<tunnel_storage::WebProxyError>() {
+        return ApiError(StatusCode::BAD_REQUEST, invalid.0);
+    }
     if let Some(conflict) = error.downcast_ref::<tunnel_storage::PublicRouteConflict>() {
         return ApiError(StatusCode::CONFLICT, conflict.0);
     }
@@ -128,8 +131,12 @@ pub(super) async fn register_route(
     if !hooks.register_mapping_enabled() {
         return Ok(());
     }
-    config.normalize().map_err(failure)?;
+    config.normalize().map_err(write_error)?;
     for (provider, _) in config.members() {
+        // 直连目标没有客户端身份，但仍须经过同一条路由注册策略。
+        if provider == SERVER_PROVIDER {
+            continue;
+        }
         if !state
             .db
             .owns_native_client(owner, provider)

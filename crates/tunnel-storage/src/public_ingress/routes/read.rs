@@ -85,7 +85,7 @@ impl Database {
     /// 启动时只读校验所有已保存路由与端口池关联，禁止静默跳过缺少端口的旧配置。
     pub async fn validate_public_route_ports(&self) -> Result<()> {
         let statement = self.sql(
-            "SELECT r.id,r.settings,r.route_key,t.port AS tcp,u.port AS udp FROM public_routes r
+            "SELECT r.id,r.settings,r.provider,r.route_key,t.port AS tcp,u.port AS udp FROM public_routes r
              LEFT JOIN public_web_ports t ON t.route_id=r.id AND t.protocol='tcp'
              LEFT JOIN public_web_ports u ON u.route_id=r.id AND u.protocol='udp'
              WHERE r.id>? ORDER BY r.id LIMIT 128",
@@ -102,6 +102,14 @@ impl Database {
                     let settings: String = row.try_get_unchecked("settings")?;
                     let config = super::settings::decode(&settings)
                         .with_context(|| format!("业务路由 {after} 配置无效"))?;
+                    let provider: Option<String> = row.try_get_unchecked("provider")?;
+                    crate::mappings::provider::validate_public(&config)
+                        .with_context(|| format!("业务路由 {after} 的目标配置无效"))?;
+                    ensure!(
+                        provider.as_deref()
+                            == crate::mappings::provider::client_id(&config.provider),
+                        "业务路由 {after} 的目标与设备归属不一致，已保留原始数据"
+                    );
                     config.validate_listener_port().with_context(|| {
                         format!("业务路由 {after} 缺少有效端口，不支持当前数据格式")
                     })?;

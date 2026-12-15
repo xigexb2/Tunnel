@@ -64,7 +64,7 @@ impl Database {
                    AND (g.scope='global' OR (g.scope='account' AND g.assignee=n.owner)
                         OR (g.scope='provider' AND g.assignee=n.provider AND NOT EXISTS (
                             SELECT 1 FROM native_route_backends b
-                            WHERE b.owner=n.owner AND b.path=n.path AND b.provider<>g.assignee
+                            WHERE b.owner=n.owner AND b.path=n.path AND (b.provider IS NULL OR b.provider<>g.assignee)
                         )))",
             );
             let claimed = native_transaction!(tx, connection, {

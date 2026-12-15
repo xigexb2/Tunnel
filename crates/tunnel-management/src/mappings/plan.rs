@@ -291,7 +291,7 @@ async fn publish(
         .map_err(failure)?;
     for (entry, change) in prepared {
         let row = &entry.desired;
-        if row.enabled {
+        if row.enabled && row.provider != tunnel_storage::SERVER_PROVIDER {
             continue;
         }
         if entry.closes_sessions {
@@ -313,7 +313,7 @@ async fn publish(
             .find(|(path, _)| *path == row.path)
             .map(|(_, key)| key);
         let unchanged = entry.action == "unchanged";
-        let pending = row.enabled && !unchanged;
+        let pending = row.enabled && !unchanged && row.provider != tunnel_storage::SERVER_PROVIDER;
         let effective = match (row.enabled, row.port) {
             _ if pending => "pending",
             (false, _) => "disabled",
@@ -324,11 +324,10 @@ async fn publish(
         let operation = if unchanged {
             None
         } else {
-            if let Some(previous) = entry
-                .previous
-                .as_ref()
-                .filter(|previous| previous.provider != row.provider)
-            {
+            if let Some(previous) = entry.previous.as_ref().filter(|previous| {
+                previous.provider != row.provider
+                    && previous.provider != tunnel_storage::SERVER_PROVIDER
+            }) {
                 state.wake_mapping_provider(&previous.provider).await;
             }
             super::lifecycle::operation_id(state, owner, &row.path).await?

@@ -45,6 +45,7 @@ impl PublicRouteConfig {
             listen_port: None,
             web_tls: false,
             web_http3: false,
+            web_proxy: None,
             targets,
             enabled,
             path,
@@ -85,9 +86,8 @@ impl PublicRouteConfig {
         );
         let mut seen = HashSet::with_capacity(self.targets.len());
         for member in &mut self.targets {
-            let provider = uuid::Uuid::parse_str(&member.provider).context("提供端 ID 无效")?;
+            let provider = crate::mappings::provider::normalize(&mut member.provider)?;
             tunnel_protocol::validate_target_endpoint(&member.target)?;
-            member.provider = provider.to_string();
             member.target = if let Ok(address) = member.target.parse::<SocketAddr>() {
                 address.to_string()
             } else {

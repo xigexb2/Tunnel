@@ -2,9 +2,9 @@
 
 use super::{
     HealthChecks,
-    probe::{ProbeError, probe},
+    probe::{ProbeError, probe_public},
 };
-use crate::public_ingress::{PublicIngress, work::tcp_mapping};
+use crate::public_ingress::PublicIngress;
 use anyhow::Result;
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -87,19 +87,34 @@ impl HealthChecks {
                 if route.config.members().count() > reserve {
                     continue;
                 }
+                // 共享监听仍可服务其他路由，单看端口是否在监听无法确认当前路由仍有授权。
+                if !routing
+                    .state
+                    .db
+                    .public_socket_ports_permitted(&route.owner, &route.config)
+                    .await?
+                {
+                    self.invalidate(&route.id);
+                    continue;
+                }
+                let (revoked, _) = routing
+                    .state
+                    .watch_route(&route.owner, &route.runtime_path())
+                    .await;
                 let route = Arc::new(route);
                 let check = Arc::new(check);
                 for (index, mut cancelled) in self.begin(&route, &check) {
+                    let mut revoked = revoked.clone();
                     let (checks, routing, route, check) =
                         (self.clone(), routing.clone(), route.clone(), check.clone());
                     tasks.spawn(async move {
                         let deadline = Duration::from_secs(check.timeout_seconds.into());
-                        let mut mapping = tcp_mapping(&route, route.config.member(index));
-                        mapping.proxy_protocol = route.config.proxy_protocol;
+                        let probe = probe_public(&routing.state, &route, index, &check);
                         let outcome = tokio::select! {
                             biased;
                             _ = &mut cancelled => return,
-                            result = timeout(deadline, probe(&routing.state, &mapping, &check, route.config.fixed_request_host())) => {
+                            _ = revoked.changed() => return,
+                            result = timeout(deadline, probe) => {
                                 result.unwrap_or(Err(ProbeError::Timeout))
                             }
                         };

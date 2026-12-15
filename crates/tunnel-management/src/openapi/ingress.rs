@@ -86,11 +86,59 @@ pub(super) fn register(document: &mut Value) {
     paths["/public-routes/{id}"] = json!({"put":update_route,"delete":delete_route});
 
     let schemas = &mut document["components"]["schemas"];
+    web_proxy_schemas(schemas);
     public_schemas(schemas);
+}
+
+/// Web 回源运行参数按字段覆盖，省略的字段使用网关默认行为。
+fn web_proxy_schemas(schemas: &mut Value) {
+    let timeout = json!({"type":["integer","null"],"minimum":100,"maximum":86_400_000});
+    let names = json!({
+        "type":"array","maxItems":24,"uniqueItems":true,
+        "items":{"type":"string","minLength":1,"maxLength":64},
+        "description":"HTTP 头名称，忽略大小写。不得重复或指定 Host、连接控制、来源及网关保留头。"
+    });
+    schemas["WebProxyRedirect"] = json!({
+        "type":"object","additionalProperties":false,"required":["from","to"],
+        "description":"按区分大小写的字面前缀替换响应 Location。两项均禁止换行和其他控制字符。",
+        "properties":{
+            "from":{"type":"string","minLength":1,"pattern":r"\S","examples":["https://internal.example.com/"]},
+            "to":{"type":"string","examples":["https://app.example.com/"]}
+        }
+    });
+    schemas["WebProxyOptions"] = json!({
+        "type":"object","additionalProperties":false,
+        "description":"仅适用于 Web 反向代理。连接、读取、发送超时单位为毫秒，省略时沿用网关默认值。",
+        "properties":{
+            "connect_timeout_ms":timeout,"read_timeout_ms":timeout,"send_timeout_ms":timeout,
+            "client_max_body_size":{"type":["integer","null"],"minimum":0,"maximum":u64::MAX,
+                "description":"请求体大小上限，单位为字节，0 表示不限。"},
+            "hide_headers":names,"clear_request_headers":names,
+            "host_mode":{"enum":["original","domain","proxy",null],
+                "description":"original 保留来访 Host，domain 使用不含端口的来访域名，proxy 使用目标主机与非默认端口。显式 Host 改写优先。"},
+            "ssl_name":{"type":["string","null"],"format":"hostname","maxLength":253,
+                "description":"指定回源 TLS 的证书校验名与 SNI，必须为 DNS 名称。"},
+            "redirect":{"anyOf":[reference("WebProxyRedirect"),{"type":"null"}]}
+        }
+    });
 }
 
 fn public_schemas(schemas: &mut Value) {
     let headers = json!({"type":"object","additionalProperties":{"type":"string"}});
+    let target = json!({
+        "type":"string",
+        "description":concat!(
+            "Web 反向代理（kind=http）支持主机:端口或 http、https、ws、wss URL，最长 512 字节。",
+            "主机可为 IPv4 或 ASCII 域名。直连时由服务器解析域名，其余由所选客户端解析。",
+            "HTTP/WS 默认端口 80，HTTPS/WSS 默认端口 443。",
+            "URL 中的规范路径前缀最长 128 字节，替换路由匹配前缀，省略路径时保留原路径。",
+            "不接受用户信息、查询参数或片段。显式 Host 改写优先，其次遵循 web_proxy.host_mode。",
+            "默认使用 URL 主机与非默认端口，裸地址保留来访 Host。TLS 默认校验目标主机，",
+            "可用 web_proxy.ssl_name 指定校验名。WS/WSS URL 仅接受 WebSocket 升级请求。",
+            "HTTPS 透传和 TCPMUX 使用 IP:端口，独立 WS/WSS 路径使用 targets 列表。"
+        ),
+        "examples":["127.0.0.1:8080", "https://app.example.com/api/", "wss://ws.example.com"]
+    });
     schemas["PublicDomain"] = object(
         &["host", "owner", "certificate"],
         json!({
@@ -108,7 +156,7 @@ fn public_schemas(schemas: &mut Value) {
     schemas["RouteBackend"] = object(
         &["provider", "target"],
         json!({
-            "provider":uuid_schema(),"target":{"type":"string","description":"包含端口的目标套接字地址"}
+            "provider":reference("MappingProvider"),"target":target
         }),
     );
     schemas["RouteHealthCheck"] = object(
@@ -139,31 +187,47 @@ fn public_schemas(schemas: &mut Value) {
         }),
     );
     schemas["RouteMember"] = json!({"allOf":[reference("RouteBackend"),object(
-        &["online","health"],json!({"online":{"type":"boolean"},"health":{"anyOf":[reference("RouteHealth"),{"type":"null"}]}})
+        &["online","health"],json!({
+            "online":{"type":"boolean","description":"客户端控制连接在线时为 true，服务器直连恒为 true。目标可用性由 health 独立表示。"},
+            "health":{"anyOf":[reference("RouteHealth"),{"type":"null"}]}
+        })
     )]});
     schemas["PublicRouteConfig"] = object(
         &["label", "host", "kind", "provider", "target", "enabled"],
         json!({
             "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
-            "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},
+            "provider":reference("MappingProvider"),"target":target,"enabled":{"type":"boolean"},
             "ingress_id":uuid_schema(),
             "port":{"type":"integer","minimum":1,"maximum":65535,"description":"WS/WSS 路径使用所属入口的业务端口。"},
             "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理、HTTPS 透传和 TCPMUX 必须从端口池选择监听端口。可复用同一个 TCP 端口。"},
             "web_tls":{"type":"boolean","default":false,"description":"启用 HTTPS/WSS，需要有效业务证书"},
             "web_http3":{"type":"boolean","default":false,"description":"HTTPS 路由同时使用同号 UDP 监听 HTTP/3"},
-            "targets":{"type":"array","minItems":1,"maxItems":8,"items":object(
-                &["provider","target","protocol"],
-                json!({"provider":uuid_schema(),"target":{"type":"string"},"protocol":{"enum":["tcp","udp"]}})
-            )},
+            "web_proxy":{"anyOf":[reference("WebProxyOptions"),{"type":"null"}]},
+            "targets":{"type":"array","minItems":1,"maxItems":8,"items":reference("RouteSocketTarget")},
             "path":{"type":"string","default":"/"},"username":nullable("string"),"route_user":nullable("string"),
             "request_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
             "response_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
             "force_https":{"type":"boolean","default":false},"connect_passthrough":{"type":"boolean","default":false},
             "proxy_protocol":{"enum":["v2",null]},"relay_protocol":{"enum":["tcp","kcp","quic","websocket","wss","mqtt",null]},
             "relay_compression":nullable("boolean"),"health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}]},
-            "backends":{"type":"array","items":reference("RouteBackend"),"maxItems":7}
+            "backends":{"type":"array","items":reference("RouteBackend"),"maxItems":7,
+                "description":"附加目标与主目标采用相同的地址规则，WS/WSS 专用目标不能与 HTTP/HTTPS 或裸地址混用。"}
         }),
     );
+    let direct = json!({"properties":{"provider":{"const":tunnel_storage::SERVER_PROVIDER}}});
+    schemas["PublicRouteConfig"]["allOf"] = json!([{
+        "if":{"properties":{"web_proxy":{"type":"object"}},"required":["web_proxy"]},
+        "then":{"properties":{"kind":{"const":"http"}}}
+    },{
+        "if":direct,
+        "then":{"properties":{
+            "relay_protocol":{"type":"null"},"relay_compression":{"type":"null"},
+            "backends":{"items":direct},"targets":{"items":direct}
+        }},
+        "else":{"properties":{
+            "backends":{"items":{"not":direct}},"targets":{"items":{"not":direct}}
+        }}
+    }]);
     schemas["PublicRouteConfig"]["if"] = json!({
         "properties":{"kind":{"enum":["http","https","tcpmux"]}},
         "required":["kind"]

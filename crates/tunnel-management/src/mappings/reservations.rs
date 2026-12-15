@@ -25,6 +25,7 @@ pub(super) async fn recheck_reservation(
         relay::validate_mapping(state, owner, row).await?;
     }
     if row.port.is_some()
+        && row.provider != tunnel_storage::SERVER_PROVIDER
         && !state
             .db
             .owns_native_client(owner, &row.provider)

@@ -37,11 +37,14 @@ pub(super) async fn entry(
     {
         errors.push(error.1);
     }
-    let provider = db
-        .owns_native_client(owner, &desired.provider)
-        .await
-        .map_err(failure)?;
-    let provider_revoked = provider
+    let direct = desired.provider == store::SERVER_PROVIDER;
+    let provider = direct
+        || db
+            .owns_native_client(owner, &desired.provider)
+            .await
+            .map_err(failure)?;
+    let provider_revoked = !direct
+        && provider
         && db
             .device_revoked(&desired.provider)
             .await
@@ -177,7 +180,11 @@ async fn capabilities(
     desired: &Mapping,
     backends: &[store::NativeBackend],
 ) -> &'static str {
-    if !desired.enabled && desired.relay_protocol.is_none() && desired.relay_compression.is_none() {
+    if desired.provider == store::SERVER_PROVIDER
+        || (!desired.enabled
+            && desired.relay_protocol.is_none()
+            && desired.relay_compression.is_none())
+    {
         return "not_required";
     }
     if desired

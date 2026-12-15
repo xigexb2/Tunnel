@@ -236,7 +236,7 @@ fn diagnostics_schemas(schemas: &mut Value) {
         ],
         json!({
             "path":{"type":"string"},"label":{"type":"string"},"protocol":{"type":"string"},
-            "port":nullable("integer"),"provider":uuid_schema(),"target":{"type":"string"},
+            "port":nullable("integer"),"provider":reference("MappingProvider"),"target":{"type":"string"},
             "visitor_count":nullable("integer"),"state":{"type":"string"},"detail":{"type":"string"},
             "active":{"type":"integer","minimum":0},"established":reference("Decimal"),"failed":reference("Decimal"),
             "p2p":{"anyOf":[reference("P2pDiagnostics"),{"type":"null"}]},

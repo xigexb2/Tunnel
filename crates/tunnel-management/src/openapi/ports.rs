@@ -58,7 +58,7 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/port-resources/available"] = json!({
         "get":Access::Read.operation("availablePorts","查询当前提供端可分配的业务端口",&[
-            parameter("provider","query",true,uuid_schema()),
+            parameter("provider","query",true,reference("MappingProvider")),
             parameter("kind","query",true,json!({"type":"string","enum":["tcp","udp"]})),
             parameter("include_policy","query",false,json!({"type":"boolean","default":false}))
         ],None,json!({"oneOf":[array("PortAvailability"),object(

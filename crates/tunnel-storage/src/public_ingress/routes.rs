@@ -46,8 +46,7 @@ impl Database {
         let id = Uuid::new_v4().to_string();
         let statement = self.sql(
             "INSERT INTO public_routes(id,owner,host,kind,provider,target,enabled,revision,route_key,password_hash,settings) \
-             SELECT ?,?,?,?,?,?,?,1,?,?,? FROM clients d JOIN client_owners o ON d.id=o.client_id \
-             WHERE o.owner=? AND d.id=?",
+             VALUES(?,?,?,?,?,?,?,1,?,?,?)",
         );
         let added = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -55,14 +54,12 @@ impl Database {
                 .bind(owner)
                 .bind(&config.host)
                 .bind(config.kind.name())
-                .bind(&config.provider)
+                .bind(crate::mappings::provider::client_id(&config.provider))
                 .bind(shadow_target(&config.target))
                 .bind(i64::from(config.enabled))
                 .bind(key)
                 .bind(password_hash.as_deref().unwrap_or_default())
                 .bind(settings)
-                .bind(owner)
-                .bind(&config.provider)
                 .execute(connection)
                 .await?
                 .rows_affected()
@@ -132,15 +129,13 @@ impl Database {
             .await?;
         let statement = self.sql(
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
-             WHERE owner=? AND id=? AND revision=? AND EXISTS \
-             (SELECT 1 FROM clients d JOIN client_owners o ON d.id=o.client_id \
-              WHERE o.owner=? AND d.id=?)",
+             WHERE owner=? AND id=? AND revision=?",
         );
         let changed = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&config.host)
                 .bind(config.kind.name())
-                .bind(&config.provider)
+                .bind(crate::mappings::provider::client_id(&config.provider))
                 .bind(shadow_target(&config.target))
                 .bind(i64::from(config.enabled))
                 .bind(next)
@@ -150,8 +145,6 @@ impl Database {
                 .bind(owner)
                 .bind(id)
                 .bind(revision)
-                .bind(owner)
-                .bind(&config.provider)
                 .execute(connection)
                 .await?
                 .rows_affected()
@@ -232,6 +225,9 @@ impl Database {
         owner: &str,
         config: &PublicRouteConfig,
     ) -> Result<()> {
+        if config.provider == crate::SERVER_PROVIDER {
+            return crate::mappings::provider::validate_public(config);
+        }
         // 在写入路由的同一快照中一次校验主备目标归属及原生协议能力。
         let providers: HashSet<_> = config.members().map(|(provider, _)| provider).collect();
         let statement = self.native_count_sql(&format!(

@@ -241,7 +241,8 @@ fn member_snapshot(member: &Option<Entry>) -> HealthSnapshot {
 }
 
 fn member_due(member: &Option<Entry>) -> bool {
-    member
-        .as_ref()
-        .is_none_or(|entry| entry.cancel.is_none() && entry.next <= Instant::now())
+    // 撤权会直接取消在途探测，不将其计为失败。接收端已释放时允许下个周期重新调度。
+    member.as_ref().is_none_or(|entry| {
+        entry.cancel.as_ref().is_none_or(oneshot::Sender::is_closed) && entry.next <= Instant::now()
+    })
 }

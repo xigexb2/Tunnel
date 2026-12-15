@@ -231,6 +231,9 @@ async fn report(
             probe_elapsed_ms = Some(started.elapsed().as_millis() as u64);
         }
     }
+    if mapping.provider == tunnel_storage::SERVER_PROVIDER {
+        relay = Stage::new("relay", "not_applicable", "gateway_runtime");
+    }
     let capacity = if ingress == "listening" {
         let kind = if mapping.kind == "udp" {
             Kind::Udp
@@ -281,7 +284,7 @@ struct ProviderObservation {
 }
 
 impl ProviderObservation {
-    fn unavailable(status: &'static str) -> Self {
+    fn without_session(status: &'static str) -> Self {
         Self {
             status,
             expires_at: None,
@@ -292,6 +295,9 @@ impl ProviderObservation {
 }
 
 async fn observe_provider(state: &State, mapping: &Mapping) -> anyhow::Result<ProviderObservation> {
+    if mapping.provider == tunnel_storage::SERVER_PROVIDER {
+        return Ok(ProviderObservation::without_session("online"));
+    }
     let control = state
         .controls
         .lock()
@@ -311,10 +317,10 @@ async fn observe_provider(state: &State, mapping: &Mapping) -> anyhow::Result<Pr
             )
         });
     if state.db.device_revoked(&mapping.provider).await? {
-        return Ok(ProviderObservation::unavailable("revoked"));
+        return Ok(ProviderObservation::without_session("revoked"));
     }
     let Some((certificate, udp_session, proxy_protocol, protocols, compression)) = control else {
-        return Ok(ProviderObservation::unavailable("offline"));
+        return Ok(ProviderObservation::without_session("offline"));
     };
     let Some((_, expires_at)) = state
         .db
@@ -322,7 +328,9 @@ async fn observe_provider(state: &State, mapping: &Mapping) -> anyhow::Result<Pr
         .await?
         .filter(|(device, _)| device.id == mapping.provider)
     else {
-        return Ok(ProviderObservation::unavailable("certificate_unavailable"));
+        return Ok(ProviderObservation::without_session(
+            "certificate_unavailable",
+        ));
     };
     let udp_required = (mapping.port.is_some() && mapping.kind == "udp") || mapping.kind == "sudp";
     let status = if (udp_required && !udp_session)

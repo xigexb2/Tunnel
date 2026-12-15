@@ -15,7 +15,9 @@ use tunnel_storage::{PublicKind, normalize_public_host};
 mod body;
 mod forward;
 mod headers;
+mod rules;
 mod server;
+mod upstream;
 mod websocket;
 pub(super) use body::RouteAccess;
 use forward::forward;
@@ -230,19 +232,26 @@ where
         (false, true) => ActiveLinkKind::PublicHttps,
         (false, false) => ActiveLinkKind::PublicHttp,
     };
-    let work = match routing.open_tcp(&route, kind).await {
-        Ok(work) => work,
-        Err(error) => {
-            if let Some(rejection) = error.downcast_ref::<AccessRejection>() {
-                return error_response(if rejection.denied() {
-                    StatusCode::FORBIDDEN
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                });
+    if let Some(response) = forward::reject(&request, &route.config, frontend_upgrade.is_some()) {
+        return response;
+    }
+    let deadline = forward::connection_deadline(&route.config);
+    let work = match tokio::time::timeout_at(deadline, routing.open_tcp(&route, kind)).await {
+        Err(_) => return error_response(StatusCode::GATEWAY_TIMEOUT),
+        Ok(result) => match result {
+            Ok(work) => work,
+            Err(error) => {
+                if let Some(rejection) = error.downcast_ref::<AccessRejection>() {
+                    return error_response(if rejection.denied() {
+                        StatusCode::FORBIDDEN
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    });
+                }
+                tracing::debug!(%error, "HTTP 业务目标当前不可用");
+                return error_response(StatusCode::BAD_GATEWAY);
             }
-            tracing::debug!(%error, "HTTP 业务目标当前不可用");
-            return error_response(StatusCode::BAD_GATEWAY);
-        }
+        },
     };
     let proxied = forward(
         work,
@@ -251,6 +260,7 @@ where
         response_headers,
         frontend_upgrade,
         switched,
+        deadline,
     )
     .await;
     let mut response = proxied.unwrap_or_else(|error| {

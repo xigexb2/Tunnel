@@ -131,6 +131,10 @@ async fn rollback(
         .await
         .map_err(failure)?
         .ok_or(lifecycle::CONFLICT)?;
+    if desired.provider == tunnel_storage::SERVER_PROVIDER {
+        lifecycle::publish_direct(&state, &native, &owner, &current, desired, reserved).await;
+        return Ok(response(&change, may_read));
+    }
     drop(reserved);
     drop(guard);
     state.wake_mapping_provider(&desired.provider).await;

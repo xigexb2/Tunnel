@@ -50,7 +50,11 @@ impl Activity {
     }
 
     pub(super) async fn idle_at_least(&self, requested: Duration) {
-        let window = UDP_IDLE.max(requested);
+        self.idle_after(UDP_IDLE.max(requested)).await;
+    }
+
+    /// 直连目标没有设备中继的最小空闲窗口，按显式配置计算双向空闲时间。
+    pub(super) async fn idle_after(&self, window: Duration) {
         let mut delay = window;
         loop {
             sleep(delay).await;

@@ -1,13 +1,13 @@
 //! 持久化原生映射的有序后端和主动探测策略。
 
 use crate::configuration_history::{Operation, Phase};
+use crate::mappings::provider;
 use crate::repository::{native_read, native_transaction};
 use crate::{Database, Mapping, PublicHealthCheck, PublicKind};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::{collections::HashSet, net::SocketAddr};
-use uuid::Uuid;
 
 mod history;
 
@@ -15,7 +15,7 @@ pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS native_route_backends (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL,
     member_order BIGINT NOT NULL CHECK(member_order BETWEEN 1 AND 7),
-    provider VARCHAR(36) NOT NULL, target VARCHAR(80) NOT NULL,
+    provider VARCHAR(36), target VARCHAR(80) NOT NULL,
     PRIMARY KEY(owner,path,member_order), UNIQUE(owner,path,provider,target),
     FOREIGN KEY(owner,path) REFERENCES native_routes(owner,path) ON DELETE CASCADE,
     FOREIGN KEY(provider) REFERENCES clients(id)
@@ -42,7 +42,7 @@ pub struct NativeBackend {
 
 impl NativeBackend {
     pub fn normalize(&mut self) -> Result<()> {
-        self.provider = Uuid::parse_str(&self.provider)?.to_string();
+        provider::normalize(&mut self.provider)?;
         tunnel_protocol::validate_target(self.target)
     }
 }
@@ -93,16 +93,23 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
         backends.len() <= MAX_EXTRA_BACKENDS,
         "原生映射最多配置 8 个目标"
     );
+    let primary = provider::client_id(&mapping.provider)
+        .map(uuid::Uuid::parse_str)
+        .transpose()?;
     let mut seen = HashSet::with_capacity(backends.len() + 1);
     if let Ok(address) = mapping.target.parse::<SocketAddr>() {
-        seen.insert((Uuid::parse_str(&mapping.provider)?, address));
+        seen.insert((primary, address));
     }
     for backend in backends {
         tunnel_protocol::validate_target(backend.target)?;
+        let device = provider::client_id(&backend.provider)
+            .map(uuid::Uuid::parse_str)
+            .transpose()?;
         ensure!(
-            seen.insert((Uuid::parse_str(&backend.provider)?, backend.target)),
-            "原生映射目标重复"
+            device.is_none() == primary.is_none(),
+            "原生后端不能混用客户端和服务器直连"
         );
+        ensure!(seen.insert((device, backend.target)), "原生映射目标重复");
     }
     Ok(())
 }
@@ -124,7 +131,7 @@ impl Database {
         path: &str,
     ) -> Result<Vec<NativeBackend>> {
         let statement = self.sql(
-            "SELECT provider,target FROM native_route_backends WHERE owner=? AND path=? \
+            "SELECT COALESCE(provider,'server') AS provider,target FROM native_route_backends WHERE owner=? AND path=? \
              ORDER BY member_order",
         );
         Ok(native_read!(self, pool, {
@@ -171,15 +178,16 @@ impl Database {
             .transpose()?;
         let add = self.sql(
             "INSERT INTO native_route_backends(owner,path,member_order,provider,target) \
-             SELECT r.owner,r.path,?,d.id,? FROM native_routes r \
-             JOIN client_owners o ON o.owner=r.owner AND o.client_id=? \
-             JOIN clients d ON d.id=o.client_id \
-             WHERE r.owner=? AND r.path=? AND r.kind=?",
+             SELECT r.owner,r.path,?,?,? FROM native_routes r \
+             WHERE r.owner=? AND r.path=? AND r.kind=? AND ( \
+                (r.provider IS NULL AND ?=1) OR (r.provider IS NOT NULL AND ?=0 AND EXISTS \
+                (SELECT 1 FROM client_owners o WHERE o.owner=r.owner AND o.client_id=?)))",
         );
         let mut tx = self.begin_native_write().await?;
         for backend in backends {
-            self.ensure_native_provider_in(&mut tx, &backend.provider)
-                .await?;
+            if let Some(device) = provider::client_id(&backend.provider) {
+                self.ensure_native_provider_in(&mut tx, device).await?;
+            }
         }
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(
@@ -190,13 +198,17 @@ impl Database {
             .execute(&mut *connection)
             .await?;
             for (index, backend) in backends.iter().enumerate() {
+                let device = provider::client_id(&backend.provider);
                 let inserted = sqlx::query(sqlx::AssertSqlSafe(&*add))
                     .bind((index + 1) as i64)
+                    .bind(device)
                     .bind(backend.target.to_string())
-                    .bind(&backend.provider)
                     .bind(owner)
                     .bind(&mapping.path)
                     .bind(&mapping.kind)
+                    .bind(i64::from(device.is_none()))
+                    .bind(i64::from(device.is_none()))
+                    .bind(device)
                     .execute(&mut *connection)
                     .await?;
                 ensure!(inserted.rows_affected() == 1, "请选择本账号的提供端");

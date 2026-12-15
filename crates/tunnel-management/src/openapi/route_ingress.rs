@@ -22,15 +22,18 @@ pub(super) fn register(document: &mut Value) {
     schema["RouteSocketTarget"] = object(
         &["provider", "target", "protocol"],
         json!({
-            "provider":uuid_schema(), "target":{"type":"string"},
+            "provider":reference("MappingProvider"),
+            "target":{"type":"string","description":"主机和端口。直连时由服务器解析域名，其余由所选客户端解析。"},
             "protocol":{"type":"string","enum":["tcp","udp"]}
         }),
     );
+    let direct = json!({"properties":{"provider":{"const":tunnel_storage::SERVER_PROVIDER}}});
     schema["RoutePathInput"] = object(
         &["label", "path", "enabled", "targets"],
         json!({
             "label":{"type":"string"},"path":{"type":"string"},"enabled":{"type":"boolean"},
-            "targets":{"type":"array","items":reference("RouteSocketTarget"),"minItems":1,"maxItems":8}
+            "targets":{"type":"array","items":reference("RouteSocketTarget"),"minItems":1,"maxItems":8,
+                "if":{"contains":direct},"then":{"items":direct}}
         }),
     );
     schema["RoutePath"] = json!({"allOf":[reference("RoutePathInput"),metadata,

@@ -28,6 +28,7 @@ pub use device_key::mqtt_access::{
     MqttCredentialInUse, valid_mqtt_identifier,
 };
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
+pub use mappings::provider::SERVER_PROVIDER;
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 pub use resources::source_rule::{SourceLookup, SourceRule};
 mod database;
@@ -54,9 +55,10 @@ pub use public_ingress::{
     DomainCertificate, DomainCertificateMaterial, MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain,
     PublicHealthCheck, PublicHealthKind, PublicKind, PublicListenerPort, PublicRoute,
     PublicRouteChange, PublicRouteConfig, PublicRouteConflict, PublicSocketProtocol,
-    PublicSocketTarget, RouteIngress, normalize_public_domain, normalize_public_host,
+    PublicSocketTarget, RouteIngress, WebOrigin, normalize_public_domain, normalize_public_host,
     public_host_candidates,
 };
+pub use public_ingress::{WebProxyError, WebProxyOptions, WebProxyRedirect};
 pub use resources::{
     AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupDeletion,
     PortGroupInput, PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
@@ -305,6 +307,7 @@ impl Database {
 /// 校验映射路径、协议组合、目标和监听约束，失败时调用方不可持久化配置
 pub fn validate_mapping(row: &Mapping) -> Result<()> {
     protocol::validate_path(&row.path)?;
+    mappings::provider::validate_native(row)?;
     let settings = row.target_settings();
     protocol::validate_target_endpoint(&row.target)?;
     let visitor_kind = protocol::managed_visitors::Kind::from_name(&row.kind)

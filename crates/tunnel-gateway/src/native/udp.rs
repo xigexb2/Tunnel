@@ -1,7 +1,10 @@
 //! 原生 UDP 保留来源和报文边界，每个来源使用独立的工作连接。
 
 use super::Route;
-use crate::relay::{Activity, FlowQuota, lifetime};
+use crate::{
+    direct::Backend,
+    relay::{Activity, FlowQuota},
+};
 use anyhow::{Result, bail};
 use std::{
     collections::HashMap,
@@ -13,12 +16,11 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    net::UdpSocket,
     sync::{Semaphore, mpsc, watch},
     task::{Id, JoinSet},
-    time::timeout,
 };
 use tunnel_protocol::{
-    Kind,
     frame::{Frame, MAX_UDP},
     proxy_protocol,
 };
@@ -26,6 +28,7 @@ use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
 use tunnel_transport as wire;
 
 mod queries;
+mod upstream;
 use queries::forward_queries;
 use wire::udp_packet::Flow;
 pub(super) use wire::udp_packet::PacketSocket;
@@ -165,28 +168,40 @@ async fn forward_session(
 ) -> Result<()> {
     let (bound, member) = open_work(route, flow, None).await?;
     let provider = route.backends.provider(route, member);
-    let defaults = route.state.provider_bandwidth(provider).await;
-    let attribution = route.relay_traffic(member, bound.identity_generation).await;
+    let defaults = route.provider_limits(member).await;
+    let attribution = route.relay_traffic(member, bound.generation()).await;
     let link = route.state.active_links.register(ActiveLinkMetadata {
         owner: route.owner.to_string(),
         path: route.mapping.path.clone(),
         kind: ActiveLinkKind::NativeUdp,
-        transport: Some(bound.protocol),
+        transport: bound.transport(),
         peer: Some(flow.peer),
         provider: Some(provider.into()),
         visitor: None,
         public_route: false,
         can_limit: true,
     });
-    let mut bandwidth = route
-        .bandwidth
-        .connection_with_override(Some(&defaults), link.as_ref().map(ActiveLink::bandwidth));
-    let (mut out, mut input) = wire::split(bound.socket);
+    let mut bandwidth = route.bandwidth.connection_with_override(
+        defaults.as_deref(),
+        link.as_ref().map(ActiveLink::bandwidth),
+    );
+    let (mut out, mut input, lease) = upstream::split(bound, flow, route.mapping.proxy_protocol)?;
     let metrics = route.metrics(&attribution).with_link(link.as_ref());
     let _active = metrics.route.track_session();
     let _udp = metrics.account.track_udp();
     let activity = Activity::new();
-    let target_idle = Duration::from_millis(u64::from(route.mapping.target_settings().idle_ms()));
+    let idle = async {
+        if provider == tunnel_storage::SERVER_PROVIDER
+            && let Some(ms) = route.mapping.target_idle_ms
+        {
+            activity.idle_after(Duration::from_millis(ms.into())).await;
+        } else {
+            let ms = route.mapping.target_settings().idle_ms();
+            activity
+                .idle_at_least(Duration::from_millis(ms.into()))
+                .await;
+        }
+    };
     let budget = AtomicUsize::new(0);
     let upload = async {
         while let Some(raw) = queue.recv().await {
@@ -201,17 +216,14 @@ async fn forward_session(
                 })
                 .ok();
             quota.take(len, true).await?;
-            wire::write_data(&mut out, raw).await?;
+            out.send(raw).await?;
             metrics.record(len, true, true);
             activity.mark();
         }
         Ok(())
     };
     let download = async {
-        while let Some(raw) = wire::read_data(&mut input).await? {
-            let Frame::Datagram(bytes) = Frame::decode(&raw)? else {
-                bail!("原生 UDP 入口收到不匹配的数据帧");
-            };
+        while let Some(bytes) = input.recv().await? {
             if budget
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |credit| {
                     credit.checked_sub(bytes.len() + HEADER_BUDGET)
@@ -230,24 +242,21 @@ async fn forward_session(
         }
         Ok(())
     };
-    timeout(lifetime(bound.expires), async {
-        tokio::select! {
-            biased;
-            _ = ActiveLink::wait_closed(link.as_ref()) => Ok(()),
-            _ = bound.device_use.cancelled() => Ok(()),
-            result = upload => result,
-            result = download => result,
-            _ = activity.idle_at_least(target_idle) => Ok(()),
-        }
-    })
-    .await?
+    tokio::select! {
+        biased;
+        _ = ActiveLink::wait_closed(link.as_ref()) => Ok(()),
+        _ = lease.cancelled() => Ok(()),
+        result = upload => result,
+        result = download => result,
+        _ = idle => Ok(()),
+    }
 }
 
 async fn open_work(
     route: &Route,
     flow: Flow,
     preferred: Option<usize>,
-) -> Result<(tunnel_session::Bound, usize)> {
+) -> Result<(Backend<UdpSocket>, usize)> {
     let addresses = (route.mapping.proxy_protocol.is_some()
         || route
             .mapping
@@ -257,7 +266,7 @@ async fn open_work(
     .then_some((flow.peer, flow.local));
     route
         .backends
-        .dial(route, Kind::Udp, addresses, preferred)
+        .dial(route, addresses, preferred)
         .await
         .inspect_err(|_| route.traffic.record_failed_attempt())
 }

@@ -9,6 +9,7 @@ use axum::http::Method;
 use serde_json::Value;
 use std::collections::HashMap;
 use tunnel_gateway::HealthSnapshot;
+use tunnel_storage::SERVER_PROVIDER;
 
 pub(super) async fn routes(
     AppState(state): AppState<Arc<State>>,
@@ -57,6 +58,7 @@ pub(super) async fn routes(
             .iter()
             .flat_map(|(route, ..)| route.config.members())
             .map(|(provider, _)| provider)
+            .filter(|provider| *provider != SERVER_PROVIDER)
             .filter_map(|provider| {
                 controls.get(provider).map(|control| {
                     (
@@ -79,8 +81,10 @@ pub(super) async fn routes(
                 .members()
                 .zip(member_health)
                 .map(|((provider, target), health)| {
+                    // 直连不依赖控制会话，目标能否访问仍由健康检查独立判定。
+                    let connected = provider == SERVER_PROVIDER || online.contains_key(provider);
                     json!({
-                        "provider": provider, "target": target, "online": online.contains_key(provider),
+                        "provider": provider, "target": target, "online": connected,
                         "health": health_json(health, waiting),
                     })
                 })

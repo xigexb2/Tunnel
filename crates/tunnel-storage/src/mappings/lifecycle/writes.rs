@@ -8,7 +8,7 @@ use tunnel_protocol::snapshot::Version;
 use uuid::Uuid;
 
 impl Database {
-    /// 在业务事务中保存期望版本，保持旧路由和原生监听，等待提供端确认。
+    /// 直连写入后由平台发布，设备映射保留旧监听并等待提供端确认。
     pub(crate) async fn queue_mapping_change_in(
         &self,
         tx: &mut NativeTransaction,
@@ -17,8 +17,12 @@ impl Database {
         desired: &Mapping,
         action: &str,
     ) -> Result<Option<MappingChange>> {
-        self.ensure_native_provider_in(tx, &desired.provider)
-            .await?;
+        if desired.provider != crate::SERVER_PROVIDER {
+            self.ensure_native_provider_in(tx, &desired.provider)
+                .await?;
+        } else {
+            crate::validate_mapping(desired)?;
+        }
         if desired.port.is_none() {
             self.lock_visitor_mapping(tx, owner, &desired.path).await?;
             self.ensure_visitor_provider(tx, owner, desired).await?;
@@ -29,6 +33,13 @@ impl Database {
             || previous.as_ref().is_some_and(|entry| entry.phase.active())
         {
             return Ok(None);
+        }
+        if desired.provider == crate::SERVER_PROVIDER {
+            // 直连的应用与持久化同事务完成，监听发布时间由平台回执独立记录。
+            self.replace_native_mapping(tx, owner, desired).await?;
+            self.record_mapping_write(tx, owner, desired, action)
+                .await?;
+            return self.mapping_change_in(tx, owner, &desired.path).await;
         }
         if desired.port.is_none() {
             self.ensure_visitor_transport_change(tx, owner, desired)
@@ -90,7 +101,9 @@ impl Database {
                 .ok_or_else(|| anyhow::anyhow!("映射配置正在应用"))?;
             secret
         } else {
-            let secret = self.insert_mapping(&mut tx, owner, desired).await?;
+            let secret = self
+                .insert_unpublished_mapping(&mut tx, owner, desired)
+                .await?;
             self.record_mapping_write(&mut tx, owner, desired, "create")
                 .await?;
             secret
@@ -121,7 +134,7 @@ impl Database {
         }
     }
 
-    /// 登记映射启用期望配置，提交此操作后由下发任务继续推进
+    /// 登记映射启用配置，直连由平台发布，客户端模式由下发任务推进
     pub async fn queue_mapping_activation(
         &self,
         owner: &str,

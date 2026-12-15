@@ -1,20 +1,32 @@
 //! WebSocket 路由按精确入口匹配，并并行建立有界工作连接。
 
 use super::{IngressPeer, PublicIngress, ResolvedRoute, work::tcp_mapping};
-use crate::{relay::FlowMetrics, request_work_with_proxy};
+use crate::{
+    direct::{Backend, direct_tcp, direct_udp},
+    relay::FlowMetrics,
+    request_work_with_proxy,
+};
 use anyhow::{Context, Result, ensure};
 use futures_util::future::try_join_all;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    sync::{OwnedSemaphorePermit, watch},
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpStream, UdpSocket},
+    sync::{OwnedSemaphorePermit, mpsc, watch},
     time::timeout,
 };
-use tunnel_protocol::Kind;
-use tunnel_session::{Bound, Traffic};
-use tunnel_storage::{PublicKind, PublicRoute, PublicSocketProtocol};
+use tokio_tungstenite::tungstenite::Bytes;
+use tunnel_protocol::{
+    Kind,
+    frame::{Frame, MAX_TCP, MAX_UDP},
+    relay_protocol::RelayProtocol,
+};
+use tunnel_session::Traffic;
+use tunnel_storage::{PublicKind, PublicRoute, PublicSocketProtocol, SERVER_PROVIDER};
 use tunnel_transport as wire;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(tunnel_protocol::IO_TIMEOUT_SECS);
 
 pub(super) struct SocketSession {
     pub(super) targets: Vec<SocketTarget>,
@@ -26,13 +38,18 @@ pub(super) struct SocketSession {
 }
 
 pub(super) struct SocketTarget {
-    pub(super) bound: Bound,
-    pub(super) protocol: Kind,
+    bound: Backend<DirectSocket>,
+    protocol: Kind,
     pub(super) provider: String,
     pub(super) account: Arc<Traffic>,
     pub(super) route: Arc<Traffic>,
     pub(super) attribution: Arc<Traffic>,
     _slot: OwnedSemaphorePermit,
+}
+
+enum DirectSocket {
+    Tcp(TcpStream),
+    Udp(UdpSocket),
 }
 
 impl PublicIngress {
@@ -113,19 +130,22 @@ impl PublicIngress {
                     PublicSocketProtocol::Tcp => Kind::Tcp,
                     PublicSocketProtocol::Udp => Kind::Udp,
                 };
-                let mut mapping = tcp_mapping(persisted, (&target.provider, &target.target));
-                mapping.kind = protocol.name().into();
-                let (bound, _) =
-                    request_work_with_proxy(&self.state, &mapping, protocol, None).await?;
+                let bound = if target.provider == SERVER_PROVIDER {
+                    Backend::Direct(match protocol {
+                        Kind::Tcp => DirectSocket::Tcp(direct_tcp(&target.target, None).await?),
+                        Kind::Udp => DirectSocket::Udp(direct_udp(&target.target).await?),
+                    })
+                } else {
+                    let mut mapping = tcp_mapping(persisted, (&target.provider, &target.target));
+                    mapping.kind = protocol.name().into();
+                    let (bound, _) =
+                        request_work_with_proxy(&self.state, &mapping, protocol, None).await?;
+                    Backend::Relay(bound)
+                };
                 let attribution = self
                     .state
                     .history
-                    .relay_traffic(
-                        &persisted.owner,
-                        &target.provider,
-                        bound.identity_generation,
-                        path,
-                    )
+                    .relay_traffic(&persisted.owner, &target.provider, bound.generation(), path)
                     .await;
                 Ok::<_, anyhow::Error>(SocketTarget {
                     bound,
@@ -155,17 +175,24 @@ impl PublicIngress {
 }
 
 impl SocketTarget {
+    pub(super) fn transport(&self) -> Option<RelayProtocol> {
+        self.bound.transport()
+    }
+
     pub(super) async fn forward(
         self,
-        mut uploads: tokio::sync::mpsc::Receiver<tokio_tungstenite::tungstenite::Bytes>,
-        downloads: tokio::sync::mpsc::Sender<tokio_tungstenite::tungstenite::Bytes>,
+        mut uploads: mpsc::Receiver<Bytes>,
+        downloads: mpsc::Sender<Bytes>,
     ) -> Result<()> {
-        use tunnel_protocol::frame::{Frame, MAX_TCP};
         let datagrams = self.protocol == Kind::Udp;
         let metrics = FlowMetrics::new(&self.account, &self.route, &self.attribution);
         let _active = self.route.track_session();
         let _udp = datagrams.then(|| self.account.track_udp());
-        let (mut output, mut input) = wire::split(self.bound.socket);
+        let bound = match self.bound {
+            Backend::Direct(socket) => return socket.forward(uploads, downloads, metrics).await,
+            Backend::Relay(bound) => bound,
+        };
+        let (mut output, mut input) = wire::split(bound.socket);
         let upload = async {
             while let Some(bytes) = uploads.recv().await {
                 if datagrams {
@@ -197,10 +224,79 @@ impl SocketTarget {
         };
         tokio::select! {
             biased;
-            _ = self.bound.device_use.cancelled() => Ok(()),
-            _ = tokio::time::sleep(crate::relay::lifetime(self.bound.expires)) => Ok(()),
+            _ = bound.device_use.cancelled() => Ok(()),
+            _ = tokio::time::sleep(crate::relay::lifetime(bound.expires)) => Ok(()),
             result = upload => result,
             result = download => result,
+        }
+    }
+}
+
+impl DirectSocket {
+    /// 复用上层有界收发队列。TCP 按字节流切片，UDP 每条消息对应一个完整数据报。
+    async fn forward(
+        mut self,
+        mut uploads: mpsc::Receiver<Bytes>,
+        downloads: mpsc::Sender<Bytes>,
+        metrics: FlowMetrics<'_>,
+    ) -> Result<()> {
+        match &mut self {
+            Self::Tcp(stream) => {
+                let (mut read, mut write) = stream.split();
+                let upload = async {
+                    while let Some(bytes) = uploads.recv().await {
+                        timeout(WRITE_TIMEOUT, write.write_all(&bytes)).await??;
+                        metrics.record(bytes.len(), false, true);
+                    }
+                    Ok(())
+                };
+                let download = async {
+                    let mut buf = vec![0; MAX_TCP];
+                    loop {
+                        let size = read.read(&mut buf).await?;
+                        if size == 0 {
+                            return Ok(());
+                        }
+                        downloads
+                            .send(Bytes::copy_from_slice(&buf[..size]))
+                            .await
+                            .context("WebSocket 路由连接已结束")?;
+                        metrics.record(size, false, false);
+                    }
+                };
+                tokio::select! {
+                    result = upload => result,
+                    result = download => result,
+                }
+            }
+            Self::Udp(socket) => {
+                let upload = async {
+                    while let Some(bytes) = uploads.recv().await {
+                        ensure!(bytes.len() <= MAX_UDP, "WebSocket 消息超过 UDP 数据报上限");
+                        let sent = timeout(WRITE_TIMEOUT, socket.send(&bytes)).await??;
+                        ensure!(sent == bytes.len(), "UDP 数据报未完整发送");
+                        metrics.record(sent, true, true);
+                    }
+                    Ok(())
+                };
+                let download = async {
+                    // 多留一个字节以识别超限数据报，长度为零仍是合法消息。
+                    let mut buf = vec![0; MAX_UDP + 1];
+                    loop {
+                        let size = socket.recv(&mut buf).await?;
+                        ensure!(size <= MAX_UDP, "UDP 回包超过 WebSocket 消息上限");
+                        downloads
+                            .send(Bytes::copy_from_slice(&buf[..size]))
+                            .await
+                            .context("WebSocket 路由连接已结束")?;
+                        metrics.record(size, true, false);
+                    }
+                };
+                tokio::select! {
+                    result = upload => result,
+                    result = download => result,
+                }
+            }
         }
     }
 }

@@ -1,11 +1,11 @@
-//! 使用提供端已授权的工作连接检查 TCP 目标
+//! 通过映射实际使用的连接方式检查 TCP 目标。
 
 use crate::work::open_work;
 use std::{future::Future, time::Duration};
 use tokio::time::timeout;
 use tunnel_protocol::{Kind, Response};
 use tunnel_session::State;
-use tunnel_storage::Mapping;
+use tunnel_storage::{Mapping, SERVER_PROVIDER};
 use tunnel_transport as wire;
 
 pub enum TcpProbe {
@@ -31,6 +31,22 @@ pub async fn tcp_target(
 }
 
 async fn probe(state: &State, mapping: &Mapping) -> TcpProbe {
+    if mapping.provider == SERVER_PROVIDER {
+        let local = tunnel_protocol::proxy_protocol::LOCAL_PROBE;
+        let header = mapping
+            .proxy_protocol
+            .map(|version| (version, local, local));
+        return match timeout(
+            Duration::from_secs(6),
+            crate::direct::direct_tcp(&mapping.target, header),
+        )
+        .await
+        {
+            Ok(Ok(_)) => TcpProbe::Connected,
+            Ok(Err(_)) => TcpProbe::TargetFailed,
+            Err(_) => TcpProbe::TargetUnconfirmed,
+        };
+    }
     let Ok(Ok((mut bound, _))) = timeout(
         Duration::from_secs(4),
         open_work(state, mapping, Kind::Tcp, None),

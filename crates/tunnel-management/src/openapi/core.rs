@@ -114,11 +114,23 @@ fn mapping_schemas(schemas: &mut Value) {
             "request_headers":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24}
         }),
     );
+    // 部分校验器只把 format 当成注解，需显式区分客户端 UUID 与保留标识。
+    let mut client = uuid_schema();
+    client["pattern"] = json!("^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$");
+    schemas["MappingProvider"] = json!({
+        "type":"string",
+        "anyOf":[client, {"const":tunnel_storage::SERVER_PROVIDER}],
+        "description":concat!(
+            "填写本账号的原生客户端 UUID，或填写 server 由服务器直接连接目标。",
+            "直连不需要客户端记录和配置回执，仍受账号、端口授权与安全组约束。",
+            "同一路由的所有目标必须采用相同的连接方式，直连不使用中继协议和压缩。"
+        )
+    });
     schemas["MappingInput"] = object(
         &["path", "label", "kind", "provider", "target", "enabled"],
         json!({
             "path":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string","enum":["tcp","udp","stcp","sudp","xtcp"]},
-            "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},"port":port(),
+            "provider":reference("MappingProvider"),"target":{"type":"string"},"enabled":{"type":"boolean"},"port":port(),
             "udp_policy":object(&["responses","timeout_ms"], json!({
                 "responses":{"type":"integer","minimum":0,"maximum":1024},
                 "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}
@@ -130,6 +142,18 @@ fn mapping_schemas(schemas: &mut Value) {
             "relay_compression":nullable("boolean")
         }),
     );
+    schemas["MappingInput"]["if"] =
+        json!({"properties":{"provider":{"const":tunnel_storage::SERVER_PROVIDER}}});
+    schemas["MappingInput"]["then"] = json!({
+        "description":"服务器直连只支持有监听端口的 TCP 或 UDP 映射，目标协议须与入口相同。",
+        "required":["port"],
+        "properties":{"relay_protocol":{"type":"null"},"relay_compression":{"type":"null"}},
+        "not":{"required":["target_adapter"]},
+        "oneOf":[
+            {"properties":{"kind":{"const":"tcp"},"target_protocol":{"const":"tcp"}}},
+            {"properties":{"kind":{"const":"udp"},"target_protocol":{"const":"udp"}}}
+        ]
+    });
     schemas["MappingConfigVersion"] = object(
         &[
             "desired_revision",

@@ -121,7 +121,7 @@ pub(super) async fn update_mapping(
         }
     }
     let change = reserve(&state, &native, owner, &row).await?;
-    if row.enabled && previous != row {
+    if row.enabled && previous != row && row.provider != store::SERVER_PROVIDER {
         let pending = state
             .db
             .queue_mapping_activation(owner, &row, "update")
@@ -181,7 +181,7 @@ pub(super) async fn update_mapping(
     let operation = if changed {
         let operation = lifecycle::operation_id(&state, owner, &path).await?;
         result["operation_id"] = json!(operation);
-        if provider_changed {
+        if provider_changed && previous.provider != store::SERVER_PROVIDER {
             state.wake_mapping_provider(&previous.provider).await;
         }
         operation
@@ -239,11 +239,12 @@ async fn prepare_registration_hook(
     if !hooks.register_mapping_enabled() {
         return Ok(());
     }
-    let provider_owned = state
-        .db
-        .owns_native_client(owner, &row.provider)
-        .await
-        .map_err(failure)?;
+    let provider_owned = row.provider == store::SERVER_PROVIDER
+        || state
+            .db
+            .owns_native_client(owner, &row.provider)
+            .await
+            .map_err(failure)?;
     if !provider_owned {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号所属的设备"));
     }
@@ -277,6 +278,13 @@ async fn view<'a>(
     extra_providers: impl Iterator<Item = &'a str> + Send,
 ) -> Value {
     let mut result = json!(row);
+    if row.provider == store::SERVER_PROVIDER {
+        result["effective_relay_protocol"] = Value::Null;
+        result["effective_relay_compression"] = Value::Null;
+        result["relay_protocol_source"] = json!("provider");
+        result["listening"] = json!(listening);
+        return result;
+    }
     let controls = state.controls.lock().await;
     let providers: Vec<_> = std::iter::once(row.provider.as_str())
         .chain(extra_providers)

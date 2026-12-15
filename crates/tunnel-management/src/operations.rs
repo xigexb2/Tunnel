@@ -58,7 +58,11 @@ async fn diagnostics(
             Some(_) => native.listening(owner, &mapping.path).await,
             None => mapping.enabled,
         };
-        let provider = providers.get(&mapping.provider);
+        let provider = if mapping.provider == tunnel_storage::SERVER_PROVIDER {
+            Some(&(true, false))
+        } else {
+            providers.get(&mapping.provider)
+        };
         let visitors = allowed.get(&mapping.path).copied().unwrap_or_default();
         let statistics = metrics.get(&mapping.path);
         let (status, detail) = match (mapping.enabled, listening, provider) {

@@ -275,11 +275,12 @@ async fn available_ports(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
-    if !state
-        .db
-        .owns_client(&account.username, &query.provider)
-        .await
-        .map_err(failure)?
+    if query.provider != tunnel_storage::SERVER_PROVIDER
+        && !state
+            .db
+            .owns_client(&account.username, &query.provider)
+            .await
+            .map_err(failure)?
     {
         return Err(not_found("提供端不存在"));
     }

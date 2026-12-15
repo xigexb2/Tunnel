@@ -6,10 +6,12 @@ mod config;
 mod domains;
 mod history;
 pub(crate) mod ingresses;
+mod origin;
 mod routes;
 mod settings;
 mod tls_routes;
 pub(crate) mod web_ports;
+mod web_proxy;
 
 pub(super) use certificates::CERTIFICATE_SCHEMA;
 pub use certificates::{DomainCertificate, DomainCertificateMaterial};
@@ -20,9 +22,11 @@ pub use config::{
 pub use domains::{PublicDomain, normalize_public_domain, normalize_public_host};
 pub use history::PublicRouteChange;
 pub use ingresses::RouteIngress;
+pub use origin::WebOrigin;
 pub(crate) use settings::decode as decode_route_settings;
 pub use tls_routes::public_host_candidates;
 pub use web_ports::{PublicListenerPort, PublicRouteConflict};
+pub use web_proxy::{WebProxyError, WebProxyOptions, WebProxyRedirect};
 
 pub(super) const PUBLIC_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_domains (
@@ -31,7 +35,7 @@ CREATE TABLE IF NOT EXISTS public_domains (
 );
 CREATE TABLE IF NOT EXISTS public_routes (
     id VARCHAR(36) PRIMARY KEY, owner VARCHAR(40) NOT NULL, host VARCHAR(253) NOT NULL,
-    kind VARCHAR(8) NOT NULL, provider VARCHAR(36) NOT NULL, target VARCHAR(80) NOT NULL,
+    kind VARCHAR(8) NOT NULL, provider VARCHAR(36), target VARCHAR(80) NOT NULL,
     enabled BIGINT NOT NULL, revision BIGINT NOT NULL, route_key VARCHAR(64) NOT NULL,
     password_hash VARCHAR(256) NOT NULL, settings TEXT NOT NULL,
     UNIQUE(host,owner,kind,route_key),

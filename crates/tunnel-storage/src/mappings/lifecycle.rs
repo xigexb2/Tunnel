@@ -158,7 +158,7 @@ impl Database {
         }))
     }
 
-    /// 调用方持有映射写锁。持久保存期望版本时不改变实际路由。
+    /// 调用方持有映射写锁。直连在提交时写入实际路由，客户端模式等待确认。
     pub async fn queue_mapping_change(
         &self,
         owner: &str,

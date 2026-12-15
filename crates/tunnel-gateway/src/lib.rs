@@ -20,6 +20,7 @@ mod control;
 mod device_key;
 mod device_stream;
 pub mod diagnostics;
+mod direct;
 mod http_stream;
 mod mqtt;
 mod native;

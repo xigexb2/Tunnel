@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS client_owners (client_id VARCHAR(36) PRIMARY KEY, own
 CREATE TABLE IF NOT EXISTS account_routes (owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, label TEXT NOT NULL, kind VARCHAR(8) NOT NULL, provider VARCHAR(36) NOT NULL, target TEXT NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(owner,path), FOREIGN KEY(owner) REFERENCES accounts(username), FOREIGN KEY(provider) REFERENCES clients(id));
 CREATE TABLE IF NOT EXISTS native_routes (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, label VARCHAR(120) NOT NULL,
-    kind VARCHAR(8) NOT NULL, provider VARCHAR(36) NOT NULL, target TEXT NOT NULL,
+    kind VARCHAR(8) NOT NULL, provider VARCHAR(36), target TEXT NOT NULL,
     enabled BIGINT NOT NULL, port BIGINT NOT NULL CHECK(port BETWEEN 1 AND 65535),
     udp_responses BIGINT NOT NULL DEFAULT -1 CHECK(udp_responses BETWEEN -1 AND 1024),
     udp_timeout_ms BIGINT NOT NULL DEFAULT -1 CHECK(udp_timeout_ms BETWEEN -1 AND 60000),

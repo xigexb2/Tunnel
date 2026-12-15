@@ -101,12 +101,21 @@ async fn submit(
     {
         return Ok(Json(view(active.as_ref())).into_response());
     }
+    let reservation = if row.provider == tunnel_storage::SERVER_PROVIDER {
+        Some(super::reserve(&state, &native, owner, &row).await?)
+    } else {
+        None
+    };
     let change = state
         .db
         .queue_mapping_change(owner, expected, &row)
         .await
         .map_err(failure)?
         .ok_or(CONFLICT)?;
+    if let Some(reservation) = reservation {
+        publish_direct(&state, &native, owner, &previous, row, reservation).await;
+        return Ok(Json(view(Some(&change))).into_response());
+    }
     Ok((StatusCode::ACCEPTED, Json(view(Some(&change)))).into_response())
 }
 
@@ -179,7 +188,9 @@ pub(super) async fn operation_id(
         .mapping_change(owner, path)
         .await
         .map_err(failure)?;
-    if let Some(change) = &change {
+    if let Some(change) = &change
+        && change.desired.provider != tunnel_storage::SERVER_PROVIDER
+    {
         state.wake_mapping_provider(&change.desired.provider).await;
     }
     Ok(change.map(|change| change.version.operation_id))
@@ -248,13 +259,32 @@ pub(super) async fn validate_edit(
     }
     validate_port_choice(native, desired)?;
     super::relay::validate_mapping(state, owner, desired).await?;
-    if !state
-        .db
-        .owns_native_client(owner, &desired.provider)
-        .await
-        .map_err(failure)?
+    if desired.provider != tunnel_storage::SERVER_PROVIDER
+        && !state
+            .db
+            .owns_native_client(owner, &desired.provider)
+            .await
+            .map_err(failure)?
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本账号的提供端"));
     }
     Ok(())
+}
+
+/// 已持有映射写锁且本地版本提交成功，直接更新监听并唤醒已被切换的旧提供端。
+pub(super) async fn publish_direct(
+    state: &Arc<State>,
+    native: &NativeIngress,
+    owner: &str,
+    previous: &Mapping,
+    row: Mapping,
+    reserved: tunnel_gateway::PortChange,
+) {
+    if super::revokes_sessions(previous, &row, reserved.has_backends()) {
+        state.stop_route(owner, &row.path).await;
+    }
+    native.publish(state, owner, row, reserved).await;
+    if previous.provider != tunnel_storage::SERVER_PROVIDER {
+        state.wake_mapping_provider(&previous.provider).await;
+    }
 }

@@ -1,7 +1,10 @@
 //! 原生 TCP 入口使用已发布的配置快照转发连接。
 
 use super::Route;
-use crate::relay::{FlowQuota, lifetime};
+use crate::{
+    direct::{Backend, direct_bridge},
+    relay::{FlowQuota, lifetime},
+};
 use anyhow::{Result, bail};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -10,7 +13,6 @@ use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
 };
-use tunnel_protocol::Kind;
 use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
 use tunnel_storage::SecurityProtocol;
 use tunnel_transport as wire;
@@ -100,20 +102,20 @@ async fn forward(
                     }
                     wire::tune_tcp(&tcp);
                     let addresses = Some((source, destination));
-                    let (bound, member) = route.backends.dial(&route, Kind::Tcp, addresses, None).await
+                    let (bound, member) = route.backends.dial::<TcpStream>(&route, addresses, None).await
                         .inspect_err(|_| route.traffic.record_failed_attempt())?;
                     Ok(Some((bound, member, quota, source)))
                 } => match result? { Some(accepted) => accepted, None => return Ok(()) },
             };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             let provider = route.backends.provider(&route, member);
-            let attribution = route.relay_traffic(member, bound.identity_generation).await;
-            let defaults = route.state.provider_bandwidth(provider).await;
+            let attribution = route.relay_traffic(member, bound.generation()).await;
+            let defaults = route.provider_limits(member).await;
             let link = route.state.active_links.register(ActiveLinkMetadata {
                 owner: route.owner.to_string(),
                 path: route.mapping.path.clone(),
                 kind: ActiveLinkKind::NativeTcp,
-                transport: Some(bound.protocol),
+                transport: bound.transport(),
                 peer: Some(source),
                 provider: Some(provider.into()),
                 visitor: None,
@@ -121,7 +123,7 @@ async fn forward(
                 can_limit: true,
             });
             let bandwidth = route.bandwidth.connection_with_override(
-                Some(&defaults),
+                defaults.as_deref(),
                 link.as_ref().map(ActiveLink::bandwidth),
             );
             let metrics = route.metrics(&attribution).with_link(link.as_ref());
@@ -129,15 +131,25 @@ async fn forward(
             tokio::select! {
                 biased;
                 _ = ActiveLink::wait_closed(link.as_ref()) => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
-                _ = bound.device_use.cancelled() => Ok(()),
-                result = timeout(
-                    lifetime(bound.expires),
-                    wire::tcp_bridge_limited(bound.socket, &mut tcp, bandwidth,
-                        |len| metrics.record(len, false, true),
-                        |len| metrics.record(len, false, false),
-                        |len, upload| quota.take(len, upload),
-                    ),
-                ) => result?,
+                result = async {
+                    match bound {
+                        Backend::Direct(socket) => direct_bridge(
+                            &mut tcp, socket, metrics, bandwidth, Some((quota, route.mapping.target_idle_ms)),
+                        ).await,
+                        Backend::Relay(bound) => tokio::select! {
+                            biased;
+                            _ = bound.device_use.cancelled() => Ok(()),
+                            result = timeout(
+                                lifetime(bound.expires),
+                                wire::tcp_bridge_limited(bound.socket, &mut tcp, bandwidth,
+                                    |len| metrics.record(len, false, true),
+                                    |len| metrics.record(len, false, false),
+                                    |len, upload| quota.take(len, upload),
+                                ),
+                            ) => result?,
+                        },
+                    }
+                } => result,
             }
         } => result,
     }

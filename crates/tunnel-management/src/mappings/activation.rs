@@ -128,7 +128,7 @@ pub(super) async fn apply_toggle(
             }
             return Err(lifecycle::CONFLICT);
         }
-        if changed {
+        if changed && row.provider != tunnel_storage::SERVER_PROVIDER {
             let _reservation = reserve(state, native, owner, &row).await?;
             let pending = state
                 .db

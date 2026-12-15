@@ -9,6 +9,7 @@ mod declarative;
 pub(crate) mod lifecycle;
 pub(crate) mod native_ports;
 pub(crate) mod ownership;
+pub(crate) mod provider;
 mod read;
 pub(crate) mod relay_compression;
 pub(crate) mod relay_protocol;
@@ -33,12 +34,11 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
-        self.ensure_native_provider_in(tx, &row.provider).await?;
+        self.verify_route_provider(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
             "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
-             SELECT ?,?,?,?,?,?,?,?,?,? FROM clients d JOIN client_owners o ON o.client_id=d.id
-             WHERE d.id=? AND o.owner=?",
+             VALUES(?,?,?,?,?,?,?,?,?,?)",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -46,7 +46,7 @@ impl Database {
                 .bind(&row.path)
                 .bind(&row.label)
                 .bind(&row.kind)
-                .bind(&row.provider)
+                .bind(provider::client_id(&row.provider))
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
                 .bind(i64::from(port))
@@ -58,8 +58,6 @@ impl Database {
                     row.udp_policy
                         .map_or(-1, |policy| i64::from(policy.timeout_ms)),
                 )
-                .bind(&row.provider)
-                .bind(owner)
                 .execute(connection)
                 .await?
                 .rows_affected()
@@ -97,19 +95,17 @@ impl Database {
         owner: &str,
         row: &Mapping,
     ) -> Result<()> {
-        self.ensure_native_provider_in(tx, &row.provider).await?;
+        self.verify_route_provider(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
             "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
-             WHERE owner=? AND path=?
-             AND EXISTS(SELECT 1 FROM clients d JOIN client_owners o ON o.client_id=d.id
-                        WHERE d.id=? AND o.owner=?)",
+             WHERE owner=? AND path=?",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&row.label)
                 .bind(&row.kind)
-                .bind(&row.provider)
+                .bind(provider::client_id(&row.provider))
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
                 .bind(i64::from(port))
@@ -123,8 +119,6 @@ impl Database {
                 )
                 .bind(owner)
                 .bind(&row.path)
-                .bind(&row.provider)
-                .bind(owner)
                 .execute(connection)
                 .await?
                 .rows_affected()

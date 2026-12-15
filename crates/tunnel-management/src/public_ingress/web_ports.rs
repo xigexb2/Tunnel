@@ -93,7 +93,9 @@ pub(super) async fn validate(
     config: &mut PublicRouteConfig,
     creating: bool,
 ) -> Result<(), ApiError> {
-    config.normalize().map_err(failure)?;
+    config
+        .normalize()
+        .map_err(super::configuration::write_error)?;
     let port = config.listener_port().ok_or(ApiError(
         StatusCode::BAD_REQUEST,
         "请从端口池选择业务监听端口",
@@ -112,7 +114,7 @@ pub(super) async fn validate(
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "该端口未向路由的所有目标客户端开放",
+            "该端口未向路由的所有目标开放",
         ));
     }
     if native.compat_port_occupied(port, Kind::Tcp)
