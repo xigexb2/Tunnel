@@ -133,6 +133,13 @@ function show(kind: NonNullable<typeof editor.value>, row?: PublicRouteInfo) {
 function saveRoute(config: PublicRouteConfig, password?: string) {
   if (!props.canConfigure) return
   void run(async () => {
+    if (config.kind === 'http' && config.web_tls && config.enabled) {
+      domains.value = await getPublicDomains()
+      const currentDomain = mine.value.find(item => item.host === config.host)
+      if (!currentDomain?.certificate || currentDomain.certificate.expires_at * 1000 <= Date.now()) {
+        throw new Error('HTTPS 和 WSS 需要当前有效的域名证书，请先在「域名与证书」中签发或上传。')
+      }
+    }
     await savePublicRoute(config, password, current.value?.route)
     editor.value = undefined
     message.success('已保存公网路由')

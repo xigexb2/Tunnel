@@ -3,20 +3,35 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import DomainRenewalEditor from './DomainRenewalEditor.vue'
+import { issuerInfo } from './acme-authority'
 import {
   deleteRenewal, dnsProviders, readRenewal, runRenewal, saveRenewal,
-  type DnsCredentials, type RenewalPolicy, type RenewalPolicyInput, type RenewalView,
+  type RenewalPolicy, type RenewalWrite, type RenewalView,
 } from './certificate-renewal-api'
 
-const props = defineProps<{ host: string; active: boolean; canManage: boolean; certificateUploadedAt?: number }>()
-const emit = defineEmits<{ busy: [busy: boolean]; dirty: [value: boolean]; renewed: [] }>()
+const props = defineProps<{ host: string; otherHosts: string[]; active: boolean; canManage: boolean; certificateUploadedAt?: number }>()
+const emit = defineEmits<{ busy: [busy: boolean]; dirty: [value: boolean]; pending: [value: boolean]; renewed: [] }>()
 const scope = new AbortController()
 const view = ref<RenewalView>()
 const editing = ref<{ policy?: RenewalPolicy }>()
 const loading = ref(false)
 const writing = ref(false)
 const error = ref('')
+const feedback = ref<HTMLElement>()
+watch(error, value => { if (value) feedback.value?.focus() }, { flush: 'post' })
 const policy = computed(() => view.value?.policy)
+const http = computed(() => policy.value?.provider === 'http01')
+const issueLabel = computed(() => props.certificateUploadedAt == null ? '立即签发' : '立即重签')
+const cooldownEnd = ref<number>()
+watch([() => policy.value?.last_attempt_at, () => props.active], ([last, active], _, cleanup) => {
+  const until = last ? last * 1000 + 300_000 : 0
+  const wait = until - Date.now()
+  cooldownEnd.value = undefined
+  if (!active || wait <= 0) return
+  cooldownEnd.value = until
+  const timer = window.setTimeout(() => { cooldownEnd.value = undefined }, wait)
+  cleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
 const policyStatus = computed(() => {
   const status = policy.value?.status
   return status && Object.hasOwn(statuses, status) ? statuses[status] : { label: '未知签发状态' }
@@ -94,12 +109,14 @@ watch([editing, () => props.canManage], ([editor, canManage]) => {
   if (!editor || !canManage) emit('dirty', false)
 })
 
-watch([() => props.active, () => policy.value?.status, () => policy.value?.enabled, () => view.value?.available, writing],
-  ([active, status, enabled, available, saving], _, cleanup) => {
-    if (!active || saving || !available || !enabled || (status !== 'scheduled' && status !== 'running')) return
-    const timer = window.setInterval(() => void load(true), 5000)
-    cleanup(() => window.clearInterval(timer))
-  }, { immediate: true })
+const pending = computed(() => Boolean(view.value?.available && policy.value?.enabled
+  && (policy.value.status === 'scheduled' || policy.value.status === 'running')))
+watch(pending, value => emit('pending', value))
+watch([() => props.active, pending, writing], ([active, waiting, saving], _, cleanup) => {
+  if (!active || saving || !waiting) return
+  const timer = window.setInterval(() => void load(true), 5000)
+  cleanup(() => window.clearInterval(timer))
+}, { immediate: true })
 
 onBeforeUnmount(() => scope.abort())
 
@@ -131,7 +148,7 @@ function cancelEdit() {
   editing.value = undefined
 }
 
-function save(input: RenewalPolicyInput & { credentials?: DnsCredentials }) {
+function save(input: RenewalWrite) {
   return mutate(async () => {
     const next = await saveRenewal(props.host, input, scope.signal)
     if (scope.signal.aborted) return
@@ -143,7 +160,7 @@ function save(input: RenewalPolicyInput & { credentials?: DnsCredentials }) {
 
 function run() {
   const saved = policy.value
-  if (!view.value?.available || !saved?.enabled || saved.status === 'running' || saved.status === 'scheduled') return
+  if (!view.value?.available || !saved?.enabled || cooldownEnd.value || saved.status === 'running' || saved.status === 'scheduled') return
   return mutate(async () => {
     const next = await runRenewal(props.host, saved.revision, scope.signal)
     if (scope.signal.aborted) return
@@ -173,18 +190,25 @@ function remove() {
 </script>
 
 <template>
-  <section class="renewal-panel" aria-label="DNS-01 自动续签" :aria-busy="loading || writing">
-    <a-alert v-if="error" type="error" show-icon :message="error" />
+  <section class="renewal-panel" aria-label="自动签发与续签" :aria-busy="loading || writing">
+    <div v-if="error" ref="feedback" tabindex="-1"><a-alert type="error" show-icon :message="error" /></div>
     <a-spin v-if="loading && !view" />
     <a-button v-else-if="!view" class="renewal-retry" :loading="loading" @click="load()">重试</a-button>
     <template v-else>
-      <a-alert v-if="!view.available" type="info" show-icon message="服务端尚未启用 DNS-01 签发" />
-      <DomainRenewalEditor v-if="editing && canManage" :policy="editing.policy" :available="view.available" :busy="writing"
+      <a-alert v-if="!view.available" type="info" show-icon message="服务端尚未启用 ACME 签发" />
+      <DomainRenewalEditor v-if="editing && canManage" :host="host" :policy="editing.policy" :available="view.available" :busy="writing"
+        :other-hosts="otherHosts" :has-certificate="certificateUploadedAt != null"
         @save="save" @cancel="cancelEdit" @dirty="emit('dirty', $event)" />
       <template v-else>
         <dl v-if="policy" class="compact-card__facts renewal-details" aria-live="polite">
-          <div><dt>DNS 服务商</dt><dd>{{ Object.hasOwn(dnsProviders, policy.provider) ? dnsProviders[policy.provider].label : '未知服务商' }}</dd></div>
-          <div><dt>验证方式</dt><dd>DNS-01</dd></div>
+          <div><dt>签发机构</dt><dd>{{ policy.options?.authority ? issuerInfo(policy.options.authority.issuer).label : '继承全局设置' }}</dd></div>
+          <div><dt>私钥算法</dt><dd>{{ policy.options?.key_algorithm ?? 'EC256' }}</dd></div>
+          <div v-if="policy.options?.additional_domains?.length" class="extra-hosts">
+            <dt>附加域名</dt><dd>{{ policy.options.additional_domains.join('、') }}</dd>
+          </div>
+          <div><dt>验证方式</dt><dd>{{ http ? 'HTTP-01' : 'DNS-01' }}</dd></div>
+          <div v-if="policy.provider !== 'http01'"><dt>DNS 服务商</dt><dd>{{ dnsProviders[policy.provider]?.label ?? '未知服务商' }}</dd></div>
+          <div><dt>续签时间</dt><dd>到期前 {{ policy.renew_before_days ?? 10 }} 天</dd></div>
           <div><dt>自动续签</dt><dd>{{ policy.enabled ? '已启用' : '已停用' }}</dd></div>
           <div><dt>执行状态</dt><dd><a-tag :color="policyStatus.color">{{ policyStatus.label }}</a-tag></dd></div>
           <div><dt>最近尝试</dt><dd>{{ dateTime(policy.last_attempt_at) }}</dd></div>
@@ -192,17 +216,21 @@ function remove() {
           <div><dt>下次尝试</dt><dd>{{ dateTime(policy.next_attempt_at) }}</dd></div>
           <div><dt>联系邮箱</dt><dd>{{ policy.email }}</dd></div>
         </dl>
-        <p v-else class="compact-empty">尚未配置 DNS-01 自动续签。</p>
+        <p v-else class="compact-empty">尚未配置自动签发。{{ host.startsWith('*.') ? '通配域名需通过 DNS-01 验证。' : '可通过 DNS-01 或 HTTP-01 验证域名所有权。' }}</p>
         <a-alert v-if="policy?.last_error" type="warning" show-icon
-          :message="failureLabels[policy.last_error] ?? '签发失败，请检查续签配置。'" />
+          :message="http && ['provider', 'timeout'].includes(policy.last_error) ? '请检查域名解析和公网 80 端口的验证路径。'
+            : failureLabels[policy.last_error] ?? '签发失败，请检查续签配置。'" />
+        <span v-if="canManage && policy?.enabled && cooldownEnd && policy.status !== 'scheduled' && policy.status !== 'running'">
+          {{ new Date(cooldownEnd).toLocaleTimeString('zh-CN') }} 后可再次手动签发。
+        </span>
         <div class="renewal-actions">
           <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
           <a-button v-if="canManage" :type="policy ? 'default' : 'primary'" :disabled="writing || loading" @click="edit">
-            {{ policy ? '编辑续签配置' : '配置自动续签' }}
+            {{ policy ? '编辑续签配置' : '配置签发' }}
           </a-button>
           <a-button v-if="canManage && view.available && policy?.enabled" type="primary"
-            :disabled="loading || writing || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
-            {{ certificateUploadedAt === undefined ? '立即签发' : '立即续签' }}
+            :disabled="loading || writing || !!cooldownEnd || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
+            {{ issueLabel }}
           </a-button>
           <a-button v-if="canManage && policy" danger type="text" :disabled="writing || loading" @click="remove">
             删除续签配置
@@ -225,6 +253,7 @@ function remove() {
   border-radius: 10px;
 }
 .renewal-details dd { margin-block-start: 4px; }
+.extra-hosts { grid-column: 1 / -1; max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
 .renewal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 @media (max-width: 480px) {
   .renewal-details { gap: 12px; padding: 12px; }

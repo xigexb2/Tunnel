@@ -74,6 +74,13 @@ async function save() {
   }
   busy.value = true
   try {
+    if (kind === 'wss') {
+      domains.value = await getPublicDomains()
+      if (!domainOptions.value.some(option => option.value === host && !option.disabled)) {
+        error.value = 'WSS 需要当前有效的域名证书，请先在「域名与证书」中签发或上传。'
+        return
+      }
+    }
     emit('saved', await saveRouteIngress({ label, host, kind, port }, props.current))
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '路由入口保存失败'

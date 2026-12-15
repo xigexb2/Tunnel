@@ -36,6 +36,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(
       <a-input-search v-model:value="keyword" aria-label="搜索域名" placeholder="搜索域名或使用账号" allow-clear />
       <a-select v-model:value="certificateFilter" aria-label="按证书状态筛选" placeholder="全部证书状态" :options="stateOptions" allow-clear />
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
+      <slot name="settings" />
       <a-button v-if="canManageDomains" type="primary" :disabled="busy" @click="emit('add')">添加域名</a-button>
     </div>
     <business-table :data="visibleRows" :loading="busy" stripe empty-text="暂无域名" :first-row="(page - 1) * pageSize">

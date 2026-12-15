@@ -5,6 +5,7 @@ import type { Account } from '../../api'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import PublicDomainList from './PublicDomainList.vue'
 import DomainCertificateDialog from './DomainCertificateDialog.vue'
+import AcmeSettingsDialog from './AcmeSettingsDialog.vue'
 import { getPublicDomains, removePublicDomain, savePublicDomain, updatePublicDomain, type PublicDomain } from '../public-api'
 
 const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean }>()
@@ -18,7 +19,11 @@ const formId = 'public-domain-form-' + useId()
 const revision = ref(0)
 const editor = ref<{ previous?: PublicDomain; host: string; owner: string }>()
 const certificateHost = ref<string>()
+const settings = ref(false)
 const certificate = computed(() => domains.value.find(row => row.host === certificateHost.value))
+const otherHosts = computed(() => domains.value
+  .filter(item => item.owner === certificate.value?.owner && item.host !== certificateHost.value)
+  .map(item => item.host))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ label: username, value: username })))
 
@@ -101,7 +106,12 @@ function certificateChanged() {
   <section class="public-domains">
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
-      @add="edit()" @edit="edit" @remove="remove" @refresh="revision += 1" @certificate="certificateHost = $event.host" />
+      @add="edit()" @edit="edit" @remove="remove" @refresh="revision += 1" @certificate="certificateHost = $event.host">
+      <template #settings>
+        <a-button v-if="canManageDomains" :disabled="busy || writing" @click="settings = true">全局签发设置</a-button>
+      </template>
+    </PublicDomainList>
+    <AcmeSettingsDialog v-if="canManageDomains && settings" @close="settings = false" />
     <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'"
       :width="520" :busy="writing" :dirty="editor.host.trim().toLowerCase() !== (editor.previous?.host ?? '') || editor.owner !== (editor.previous?.owner ?? account.username)"
       @close="editor = undefined">
@@ -120,7 +130,7 @@ function certificateChanged() {
         <a-button type="primary" html-type="submit" :form="formId" :loading="writing">保存域名</a-button>
       </template>
     </BusinessDrawer>
-    <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :can-manage="canManageDomains"
+    <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :other-hosts="otherHosts" :can-manage="canManageDomains"
       @close="certificateHost = undefined" @changed="certificateChanged" @renewed="revision += 1" />
   </section>
 </template>
