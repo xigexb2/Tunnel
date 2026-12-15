@@ -151,7 +151,10 @@ pub(super) async fn validate_scope(
     resource: Option<&str>,
 ) -> Result<(), ApiError> {
     match event_type {
-        "device_offline" | "certificate_expiry" => {
+        event
+            if matches!(event, "device_offline" | "certificate_expiry")
+                || RulePolicy::is_client_metric(event) =>
+        {
             if let Some(id) = resource {
                 validate_id(id)?;
                 let devices = state
@@ -190,6 +193,20 @@ pub(super) async fn validate_scope(
                     .map_err(store_error)?;
                 if row.is_none_or(|row| row.port.is_none()) {
                     return Err(bad_request("原生映射不存在或不属于当前账号"));
+                }
+            }
+        }
+        "public_target_unhealthy" => {
+            if let Some(id) = resource {
+                validate_id(id)?;
+                if state
+                    .db
+                    .public_route(&account.username, id)
+                    .await
+                    .map_err(store_error)?
+                    .is_none()
+                {
+                    return Err(bad_request("业务路由不存在或不属于当前账号"));
                 }
             }
         }

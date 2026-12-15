@@ -217,11 +217,16 @@ pub(super) fn sample(
     let title = templates::phase_title(event_type, phase)
         .ok_or_else(|| bad_request("通知场景或阶段无效"))?;
     let resource = match event_type {
-        "device_offline" | "certificate_expiry" => "上海分公司客户端",
+        "device_offline"
+        | "certificate_expiry"
+        | "client_cpu_usage"
+        | "client_memory_usage"
+        | "client_disk_usage" => "上海分公司客户端",
         "public_domain_certificate_expiry" => "portal.example.com",
         "mapping_apply_failed" | "route_quota_threshold" | "native_target_unhealthy" => {
             "仓库管理系统"
         }
+        "public_target_unhealthy" => "业务门户",
         "p2p_fallback" => "分公司文件共享",
         "job_failed" => "归集历史流量",
         "database_unavailable" => "服务端数据库",

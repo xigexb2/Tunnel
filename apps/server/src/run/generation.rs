@@ -333,7 +333,7 @@ pub(super) async fn run(
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
-        _ = NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &disk_path) => Ok(()),
+        _ = NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &public_endpoints, &disk_path) => Ok(()),
         id = online_backup => {
             exit = Exit::Restore(id);
             Ok(())

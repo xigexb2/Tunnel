@@ -8,6 +8,18 @@ pub(super) fn description(event: &str, phase: &str) -> &'static str {
             "已连续 3 分钟未收到客户端心跳。",
             "已重新收到客户端心跳，连接正常。",
         ),
+        "client_cpu_usage" => (
+            "近 60 秒内 4 次采样，主机 CPU 平均使用率为 92%，触发阈值为 85%。",
+            "近 60 秒内 4 次采样，主机 CPU 平均使用率已降至 42%。",
+        ),
+        "client_memory_usage" => (
+            "近 60 秒内 4 次采样，容器内存平均使用率为 95%，触发阈值为 85%。",
+            "近 60 秒内 4 次采样，容器内存平均使用率已降至 62%。",
+        ),
+        "client_disk_usage" => (
+            "近 60 秒内 4 次采样，工作目录所在磁盘平均使用率为 91%，触发阈值为 85%。",
+            "近 60 秒内 4 次采样，工作目录所在磁盘平均使用率已降至 71%。",
+        ),
         "certificate_expiry" => ("客户端证书将在 3 小时后到期。", "客户端已使用新证书连接。"),
         "public_domain_certificate_expiry" => ("域名证书将在 7 天后到期。", "新域名证书已生效。"),
         "job_failed" => ("最近一次定时任务执行失败。", "最近一次定时任务已成功完成。"),
@@ -27,8 +39,12 @@ pub(super) fn description(event: &str, phase: &str) -> &'static str {
             "配额调整后，当前用量占比为 46%。",
         ),
         "native_target_unhealthy" => (
-            "内网服务连续 3 次健康检查超时。",
-            "内网服务已连续通过健康检查。",
+            "TCP 入口 · TCP 探测 192.0.2.10:3306 耗时 3000 ms，连接超时，连续失败 3 次。",
+            "TCP 入口 · TCP 探测 192.0.2.10:3306 耗时 8 ms，已通过。",
+        ),
+        "public_target_unhealthy" => (
+            "HTTPS 入口 · HTTP 探测 192.0.2.20:8080 返回 HTTP 503，耗时 320 ms，连续失败 3 次。",
+            "HTTPS 入口 · HTTP 探测 192.0.2.20:8080 返回 HTTP 200，耗时 19 ms，已通过。",
         ),
         "flow_collection_delayed" => ("流量统计已积压 5 分钟。", "流量统计队列已处理完毕。"),
         "gateway_access_failure_rate" => (

@@ -43,8 +43,13 @@ impl Database {
         &self,
         rule: &AlertRule,
         observation: &AlertObservation,
-        value: u64,
+        value: f64,
     ) -> Result<()> {
+        // 客户端均值保留小数，避免 75.8% 被向下取整后提前命中 75% 的恢复阈值。
+        anyhow::ensure!(
+            value.is_finite() && value >= 0.0,
+            NotificationStoreError::Invalid
+        );
         self.apply_alert(rule, observation, Some(value)).await
     }
 
@@ -52,7 +57,7 @@ impl Database {
         &self,
         rule: &AlertRule,
         observation: &AlertObservation,
-        metric: Option<u64>,
+        metric: Option<f64>,
     ) -> Result<()> {
         let mut tx = self.lock_native_notifications().await?;
         self.apply_alert_tx(&mut tx, rule, observation, metric)
@@ -67,7 +72,7 @@ impl Database {
         tx: &mut NativeTransaction,
         rule: &AlertRule,
         observation: &AlertObservation,
-        metric: Option<u64>,
+        metric: Option<f64>,
     ) -> Result<()> {
         if rule.owner != observation.owner
             || rule.event_type != observation.event_type
@@ -139,9 +144,9 @@ impl Database {
             (Some(value), Some(policy))
                 if !behind && prior.as_ref().is_some_and(|alert| alert.status == "firing") =>
             {
-                value > policy.recovery
+                value > policy.recovery as f64
             }
-            (Some(value), Some(policy)) => value >= policy.trigger,
+            (Some(value), Some(policy)) => value >= policy.trigger as f64,
             _ => observation.active,
         };
         let Some(change) = progress(
@@ -252,7 +257,7 @@ impl Database {
             title: observation.title.clone(),
             body: observation.body.clone(),
             // 发送和重试共用入队时的名称快照，主键仍用于状态推进及规则去重。
-            resource: self.notification_name_tx(tx, observation).await?,
+            resource: self.notification_name_tx(tx, observation, id).await?,
             event_type: observation.event_type.clone(),
             severity: rule.severity.clone(),
         };

@@ -10,6 +10,21 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
         "检查客户端进程、网络和网关连接。",
     ),
     (
+        "client_cpu_usage",
+        "客户端 CPU 使用率告警",
+        "检查高负载进程和可用 CPU 配额。",
+    ),
+    (
+        "client_memory_usage",
+        "客户端内存使用率告警",
+        "检查进程内存占用和可用内存配额。",
+    ),
+    (
+        "client_disk_usage",
+        "客户端磁盘使用率告警",
+        "检查客户端工作目录所在磁盘的剩余空间。",
+    ),
+    (
         "certificate_expiry",
         "客户端证书即将到期",
         "检查证书有效期并安排轮换。",
@@ -54,6 +69,11 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
         "native_target_unhealthy",
         "原生映射目标不可用",
         "检查内网目标与健康检查结果。",
+    ),
+    (
+        "public_target_unhealthy",
+        "业务路由目标健康异常",
+        "检查目标服务、端口和探测响应。",
     ),
     (
         "flow_collection_delayed",
@@ -127,6 +147,9 @@ pub fn phase_title(event: &str, phase: &str) -> Option<&'static str> {
 fn recovered(event: &str) -> &'static str {
     match event {
         "device_offline" => "客户端已重新上线",
+        "client_cpu_usage" => "客户端 CPU 使用率已恢复正常",
+        "client_memory_usage" => "客户端内存使用率已恢复正常",
+        "client_disk_usage" => "客户端磁盘使用率已恢复正常",
         "certificate_expiry" => "客户端证书有效期已恢复",
         "public_domain_certificate_expiry" => "域名证书到期告警已解除",
         "job_failed" => "定时任务已恢复",
@@ -137,6 +160,7 @@ fn recovered(event: &str) -> &'static str {
         "p2p_fallback" => "XTCP 回落告警已解除",
         "route_quota_threshold" => "映射配额告警已解除",
         "native_target_unhealthy" => "映射目标健康告警已解除",
+        "public_target_unhealthy" => "业务路由目标健康告警已解除",
         "flow_collection_delayed" => "流量统计已恢复",
         "gateway_access_failure_rate" => "工作连接失败率已回落",
         "gateway_active_sessions" => "活跃会话数已恢复正常",

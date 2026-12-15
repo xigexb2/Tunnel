@@ -14,7 +14,7 @@ mod job_events;
 pub(crate) mod native;
 mod observation;
 mod resource_names;
-pub use observation::QuotaObservation;
+pub use observation::{NativeHealthRoute, QuotaObservation};
 mod policy;
 mod queue;
 mod rewrap;

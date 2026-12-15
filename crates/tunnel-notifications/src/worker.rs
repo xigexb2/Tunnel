@@ -11,7 +11,7 @@ use tokio::{
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
-use tunnel_gateway::NativeIngress;
+use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_session::State;
 use tunnel_storage::{
     Database,
@@ -67,11 +67,12 @@ impl NotificationWorker {
         worker: Option<Arc<Self>>,
         state: Arc<State>,
         native: Arc<NativeIngress>,
+        public: &PublicEndpoints,
         data: &Path,
     ) {
         let Some(worker) = worker else {
             tokio::join!(
-                observation::run(state.clone(), native, data),
+                observation::run(state.clone(), native, public, data),
                 prune_history(state),
             );
             return;
@@ -79,7 +80,7 @@ impl NotificationWorker {
         tokio::join!(
             worker.clone().schedule(state.clone()),
             database_health::run(worker, state.clone()),
-            observation::run(state.clone(), native, data),
+            observation::run(state.clone(), native, public, data),
             prune_history(state),
         );
     }

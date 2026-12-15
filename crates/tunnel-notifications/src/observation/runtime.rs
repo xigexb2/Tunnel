@@ -177,7 +177,7 @@ impl Windows {
                     );
                     state
                         .db
-                        .observe_metric_alert(&rule, &observation, value)
+                        .observe_metric_alert(&rule, &observation, value as f64)
                         .await?;
                     self.rule_invalid_at.remove(&rule.id);
                 }

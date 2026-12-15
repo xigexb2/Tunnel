@@ -57,6 +57,12 @@ impl RulePolicy {
                 && hours.start_minute != hours.end_minute
         });
         let metric_ok = match (event, &self.metric) {
+            (event, Some(value)) if Self::is_client_metric(event) => {
+                (1..=100).contains(&value.trigger)
+                    && value.recovery < value.trigger
+                    && (15..=300).contains(&value.window_secs)
+                    && value.min_samples <= value.window_secs / 15
+            }
             ("gateway_access_failure_rate", Some(value)) => value.valid(100, true),
             ("gateway_active_sessions", Some(value)) => value.valid(1_000_000, false),
             ("gateway_cpu_usage" | "gateway_memory_usage" | "gateway_disk_usage", Some(value)) => {
@@ -76,22 +82,31 @@ impl RulePolicy {
         Ok(())
     }
 
-    pub fn is_runtime_event(event: &str) -> bool {
+    /// 客户端指标和网关指标共用阈值规则，但只按客户端所属账号授权。
+    pub fn is_client_metric(event: &str) -> bool {
         matches!(
             event,
-            "gateway_access_failure_rate"
-                | "gateway_active_sessions"
-                | "gateway_traffic_rate"
-                | "gateway_traffic_volume"
-                | "gateway_cpu_usage"
-                | "gateway_memory_usage"
-                | "gateway_disk_usage"
-                | "relay_unavailable"
+            "client_cpu_usage" | "client_memory_usage" | "client_disk_usage"
         )
     }
 
+    pub fn is_runtime_event(event: &str) -> bool {
+        Self::is_client_metric(event)
+            || matches!(
+                event,
+                "gateway_access_failure_rate"
+                    | "gateway_active_sessions"
+                    | "gateway_traffic_rate"
+                    | "gateway_traffic_volume"
+                    | "gateway_cpu_usage"
+                    | "gateway_memory_usage"
+                    | "gateway_disk_usage"
+                    | "relay_unavailable"
+            )
+    }
+
     pub fn is_admin_event(event: &str) -> bool {
-        Self::is_runtime_event(event)
+        (Self::is_runtime_event(event) && !Self::is_client_metric(event))
             || matches!(
                 event,
                 "job_failed"

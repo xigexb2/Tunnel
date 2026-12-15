@@ -3,24 +3,30 @@
 use anyhow::Result;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
-use tunnel_gateway::NativeIngress;
+use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_protocol::control_auth::{HEARTBEAT_DEFAULT_SECS, heartbeat_timeout_secs};
 use tunnel_session::{DevicePresence, State};
 use tunnel_storage::notifications::{AlertObservation, AlertRule};
 
+mod client_metrics;
 mod domain_certificates;
 mod flow_backlog;
 mod job_events;
-mod native_health;
 mod quota;
 mod resources;
 mod runtime;
+mod target_health;
 
 const BATCH: i64 = 32;
 const CERT_WARNING_SECS: i64 = 6 * 3600;
 
 /// 每轮并行推进各类告警，慢采样期间跳过错过的时点
-pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Path) {
+pub(super) async fn run(
+    state: Arc<State>,
+    native: Arc<NativeIngress>,
+    public: &PublicEndpoints,
+    data: &Path,
+) {
     let mut timer = interval(Duration::from_secs(5));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut devices = Cursor::default();
@@ -30,9 +36,11 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
     let mut xtcp = Cursor::default();
     let mut quotas = Cursor::default();
     let mut targets = Cursor::default();
+    let mut public_targets = Cursor::default();
     let mut flow = None;
     let mut gateway = [None, None];
     let mut runtime = runtime::Windows::default();
+    let mut clients = client_metrics::Windows::default();
     loop {
         timer.tick().await;
         let now = tunnel_pki::now();
@@ -44,10 +52,12 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
             xtcp,
             quotas,
             targets,
+            public_targets,
             flow,
             jobs,
             gateway,
             runtime,
+            clients,
         ) = tokio::join!(
             observe_devices(&state, "device_offline", &mut devices, now),
             observe_devices(&state, "certificate_expiry", &mut certificates, now),
@@ -55,11 +65,13 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
             observe_mappings(&state, &native, &mut mappings, now),
             observe_xtcp(&state, &mut xtcp, now),
             quota::observe(&state, &mut quotas, now),
-            native_health::observe(&state, &native, &mut targets, now),
+            target_health::Source::Native(&native).observe(&state, &mut targets, now),
+            target_health::Source::Public(public).observe(&state, &mut public_targets, now),
             flow_backlog::observe(&state, &mut flow, now),
             job_events::observe(&state, now),
             observe_gateway(&state, &mut gateway, now),
             runtime.observe(&state, data, now),
+            clients.observe(&state),
         );
         if devices.is_err()
             || certificates.is_err()
@@ -68,10 +80,12 @@ pub(super) async fn run(state: Arc<State>, native: Arc<NativeIngress>, data: &Pa
             || xtcp.is_err()
             || quotas.is_err()
             || targets.is_err()
+            || public_targets.is_err()
             || flow.is_err()
             || jobs.is_err()
             || gateway.is_err()
             || runtime.is_err()
+            || clients.is_err()
         {
             tracing::warn!("通知告警采样暂时不可用");
         }

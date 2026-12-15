@@ -12,6 +12,7 @@ enum Source {
     Client,
     Certificate,
     Native,
+    Public,
     Route,
 }
 
@@ -19,8 +20,10 @@ impl Source {
     fn for_event(event: &str) -> Option<Self> {
         match event {
             "device_offline" | "certificate_expiry" => Some(Self::Client),
+            event if super::RulePolicy::is_client_metric(event) => Some(Self::Client),
             "public_domain_certificate_expiry" => Some(Self::Certificate),
             "mapping_apply_failed" | "native_target_unhealthy" => Some(Self::Native),
+            "public_target_unhealthy" => Some(Self::Public),
             "p2p_fallback" => Some(Self::Route),
             _ => None,
         }
@@ -38,6 +41,7 @@ impl Source {
                 WHERE owner=? AND resource_id"
             }
             Self::Native => "SELECT path,label FROM native_routes WHERE owner=? AND path",
+            Self::Public => "SELECT id,settings FROM public_routes WHERE owner=? AND id",
             Self::Route => "SELECT path,label FROM account_routes WHERE owner=? AND path",
         };
         format!("{select} IN ({})", vec!["?"; count].join(","))
@@ -61,7 +65,18 @@ impl Names {
     pub(super) fn get(&self, event: &str, key: &str) -> String {
         for source in sources(event) {
             if let Some(label) = self.0.get(&source).and_then(|names| names.get(key)) {
-                let name = label.trim();
+                // 公网路由名称保存在结构化配置中，只提取名称，避免错误时回显配置。
+                #[derive(serde::Deserialize)]
+                struct PublicName {
+                    label: String,
+                }
+                let public;
+                let name = if source == Source::Public {
+                    public = serde_json::from_str::<PublicName>(label).ok();
+                    public.as_ref().map_or("", |row| row.label.trim())
+                } else {
+                    label.trim()
+                };
                 if !name.is_empty()
                     && !name.chars().any(char::is_control)
                     && uuid::Uuid::try_parse(name).is_err()
@@ -71,6 +86,7 @@ impl Names {
                 return match source {
                     Source::Client => "未命名客户端",
                     Source::Certificate => "公网域名证书",
+                    Source::Public => "未命名业务路由",
                     _ => "未命名映射",
                 }
                 .to_owned();
@@ -78,7 +94,9 @@ impl Names {
         }
         match event {
             "device_offline" | "certificate_expiry" => "客户端已移除",
+            event if super::RulePolicy::is_client_metric(event) => "客户端已移除",
             "public_domain_certificate_expiry" => "域名证书已移除",
+            "public_target_unhealthy" => "业务路由已移除",
             "mapping_apply_failed"
             | "native_target_unhealthy"
             | "p2p_fallback"
@@ -164,6 +182,7 @@ impl Database {
         &self,
         tx: &mut NativeTransaction,
         observation: &AlertObservation,
+        alert_id: &str,
     ) -> Result<String> {
         let mut names = Names::default();
         for source in sources(&observation.event_type) {
@@ -180,6 +199,29 @@ impl Database {
             if let Some((key, label)) = row {
                 names.0.entry(source).or_default().insert(key, label);
                 break;
+            }
+        }
+        // 路由被删除后，解除通知优先沿用同一告警上次触发时已入队的名称。
+        if names.0.is_empty()
+            && !observation.active
+            && matches!(
+                observation.event_type.as_str(),
+                "native_target_unhealthy" | "public_target_unhealthy"
+            )
+        {
+            let prior: Option<String> = native_transaction!(tx, connection, {
+                query_for(&mut *connection, &self.sql(
+                    "SELECT message FROM notification_deliveries WHERE owner=? AND alert_id=? AND source='fault'
+                     ORDER BY created_at DESC,id DESC LIMIT 1"))
+                    .bind(&observation.owner).bind(alert_id)
+                    .try_map(|row|text(&row,0)).fetch_optional(connection).await?
+            });
+            if let Some(message) =
+                prior.and_then(|raw| super::NotificationMessage::parse(&raw).ok())
+                && !message.resource.is_empty()
+                && uuid::Uuid::try_parse(&message.resource).is_err()
+            {
+                return Ok(message.resource);
             }
         }
         let mut name = names.get(&observation.event_type, &observation.resource);

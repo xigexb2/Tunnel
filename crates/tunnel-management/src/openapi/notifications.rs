@@ -143,8 +143,9 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "name":{"type":"string"},"event_type":{"type":"string","enum":["device_offline","certificate_expiry","job_failed",
+                "client_cpu_usage","client_memory_usage","client_disk_usage",
                 "gateway_certificate_expiry","public_domain_certificate_expiry","gateway_rotation_failed","database_unavailable","mapping_apply_failed","p2p_fallback",
-                "route_quota_threshold","native_target_unhealthy","flow_collection_delayed","gateway_access_failure_rate",
+                "route_quota_threshold","native_target_unhealthy","public_target_unhealthy","flow_collection_delayed","gateway_access_failure_rate",
                 "gateway_active_sessions","gateway_traffic_rate","gateway_traffic_volume","gateway_cpu_usage",
                 "gateway_memory_usage","gateway_disk_usage","relay_unavailable"]},"severity":{"type":"string","enum":["info","warning","critical"]},
             "resource":nullable("string"),"channel_ids":{"type":"array","items":super::uuid_schema()},"enabled":{"type":"boolean"},
@@ -173,11 +174,12 @@ pub(super) fn register(document: &mut Value) {
     schemas["AlertRule"] = json!({"allOf":[reference("AlertRuleUpdate"),object(&["id"],json!({"id":super::uuid_schema(),"resource_name":nullable("string")}))]});
     schemas["AlertRulePolicy"] = json!({"type":"object","properties":{
         "metric":{"type":["object","null"],"required":["trigger","recovery","window_secs","min_samples"],"properties":{
-            "trigger":{"type":"integer","minimum":1,"maximum":1000000000},
+            "trigger":{"type":"integer","minimum":1,"maximum":1000000000,
+                "description":"客户端 CPU、内存、磁盘使用率按每台客户端窗口内有效样本的算术平均值判断，阈值为 1–100 的整数百分比。"},
             "recovery":{"type":"integer","minimum":0,"description":"须小于触发阈值。"},
             "window_secs":{"type":"integer","minimum":15,"maximum":300},
             "min_samples":{"type":"integer","minimum":0,"maximum":10000,
-                "description":"业务接入失败率规则须大于零，其余指标填零。"}
+                "description":"业务接入失败率规则须大于零。客户端资源指标填 0 表示至少一个有效样本，上限为窗口秒数除以 15 向下取整。其余指标填零。"}
         }},
         "quiet_hours":{"type":["object","null"],"required":["timezone","start_minute","end_minute"],"properties":{
             "timezone":{"type":"string"},"start_minute":{"type":"integer","minimum":0,"maximum":1439},
