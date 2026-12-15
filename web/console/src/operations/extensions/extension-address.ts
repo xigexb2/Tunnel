@@ -12,11 +12,21 @@ function ipv4(text: string): boolean {
   return parts.length === 4 && parts.every(part => /^(?:0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
 }
 
-/** 使用标准 URL 解析器压缩 IPv6，字段只接受不带方括号的地址部分。 */
-function ipv6(text: string): string | undefined {
-  if (!text.includes(':') || !/^[\da-f:.]+$/i.test(text)) return
+/** 使用标准 URL 解析器压缩 IPv6，只有监听地址允许数字接口 scope。 */
+function ipv6(text: string, allowScope = false): string | undefined {
+  if (!text.includes(':')) return
+  const marker = text.indexOf('%')
+  const address = marker < 0 ? text : text.slice(0, marker)
+  const scope = marker < 0 ? undefined : text.slice(marker + 1)
+  if (!/^[\da-f:.]+$/i.test(address)) return
+  if (scope !== undefined) {
+    if (!allowScope || !/^\d+$/.test(scope)) return
+    const value = Number(scope)
+    if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) return
+  }
   try {
-    return new URL('http://[' + text + ']').hostname.slice(1, -1)
+    const normalized = new URL('http://[' + address + ']').hostname.slice(1, -1)
+    return scope === undefined || Number(scope) === 0 ? normalized : normalized + '%' + Number(scope)
   } catch {
     return
   }
@@ -29,6 +39,11 @@ function canonical(ip: string): string {
   const high = parseInt(match[1], 16)
   const low = parseInt(match[2], 16)
   return [high >> 8, high & 255, low >> 8, low & 255].join('.')
+}
+
+/** Rust 的 SocketAddr 比较使用 IpAddr，不保留 IPv6 scope，冲突判断保持同样语义。 */
+function listenerIdentity(ip: string): string {
+  return canonical(ip.split('%', 1)[0])
 }
 
 /** 插件目标限 IPv4 私网或 IPv6 本地唯一区域，不含回环和共享网段。 */
@@ -61,7 +76,7 @@ function socket(ip: string, port: number): string {
 export function endpoint(text: string, field: string, listen: boolean): string {
   const parts = /^(?:\[([^\]]+)\]|([\d.]+)):(\d+)$/.exec(text)
   const port = Number(parts?.[3])
-  const ip = parts?.[1] ? ipv6(parts[1]) : parts?.[2] && ipv4(parts[2]) ? parts[2] : undefined
+  const ip = parts?.[1] ? ipv6(parts[1], listen) : parts?.[2] && ipv4(parts[2]) ? parts[2] : undefined
   if (!ip || !(port >= 1 && port <= 65535)) {
     throw new Error(field + ' 需填写 IP 和 1 至 65535 的端口，如 0.0.0.0:18090')
   }
@@ -84,8 +99,8 @@ export function listenersOverlap(first: string, second: string): boolean {
   const left = parse(first)
   const right = parse(second)
   if (!left || !right || left[3] !== right[3]) return false
-  const leftIp = canonical(left[1] ?? left[2])
-  const rightIp = canonical(right[1] ?? right[2])
+  const leftIp = listenerIdentity(left[1] ?? left[2])
+  const rightIp = listenerIdentity(right[1] ?? right[2])
   const leftAny = leftIp === '0.0.0.0' || leftIp === '::'
   const rightAny = rightIp === '0.0.0.0' || rightIp === '::'
   // 未指定地址可能占用双栈端口，因此跨族通配地址和任意具体地址均保守视为冲突。
@@ -101,6 +116,7 @@ export function targetKey(raw: string, field: string): string {
   const port = Number(parts?.[3])
   if (parts && raw.length <= 260 && port >= 1 && port <= 65535) {
     if (parts[1]) {
+      // 代理目标由运行时作为固定 SocketAddr 拨号，Rust 层拒绝 IPv6 区域编号。
       const ip = ipv6(parts[1])
       if (ip) return socket(canonical(ip), port)
     } else {

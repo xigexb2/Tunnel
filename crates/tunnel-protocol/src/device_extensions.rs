@@ -203,7 +203,12 @@ mod tests {
 
     #[test]
     fn accepts_host_and_wildcard_listeners() {
-        for value in ["0.0.0.0:18090", "192.0.2.10:18090", "[::]:18090"] {
+        for value in [
+            "0.0.0.0:18090",
+            "192.0.2.10:18090",
+            "[::]:18090",
+            "[fe80::1%3]:18090",
+        ] {
             assert!(validate_listener(value.parse::<SocketAddr>().expect("地址有效")).is_ok());
         }
     }
@@ -220,8 +225,13 @@ mod tests {
         let wildcard = "0.0.0.0:18090".parse().expect("地址有效");
         let loopback = "127.0.0.1:18090".parse().expect("地址有效");
         let ipv6 = "[::1]:18090".parse().expect("地址有效");
+        let scoped = "[fe80::1%3]:18090".parse().expect("地址有效");
         assert!(listener_conflicts(wildcard, loopback));
         assert!(listener_conflicts(wildcard, ipv6));
         assert!(!listener_conflicts(loopback, ipv6));
+        assert!(listener_conflicts(
+            scoped,
+            "[fe80::1%4]:18090".parse().expect("地址有效")
+        ));
     }
 }
