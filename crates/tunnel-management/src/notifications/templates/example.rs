@@ -21,7 +21,10 @@ pub(super) fn description(event: &str, phase: &str) -> &'static str {
             "近 60 秒内 4 次采样，工作目录所在磁盘平均使用率已降至 71%。",
         ),
         "certificate_expiry" => ("客户端证书将在 3 小时后到期。", "客户端已使用新证书连接。"),
-        "public_domain_certificate_expiry" => ("域名证书将在 7 天后到期。", "新域名证书已生效。"),
+        "public_domain_certificate_expiry" => (
+            "证书将在 7 天后到期，已进入提前 14 天的预警期。",
+            "证书剩余有效期为 89 天，已超过 14 天的预警期。",
+        ),
         "job_failed" => ("最近一次定时任务执行失败。", "最近一次定时任务已成功完成。"),
         "gateway_certificate_expiry" => ("网关证书将在 3 小时后到期。", "网关证书已更新。"),
         "gateway_rotation_failed" => (

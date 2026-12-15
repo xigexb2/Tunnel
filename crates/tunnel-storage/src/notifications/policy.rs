@@ -12,6 +12,9 @@ use super::NotificationStoreError;
 #[serde(default, deny_unknown_fields)]
 pub struct RulePolicy {
     pub metric: Option<MetricThreshold>,
+    /// 域名证书提前告警天数，其他事件不持久化这个字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate_expiry_days: Option<u32>,
     pub quiet_hours: Option<QuietHours>,
     pub cooldown_secs: u32,
     pub group_by: AlertGroup,
@@ -47,8 +50,19 @@ pub enum AlertGroup {
 }
 
 impl RulePolicy {
+    /// 创建、预览与实际采样使用相同的预警天数。
+    pub fn certificate_warning_days(&self) -> u32 {
+        self.certificate_expiry_days.unwrap_or(14)
+    }
+
     /// 校验指标、静默时段及分组字段是否适配事件类型
     pub fn validate(&self, event: &str) -> Result<()> {
+        ensure!(
+            self.certificate_expiry_days.is_none_or(|days| {
+                event == "public_domain_certificate_expiry" && (1..=90).contains(&days)
+            }),
+            NotificationStoreError::Invalid
+        );
         let quiet_ok = self.quiet_hours.as_ref().is_none_or(|hours| {
             hours.timezone.len() <= 64
                 && hours.timezone.parse::<Tz>().is_ok()

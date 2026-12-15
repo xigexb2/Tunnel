@@ -158,10 +158,13 @@ pub(super) fn register(document: &mut Value) {
     );
     let keys = ["event_type", "severity", "channel_ids"];
     let fields = &rule_input["properties"];
+    let certificate_days = json!({"type":"integer","minimum":1,"maximum":90,"default":14,
+        "description":"仅公网域名证书到期规则适用。提前预警天数按每条规则独立计算，省略资源时监控当前账号的全部域名证书。"});
     schemas["AlertRulePreviewInput"] = object(
         &keys,
         json!({
             "event_type":fields["event_type"],"severity":fields["severity"],"resource":fields["resource"],
+            "certificate_expiry_days":certificate_days,
             "channel_ids":{"type":"array","items":super::uuid_schema(),"minItems":1,"maxItems":8,"uniqueItems":true}
         }),
     );
@@ -173,6 +176,7 @@ pub(super) fn register(document: &mut Value) {
     schemas["AlertRuleUpdate"] = json!({"allOf":[reference("AlertRuleInput"),object(&["revision"],json!({"revision":int}))]});
     schemas["AlertRule"] = json!({"allOf":[reference("AlertRuleUpdate"),object(&["id"],json!({"id":super::uuid_schema(),"resource_name":nullable("string")}))]});
     schemas["AlertRulePolicy"] = json!({"type":"object","properties":{
+        "certificate_expiry_days":certificate_days,
         "metric":{"type":["object","null"],"required":["trigger","recovery","window_secs","min_samples"],"properties":{
             "trigger":{"type":"integer","minimum":1,"maximum":1000000000,
                 "description":"客户端 CPU、内存、磁盘使用率按每台客户端窗口内有效样本的算术平均值判断，阈值为 1–100 的整数百分比。"},

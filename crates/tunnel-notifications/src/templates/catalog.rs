@@ -177,6 +177,12 @@ fn recovered(event: &str) -> &'static str {
 /// 为不同渠道生成适配其原生能力的默认模板，内容始终可在编辑器中修改。
 pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(String, String)> {
     let headline = phase_title(event_type, phase)?;
+    // 域名证书的实际状态可为临期、过期、续签恢复或移除，标题随本次观测变化。
+    let headline = if event_type == "public_domain_certificate_expiry" {
+        "{{title}}"
+    } else {
+        headline
+    };
     let (instruction, label, icon, color) = match phase {
         "test" => ("", "测试", "🔵", "comment"),
         "fault" => {

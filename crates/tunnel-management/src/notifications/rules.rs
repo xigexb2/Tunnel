@@ -311,6 +311,10 @@ async fn updated(
         ),
         None => None,
     };
+    let mut policy = change.policy.unwrap_or_default();
+    if change.event_type == "public_domain_certificate_expiry" {
+        policy.certificate_expiry_days = Some(policy.certificate_warning_days());
+    }
     Ok(AlertRule {
         owner,
         id,
@@ -325,7 +329,7 @@ async fn updated(
         fire_after_secs: change.fire_after_secs,
         recover_after_secs: change.recover_after_secs,
         mute_until: change.mute_until,
-        policy: change.policy.unwrap_or_default(),
+        policy,
     })
 }
 

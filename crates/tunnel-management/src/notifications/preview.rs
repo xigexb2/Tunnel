@@ -3,6 +3,7 @@
 use super::*;
 use std::collections::HashSet;
 use tunnel_notifications::templates::{built_in_template, render_sample};
+use tunnel_storage::notifications::RulePolicy;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +11,7 @@ pub(super) struct Request {
     event_type: String,
     severity: String,
     resource: Option<String>,
+    certificate_expiry_days: Option<u32>,
     channel_ids: Vec<String>,
 }
 
@@ -44,6 +46,20 @@ pub(super) async fn render(
         .await
         .map_err(store_error)?;
     let mut message = templates::sample(&request.event_type, "fault", None)?;
+    if request.event_type == "public_domain_certificate_expiry"
+        || request.certificate_expiry_days.is_some()
+    {
+        let policy = RulePolicy {
+            certificate_expiry_days: request.certificate_expiry_days,
+            ..Default::default()
+        };
+        policy
+            .validate(&request.event_type)
+            .map_err(|_| bad_request("仅域名证书告警可设置 1 至 90 天的预警期"))?;
+        let days = policy.certificate_warning_days();
+        let remaining = days.div_ceil(2);
+        message.body = format!("证书将在 {remaining} 天后到期，已进入提前 {days} 天的预警期。");
+    }
     message.severity = request.severity;
     if let Some(resource) = request.resource {
         message.resource = state

@@ -201,12 +201,14 @@ impl Database {
                 break;
             }
         }
-        // 路由被删除后，解除通知优先沿用同一告警上次触发时已入队的名称。
+        // 路由或证书被删除后，解除通知优先沿用同一告警上次触发时已入队的名称。
         if names.0.is_empty()
             && !observation.active
             && matches!(
                 observation.event_type.as_str(),
-                "native_target_unhealthy" | "public_target_unhealthy"
+                "native_target_unhealthy"
+                    | "public_target_unhealthy"
+                    | "public_domain_certificate_expiry"
             )
         {
             let prior: Option<String> = native_transaction!(tx, connection, {

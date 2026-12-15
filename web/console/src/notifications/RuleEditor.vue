@@ -6,10 +6,9 @@ import { api, ApiError, type Client, type Mapping } from '../api'
 import { eventLabels, previewRule, severityOptions, type Channel, type EventKind, type Rule, type RuleMessagePreview } from './api'
 import RulePolicyFields from './RulePolicyFields.vue'
 import { templateFormats } from './templates/presentation'
-import { getPublicDomains, type PublicDomain } from '../ingress/public-api'
-import { useConsole } from '../store'
+import { useDomainCertificates } from './domain-certificate-rule'
 import { jobNames } from '../history/api'
-import { isClientMetric, metricSetting, policyError, rulePolicy } from './rule-policy'
+import { domainCertificateEvent, isClientMetric, metricSetting, policyError, rulePolicy, within } from './rule-policy'
 import { healthKeywords, useHealthRoutes } from './health-rule'
 
 const props = defineProps<{
@@ -51,6 +50,7 @@ const policy = ref(rulePolicy(draft.event_type, current?.policy))
 const initialGroup = policy.value.group_by
 const resourceFieldId = useId()
 const metricByEvent = new Map<EventKind, typeof policy.value.metric>()
+let expiryDays = policy.value.certificate_expiry_days
 const eventResource = computed({
   get: () => resources[draft.event_type],
   set: value => { resources[draft.event_type] = value },
@@ -65,7 +65,8 @@ function withCurrent(options: { value: string; label: string }[]) {
 }
 watch(() => draft.event_type, (event, previous) => {
   metricByEvent.set(previous, policy.value.metric)
-  policy.value = rulePolicy(event, { ...policy.value, metric: metricByEvent.get(event) ?? null })
+  if (previous === domainCertificateEvent) expiryDays = policy.value.certificate_expiry_days
+  policy.value = rulePolicy(event, { ...policy.value, metric: metricByEvent.get(event) ?? null, certificate_expiry_days: expiryDays })
   if (!current && draft.fire_after_secs === (previous === 'device_offline' ? 0 : 60)) {
     draft.fire_after_secs = event === 'device_offline' ? 0 : 60
   }
@@ -79,28 +80,9 @@ const permittedEvents = Object.entries(eventLabels)
 const { active: routeEvent, options: routeOptions, loading: loadingRoutes, hint: routeHint } =
   useHealthRoutes(() => draft.event_type, () => eventResource.value)
 const healthEvent = computed(() => routeEvent.value || draft.event_type === 'native_target_unhealthy')
-const consoleState = useConsole()
-const domainEvent = computed(() => draft.event_type === 'public_domain_certificate_expiry')
-const domainError = ref('')
-const domains = ref<PublicDomain[]>([])
-const domainOptions = computed(() => {
-  const owner = consoleState.account?.username
-  return domains.value.flatMap(row => row.owner === owner && row.certificate
-    ? [{ value: row.certificate.resource_id, label: row.host }]
-    : [])
-})
-watch(domainEvent, async (active, _, cleanup) => {
-  if (!active || !consoleState.can('page.public') && !consoleState.can('page.mappings')) return
-  const controller = new AbortController()
-  cleanup(() => controller.abort())
-  domainError.value = ''
-  try {
-    const result = await getPublicDomains(controller.signal)
-    if (!controller.signal.aborted) domains.value = result
-  } catch {
-    if (!controller.signal.aborted) domainError.value = '域名列表加载失败，可以留空监控所有业务证书。'
-  }
-}, { immediate: true })
+const { active: domainEvent, options: domainOptions, loading: loadingDomains, hint: domainHint } =
+  useDomainCertificates(() => draft.event_type, () => eventResource.value, () => policy.value.certificate_expiry_days)
+const expiryValid = computed(() => !domainEvent.value || within(policy.value.certificate_expiry_days ?? 0, 1, 90))
 const clientMetric = computed(() => isClientMetric(draft.event_type))
 const needsDevice = computed(() => clientMetric.value || ['device_offline', 'certificate_expiry'].includes(draft.event_type))
 const deviceOptions = computed(() => props.devices.map(device => ({
@@ -165,9 +147,10 @@ const requiresChannel = computed(() => !metricSetting(draft.event_type))
 const validChannelSelection = computed(() =>
   draft.channel_ids.length <= 8 && (!requiresChannel.value || draft.channel_ids.length >= 1),
 )
-const canPreview = computed(() => draft.channel_ids.length > 0 && validChannelSelection.value)
+const canPreview = computed(() => draft.channel_ids.length > 0 && validChannelSelection.value && expiryValid.value)
 const previewInput = computed(() => ({
   event_type: draft.event_type, severity: draft.severity, resource: resource.value, channel_ids: [...draft.channel_ids],
+  ...(domainEvent.value ? { certificate_expiry_days: policy.value.certificate_expiry_days } : {}),
 }))
 
 watch(previewInput, () => {
@@ -228,7 +211,7 @@ async function save() {
   }
   const validation = policyError(draft.event_type, policy.value)
   if (validation) {
-    tab.value = 'policy'
+    tab.value = expiryValid.value ? 'policy' : 'basic'
     error.value = validation
     return
   }
@@ -264,8 +247,8 @@ async function save() {
             <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(deviceOptions)"
               :placeholder="clientMetric ? '所有客户端' : '所有设备'" allow-clear show-search option-filter-prop="label" />
           </a-form-item>
-          <a-form-item v-else-if="domainEvent" label="业务证书范围" :html-for="resourceFieldId" :extra="domainError || '留空时监控当前账号下的所有业务证书。'">
-            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(domainOptions)" placeholder="所有业务证书"
+          <a-form-item v-else-if="domainEvent" label="业务证书范围" :html-for="resourceFieldId" :extra="domainHint">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(domainOptions)" :loading="loadingDomains" placeholder="所有业务证书"
               show-search option-filter-prop="label" allow-clear />
           </a-form-item>
           <a-form-item v-else-if="routeEvent" label="业务路由范围" :html-for="resourceFieldId" :extra="routeHint">
@@ -280,6 +263,10 @@ async function save() {
           <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务范围" :html-for="resourceFieldId" extra="留空时适用于所有定时任务。">
             <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(jobOptions)" placeholder="所有定时任务" allow-clear />
           </a-form-item>
+          <a-form-item v-if="domainEvent" label="提前告警天数" required :validate-status="expiryValid ? undefined : 'error'"
+            :help="expiryValid ? undefined : '请填写 1 至 90 的整数'" extra="本规则独立生效。剩余有效期不超过该天数或证书已过期时触发。">
+            <a-input-number v-model:value="policy.certificate_expiry_days" aria-label="提前告警天数" :min="1" :max="90" :precision="0" />
+          </a-form-item>
           <a-alert v-if="healthEvent" class="rule-error" type="info" show-icon message="按目标健康检查结果告警"
             :description="'检查可发现目标端口不通、TLS 或 WebSocket 握手失败、HTTP 502/503 等异常。'
               + (routeEvent ? '' : 'UDP 可检查回包。') + '请在对应' + (routeEvent ? '业务路由' : '原生映射') + '中配置检查方式和连续失败次数。'" />
@@ -290,7 +277,7 @@ async function save() {
         </a-tab-pane>
         <a-tab-pane key="delivery" tab="投递渠道">
           <a-form-item label="投递渠道" name="channel_ids" :required="requiresChannel"
-            :extra="requiresChannel ? undefined : '留空时，告警仅记录在运维监控中。'">
+            :extra="requiresChannel ? (channels.length ? undefined : '此类告警需要投递渠道，请先在通知渠道中添加。') : '留空时，告警仅记录在运维监控中。'">
             <a-select v-model:value="draft.channel_ids" :options="channelOptions" mode="multiple"
               :placeholder="requiresChannel ? '选择一至八个渠道' : '可选，最多八个渠道'" />
           </a-form-item>
@@ -308,6 +295,8 @@ async function save() {
           </a-form-item>
         </a-tab-pane>
         <a-tab-pane key="policy" tab="触发与恢复">
+          <a-alert v-if="domainEvent" class="rule-error" type="info" show-icon message="证书续期后自动解除到期告警"
+            description="续期或更换证书后，剩余有效期超过预警天数并持续满足恢复时间时发送恢复通知。移除证书也会解除告警。" />
           <a-alert v-if="healthEvent" class="rule-error" type="info" show-icon message="任一目标异常时触发，全部目标健康后恢复"
             description="目标连续检查失败达到阈值后开始计算触发持续时间。设为 0 秒可在确认异常后立即告警。停用或移除检查将解除告警。" />
           <div class="rule-fields">

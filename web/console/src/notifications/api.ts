@@ -12,6 +12,7 @@ export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
 export type MetricThreshold = { trigger: number; recovery: number; window_secs: number; min_samples: number }
 export type RulePolicy = {
   metric: MetricThreshold | null
+  certificate_expiry_days?: number
   quiet_hours: { timezone: string; start_minute: number; end_minute: number } | null
   cooldown_secs: number
   group_by: 'resource' | 'rule'
@@ -40,6 +41,7 @@ export type ChannelDetails = Channel & {
   recent_deliveries: Delivery[]
 }
 export type RulePreviewInput = Pick<Rule, 'event_type' | 'severity' | 'resource' | 'channel_ids'>
+  & Pick<RulePolicy, 'certificate_expiry_days'>
 export type RuleMessagePreview = {
   kind: 'notification' | 'email'; channel_id: string; channel_name: string; title: string; body: string
 }

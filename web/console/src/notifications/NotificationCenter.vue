@@ -13,6 +13,7 @@ import RuleEditor from './RuleEditor.vue'
 import { deliveryEventLabel, notificationChannelLabel, notificationEventLabel, notificationPhaseLabel, when, type Alert, type Delivery } from './api'
 import { deliveryResultLabel } from './delivery-labels'
 import { useNotificationCenter } from './useNotificationCenter'
+import { defaultExpiryDays, domainCertificateEvent } from './rule-policy'
 
 const props = defineProps<{ isAdmin: boolean; devices: Client[]; mappings: Mapping[] }>()
 const {
@@ -90,10 +91,15 @@ function retryDelivery(delivery: Delivery) {
           <a-select v-model:value="ruleEvent" :options="eventOptions" placeholder="告警类型" aria-label="告警类型" allow-clear />
           <a-select v-model:value="ruleEnabled" :options="enabledOptions" placeholder="规则状态" aria-label="规则状态" allow-clear />
         </div>
-        <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!channelRows.length" @click="ruleDialog = null">新建规则</a-button></div>
+        <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!ready" @click="ruleDialog = null">新建规则</a-button></div>
         <business-table :data="rulePage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警规则" :first-row="((rulePage.page) - 1) * (rulePage.pageSize)">
           <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
-          <vxe-column title="事件" min-width="136"><template #default="{ row }">{{ notificationEventLabel(row.event_type) }}</template></vxe-column>
+          <vxe-column title="事件" min-width="136" class-name="wrap-table-cell">
+            <template #default="{ row }">
+              {{ notificationEventLabel(row.event_type) }}
+              <span v-if="row.event_type === domainCertificateEvent"> · 提前 {{ row.policy?.certificate_expiry_days ?? defaultExpiryDays }} 天</span>
+            </template>
+          </vxe-column>
           <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
           <vxe-column title="渠道数" width="78"><template #default="{ row }">{{ row.channel_ids.length }}</template></vxe-column>
           <vxe-column title="状态" min-width="95"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>

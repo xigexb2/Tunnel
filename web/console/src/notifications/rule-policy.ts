@@ -3,6 +3,9 @@ import { isKnownTimeZone } from '../display/time-zones'
 
 type MetricSetting = { label: string; maximum: number; initial: MetricThreshold; hint?: string }
 
+export const domainCertificateEvent = 'public_domain_certificate_expiry'
+export const defaultExpiryDays = 14
+
 export const clientMetrics = ['client_cpu_usage', 'client_memory_usage', 'client_disk_usage'] as const satisfies readonly EventKind[]
 export const isClientMetric = (event: string) => clientMetrics.some(key => key === event)
 
@@ -45,6 +48,7 @@ export function rulePolicy(event: EventKind, current?: RulePolicy): RulePolicy {
   const setting = metricSetting(event)
   return {
     metric: setting ? { ...(current?.metric ?? setting.initial) } : null,
+    ...(event === domainCertificateEvent ? { certificate_expiry_days: current?.certificate_expiry_days ?? defaultExpiryDays } : {}),
     quiet_hours: current?.quiet_hours ? { ...current.quiet_hours } : null,
     cooldown_secs: current?.cooldown_secs ?? 300,
     group_by: current?.group_by ?? 'resource',
@@ -57,6 +61,9 @@ export function within(value: number, low: number, high: number) {
 }
 
 export function policyError(event: EventKind, policy: RulePolicy): string | undefined {
+  if (event === domainCertificateEvent && !within(policy.certificate_expiry_days ?? 0, 1, 90)) {
+    return '证书到期提前告警天数须为 1 至 90 的整数'
+  }
   const setting = metricSetting(event)
   const metric = policy.metric
   if (setting && (!metric || !within(metric.trigger, 1, setting.maximum) ||
