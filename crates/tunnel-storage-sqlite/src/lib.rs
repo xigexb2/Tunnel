@@ -70,16 +70,19 @@ async fn database_location(
     let dir = tokio::fs::canonicalize(dir).await?;
     let file = dir.join("state.db");
     let path = file.to_str().context("SQLite 路径必须是 UTF-8")?;
+    // 仅本地 Windows 盘符可移除扩展路径前缀，UNC 及 Unix 文件名保持原样。
+    #[cfg(windows)]
     let path = path
         .strip_prefix(r"\\?\")
-        .unwrap_or(path)
-        .replace('\\', "/");
+        .filter(|value| value.as_bytes().get(1) == Some(&b':'))
+        .unwrap_or(path);
     const PATH_ESCAPE: percent_encoding::AsciiSet = percent_encoding::CONTROLS
         .add(b' ')
         .add(b'?')
         .add(b'#')
+        .add(b'\\')
         .add(b'%');
-    let encoded = percent_encoding::utf8_percent_encode(&path, &PATH_ESCAPE);
+    let encoded = percent_encoding::utf8_percent_encode(path, &PATH_ESCAPE);
     // 盘符必须进入数据库路径，不能被 URL 解析器识别为主机。
     let url = format!("sqlite:{encoded}?mode={mode}");
     Ok((url, dir))
