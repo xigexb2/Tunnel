@@ -1,6 +1,9 @@
 //! WebSocket 入口持有域名和监听端口，关联表限定子路径的归属。
 
-use super::{PublicKind, PublicRouteConfig, normalize_public_host};
+use super::{
+    PublicKind, PublicRoute, PublicRouteChange, PublicRouteConfig, PublicRouteConflict,
+    normalize_public_host,
+};
 use crate::{
     Database,
     repository::{NativeTransaction, native_read, native_transaction},
@@ -86,7 +89,33 @@ impl RouteIngress {
     }
 }
 
+fn ingress_error(error: sqlx::Error) -> anyhow::Error {
+    if error
+        .as_database_error()
+        .is_some_and(|db| db.is_unique_violation())
+    {
+        return PublicRouteConflict("该端口和域名已存在相同协议的 WebSocket 入口").into();
+    }
+    error.into()
+}
+
+const PATHS: &str = "SELECT r.id,r.owner,r.revision,r.settings,r.password_hash FROM public_routes r
+                     JOIN route_ingress_paths p ON p.route_id=r.id
+                     WHERE r.owner=? AND p.ingress_id=? ORDER BY r.id";
+
 impl Database {
+    /// 获取入口下所有路径，用于端口切换前的校验及监听预留。
+    pub async fn route_ingress_paths(&self, owner: &str, id: Uuid) -> Result<Vec<PublicRoute>> {
+        let statement = self.sql(PATHS);
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(id.to_string())
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+
     /// 读取当前账号名下的入口定义
     pub async fn route_ingresses(&self, owner: &str) -> Result<Vec<RouteIngress>> {
         let statement = self.sql("SELECT id,label,host,kind,port,revision FROM route_ingresses WHERE owner=? ORDER BY label,id LIMIT 500");
@@ -131,24 +160,25 @@ impl Database {
                 .bind(row.kind.name())
                 .bind(i64::from(row.port))
                 .execute(connection)
-                .await?;
+                .await
+                .map_err(ingress_error)?;
         });
         tx.commit().await?;
         Ok(())
     }
 
-    /// 保留归属约束并按修订更新入口配置
+    /// 修改入口及全部子路径的端口、匹配键与配置代次，任一路径失败均回滚。
     pub async fn update_route_ingress(
         &self,
         owner: &str,
         old: &RouteIngress,
         row: &RouteIngress,
-    ) -> Result<bool> {
+    ) -> Result<Option<Vec<PublicRouteChange>>> {
         let mut tx = self.begin_native_security_write(owner).await?;
         let statement = self.sql(
             "UPDATE route_ingresses SET label=?,host=?,kind=?,port=?,revision=? WHERE owner=? AND id=? AND revision=?
             AND (?=1 OR NOT EXISTS (SELECT 1 FROM route_ingress_paths WHERE ingress_id=?))");
-        let same_endpoint = old.host == row.host && old.kind == row.kind && old.port == row.port;
+        let same_identity = old.host == row.host && old.kind == row.kind;
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&row.label)
@@ -159,15 +189,47 @@ impl Database {
                 .bind(owner)
                 .bind(&old.id)
                 .bind(old.revision)
-                .bind(i64::from(same_endpoint))
+                .bind(i64::from(same_identity))
                 .bind(&old.id)
                 .execute(connection)
-                .await?
+                .await
+                .map_err(ingress_error)?
                 .rows_affected()
                 == 1
         });
+        if !changed {
+            return Ok(None);
+        }
+        let mut changes = Vec::new();
+        if old.port != row.port {
+            let statement = self.sql(PATHS);
+            let routes: Vec<PublicRoute> = native_transaction!(&mut tx, connection, {
+                sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                    .bind(owner)
+                    .bind(&old.id)
+                    .fetch_all(connection)
+                    .await?
+            });
+            for route in routes {
+                ensure!(
+                    route.config.kind == row.kind
+                        && route.config.host == row.host
+                        && route.config.port == Some(old.port),
+                    "入口路径与原监听配置不一致"
+                );
+                let mut config = route.config.clone();
+                config.port = Some(row.port);
+                let Some(change) = self
+                    .update_public_route_in(&mut tx, &route, config, route.password_hash.clone())
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                changes.push(change);
+            }
+        }
         tx.commit().await?;
-        Ok(changed)
+        Ok(Some(changes))
     }
 
     /// 按账号删除入口，处理已关联路径的限制

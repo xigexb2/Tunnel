@@ -17,16 +17,21 @@ pub(super) async fn complete(operation: impl Future<Output = Api> + Send + 'stat
 }
 
 pub(super) fn require_listener_port(config: &PublicRouteConfig) -> Result<(), ApiError> {
-    config.validate_listener_port().map_err(|_| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            "Web 反向代理和 TCPMUX 须选择端口池端口，其他协议使用专用入口",
-        )
-    })
+    config
+        .validate_listener_port()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "请从端口池选择业务监听端口"))
+}
+
+/// 只向管理端暴露预定义的路由冲突原因，保留数据库内部错误的统一处理。
+pub(super) fn write_error(error: anyhow::Error) -> ApiError {
+    if let Some(conflict) = error.downcast_ref::<tunnel_storage::PublicRouteConflict>() {
+        return ApiError(StatusCode::CONFLICT, conflict.0);
+    }
+    failure(error)
 }
 
 pub(super) fn listen_error(error: anyhow::Error) -> ApiError {
-    tracing::warn!(%error, "公网专用入口绑定失败");
+    tracing::warn!(%error, "公网业务入口绑定失败");
     ApiError(
         StatusCode::CONFLICT,
         "无法绑定公网入口，请检查监听地址、端口占用和证书后重试",
@@ -34,7 +39,7 @@ pub(super) fn listen_error(error: anyhow::Error) -> ApiError {
 }
 
 pub(super) fn release_error(error: anyhow::Error) -> ApiError {
-    tracing::warn!(%error, "公网配置已保存，专用监听等待释放");
+    tracing::warn!(%error, "公网配置已保存，业务监听等待释放");
     ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
         "公网配置已保存，端口释放正在恢复，请刷新后确认",

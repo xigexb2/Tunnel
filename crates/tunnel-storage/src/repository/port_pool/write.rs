@@ -155,7 +155,7 @@ impl Database {
                                     .fetch_optional(&mut *transaction)
                                     .await?
                                     .is_some();
-                            ensure!(!referenced, "请先删除或移走引用该端口的 Web 路由");
+                            ensure!(!referenced, "请先删除或移走引用该端口的业务路由");
                             let removed = sqlx::query(sqlx::AssertSqlSafe(&*delete))
                                 .bind(port)
                                 .execute(&mut *transaction)

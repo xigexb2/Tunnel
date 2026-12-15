@@ -60,13 +60,6 @@ fn allowed_ranges(native: &NativeIngress) -> Vec<(u16, u16)> {
         .unwrap_or_default()
 }
 
-pub(super) fn socket_resource_ports(endpoints: &PublicEndpoints) -> [Option<u16>; 2] {
-    [
-        endpoints.http.map(|addr| addr.port()),
-        endpoints.https_terminate.map(|addr| addr.port()),
-    ]
-}
-
 async fn list_ports(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
@@ -90,7 +83,6 @@ async fn list_ports(
         "groups": groups, "entries": entries, "required": true, "providers": providers,
         "probe_interval_seconds": port_probe::INTERVAL_SECONDS,
         "allowed_ranges": allowed_ranges(&native),
-        "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
     })))
 }
 

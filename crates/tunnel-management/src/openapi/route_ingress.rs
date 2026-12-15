@@ -10,7 +10,7 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "label":{"type":"string","minLength":1,"maxLength":120}, "host":{"type":"string"},
             "kind":{"type":"string","enum":["ws","wss"]},
-            "port":{"type":"integer","minimum":1,"maximum":65535}
+            "port":{"type":"integer","minimum":1,"maximum":65535,"description":"选择端口池中的共享 TCP 端口，首条路径启用时开始监听。"}
         }),
     );
     let revision = json!({"type":"integer","minimum":1});
@@ -33,7 +33,8 @@ pub(super) fn register(document: &mut Value) {
             "targets":{"type":"array","items":reference("RouteSocketTarget"),"minItems":1,"maxItems":8}
         }),
     );
-    schema["RoutePath"] = json!({"allOf":[reference("RoutePathInput"),metadata]});
+    schema["RoutePath"] = json!({"allOf":[reference("RoutePathInput"),metadata,
+        object(&["listening"],json!({"listening":{"type":"boolean"}}))]});
 
     let revision_input = object(&["revision"], json!({"revision":revision}));
     let update = |name| json!({"allOf":[reference(name),revision_input]});
@@ -47,7 +48,7 @@ pub(super) fn register(document: &mut Value) {
         "post":Access::Write.operation("createRouteIngress","创建路由穿透入口",&[],Some(reference("RouteIngressInput")),reference("RouteIngress"))
     });
     paths["/route-ingresses/{id}"] = json!({
-        "put":Access::Write.operation("updateRouteIngress","更新路由穿透入口",std::slice::from_ref(&id),Some(update("RouteIngressInput")),reference("RouteIngress")),
+        "put":Access::Write.operation("updateRouteIngress","更新入口，已有路径时仅允许修改名称和端口",std::slice::from_ref(&id),Some(update("RouteIngressInput")),reference("RouteIngress")),
         "delete":Access::Write.operation("deleteRouteIngress","删除空的路由穿透入口",&[id.clone(),query.clone()],None,removed.clone())
     });
     paths["/route-ingresses/{id}/paths"] = json!({

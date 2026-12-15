@@ -2,8 +2,9 @@
 
 use super::socket_route_key;
 use crate::{Database, PublicKind, PublicListenerPort, PublicRoute, repository::native_read};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
+use std::collections::HashSet;
 
 macro_rules! route_row {
     ($driver_row:ty, $text:ident) => {
@@ -64,30 +65,6 @@ impl Database {
         }))
     }
 
-    /// 查询当前需要公网专用监听的业务类型。
-    pub async fn enabled_public_kinds(&self) -> Result<Vec<PublicKind>> {
-        let statement = "SELECT DISTINCT r.kind FROM public_routes r
-             WHERE r.enabled=1 AND r.kind IN ('https','ws','wss')
-             ORDER BY r.kind";
-        let kinds: Vec<String> = native_read!(self, pool, {
-            sqlx::query(statement)
-                .fetch_all(pool)
-                .await?
-                .into_iter()
-                .map(|row| row.try_get_unchecked("kind"))
-                .collect::<sqlx::Result<_>>()?
-        });
-        kinds
-            .iter()
-            .map(|kind| match kind.as_str() {
-                "https" => Ok(PublicKind::Https),
-                "ws" => Ok(PublicKind::Ws),
-                "wss" => Ok(PublicKind::Wss),
-                _ => anyhow::bail!("未知的公网业务类型 {kind}"),
-            })
-            .collect()
-    }
-
     /// 分页查询共用 HTTP/HTTPS 与 HTTP/3 接入的已启用业务域名
     pub async fn enabled_web_hosts_after(&self, after: &str) -> Result<Vec<String>> {
         let statement = self.sql(
@@ -105,19 +82,86 @@ impl Database {
         }))
     }
 
+    /// 启动时只读校验所有已保存路由与端口池关联，禁止静默跳过缺少端口的旧配置。
+    pub async fn validate_public_route_ports(&self) -> Result<()> {
+        let statement = self.sql(
+            "SELECT r.id,r.settings,r.route_key,t.port AS tcp,u.port AS udp FROM public_routes r
+             LEFT JOIN public_web_ports t ON t.route_id=r.id AND t.protocol='tcp'
+             LEFT JOIN public_web_ports u ON u.route_id=r.id AND u.protocol='udp'
+             WHERE r.id>? ORDER BY r.id LIMIT 128",
+        );
+        let mut after = String::new();
+        loop {
+            let count = native_read!(self, pool, {
+                let rows = sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                    .bind(&after)
+                    .fetch_all(pool)
+                    .await?;
+                for row in &rows {
+                    after = row.try_get_unchecked("id")?;
+                    let settings: String = row.try_get_unchecked("settings")?;
+                    let config = super::settings::decode(&settings)
+                        .with_context(|| format!("业务路由 {after} 配置无效"))?;
+                    config.validate_listener_port().with_context(|| {
+                        format!("业务路由 {after} 缺少有效端口，不支持当前数据格式")
+                    })?;
+                    ensure!(
+                        super::route_key(&config)?
+                            == row.try_get_unchecked::<String, _>("route_key")?,
+                        "业务路由 {after} 的匹配键与当前规则不一致，已保留原始数据"
+                    );
+                    let port = config.listener_port().map(i64::from);
+                    ensure!(
+                        port == row.try_get::<Option<i64>, _>("tcp")?
+                            && port.filter(|_| config.web_http3)
+                                == row.try_get::<Option<i64>, _>("udp")?,
+                        "业务路由 {after} 的端口记录不完整或格式不受支持，已保留原始数据"
+                    );
+                }
+                rows.len()
+            });
+            if count < 128 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// 管理台批量核对账号下仍有授权的已启用路由，不能以共享端口已监听代替授权。
+    pub async fn permitted_public_route_ids(&self, owner: &str) -> Result<HashSet<String>> {
+        let statement = format!(
+            "SELECT r.id FROM public_routes r
+             JOIN public_web_ports p ON p.route_id=r.id AND p.protocol='tcp'
+             JOIN ingress_port_pool pool ON pool.port=p.port
+             JOIN ingress_port_groups g ON g.id=pool.group_id
+             WHERE r.owner=? AND r.enabled=1 AND {}",
+            self.route_grant_condition()
+        );
+        let statement = self.adapt_sql(&statement);
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("id"))
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
     /// 查询共享端口的 TCP 业务协议和可选的 HTTP/3 监听。
     pub async fn enabled_web_ports(&self) -> Result<Vec<PublicListenerPort>> {
-        let statement = "SELECT p.port, r.kind, COUNT(q.route_id) AS http3
+        let statement = format!(
+            "SELECT p.port, r.kind, COUNT(q.route_id) AS http3
              FROM public_web_ports p JOIN public_routes r ON r.id=p.route_id
              JOIN ingress_port_pool pool ON pool.port=p.port
              JOIN ingress_port_groups g ON g.id=pool.group_id
              LEFT JOIN public_web_ports q ON q.route_id=p.route_id AND q.protocol='udp'
-             WHERE p.protocol='tcp' AND r.enabled=1 AND pool.enabled=1 AND g.enabled=1
-             AND (g.scope='global' OR (g.scope='account' AND g.assignee=r.owner)
-                  OR (g.scope='provider' AND g.assignee=r.provider))
-             GROUP BY p.port,r.kind ORDER BY p.port,r.kind";
+             WHERE p.protocol='tcp' AND r.enabled=1 AND {}
+             GROUP BY p.port,r.kind ORDER BY p.port,r.kind",
+            self.route_grant_condition()
+        );
         native_read!(self, pool, {
-            sqlx::query(statement)
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
                 .fetch_all(pool)
                 .await?
                 .into_iter()
@@ -126,6 +170,9 @@ impl Database {
                     let kind = row.try_get_unchecked::<String, _>("kind")?;
                     let kind = match kind.as_str() {
                         "http" => PublicKind::Http,
+                        "https" => PublicKind::Https,
+                        "ws" => PublicKind::Ws,
+                        "wss" => PublicKind::Wss,
                         "tcpmux" => PublicKind::Tcpmux,
                         _ => anyhow::bail!("共享端口上的业务类型无效 {kind}"),
                     };

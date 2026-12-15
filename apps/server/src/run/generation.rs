@@ -53,10 +53,6 @@ pub(super) async fn run(
         ws_tls_relay,
         relay_tuning,
         p2p_probe,
-        http_proxy,
-        https_proxy,
-        https_terminate,
-        public_listen_always,
         public_trusted_proxy_ip,
         native_trusted_proxy_ip,
         native_bind,
@@ -82,9 +78,6 @@ pub(super) async fn run(
         ("指标", metrics.address()),
         ("TCP/TLS 中继", tcp_relay),
         ("WS 内层 TLS 中继", ws_tls_relay),
-        ("HTTP 代理", http_proxy),
-        ("HTTPS 透传", https_proxy),
-        ("HTTPS 终止", https_terminate),
         ("SSH 网关", ssh_gateway_listen),
     ]);
     endpoints.extend(hooks.reserved_endpoints());
@@ -143,13 +136,6 @@ pub(super) async fn run(
     let ingress = IngressListeners::bind(gateway_addr, control, relay, device_web).await?;
     let gateway_addr = ingress.visitor_addr()?;
     let management = ManagementListeners::bind(admin_addr, rotation.subscribe()).await?;
-    let public_config = gateway::PublicListenerConfig {
-        http: http_proxy,
-        https: https_proxy,
-        termination: https_terminate,
-    };
-    let mut public = gateway::PublicListeners::configure(public_config, public_listen_always)?
-        .with_trusted_proxies(public_trusted_proxies);
     let rx = rotation.subscribe();
     let relay_tls = rx.borrow().clone();
     let stream_relays = gateway::StreamRelayListeners::bind(tcp_relay, ws_tls_relay).await?;
@@ -248,6 +234,9 @@ pub(super) async fn run(
     }
     let control_routes =
         ingress::ControlRoutes::new(frp_listener.as_ref(), neutrino_listener.as_ref());
+    // 系统和兼容协议入口就绪后，再根据已启用的业务路由恢复共享监听。
+    let mut public =
+        gateway::PublicListeners::new(native_bind).with_trusted_proxies(public_trusted_proxies);
     public.initialize(state.clone(), hooks.clone()).await?;
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;

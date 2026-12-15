@@ -1,7 +1,7 @@
 //! 公网 HTTP 入口按明确协商的 HTTP 版本启动连接，并共享路由处理。
 
 use super::{HEAD_TIMEOUT, MAX_BUFFER, MAX_HEADERS, Switched, proxy};
-use crate::public_ingress::{IngressPeer, PublicIngress};
+use crate::public_ingress::{IngressPeer, PublicIngress, tcpmux};
 use anyhow::{Context, Result};
 use hyper::{body::Incoming, service::service_fn};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 use tunnel_storage::normalize_public_host;
 
@@ -29,7 +29,7 @@ pub(in crate::public_ingress) enum Alpn {
     Http2,
 }
 
-/// TLS 绑定 SNI 与 ALPN。明文入口按首帧区分 HTTP/1 和 HTTP/2 prior knowledge。
+/// TLS 绑定 SNI 与 ALPN，仅在明文连接的首个请求识别 CONNECT。
 pub(in crate::public_ingress) async fn serve<I>(
     io: I,
     peer: IngressPeer,
@@ -39,6 +39,25 @@ pub(in crate::public_ingress) async fn serve<I>(
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let mut incoming = Prefixed::new(io);
+    let protocol = if let Some((_, alpn)) = tls {
+        alpn
+    } else {
+        let deadline = Instant::now() + tcpmux::HANDSHAKE_TIMEOUT;
+        if timeout(HEAD_TIMEOUT, incoming.starts_with(H2_PREFACE))
+            .await
+            .context("识别 HTTP 版本超时")??
+        {
+            Alpn::Http2
+        } else {
+            match timeout_at(deadline, incoming.starts_with(b"CONNECT ")).await {
+                Ok(Ok(true)) => return tcpmux::connect(incoming, peer, &routing, deadline).await,
+                Ok(Ok(false)) => Alpn::Http1,
+                Ok(Err(error)) => return Err(error.into()),
+                Err(_) => return tcpmux::request_timeout(&mut incoming).await,
+            }
+        }
+    };
     let tls_host = tls
         .map(|(host, _)| normalize_public_host(host))
         .transpose()?
@@ -61,14 +80,6 @@ where
             )
         }
     });
-    let mut incoming = Prefixed::new(io);
-    let protocol = if let Some((_, alpn)) = tls {
-        alpn
-    } else {
-        timeout(HEAD_TIMEOUT, incoming.detect())
-            .await
-            .context("识别 HTTP 版本超时")??
-    };
     timeout(CONNECTION_LIFETIME, async {
         let io = TokioIo::new(incoming);
         match protocol {
@@ -124,15 +135,16 @@ impl<I> Prefixed<I> {
 }
 
 impl<I: AsyncRead + Unpin> Prefixed<I> {
-    async fn detect(&mut self) -> io::Result<Alpn> {
-        while self.length < self.prefix.len() {
+    /// 仅当已读分片仍然匹配时等待后续字节，复用上一次判别留下的前缀。
+    async fn starts_with(&mut self, expected: &[u8]) -> io::Result<bool> {
+        while self.length < expected.len() && expected.starts_with(&self.prefix[..self.length]) {
             let count = self.inner.read(&mut self.prefix[self.length..]).await?;
-            self.length += count;
-            if count == 0 || !H2_PREFACE.starts_with(&self.prefix[..self.length]) {
-                return Ok(Alpn::Http1);
+            if count == 0 {
+                return Ok(false);
             }
+            self.length += count;
         }
-        Ok(Alpn::Http2)
+        Ok(self.prefix[..self.length].starts_with(expected))
     }
 }
 

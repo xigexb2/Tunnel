@@ -12,11 +12,7 @@ mod work;
 
 use crate::{ServerHooks, TrustedProxyPeers};
 use anyhow::{Result, ensure};
-use std::{
-    net::{IpAddr, SocketAddr},
-    ops::Deref,
-    sync::Arc,
-};
+use std::{net::SocketAddr, ops::Deref, sync::Arc};
 use tokio::sync::Semaphore;
 use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
@@ -24,9 +20,7 @@ use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public
 pub use health::HealthSnapshot;
 pub use http3::{AdminHttp3, RequestBody as Http3RequestBody};
 pub use https::identity::validate_uploaded_certificate;
-pub use listeners::{
-    PublicEndpoints, PublicListenerConfig, PublicListenerReservation, PublicListeners,
-};
+pub use listeners::{PublicEndpoints, PublicListenerReservation, PublicListeners};
 
 const MAX_WORK_STREAMS: usize = 1024;
 
@@ -172,20 +166,7 @@ impl PublicIngress {
         if kind.is_socket() {
             return self.select_socket(kind, host, path, peer).await;
         }
-        let mut candidates = Vec::with_capacity(4);
-        if host.parse::<IpAddr>().is_err() {
-            let mut labels = host;
-            while let Some((_, suffix)) = labels.split_once('.') {
-                if !suffix.contains('.') {
-                    break;
-                }
-                candidates.push(format!("*.{suffix}"));
-                labels = suffix;
-            }
-        }
-        // 先处理精确记录，随后从最近的通配域逐级查找
-        candidates.push(host.to_owned());
-        candidates.rotate_right(1);
+        let candidates = tunnel_storage::public_host_candidates(host);
         let domains = self.state.db.public_domain_candidates(&candidates).await?;
         let mut owner = None;
         for host in candidates {
@@ -197,14 +178,11 @@ impl PublicIngress {
                 // 已登记的精确名称不能降级至另一个账号的通配目标
                 break;
             }
-            let database = &self.state.db;
-            let routes = if matches!(kind, PublicKind::Http | PublicKind::Tcpmux) {
-                database
-                    .public_routes_for_listener(&host, kind, peer.actual_local_port)
-                    .await?
-            } else {
-                database.public_routes_for_host(&host, kind).await?
-            };
+            let routes = self
+                .state
+                .db
+                .public_routes_for_listener(&host, kind, peer.actual_local_port)
+                .await?;
             let route = routes
                 .into_iter()
                 .filter(|route| kind != PublicKind::Http || peer.matches_web_route(&route.config))

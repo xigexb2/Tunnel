@@ -11,16 +11,16 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::json;
-use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::{ListenerProbe, NativeIngress, PublicEndpoints};
 use tunnel_protocol::Kind;
 use tunnel_session::State;
-use tunnel_storage::{PublicKind, PublicRouteConfig};
+use tunnel_storage::PublicRouteConfig;
 
-#[derive(Default, Serialize)]
-struct AvailablePort {
-    port: u16,
+#[derive(Serialize)]
+pub(super) struct AvailablePort {
+    pub(super) port: u16,
     http: bool,
     https: bool,
     http3: bool,
@@ -34,75 +34,56 @@ pub(super) async fn available(
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let ports = candidates(&state, &native, &endpoints, &account.username, true).await?;
+    Ok(Json(json!(ports)))
+}
+
+/// 共享端口复用已有 TCP 监听。只有 Web 请求需要额外判断同号 UDP 的 HTTP/3 资格。
+pub(super) async fn candidates(
+    state: &State,
+    native: &NativeIngress,
+    endpoints: &PublicEndpoints,
+    owner: &str,
+    check_http3: bool,
+) -> Result<Vec<AvailablePort>, ApiError> {
     let _guard = state.mapping_gate.read().await;
-    let http = state
-        .db
-        .available_web_ports(&account.username)
-        .await
-        .map_err(failure)?;
-    let tcpmux = state
-        .db
-        .available_web_ports_for(&account.username, PublicKind::Tcpmux)
-        .await
-        .map_err(failure)?;
-    let mut ports = BTreeMap::new();
-    for (port, http3) in http {
-        ports.insert(
-            port,
-            AvailablePort {
-                port,
-                http: true,
-                https: true,
-                http3,
-                tcpmux: false,
-            },
-        );
-    }
-    for (port, _) in tcpmux {
-        ports
-            .entry(port)
-            .or_insert_with(|| AvailablePort {
-                port,
-                ..Default::default()
-            })
-            .tcpmux = true;
-    }
-    let Some((ip, running)) = endpoints.web_port_snapshot().await else {
-        return Ok(Json(json!([])));
+    let ports = state.db.available_web_ports(owner).await.map_err(failure)?;
+    let Some((ip, running)) = endpoints.web_port_snapshot() else {
+        return Ok(Vec::new());
     };
-    let mut available = Vec::new();
+    let mut available = Vec::with_capacity(ports.len());
     let sockets = ListenerProbe::default();
     let compat = native.compat_port_occupation();
     let _probe = PROBE_GATE.lock().await;
-    for (index, mut item) in ports.into_values().enumerate() {
+    for (index, (port, http3)) in ports.into_iter().enumerate() {
         if index != 0 && index % 128 == 0 {
             tokio::task::yield_now().await;
         }
-        if !native.allows_port(item.port) {
+        let (compat_tcp, compat_udp) = compat.get(&port).copied().unwrap_or_default();
+        if !native.allows_port(port) || compat_tcp {
             continue;
         }
-        let (compat_tcp, compat_udp) = compat.get(&item.port).copied().unwrap_or_default();
-        if compat_tcp {
+        let address = SocketAddr::new(ip, port);
+        let (tcp, udp) = running
+            .get(&port)
+            .map(|(kinds, udp)| (!kinds.is_empty(), *udp))
+            .unwrap_or_default();
+        if !tcp && !bind_available(&sockets, Kind::Tcp, address).map_err(failure)? {
             continue;
         }
-        let address = SocketAddr::new(ip, item.port);
-        let (tcp, udp) = running.get(&item.port).copied().unwrap_or_default();
-        if let Some(kind) = tcp {
-            item.http &= kind == PublicKind::Http;
-            item.https &= kind == PublicKind::Http;
-            item.tcpmux &= kind == PublicKind::Tcpmux;
-        } else if !bind_available(&sockets, Kind::Tcp, address).map_err(failure)? {
-            continue;
-        }
-        item.http3 = item.https
-            && item.http3
+        let http3 = check_http3
+            && http3
             && !compat_udp
             && (udp || bind_available(&sockets, Kind::Udp, address).map_err(failure)?);
-        if item.http || item.tcpmux {
-            available.push(item);
-        }
+        available.push(AvailablePort {
+            port,
+            http: true,
+            https: true,
+            http3,
+            tcpmux: true,
+        });
     }
-    Ok(Json(json!(available)))
+    Ok(available)
 }
 
 pub(super) async fn validate(
@@ -113,9 +94,10 @@ pub(super) async fn validate(
     creating: bool,
 ) -> Result<(), ApiError> {
     config.normalize().map_err(failure)?;
-    let Some(port) = config.listen_port else {
-        return Ok(());
-    };
+    let port = config.listener_port().ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "请从端口池选择业务监听端口",
+    ))?;
     if !native.allows_port(port) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
     }
@@ -195,7 +177,7 @@ pub(crate) async fn revoke_unpermitted(
             if (ports.is_empty()
                 || route
                     .config
-                    .listen_port
+                    .listener_port()
                     .is_some_and(|port| ports.contains(&port)))
                 && !state
                     .db

@@ -1,12 +1,24 @@
-//! Web 和 TCPMUX 使用同一端口池，同号 TCP 监听只能使用一种业务协议。
+//! 业务路由共享端口池，独占映射与共享入口在同一个写事务中互斥。
 
 use super::{PublicKind, PublicRoute, PublicRouteConfig};
 use crate::{
     Backend, Database, PortScope,
     repository::{NativeTransaction, native_read, native_transaction},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sqlx::Row;
+
+/// 向管理端传递可公开的业务路由冲突原因。
+#[derive(Debug)]
+pub struct PublicRouteConflict(pub &'static str);
+
+impl std::fmt::Display for PublicRouteConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for PublicRouteConflict {}
 
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_web_ports (
@@ -28,6 +40,35 @@ pub struct PublicListenerPort {
 }
 
 impl Database {
+    /// 监听恢复和状态查询都须确认全部目标授权，端口组可能在路由创建后收窄范围。
+    pub(super) fn route_grant_condition(&self) -> String {
+        // 两类目标列表互斥，普通路由的主目标另存于 provider 列。
+        let members = match self.backend {
+            Backend::Sqlite => {
+                "NOT EXISTS (
+                SELECT 1 FROM json_each(COALESCE(json_extract(r.settings,'$.targets'),
+                    json_extract(r.settings,'$.backends'),'[]')) member
+                WHERE json_extract(member.value,'$.provider')<>g.assignee)"
+            }
+            Backend::Postgres => {
+                "NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements(COALESCE(CAST(r.settings AS jsonb)->'targets',
+                    CAST(r.settings AS jsonb)->'backends','[]'::jsonb)) member
+                WHERE member->>'provider'<>g.assignee)"
+            }
+            Backend::Mysql => {
+                "JSON_CONTAINS(JSON_ARRAY(g.assignee),
+                COALESCE(JSON_EXTRACT(r.settings,'$.targets[*].provider'),
+                    JSON_EXTRACT(r.settings,'$.backends[*].provider'),JSON_ARRAY()))=1"
+            }
+        };
+        format!(
+            "pool.enabled=1 AND g.enabled=1 AND (g.scope='global'
+            OR (g.scope='account' AND g.assignee=r.owner)
+            OR (g.scope='provider' AND g.assignee=r.provider AND {members}))"
+        )
+    }
+
     pub async fn active_web_port_routes(
         &self,
         after: &str,
@@ -51,18 +92,6 @@ impl Database {
     }
 
     pub async fn available_web_ports(&self, owner: &str) -> Result<Vec<(u16, bool)>> {
-        self.available_web_ports_for(owner, PublicKind::Http).await
-    }
-
-    pub async fn available_web_ports_for(
-        &self,
-        owner: &str,
-        kind: PublicKind,
-    ) -> Result<Vec<(u16, bool)>> {
-        ensure!(
-            matches!(kind, PublicKind::Http | PublicKind::Tcpmux),
-            "业务协议不支持共用端口池"
-        );
         let statement = self.sql(
             "SELECT p.port, CASE WHEN EXISTS (
                 SELECT 1 FROM native_port_claims n WHERE n.port=p.port AND n.kind='udp'
@@ -76,24 +105,18 @@ impl Database {
                 AND NOT EXISTS (
                     SELECT 1 FROM native_port_claims n WHERE n.port=p.port AND n.kind='tcp'
                 )
-                AND NOT EXISTS (
-                    SELECT 1 FROM public_web_ports w JOIN public_routes r ON r.id=w.route_id
-                    WHERE w.port=p.port AND w.protocol='tcp' AND r.enabled=1 AND r.kind<>?
-                )
              ORDER BY p.port",
         );
         native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(owner)
-                .bind(kind.name())
                 .fetch_all(pool)
                 .await?
                 .into_iter()
                 .map(|row| {
                     let port = row.try_get::<i64, _>("port")?;
-                    let http3 =
-                        kind == PublicKind::Http && row.try_get_unchecked::<i32, _>("http3")? != 0;
+                    let http3 = row.try_get_unchecked::<i32, _>("http3")? != 0;
                     Ok((u16::try_from(port)?, http3))
                 })
                 .collect()
@@ -126,11 +149,9 @@ impl Database {
         tx: &mut NativeTransaction,
         owner: &str,
         config: &PublicRouteConfig,
-        previous: Option<&PublicRouteConfig>,
+        previous: Option<&PublicRoute>,
     ) -> Result<()> {
-        let Some(port) = config.listen_port else {
-            return Ok(());
-        };
+        let port = config.listener_port().context("路由缺少业务监听端口")?;
         ensure!(
             self.lock_pool_port(tx, port).await?,
             "请从端口池选择监听端口"
@@ -157,9 +178,9 @@ impl Database {
         // 允许停用保留原引用，用于收回端口授权后的配置整理。
         let existing_reference = !config.enabled
             && previous.is_some_and(|old| {
-                old.listen_port == config.listen_port
-                    && old.web_http3 == config.web_http3
-                    && old.members().eq(config.members())
+                old.config.listener_port() == Some(port)
+                    && old.config.web_http3 == config.web_http3
+                    && old.config.members().eq(config.members())
             });
         ensure!(
             scope_permitted || existing_reference,
@@ -169,7 +190,8 @@ impl Database {
             return Ok(());
         }
         ensure!(enabled, "该业务监听端口已停用");
-        self.check_listener_kind(tx, port, config.kind).await?;
+        self.check_tls_share(tx, port, config, previous.map_or("", |old| &old.id))
+            .await?;
         let occupied = self.sql(match self.backend {
             Backend::Sqlite => {
                 "SELECT port FROM native_port_claims WHERE port=? AND (kind='tcp' OR ?=1) LIMIT 1"
@@ -188,36 +210,8 @@ impl Database {
         });
         ensure!(
             !in_use,
-            "监听端口的 TCP 或 HTTP/3 所需 UDP 已被原生映射占用"
+            PublicRouteConflict("监听端口的 TCP 或 HTTP/3 所需 UDP 已被原生映射占用")
         );
-        Ok(())
-    }
-
-    async fn check_listener_kind(
-        &self,
-        tx: &mut NativeTransaction,
-        port: u16,
-        kind: PublicKind,
-    ) -> Result<()> {
-        let statement = self.sql(match self.backend {
-            Backend::Sqlite => {
-                "SELECT w.port FROM public_web_ports w JOIN public_routes r ON r.id=w.route_id
-                 WHERE w.port=? AND w.protocol='tcp' AND r.enabled=1 AND r.kind<>? LIMIT 1"
-            }
-            Backend::Mysql | Backend::Postgres => {
-                "SELECT w.port FROM public_web_ports w JOIN public_routes r ON r.id=w.route_id
-                 WHERE w.port=? AND w.protocol='tcp' AND r.enabled=1 AND r.kind<>? LIMIT 1 FOR UPDATE"
-            }
-        });
-        let conflict = native_transaction!(tx, connection, {
-            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*statement))
-                .bind(i64::from(port))
-                .bind(kind.name())
-                .fetch_optional(connection)
-                .await?
-                .is_some()
-        });
-        ensure!(!conflict, "业务端口已被其他协议的路由使用");
         Ok(())
     }
 
@@ -229,24 +223,45 @@ impl Database {
         key: &str,
         except_id: &str,
     ) -> Result<()> {
-        if config.listen_port.is_none() {
-            return Ok(());
-        }
+        let alternate = if config.kind == PublicKind::Http
+            && config.enabled
+            && (!config.web_tls || config.force_https)
+        {
+            super::routes::listener_route_key(config, !config.web_tls)?
+        } else {
+            String::new()
+        };
         let statement = self.sql(
-            "SELECT id FROM public_routes WHERE host=? AND owner=? AND kind=? AND route_key=? AND id<>?",
+            "SELECT route_key,settings,enabled FROM public_routes
+             WHERE host=? AND owner=? AND kind=? AND route_key IN (?,?) AND id<>?",
         );
-        let exists = native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+        native_transaction!(tx, connection, {
+            let routes = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&config.host)
                 .bind(owner)
                 .bind(config.kind.name())
                 .bind(key)
+                .bind(&alternate)
                 .bind(except_id)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
+                .fetch_all(connection)
+                .await?;
+            for row in routes {
+                ensure!(
+                    row.try_get_unchecked::<String, _>("route_key")? != key,
+                    PublicRouteConflict("该端口和域名已有同一匹配条件的路由")
+                );
+                if row.try_get::<i64, _>("enabled")? != 0 {
+                    let settings: String = row.try_get_unchecked("settings")?;
+                    let other = super::settings::decode(&settings)?;
+                    ensure!(
+                        !config.force_https && !other.force_https,
+                        PublicRouteConflict(
+                            "同一匹配条件的 HTTP 路由与强制 HTTPS 跳转不能同时启用"
+                        )
+                    );
+                }
+            }
         });
-        ensure!(!exists, "该端口和域名已有同一匹配条件的路由");
         Ok(())
     }
 
@@ -263,7 +278,7 @@ impl Database {
                 .execute(connection)
                 .await?;
         });
-        if let Some(port) = config.listen_port {
+        if let Some(port) = config.listener_port() {
             let insert =
                 self.sql("INSERT INTO public_web_ports(route_id,protocol,port) VALUES(?,?,?)");
             for protocol in ["tcp", "udp"]

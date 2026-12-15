@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
 };
 use tunnel_protocol::{http_headers, proxy_protocol, relay_protocol::RelayProtocol};
 
@@ -33,11 +33,6 @@ impl PublicKind {
     }
     pub fn is_socket(self) -> bool {
         matches!(self, Self::Ws | Self::Wss)
-    }
-
-    /// WS 和 WSS 与 HTTP 共享监听器生命周期。
-    pub fn listener_kind(self) -> Self {
-        if self.is_socket() { Self::Http } else { self }
     }
 }
 
@@ -300,15 +295,25 @@ impl PublicRouteConfig {
         Ok(())
     }
 
-    /// Web 反向代理和 TCPMUX 必须指定端口池中的监听端口。
-    pub fn validate_listener_port(&self) -> Result<()> {
-        match self.kind {
-            PublicKind::Http | PublicKind::Tcpmux => ensure!(
-                self.listen_port.is_some_and(|port| port != 0),
-                "请从端口池选择 Web 或 TCPMUX 业务监听端口"
-            ),
-            _ => ensure!(self.listen_port.is_none(), "该协议未使用共享业务监听端口"),
+    /// WebSocket 路径沿用父入口端口，其余业务直接从路由取端口。
+    pub fn listener_port(&self) -> Option<u16> {
+        if self.kind.is_socket() {
+            self.port
+        } else {
+            self.listen_port
         }
+    }
+
+    /// 每种业务都必须绑定唯一明确的端口池资源。
+    pub fn validate_listener_port(&self) -> Result<()> {
+        ensure!(
+            self.listener_port().is_some_and(|port| port != 0),
+            "请从端口池选择有效的业务监听端口"
+        );
+        ensure!(
+            self.port.is_none() || self.listen_port.is_none(),
+            "入口端口与路由监听端口不能同时指定"
+        );
         Ok(())
     }
 
@@ -352,29 +357,4 @@ impl PublicRoute {
     pub fn runtime_path(&self) -> String {
         format!("/_xigexb/public/{}", self.id)
     }
-}
-
-/// 域名比较使用 ASCII 大小写折叠，且接受 DNS 绝对名称的一个末尾点
-pub fn normalize_public_host(host: &str) -> Result<String> {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    ensure!(!host.is_empty() && host.len() <= 253, "域名长度无效");
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return Ok(ip.to_string());
-    }
-    let mut count = 0;
-    for label in host.split('.') {
-        count += 1;
-        ensure!(
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-            "域名标签无效，国际化域名应使用 Punycode"
-        );
-    }
-    ensure!(count <= 32, "域名标签数超过 32");
-    Ok(host.to_ascii_lowercase())
 }

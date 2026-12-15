@@ -1,23 +1,21 @@
 //! TCPMUX 入口使用 CONNECT 目标和代理用户名选择已注册的转发路由
 
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, time::Duration};
 
 use anyhow::{Context, Result};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
-    net::TcpStream,
-    time::timeout,
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
+    time::{Instant, timeout, timeout_at},
 };
 use tokio_tungstenite::tungstenite::http::uri::Authority;
 use tunnel_storage::{PublicKind, SecurityProtocol};
-use tunnel_transport::tune_tcp;
 
 use super::{IngressPeer, PublicIngress, basic};
 use crate::server_hooks::AccessRejection;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const OK: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 const BAD_REQUEST: &[u8] =
@@ -34,34 +32,24 @@ const FORBIDDEN: &[u8] =
 const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
-pub(super) async fn serve(
-    mut tcp: TcpStream,
-    remote: SocketAddr,
+/// 共用入口已识别明文 CONNECT，头部解析与前缀识别共用截止时间。
+pub(super) async fn connect(
+    mut tcp: impl AsyncRead + AsyncWrite + Unpin,
+    peer: IngressPeer,
     routing: &PublicIngress,
+    deadline: Instant,
 ) -> Result<()> {
-    let actual_local_port = tcp.local_addr()?.port();
-    let (source, destination) = routing
-        .trusted_proxies
-        .connection_addresses(&mut tcp, remote)
-        .await?;
     let peer = IngressPeer {
-        source,
-        destination,
-        actual_local_port,
         protocol: SecurityProtocol::Tcpmux,
         web: None,
+        ..peer
     };
-    connect(tcp, peer, routing).await
-}
-
-async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress) -> Result<()> {
-    tune_tcp(&tcp);
-    let (bytes, head_end) = match timeout(HANDSHAKE_TIMEOUT, read_head(&mut tcp)).await {
+    let (bytes, head_end) = match timeout_at(deadline, read_head(&mut tcp)).await {
         Ok(Ok(head)) => head,
         Ok(Err(ReadError::Closed)) => return Ok(()),
         Ok(Err(ReadError::Io(error))) => return Err(error.into()),
         Ok(Err(ReadError::TooLarge)) => return reply(&mut tcp, HEAD_TOO_LARGE).await,
-        Err(_) => return reply(&mut tcp, REQUEST_TIMEOUT).await,
+        Err(_) => return request_timeout(&mut tcp).await,
     };
     let request = match parse_head(&bytes[..head_end]) {
         Ok(request) => request,
@@ -139,7 +127,11 @@ async fn connect(mut tcp: TcpStream, peer: IngressPeer, routing: &PublicIngress)
     }
 }
 
-async fn reply(tcp: &mut TcpStream, response: &[u8]) -> Result<()> {
+pub(super) async fn request_timeout(tcp: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+    reply(tcp, REQUEST_TIMEOUT).await
+}
+
+async fn reply(tcp: &mut (impl AsyncWrite + Unpin), response: &[u8]) -> Result<()> {
     timeout(HANDSHAKE_TIMEOUT, tcp.write_all(response))
         .await
         .context("TCPMUX 响应超时")??;
@@ -153,7 +145,9 @@ enum ReadError {
 }
 
 /// 仅读取固定上限的请求头，并保留已经从 socket 取出的业务前缀
-async fn read_head(tcp: &mut TcpStream) -> std::result::Result<(Vec<u8>, usize), ReadError> {
+async fn read_head(
+    tcp: &mut (impl AsyncRead + Unpin),
+) -> std::result::Result<(Vec<u8>, usize), ReadError> {
     let mut bytes = Vec::with_capacity(2048);
     let mut buffer = [0; 2048];
     while bytes.len() < MAX_HEAD_BYTES {

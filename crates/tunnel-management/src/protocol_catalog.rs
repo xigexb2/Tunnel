@@ -1,4 +1,4 @@
-//! 提供业务协议目录与管理员展示标签，入口状态直接读取运行配置
+//! 提供业务协议目录与管理员展示标签，共享入口按业务配置动态启用
 
 use super::{Api, ApiError, auth, failure, write_guard};
 use axum::{
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
 use tunnel_authorization::Permission;
-use tunnel_gateway::{NativeIngress, PublicEndpoints};
+use tunnel_gateway::NativeIngress;
 use tunnel_protocol::{Kind, PrivateKind};
 use tunnel_session::{State, history::now_ms};
 use tunnel_storage::protocol_catalog::{ProtocolId, ProtocolLabel};
@@ -57,25 +57,23 @@ pub(super) fn router() -> Router<Arc<State>> {
 async fn list(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
-    Extension(public): Extension<PublicEndpoints>,
     headers: HeaderMap,
 ) -> Api {
     auth(&state, &headers, Permission::Read).await?;
     let labels = state.db.protocol_labels().await.map_err(failure)?;
     // 目录展示服务端入口可用性，单条映射仍需满足资源与设备权限
+    let enabled = native.config().is_some();
     let native_or_wss = [
-        Ingress::new("原生端口", native.config().is_some()),
-        Ingress::new("WSS 路径", true),
+        Ingress::new("原生端口", enabled),
+        Ingress::new("WS 路径", enabled),
+        Ingress::new("WSS 路径", enabled),
     ];
     let http = [
-        Ingress::new("HTTP 域名", public.http.is_some()),
-        Ingress::new("HTTPS 终止", public.https_terminate.is_some()),
+        Ingress::new("HTTP 域名", enabled),
+        Ingress::new("HTTPS 终止", enabled),
     ];
-    let https = [Ingress::new("HTTPS 透传", public.https.is_some())];
-    let tcpmux = [Ingress::new(
-        "HTTP CONNECT 业务端口",
-        native.config().is_some(),
-    )];
+    let https = [Ingress::new("HTTPS 透传", enabled)];
+    let tcpmux = [Ingress::new("HTTP CONNECT 业务端口", enabled)];
     let private = [Ingress::new("授权中继", true)];
     let xtcp = [
         Ingress::new("P2P 直连探测", state.p2p_enabled.load(Ordering::Acquire)),

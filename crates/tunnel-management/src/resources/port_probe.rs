@@ -53,8 +53,7 @@ pub(super) struct Probe {
     native_ip: IpAddr,
     native_ports: HashMap<u16, (bool, bool)>,
     web_ip: IpAddr,
-    web_ports: HashMap<u16, (Option<PublicKind>, bool)>,
-    socket_ports: [(Option<SocketAddr>, bool); 2],
+    web_ports: HashMap<u16, (Vec<PublicKind>, bool)>,
 }
 
 /// 将当前兼容入口的租约合并到端口资源的占用标志。
@@ -75,7 +74,6 @@ impl Probe {
         let native_ports = native.listening_ports().await;
         let (web_ip, web_ports) = endpoints
             .web_port_snapshot()
-            .await
             .unwrap_or_else(|| (Ipv4Addr::UNSPECIFIED.into(), HashMap::new()));
         Self {
             sockets: ListenerProbe::default(),
@@ -83,38 +81,19 @@ impl Probe {
             native_ports,
             web_ip,
             web_ports,
-            socket_ports: [PublicKind::Ws, PublicKind::Wss]
-                .map(|kind| (endpoints.socket_endpoint(kind), endpoints.listens(kind))),
         }
     }
 
     pub(super) fn check(&self, entry: PortPoolEntry) -> io::Result<CheckedEntry> {
         let port = entry.port;
-        let mut dedicated = self
-            .socket_ports
-            .iter()
-            .filter_map(|(address, running)| {
-                address
-                    .filter(|addr| addr.port() == port)
-                    .map(|addr| (addr, *running))
-            })
-            .peekable();
-        let (tcp_usage, udp_usage) = if dedicated.peek().is_some() {
-            let mut statuses = Vec::with_capacity(2);
-            for (address, running) in dedicated {
-                statuses.push(check_protocol(
-                    &self.sockets,
-                    Kind::Tcp,
-                    [address],
-                    running,
-                    entry.tcp_allocated,
-                )?);
-            }
-            (summarize(statuses), None)
-        } else {
+        let (tcp_usage, udp_usage) = {
             let (native_tcp, native_udp) =
                 self.native_ports.get(&port).copied().unwrap_or_default();
-            let (web_tcp, web_udp) = self.web_ports.get(&port).copied().unwrap_or_default();
+            let (web_tcp, web_udp) = self
+                .web_ports
+                .get(&port)
+                .map(|(kinds, udp)| (!kinds.is_empty(), *udp))
+                .unwrap_or_default();
             let addresses = [self.native_ip, self.web_ip];
             let addresses = addresses.iter().enumerate().filter_map(|(index, ip)| {
                 (index == 0 || self.native_ip != self.web_ip).then_some(SocketAddr::new(*ip, port))
@@ -124,7 +103,7 @@ impl Probe {
                     &self.sockets,
                     Kind::Tcp,
                     addresses.clone(),
-                    native_tcp || web_tcp.is_some(),
+                    native_tcp || web_tcp,
                     entry.tcp_allocated,
                 )?,
                 Some(check_protocol(

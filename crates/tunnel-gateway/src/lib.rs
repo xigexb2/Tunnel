@@ -46,8 +46,8 @@ pub use native::{
 pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{
-    AdminHttp3, HealthSnapshot, Http3RequestBody, PublicEndpoints, PublicListenerConfig,
-    PublicListenerReservation, PublicListeners, validate_uploaded_certificate,
+    AdminHttp3, HealthSnapshot, Http3RequestBody, PublicEndpoints, PublicListenerReservation,
+    PublicListeners, validate_uploaded_certificate,
 };
 use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};

@@ -81,7 +81,7 @@ pub(super) fn register(document: &mut Value) {
         "post":create_route
     });
     paths["/public-routes/ports"] = json!({
-        "get":Access::Read.operation("listPublicWebPorts","读取当前账号可选的 Web 和 TCPMUX 业务端口",&[],None,array("PublicWebPort"))
+        "get":Access::Read.operation("listPublicWebPorts","读取当前账号可选的 Web、HTTPS 透传和 TCPMUX 共享端口",&[],None,array("PublicWebPort"))
     });
     paths["/public-routes/{id}"] = json!({"put":update_route,"delete":delete_route});
 
@@ -146,8 +146,9 @@ fn public_schemas(schemas: &mut Value) {
         json!({
             "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
             "provider":uuid_schema(),"target":{"type":"string"},"enabled":{"type":"boolean"},
-            "port":{"type":"integer","minimum":1,"maximum":65535},
-            "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理和 TCPMUX 必须从端口池选择业务监听端口。"},
+            "ingress_id":uuid_schema(),
+            "port":{"type":"integer","minimum":1,"maximum":65535,"description":"WS/WSS 路径使用所属入口的业务端口。"},
+            "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理、HTTPS 透传和 TCPMUX 必须从端口池选择监听端口。可复用同一个 TCP 端口。"},
             "web_tls":{"type":"boolean","default":false,"description":"启用 HTTPS/WSS，需要有效业务证书"},
             "web_http3":{"type":"boolean","default":false,"description":"HTTPS 路由同时使用同号 UDP 监听 HTTP/3"},
             "targets":{"type":"array","minItems":1,"maxItems":8,"items":object(
@@ -164,10 +165,13 @@ fn public_schemas(schemas: &mut Value) {
         }),
     );
     schemas["PublicRouteConfig"]["if"] = json!({
-        "properties":{"kind":{"enum":["http","tcpmux"]}},
+        "properties":{"kind":{"enum":["http","https","tcpmux"]}},
         "required":["kind"]
     });
-    schemas["PublicRouteConfig"]["then"] = json!({"required":["listen_port"]});
+    schemas["PublicRouteConfig"]["then"] =
+        json!({"required":["listen_port"],"not":{"required":["port"]}});
+    schemas["PublicRouteConfig"]["else"] =
+        json!({"required":["port","targets","ingress_id"],"not":{"required":["listen_port"]}});
     schemas["PublicWebPort"] = object(
         &["port", "http", "https", "http3", "tcpmux"],
         json!({"port":{"type":"integer","minimum":1,"maximum":65535},"http":{"type":"boolean"},
@@ -204,18 +208,10 @@ fn public_schemas(schemas: &mut Value) {
             }))
         }),
     );
-    schemas["PublicListeners"] = object(
-        &["http", "https", "https_terminate"],
-        json!({
-            "http":nullable("string"),"https":nullable("string"),
-            "https_terminate":nullable("string")
-        }),
-    );
     schemas["PublicRoutes"] = object(
-        &["routes", "listener_mode", "endpoints", "bound_endpoints"],
+        &["routes", "listener_mode"],
         json!({
-            "routes":array("PublicRouteState"),"listener_mode":{"enum":["on_demand","always_on"]},
-            "endpoints":reference("PublicListeners"),"bound_endpoints":reference("PublicListeners")
+            "routes":array("PublicRouteState"),"listener_mode":{"const":"on_demand"}
         }),
     );
 }

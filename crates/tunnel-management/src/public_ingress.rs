@@ -114,22 +114,16 @@ async fn create_route(
     )
     .await?;
     let reservation = endpoints
-        .reserve_new_route(&input.config)
-        .await
+        .reserve_route(&input.config)
         .map_err(configuration::listen_error)?;
-    let enabled = input.config.enabled;
     configuration::complete(async move {
         let _guard = guard;
         let change = state
             .db
             .create_public_route(&account.username, input.config, password)
             .await
-            .map_err(failure)?;
-        if enabled {
-            reservation.activate();
-        } else {
-            drop(reservation);
-        }
+            .map_err(configuration::write_error)?;
+        reservation.activate();
         configuration::finish(&state, &endpoints, &change).await;
         Ok(configuration::response(change))
     })
@@ -196,7 +190,6 @@ async fn update_route(
     }
     let reservation = endpoints
         .reserve_route(&input.config)
-        .await
         .map_err(configuration::listen_error)?;
     configuration::complete(async move {
         let owner = &account.username;
@@ -204,7 +197,7 @@ async fn update_route(
             .db
             .update_public_route(&old, input.config, password)
             .await
-            .map_err(failure)?
+            .map_err(configuration::write_error)?
             .ok_or_else(conflict)?;
         reservation.activate();
         let updated = &change.route;

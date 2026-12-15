@@ -1,64 +1,39 @@
-//! 显式绑定每种公共监听，停机时一并取消所有入口任务
+//! 公网业务端口随路由按需监听，管理端只保留运行资源的弱引用。
 
-use super::{HealthSnapshot, PublicIngress, health::HealthChecks, http, https};
+use super::{HealthSnapshot, PublicIngress, health::HealthChecks};
 use crate::{ServerHooks, TrustedProxyPeers};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::{
-    future::pending,
-    net::{Ipv4Addr, SocketAddr},
+    net::IpAddr,
     sync::{Arc, Weak},
 };
-use tokio::net::TcpListener;
 use tunnel_session::State;
-use tunnel_storage::{Database, PublicKind, PublicRoute};
+use tunnel_storage::{Database, PublicRoute};
 
-mod config;
-mod managed;
 mod web;
-pub use config::PublicListenerConfig;
-use managed::Managed;
-pub use managed::PublicListenerReservation;
 
-/// 管理端可查询的公网监听配置、运行状态和后端健康状态
+/// 端口预留受映射写锁保护。事务提交后才开始接入，写入失败时随对象释放。
+#[must_use]
+pub struct PublicListenerReservation(Option<web::Reservation>);
+
+impl PublicListenerReservation {
+    pub fn activate(self) {
+        if let Some(reservation) = self.0 {
+            reservation.activate();
+        }
+    }
+}
+
+/// 管理端可查询的监听和后端健康状态。
 #[derive(Clone, Default)]
 pub struct PublicEndpoints {
-    pub http: Option<SocketAddr>,
-    pub https: Option<SocketAddr>,
-    pub https_terminate: Option<SocketAddr>,
     health: Arc<HealthChecks>,
     socket_ports: Arc<tokio::sync::watch::Sender<()>>,
-    managed: Option<Weak<Managed>>,
     web: Weak<web::Web>,
     routing: Weak<PublicIngress>,
 }
 
 impl PublicEndpoints {
-    pub(super) fn any_configured(&self) -> bool {
-        self.http.is_some() || self.https.is_some() || self.https_terminate.is_some()
-    }
-
-    /// 校验 WS 或 WSS 路由选择了对应协议配置的实际端口
-    pub fn validate_socket_route(&self, config: &tunnel_storage::PublicRouteConfig) -> Result<()> {
-        if config.kind.is_socket() {
-            ensure!(
-                config.port.is_some_and(|port| self
-                    .socket_endpoint(config.kind)
-                    .is_some_and(|endpoint| endpoint.port() == port)),
-                "请选择已配置的 WS/WSS 入口端口"
-            );
-        }
-        Ok(())
-    }
-
-    /// 返回 WS 或 WSS 的入口地址，其他协议与未配置入口返回 `None`
-    pub fn socket_endpoint(&self, kind: PublicKind) -> Option<SocketAddr> {
-        match kind {
-            PublicKind::Ws => self.http,
-            PublicKind::Wss => self.https_terminate,
-            _ => None,
-        }
-    }
-
     pub fn invalidate_socket_ports(&self) {
         self.socket_ports.send_replace(());
     }
@@ -67,64 +42,8 @@ impl PublicEndpoints {
         self.socket_ports.subscribe()
     }
 
-    /// 查询协议入口是否已启用，按需入口须存在活动监听
-    pub fn listens(&self, kind: PublicKind) -> bool {
-        if kind == PublicKind::Tcpmux {
-            return self.web.upgrade().is_some_and(|web| web.listens_kind(kind));
-        }
-        if kind.is_socket() && self.socket_endpoint(kind).is_none() {
-            return false;
-        }
-        let kind = kind.listener_kind();
-        if let Some(managed) = &self.managed {
-            return managed
-                .upgrade()
-                .is_some_and(|managed| managed.listening(kind));
-        }
-        self.configures(kind)
-    }
-
-    fn configures(&self, kind: PublicKind) -> bool {
-        match kind {
-            PublicKind::Http => self.http.is_some() || self.https_terminate.is_some(),
-            PublicKind::Https => self.https.is_some(),
-            PublicKind::Tcpmux => false,
-            PublicKind::Ws => self.http.is_some(),
-            PublicKind::Wss => self.https_terminate.is_some(),
-        }
-    }
-
-    pub fn on_demand(&self) -> bool {
-        self.managed.is_some()
-    }
-
-    /// 调用者持有映射写锁。启用路由在落库前预留内核套接字。
-    pub async fn reserve(
-        &self,
-        kind: PublicKind,
-        enabled: bool,
-    ) -> Result<PublicListenerReservation> {
-        ensure!(
-            !enabled || kind != PublicKind::Tcpmux,
-            "请选择 TCPMUX 业务监听端口"
-        );
-        if !enabled || self.managed.is_none() {
-            return Ok(PublicListenerReservation::empty());
-        }
-        let managed = self
-            .managed
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .context("公网专用入口已停止")?;
-        let routing = self.routing.upgrade().context("公网专用入口尚未初始化")?;
-        managed.reserve(kind.listener_kind(), routing).await
-    }
-
-    /// 关闭最后一条启用路由占用的专用入口。
+    /// 持有映射写锁时，释放最后一条已启用路由不再使用的套接字。
     pub async fn close_unused(&self, db: &Database) -> Result<()> {
-        if let Some(managed) = self.managed.as_ref().and_then(Weak::upgrade) {
-            managed.close_unused(db).await?;
-        }
         if let Some(web) = self.web.upgrade() {
             web.close_unused(&db.enabled_web_ports().await?).await?;
         }
@@ -155,51 +74,23 @@ impl PublicEndpoints {
 }
 
 /// 持有公网监听及路由任务的运行资源，管理端索引只保留弱引用
-#[derive(Default)]
 pub struct PublicListeners {
-    http: Option<TcpListener>,
-    https: Option<TcpListener>,
-    termination: Option<TcpListener>,
+    bind: IpAddr,
     trusted_proxies: TrustedProxyPeers,
-    managed: Option<Arc<Managed>>,
     web: Option<Arc<web::Web>>,
     routing: Option<Arc<PublicIngress>>,
     pub endpoints: PublicEndpoints,
 }
 
 impl PublicListeners {
-    /// 常驻模式立即绑定端口，按需模式延迟到启用路由时预留
-    pub fn configure(config: PublicListenerConfig, always_on: bool) -> Result<Self> {
-        if always_on {
-            return Self::bind_config(config);
+    pub fn new(bind: IpAddr) -> Self {
+        Self {
+            bind,
+            trusted_proxies: Default::default(),
+            web: None,
+            routing: None,
+            endpoints: Default::default(),
         }
-        let mut endpoints = config.endpoints();
-        let managed = Managed::new(config);
-        endpoints.managed = Some(Arc::downgrade(&managed));
-        Ok(Self {
-            endpoints,
-            managed: Some(managed),
-            ..Self::default()
-        })
-    }
-
-    fn bind_config(config: PublicListenerConfig) -> Result<Self> {
-        let (http, http_addr) = bind(config.http, "绑定 HTTP 域名入口")?;
-        let (https, https_addr) = bind(config.https, "绑定 HTTPS 透传入口")?;
-        let (termination, termination_addr) = bind(config.termination, "绑定 HTTPS 终止入口")?;
-        let endpoints = PublicEndpoints {
-            http: http_addr,
-            https: https_addr,
-            https_terminate: termination_addr,
-            ..PublicEndpoints::default()
-        };
-        Ok(Self {
-            http,
-            https,
-            termination,
-            endpoints,
-            ..Self::default()
-        })
     }
 
     /// 初始化运行资源并尝试恢复已启用端口，单个入口恢复失败由维护任务重试
@@ -207,7 +98,8 @@ impl PublicListeners {
         if self.routing.is_some() {
             return Ok(());
         }
-        let web = web::Web::new(Ipv4Addr::UNSPECIFIED.into())?;
+        state.db.validate_public_route_ports().await?;
+        let web = web::Web::new(self.bind)?;
         self.endpoints.web = Arc::downgrade(&web);
         let routing = PublicIngress::new(
             state,
@@ -216,12 +108,6 @@ impl PublicListeners {
             self.trusted_proxies.clone(),
         );
         self.endpoints.routing = Arc::downgrade(&routing);
-        if let Some(managed) = &self.managed {
-            // 各入口故障独立，已保存路由在监听恢复后自动工作。
-            if let Err(error) = managed.recover(routing.clone()).await {
-                tracing::warn!(%error, "公网专用入口启动恢复未完成");
-            }
-        }
         if let Err(error) = web.recover(routing.clone()).await {
             tracing::warn!(%error, "共享业务入口启动恢复未完成");
         }
@@ -247,55 +133,7 @@ impl PublicListeners {
         let routing = self.routing.as_ref().context("公网入口未初始化")?.clone();
         let health = self.endpoints.health.clone();
         let web = self.web.take().context("共享业务入口未初始化")?;
-        let dynamic = web.maintain(routing.clone());
-        if let Some(managed) = self.managed {
-            tokio::try_join!(
-                health.run(routing.clone()),
-                managed.maintain(routing),
-                dynamic,
-            )?;
-        } else {
-            tokio::try_join!(health.run(routing), self.run_bound(), dynamic)?;
-        }
+        tokio::try_join!(health.run(routing.clone()), web.maintain(routing))?;
         Ok(())
     }
-
-    async fn run_bound(self) -> Result<()> {
-        let routing = self.routing.context("公网入口未初始化")?;
-        tokio::try_join!(
-            async {
-                match self.http {
-                    Some(listener) => http::run(listener, routing.clone()).await,
-                    None => pending().await,
-                }
-            },
-            async {
-                match self.https {
-                    Some(listener) => https::run(listener, routing.clone()).await,
-                    None => pending().await,
-                }
-            },
-            async {
-                match self.termination {
-                    Some(listener) => https::run_termination(listener, routing.clone()).await,
-                    None => pending().await,
-                }
-            },
-        )?;
-        Ok(())
-    }
-}
-
-fn bind(
-    address: Option<SocketAddr>,
-    context: &'static str,
-) -> Result<(Option<TcpListener>, Option<SocketAddr>)> {
-    let Some(address) = address else {
-        return Ok((None, None));
-    };
-    let listener = tunnel_transport::bind_tcp_listener(address)
-        .with_context(|| format!("{context} {address}"))?;
-    let actual = listener.local_addr()?;
-    tracing::info!(address = %actual, "{context}成功");
-    Ok((Some(listener), Some(actual)))
 }

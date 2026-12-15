@@ -1,19 +1,19 @@
 //! 管理路由入口下的 URL 路径及转发目标。
 
 use super::super::{configuration, conflict, not_found, owned_route, register_route};
-use super::{Revision, ensure_owned_domain, ingress};
+use super::{Revision, ensure_owned_domain, ingress, web_ports};
 use crate::role_permissions::{RolePermissions, recheck_config_write};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State as AppState},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{PublicEndpoints, ServerHooks};
+use tunnel_gateway::{NativeIngress, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig, PublicSocketTarget};
 use uuid::Uuid;
@@ -28,39 +28,48 @@ pub(super) struct PathInput {
     revision: Option<i64>,
 }
 
-fn path_view(route: PublicRoute) -> serde_json::Value {
+fn path_view(route: PublicRoute, listening: bool) -> serde_json::Value {
     json!({
         "id":route.id, "revision":route.revision, "label":route.config.label, "path":route.config.path,
-        "enabled":route.config.enabled, "targets":route.config.targets,
+        "enabled":route.config.enabled, "listening":listening, "targets":route.config.targets,
     })
 }
 
 pub(super) async fn paths(
     AppState(state): AppState<Arc<State>>,
+    Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    ingress(&state, &account.username, id).await?;
-    let paths: Vec<_> = state
-        .db
-        .public_routes(&account.username)
-        .await
-        .map_err(failure)?
+    let _guard = state.mapping_gate.read().await;
+    let owner = &account.username;
+    ingress(&state, owner, id).await?;
+    let (rows, permitted) = tokio::try_join!(
+        state.db.route_ingress_paths(owner, id),
+        state.db.permitted_public_route_ids(owner),
+    )
+    .map_err(failure)?;
+    let paths: Vec<_> = rows
         .into_iter()
-        .filter(|row| row.config.ingress_id == Some(id))
-        .map(path_view)
+        .map(|row| {
+            let listening = row.config.enabled
+                && permitted.contains(&row.id)
+                && endpoints.listens_route(&row.config);
+            path_view(row, listening)
+        })
         .collect();
     Ok(Json(json!(paths)))
 }
 
 async fn prepare_path(
     state: &State,
-    endpoints: &PublicEndpoints,
+    native: &NativeIngress,
     hooks: &ServerHooks,
     owner: &str,
     id: Uuid,
     input: PathInput,
+    creating: bool,
 ) -> Result<PublicRouteConfig, ApiError> {
     let row = ingress(state, owner, id).await?;
     if input.enabled {
@@ -77,28 +86,19 @@ async fn prepare_path(
     )
     .map_err(failure)?;
     config.ingress_id = Some(id);
-    endpoints.validate_socket_route(&config).map_err(failure)?;
-    if !state
-        .db
-        .public_socket_ports_permitted(owner, &config)
-        .await
-        .map_err(failure)?
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "业务端口未登记、已停用或未授权给全部目标客户端",
-        ));
+    web_ports::validate(state, native, owner, &mut config, creating).await?;
+    if config.enabled || creating {
+        register_route(state, hooks, owner, &mut config).await?;
     }
-    register_route(state, hooks, owner, &mut config).await?;
     Ok(config)
 }
 
 pub(super) async fn create_path(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
-    Extension(permissions): Extension<RolePermissions>,
-    headers: HeaderMap,
+    (Extension(permissions), headers): (Extension<RolePermissions>, HeaderMap),
     Path(id): Path<Uuid>,
     Json(input): Json<PathInput>,
 ) -> Api {
@@ -115,12 +115,10 @@ pub(super) async fn create_path(
         &Method::POST,
     )
     .await?;
-    let config = prepare_path(&state, &endpoints, &hooks, owner, id, input).await?;
+    let config = prepare_path(&state, &native, &hooks, owner, id, input, true).await?;
     let reservation = endpoints
-        .reserve_new_route(&config)
-        .await
+        .reserve_route(&config)
         .map_err(configuration::listen_error)?;
-    let enabled = config.enabled;
     configuration::complete(async move {
         let _guard = guard;
         let owner = &account.username;
@@ -128,14 +126,12 @@ pub(super) async fn create_path(
             .db
             .create_public_route(owner, config, None)
             .await
-            .map_err(failure)?;
-        if enabled {
-            reservation.activate();
-        } else {
-            drop(reservation);
-        }
+            .map_err(configuration::write_error)?;
+        reservation.activate();
         configuration::finish(&state, &endpoints, &change).await;
-        Ok(Json(path_view(change.route)))
+        let listening =
+            change.route.config.enabled && endpoints.listens_route(&change.route.config);
+        Ok(Json(path_view(change.route, listening)))
     })
     .await
 }
@@ -156,9 +152,9 @@ async fn child(
 pub(super) async fn update_path(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(hooks): Extension<ServerHooks>,
-    Extension(permissions): Extension<RolePermissions>,
-    headers: HeaderMap,
+    (Extension(permissions), headers): (Extension<RolePermissions>, HeaderMap),
     Path((id, path_id)): Path<(Uuid, Uuid)>,
     Json(input): Json<PathInput>,
 ) -> Api {
@@ -179,10 +175,9 @@ pub(super) async fn update_path(
     if input.revision != Some(before.revision) {
         return Err(conflict());
     }
-    let config = prepare_path(&state, &endpoints, &hooks, owner, id, input).await?;
+    let config = prepare_path(&state, &native, &hooks, owner, id, input, false).await?;
     let reservation = endpoints
-        .reserve(config.kind, config.enabled)
-        .await
+        .reserve_route(&config)
         .map_err(configuration::listen_error)?;
     configuration::complete(async move {
         let _guard = guard;
@@ -191,7 +186,7 @@ pub(super) async fn update_path(
             .db
             .update_public_route(&before, config, None)
             .await
-            .map_err(failure)?
+            .map_err(configuration::write_error)?
             .ok_or_else(conflict)?;
         reservation.activate();
         state.stop_route(owner, &before.runtime_path()).await;
@@ -202,7 +197,9 @@ pub(super) async fn update_path(
                 .map_err(configuration::release_error)?;
         }
         configuration::finish(&state, &endpoints, &change).await;
-        Ok(Json(path_view(change.route)))
+        let listening =
+            change.route.config.enabled && endpoints.listens_route(&change.route.config);
+        Ok(Json(path_view(change.route, listening)))
     })
     .await
 }

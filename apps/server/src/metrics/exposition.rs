@@ -4,7 +4,6 @@ use super::{BackupSnapshot, Requests, backup_snapshot, process};
 use std::{fmt::Write, time::Duration};
 use tunnel_session::RelayProtocol;
 use tunnel_session::metrics::{WORK_WAIT_BUCKETS_MS, WorkSnapshot};
-use tunnel_storage::PublicKind;
 
 /// 将同一轮采集的网关状态和进程信息序列化为 Prometheus 抓取文本
 pub(super) async fn render(requests: &Requests) -> String {
@@ -87,11 +86,8 @@ pub(super) async fn render(requests: &Requests) -> String {
         ),
         (
             "public_listener_groups_active",
-            "Active public HTTP, HTTPS passthrough and TCPMUX listener groups.",
-            [PublicKind::Http, PublicKind::Https, PublicKind::Tcpmux]
-                .into_iter()
-                .filter(|kind| requests.public.listens(*kind))
-                .count() as u64,
+            "Active public TCP listener groups, counted once per shared port.",
+            requests.public.active_tcp_ports() as u64,
         ),
         (
             "issuer_expiry_timestamp_seconds",

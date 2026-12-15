@@ -9,7 +9,6 @@ use axum::http::Method;
 use serde_json::Value;
 use std::collections::HashMap;
 use tunnel_gateway::HealthSnapshot;
-use tunnel_storage::PublicKind;
 
 pub(super) async fn routes(
     AppState(state): AppState<Arc<State>>,
@@ -26,7 +25,14 @@ pub(super) async fn routes(
     )
     .await;
     let owner = &account.username;
-    let routes = state.db.public_routes(owner).await.map_err(failure)?;
+    let (routes, permitted) = {
+        let _guard = state.mapping_gate.read().await;
+        tokio::try_join!(
+            state.db.public_routes(owner),
+            state.db.permitted_public_route_ids(owner),
+        )
+        .map_err(failure)?
+    };
     let metrics: std::collections::HashMap<_, _> =
         state.route_metrics(owner).await.into_iter().collect();
     let bindings: std::collections::HashMap<_, _> = state
@@ -58,7 +64,8 @@ pub(super) async fn routes(
         .map(|mut route| {
             let path = route.runtime_path();
             let stats = metrics.get(&path);
-            let listening = route.config.enabled && endpoints.listens_route(&route.config);
+            // 共享端口可能继续服务其他账号，单条路由的状态还需核对当前授权。
+            let listening = permitted.contains(&route.id) && endpoints.listens_route(&route.config);
             let members: Vec<_> = route
                 .config
                 .members()
@@ -105,14 +112,7 @@ pub(super) async fn routes(
         .collect();
     Ok(Json(json!({
         "routes": rows,
-        "listener_mode": if endpoints.on_demand() { "on_demand" } else { "always_on" },
-        "endpoints": {"http": endpoints.http, "https": endpoints.https,
-            "https_terminate": endpoints.https_terminate},
-        "bound_endpoints": {
-            "http": endpoints.http.filter(|_| endpoints.listens(PublicKind::Ws)),
-            "https": endpoints.https.filter(|_| endpoints.listens(PublicKind::Https)),
-            "https_terminate": endpoints.https_terminate.filter(|_| endpoints.listens(PublicKind::Wss)),
-        }
+        "listener_mode": "on_demand",
     })))
 }
 

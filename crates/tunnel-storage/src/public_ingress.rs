@@ -8,6 +8,7 @@ mod history;
 pub(crate) mod ingresses;
 mod routes;
 mod settings;
+mod tls_routes;
 pub(crate) mod web_ports;
 
 pub(super) use certificates::CERTIFICATE_SCHEMA;
@@ -15,13 +16,13 @@ pub use certificates::{DomainCertificate, DomainCertificateMaterial};
 pub use config::{
     MAX_PUBLIC_BACKENDS, PublicBackend, PublicHealthCheck, PublicHealthKind, PublicKind,
     PublicRoute, PublicRouteConfig, PublicSocketProtocol, PublicSocketTarget,
-    normalize_public_host,
 };
-pub use domains::{PublicDomain, normalize_public_domain};
+pub use domains::{PublicDomain, normalize_public_domain, normalize_public_host};
 pub use history::PublicRouteChange;
 pub use ingresses::RouteIngress;
 pub(crate) use settings::decode as decode_route_settings;
-pub use web_ports::PublicListenerPort;
+pub use tls_routes::public_host_candidates;
+pub use web_ports::{PublicListenerPort, PublicRouteConflict};
 
 pub(super) const PUBLIC_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_domains (

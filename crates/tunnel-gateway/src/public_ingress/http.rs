@@ -2,7 +2,6 @@
 
 use super::{IngressPeer, PublicIngress, basic};
 use crate::server_hooks::AccessRejection;
-use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode, Version,
@@ -10,14 +9,8 @@ use hyper::{
     header::{ALT_SVC, AUTHORIZATION, CONNECTION, EXPECT, HeaderValue, LOCATION, WWW_AUTHENTICATE},
     upgrade,
 };
-use std::{
-    error::Error,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
-use tunnel_storage::{PublicKind, SecurityProtocol, normalize_public_host};
-use tunnel_transport::accept_tcp;
+use std::{error::Error, sync::Mutex, time::Duration};
+use tunnel_storage::{PublicKind, normalize_public_host};
 
 mod body;
 mod forward;
@@ -29,7 +22,6 @@ use forward::forward;
 pub(super) use server::{Alpn, serve};
 use websocket::Switched;
 
-const MAX_CONNECTIONS: usize = 512;
 const MAX_BUFFER: usize = 32 * 1024;
 const MAX_HEADERS: usize = 96;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -37,35 +29,6 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) type ProxyError = Box<dyn Error + Send + Sync>;
 pub(super) type ProxyBody = UnsyncBoxBody<Bytes, ProxyError>;
 pub(super) type ProxyResponse = Response<ProxyBody>;
-
-pub(super) async fn run(listener: TcpListener, routing: Arc<PublicIngress>) -> Result<()> {
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let mut tasks = JoinSet::new();
-    loop {
-        tokio::select! {
-            received = accept_tcp(&listener) => {
-                let (mut stream, peer) = received.context("接受 HTTP 业务连接")?;
-                let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
-                let routing = routing.clone();
-                tasks.spawn(async move {
-                    let _permit = permit;
-                    tunnel_transport::tune_tcp(&stream);
-                    if let Err(error) = async {
-                        let actual_local_port = stream.local_addr()?.port();
-                        let (source, destination) = routing.trusted_proxies.connection_addresses(&mut stream, peer).await?;
-                        let peer = IngressPeer { source, destination, actual_local_port, protocol: SecurityProtocol::Http, web: None };
-                        serve(stream, peer, routing, None).await
-                    }.await {
-                        tracing::debug!(%error, "HTTP 业务连接已结束");
-                    }
-                });
-            }
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::error!(%error, "HTTP 业务任务异常退出");
-            },
-        }
-    }
-}
 
 /// 已完成安全传输握手的请求复用公网路由和 HTTP 回源。
 pub(super) async fn proxy_secure<B>(
@@ -157,7 +120,7 @@ where
     } else {
         PublicKind::Ws
     };
-    let socket_route = if peer.web.is_none() && client_ws.is_some() && switched.is_some() {
+    let socket_route = if client_ws.is_some() && switched.is_some() {
         routing
             .resolve_socket(socket_kind, &host, &path, user, peer)
             .await

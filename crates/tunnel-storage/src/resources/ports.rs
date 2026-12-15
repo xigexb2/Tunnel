@@ -196,8 +196,8 @@ impl Database {
         owner: &str,
         config: &crate::PublicRouteConfig,
     ) -> Result<bool> {
-        let Some(port) = config.listen_port.or(config.port) else {
-            return Ok(!config.kind.is_socket());
+        let Some(port) = config.listener_port() else {
+            return Ok(false);
         };
         Ok(self
             .port_access(port)

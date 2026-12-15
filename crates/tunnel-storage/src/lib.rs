@@ -53,8 +53,9 @@ pub use public_ingress::acme::{
 pub use public_ingress::{
     DomainCertificate, DomainCertificateMaterial, MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain,
     PublicHealthCheck, PublicHealthKind, PublicKind, PublicListenerPort, PublicRoute,
-    PublicRouteChange, PublicRouteConfig, PublicSocketProtocol, PublicSocketTarget, RouteIngress,
-    normalize_public_domain, normalize_public_host,
+    PublicRouteChange, PublicRouteConfig, PublicRouteConflict, PublicSocketProtocol,
+    PublicSocketTarget, RouteIngress, normalize_public_domain, normalize_public_host,
+    public_host_candidates,
 };
 pub use resources::{
     AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupDeletion,

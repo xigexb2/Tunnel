@@ -76,25 +76,13 @@ pub(crate) struct RunArgs {
     /// 覆盖 XTCP 探测监听地址，默认与访问者 QUIC 共用 UDP
     #[arg(long)]
     p2p_probe: Option<SocketAddr>,
-    /// 专用 WS 业务监听地址
-    #[arg(long)]
-    http_proxy: Option<SocketAddr>,
-    /// 按 SNI 路由的 HTTPS 透传监听地址
-    #[arg(long)]
-    https_proxy: Option<SocketAddr>,
-    /// 专用 WSS 业务监听地址
-    #[arg(long)]
-    https_terminate: Option<SocketAddr>,
-    /// 预先绑定公网专用入口，允许无启用的公网路由时继续监听
-    #[arg(long)]
-    public_listen_always: bool,
     /// 公网 TCP 业务入口信任的上游代理 IP，可重复指定。
     #[arg(long)]
     public_trusted_proxy_ip: Vec<IpAddr>,
     /// 原生 TCP 端口信任的上游代理 IP，可重复指定。
     #[arg(long)]
     native_trusted_proxy_ip: Vec<IpAddr>,
-    /// 原生业务端口监听地址
+    /// 原生端口映射和共享业务路由的监听地址
     #[arg(long, default_value = "0.0.0.0")]
     native_bind: IpAddr,
     /// 同机独立 SSH 网关的认证入口，用于排除原生资源端口冲突

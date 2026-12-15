@@ -1,6 +1,6 @@
 //! 公网域名由管理员授权，路由只能使用本账号登记的域名
 
-use super::{DomainCertificate, normalize_public_host};
+use super::DomainCertificate;
 use crate::{
     Database,
     repository::{native_read, native_transaction},
@@ -53,6 +53,31 @@ domain_row!(SqliteRow, try_get);
 domain_row!(PgRow, try_get);
 // MySQL 的二进制排序规则仍使用 UTF-8 文本解码。
 domain_row!(MySqlRow, try_get_unchecked);
+
+/// 域名比较使用 ASCII 大小写折叠，且接受 DNS 绝对名称的一个末尾点
+pub fn normalize_public_host(host: &str) -> Result<String> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    ensure!(!host.is_empty() && host.len() <= 253, "域名长度无效");
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return Ok(ip.to_string());
+    }
+    let mut count = 0;
+    for label in host.split('.') {
+        count += 1;
+        ensure!(
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "域名标签无效，国际化域名应使用 Punycode"
+        );
+    }
+    ensure!(count <= 32, "域名标签数超过 32");
+    Ok(host.to_ascii_lowercase())
+}
 
 /// 通配记录至少包含两级可控域名
 pub fn normalize_public_domain(domain: &str) -> Result<String> {

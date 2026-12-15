@@ -82,7 +82,7 @@ impl Database {
     pub async fn update_public_route(
         &self,
         previous: &PublicRoute,
-        mut config: PublicRouteConfig,
+        config: PublicRouteConfig,
         password_hash: Option<String>,
     ) -> Result<Option<PublicRouteChange>> {
         ensure!(
@@ -93,6 +93,22 @@ impl Database {
                         && previous.config.port == config.port)),
             "URL 路径必须属于原有路由入口"
         );
+        let mut tx = self.begin_native_security_write(&previous.owner).await?;
+        let change = self
+            .update_public_route_in(&mut tx, previous, config, password_hash)
+            .await?;
+        tx.commit().await?;
+        Ok(change)
+    }
+
+    /// 单条修改和整个 WebSocket 入口改端口时复用相同的校验、修订及历史记录。
+    pub(super) async fn update_public_route_in(
+        &self,
+        tx: &mut NativeTransaction,
+        previous: &PublicRoute,
+        mut config: PublicRouteConfig,
+        password_hash: Option<String>,
+    ) -> Result<Option<PublicRouteChange>> {
         let (owner, id, revision) = (
             previous.owner.as_str(),
             previous.id.as_str(),
@@ -107,14 +123,12 @@ impl Database {
             (false, true) => "enable",
             _ => "update",
         };
-        let mut tx = self.begin_native_security_write(owner).await?;
-        self.check_public_backend_owners(&mut tx, owner, &config)
+        self.check_public_backend_owners(tx, owner, &config).await?;
+        self.check_public_domain_limit(tx, owner, &config.host, id)
             .await?;
-        self.check_public_domain_limit(&mut tx, owner, &config.host, id)
+        self.validate_web_port(tx, owner, &config, Some(previous))
             .await?;
-        self.validate_web_port(&mut tx, owner, &config, Some(&previous.config))
-            .await?;
-        self.check_web_route_key(&mut tx, owner, &config, &key, id)
+        self.check_web_route_key(tx, owner, &config, &key, id)
             .await?;
         let statement = self.sql(
             "UPDATE public_routes SET host=?,kind=?,provider=?,target=?,enabled=?,revision=?,route_key=?,password_hash=?,settings=? \
@@ -122,7 +136,7 @@ impl Database {
              (SELECT 1 FROM clients d JOIN client_owners o ON d.id=o.client_id \
               WHERE o.owner=? AND d.id=?)",
         );
-        let changed = native_transaction!(&mut tx, connection, {
+        let changed = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&config.host)
                 .bind(config.kind.name())
@@ -146,13 +160,10 @@ impl Database {
         if !changed {
             return Ok(None);
         }
-        if previous.config.listen_port.is_some() || config.listen_port.is_some() {
-            self.save_web_port(&mut tx, id, &config).await?;
-        }
+        self.save_web_port(tx, id, &config).await?;
         let route = make_route(id.to_owned(), owner, next, config, password_hash);
         let change = PublicRouteChange::new(route, action, next);
-        self.persist_public_route(&mut tx, &change).await?;
-        tx.commit().await?;
+        self.persist_public_route(tx, &change).await?;
         Ok(Some(change))
     }
 
@@ -258,17 +269,29 @@ fn prepare(config: &mut PublicRouteConfig, password_hash: Option<&str>) -> Resul
         config.username.is_some() == password_hash.is_some_and(|hash| !hash.is_empty()),
         "配置 Basic 用户名时必须配置密码"
     );
+    route_key(config)
+}
+
+fn route_key(config: &PublicRouteConfig) -> Result<String> {
     if config.kind.is_socket() {
         return socket_route_key(config.port.context("路由入口缺少端口")?, &config.path);
     }
-    if let Some(port) = config.listen_port {
+    listener_route_key(config, config.web_tls)
+}
+
+/// 同域名、同端口及同路径的明文与加密 Web 路由各自拥有独立的匹配键。
+pub(super) fn listener_route_key(config: &PublicRouteConfig, tls: bool) -> Result<String> {
+    let port = config.listen_port.context("路由缺少业务监听端口")?;
+    if tls {
         return Ok(pki::fingerprint(&serde_json::to_vec(&(
             port,
             &config.path,
             &config.route_user,
+            "tls",
         ))?));
     }
     Ok(pki::fingerprint(&serde_json::to_vec(&(
+        port,
         &config.path,
         &config.route_user,
     ))?))

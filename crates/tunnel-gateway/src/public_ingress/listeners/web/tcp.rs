@@ -1,6 +1,6 @@
-//! 根据已提交的端口配置处理 Web 或 TCPMUX 连接。
+//! 同端口处理明文 HTTP、CONNECT、WebSocket 与按 SNI 分流的 TLS。
 
-use super::super::super::{IngressPeer, PublicIngress, WebTransport, http, https, tcpmux};
+use super::super::super::{IngressPeer, PublicIngress, WebTransport, http, https};
 use anyhow::{Context, Result};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -9,7 +9,7 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use tunnel_storage::{PublicKind, SecurityProtocol};
+use tunnel_storage::SecurityProtocol;
 use tunnel_transport::accept_tcp;
 
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,7 +19,6 @@ pub(super) async fn run(
     listener: TcpListener,
     routing: Arc<PublicIngress>,
     limit: Arc<Semaphore>,
-    kind: PublicKind,
 ) -> Result<()> {
     let domains = Arc::new(https::domain_tls::DomainTls::default());
     let mut tasks = JoinSet::new();
@@ -32,11 +31,7 @@ pub(super) async fn run(
                 let domains = domains.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    let result = if kind == PublicKind::Tcpmux {
-                        tcpmux::serve(socket, peer, &routing).await
-                    } else {
-                        serve(socket, peer, routing, &domains).await
-                    };
+                    let result = serve(socket, peer, routing, &domains).await;
                     if let Err(error) = result {
                         tracing::debug!(%error, "共享业务 TCP 连接已结束");
                     }
@@ -81,7 +76,7 @@ async fn serve(
         web: Some(web),
     };
     match web {
-        WebTransport::Tls => https::serve_terminated(socket, peer, routing, domains).await,
+        WebTransport::Tls => https::serve(socket, peer, routing, domains).await,
         _ => http::serve(socket, peer, routing, None).await,
     }
 }

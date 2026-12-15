@@ -5,7 +5,6 @@ use super::{
     port_probe::{
         CheckedEntry, INTERVAL_SECONDS, PROBE_GATE, PortPoolProbe, Probe, merge_compat_usage,
     },
-    socket_resource_ports,
 };
 use crate::{Api, ApiError, auth, failure};
 use axum::{
@@ -72,7 +71,6 @@ pub(super) async fn list(
         "groups": groups, "entries": entries, "required": true, "providers": providers,
         "probe_interval_seconds": INTERVAL_SECONDS,
         "allowed_ranges": allowed_ranges(&native),
-        "route_ports": socket_resource_ports(&endpoints).into_iter().flatten().collect::<Vec<_>>(),
         "page": page, "page_size": page_size, "total": total,
     })))
 }

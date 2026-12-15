@@ -1,22 +1,22 @@
 //! 路由入口与 URL 路径按账号归属写入，并复用公网监听和路由撤销机制。
 
-use super::{conflict, not_found};
+use super::{configuration, conflict, not_found, web_ports};
 use crate::{
     Api, ApiError, auth, failure,
-    resources::port_probe::{PROBE_GATE, bind_available},
+    role_permissions::{RolePermissions, recheck_config_write},
     write_guard,
 };
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, put},
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
-use tunnel_gateway::{ListenerProbe, PublicEndpoints};
+use tunnel_gateway::{NativeIngress, PublicEndpoints};
 use tunnel_protocol::Kind;
 use tunnel_session::State;
 use tunnel_storage::{PublicKind, RouteIngress};
@@ -65,18 +65,18 @@ async fn ingress(state: &State, owner: &str, id: Uuid) -> Result<RouteIngress, A
 async fn normalize_ingress(
     state: &State,
     owner: &str,
-    endpoints: &PublicEndpoints,
+    native: &NativeIngress,
     input: IngressInput,
 ) -> Result<RouteIngress, ApiError> {
     let row = RouteIngress::normalized(input.label, &input.host, input.kind, input.port)
         .map_err(failure)?;
-    if endpoints
-        .socket_endpoint(row.kind)
-        .is_none_or(|address| address.port() != row.port)
-    {
+    if !native.allows_port(row.port) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
+    }
+    if native.compat_port_occupied(row.port, Kind::Tcp) {
         return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请选择已配置的 WS/WSS 业务监听端口",
+            StatusCode::CONFLICT,
+            "该端口已由其他 TCP 映射使用",
         ));
     }
     ensure_owned_domain(state, owner, &row.host, row.kind).await?;
@@ -125,31 +125,18 @@ async fn ensure_owned_domain(
 
 async fn ports(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let _guard = state.mapping_gate.read().await;
-    let _probe = PROBE_GATE.lock().await;
-    let mut available = [Vec::new(), Vec::new()];
-    let sockets = ListenerProbe::default();
-    for (kind, ports) in [PublicKind::Ws, PublicKind::Wss]
-        .into_iter()
-        .zip(&mut available)
-    {
-        if let Some(address) = endpoints.socket_endpoint(kind)
-            && (endpoints.listens(kind)
-                || bind_available(&sockets, Kind::Tcp, address).map_err(failure)?)
-            && state
-                .db
-                .public_socket_port_available_to(&account.username, address.port())
-                .await
-                .map_err(failure)?
-        {
-            ports.push(address.port());
-        }
-    }
-    Ok(Json(json!({"ws":available[0],"wss":available[1]})))
+    let ports: Vec<_> =
+        web_ports::candidates(&state, &native, &endpoints, &account.username, false)
+            .await?
+            .into_iter()
+            .map(|item| item.port)
+            .collect();
+    Ok(Json(json!({"ws":ports,"wss":ports})))
 }
 
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
@@ -165,55 +152,101 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn create(
     AppState(state): AppState<Arc<State>>,
-    Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     headers: HeaderMap,
     Json(input): Json<IngressInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
     let _guard = state.mapping_gate.write().await;
-    let row = normalize_ingress(&state, &account.username, &endpoints, input).await?;
-    let _reservation = endpoints
-        .reserve(row.kind, true)
-        .await
-        .map_err(super::configuration::listen_error)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    let row = normalize_ingress(&state, &account.username, &native, input).await?;
+    // 入口只定义域名与协议。第一条路径启用后再绑定端口。
     state
         .db
         .create_route_ingress(&account.username, &row)
         .await
-        .map_err(failure)?;
+        .map_err(configuration::write_error)?;
     Ok(Json(json!(row)))
 }
 
 async fn update(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(input): Json<IngressInput>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let _guard = state.mapping_gate.write().await;
-    let before = ingress(&state, &account.username, id).await?;
+    let owner = &account.username;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        owner,
+        "/api/v1/route-ingresses/{id}",
+        &Method::PUT,
+    )
+    .await?;
+    let before = ingress(&state, owner, id).await?;
     if Some(before.revision) != input.revision {
         return Err(conflict());
     }
-    let mut row = normalize_ingress(&state, &account.username, &endpoints, input).await?;
+    let mut row = normalize_ingress(&state, owner, &native, input).await?;
     row.id.clone_from(&before.id);
     row.revision = before.revision.checked_add(1).ok_or_else(conflict)?;
-    if !state
-        .db
-        .update_route_ingress(&account.username, &before, &row)
-        .await
-        .map_err(failure)?
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "存在 URL 路径的入口只允许修改名称",
-        ));
+    // 同一入口的路径共享一个监听。先占用候选端口，事务失败时预留随作用域释放。
+    let mut reservation = None;
+    if before.port != row.port {
+        let paths = state
+            .db
+            .route_ingress_paths(owner, id)
+            .await
+            .map_err(failure)?;
+        if let Some(mut path) = paths.into_iter().find(|path| path.config.enabled) {
+            path.config.port = Some(row.port);
+            reservation = Some(
+                endpoints
+                    .reserve_route(&path.config)
+                    .map_err(configuration::listen_error)?,
+            );
+        }
     }
-    Ok(Json(json!(row)))
+    configuration::complete(async move {
+        let _guard = guard;
+        let owner = &account.username;
+        let changes = state
+            .db
+            .update_route_ingress(owner, &before, &row)
+            .await
+            .map_err(configuration::write_error)?
+            .ok_or(ApiError(
+                StatusCode::CONFLICT,
+                "入口已变更或仍有路径，含路径时仅可修改名称和端口",
+            ))?;
+        if let Some(reservation) = reservation {
+            reservation.activate();
+        }
+        for change in &changes {
+            let route = &change.route;
+            endpoints.invalidate_health(&route.id);
+            state.stop_route(owner, &route.runtime_path()).await;
+        }
+        let release = if changes.iter().any(|change| change.route.config.enabled) {
+            endpoints.close_unused(&state.db).await
+        } else {
+            Ok(())
+        };
+        for change in &changes {
+            configuration::finish(&state, &endpoints, change).await;
+        }
+        release.map_err(configuration::release_error)?;
+        Ok(Json(json!(row)))
+    })
+    .await
 }
 
 async fn remove(
