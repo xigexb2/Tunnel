@@ -1,17 +1,17 @@
 /**
- * 限制可导入的 YAML 语法和规模，为路由预览保留源行号。
+ * 限制可导入的 YAML 语法和规模，为路由和设备扩展预览保留源行号。
  * 创建时间：2026-12-15T16:54:00+08:00
  * 版本：0.0.3
  * 作者：xigexb
  */
 import { CST, isAlias, isMap, isNode, isScalar, isSeq, Lexer, LineCounter, parseDocument } from 'yaml'
-import { MAX_NGINX_BYTES, SyntaxIssue } from './syntax'
+import { MAX_FILE_BYTES, SyntaxIssue } from './limits'
 
 export type Fields = Record<string, unknown>
 
 /** 导入与导出共用 UTF-8 字节上限，避免产生无法再导入的文件。 */
 function checkSize(source: string) {
-  if (source.length > MAX_NGINX_BYTES || new TextEncoder().encode(source).length > MAX_NGINX_BYTES) {
+  if (source.length > MAX_FILE_BYTES || new TextEncoder().encode(source).length > MAX_FILE_BYTES) {
     throw new SyntaxIssue(1, '配置文件不能超过 256 KiB')
   }
 }
@@ -76,6 +76,6 @@ export function readYaml(source: string) {
     return object
   }
   const root = read(document.contents, 0)
-  if (!fields(root)) throw new SyntaxIssue(1, 'Pingora YAML 顶层需要配置对象')
+  if (!fields(root)) throw new SyntaxIssue(1, '配置文件顶层需要配置对象')
   return { root, positions }
 }

@@ -4,6 +4,7 @@
  * 版本：0.0.3
  * 作者：xigexb
  */
+import { MAX_FILE_BYTES, SyntaxIssue } from '../../config-files/limits'
 import type { PublicRouteConfig } from '../public-api'
 
 export type NginxDiagnostic = { line: number; level: 'warning' | 'error'; message: string }
@@ -15,7 +16,7 @@ export type NginxCandidate = {
 }
 export type NginxResult = { candidates: NginxCandidate[]; diagnostics: NginxDiagnostic[] }
 export type Directive = { name: string; args: string[]; line: number; children?: Directive[] }
-export const MAX_NGINX_BYTES = 256 * 1024
+export { MAX_FILE_BYTES as MAX_NGINX_BYTES, SyntaxIssue }
 
 /** 超出提示上限后明确阻止应用，避免用户错过被截断的错误。 */
 export function report(list: NginxDiagnostic[], line: number, message: string, level: NginxDiagnostic['level'] = 'warning') {
@@ -23,14 +24,9 @@ export function report(list: NginxDiagnostic[], line: number, message: string, l
   else if (list.length === 100) list.push({ line, message: '提示过多，请缩小配置范围后再导入', level: 'error' })
 }
 
-/** 仅传递可直接展示的固定提示，错误消息不携带源配置。 */
-export class SyntaxIssue extends Error {
-  constructor(readonly line: number, message: string) { super(message) }
-}
-
 /** 单次扫描保留空引号参数和指令起始行。只生成语法树，不访问文件系统和网络。 */
 export function readDirectives(raw: string): Directive[] {
-  if (raw.length > MAX_NGINX_BYTES || new TextEncoder().encode(raw).length > MAX_NGINX_BYTES) {
+  if (raw.length > MAX_FILE_BYTES || new TextEncoder().encode(raw).length > MAX_FILE_BYTES) {
     throw new SyntaxIssue(1, '配置文件不能超过 256 KiB')
   }
   const source = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')

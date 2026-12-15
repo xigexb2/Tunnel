@@ -7,7 +7,7 @@
 import type { HttpHeaderRule } from '../../generated/openapi'
 import { validateHeaderRules } from '../../operations/mapping-editor/http-header-rules'
 import type { WebProxy } from '../public-api'
-import { fields, type Fields } from './pingora-yaml'
+import { fields, type Fields } from '../../config-files/yaml'
 import { validateProxy } from './proxy-options'
 import { sensitiveHeader, sensitiveText } from './sensitive'
 
