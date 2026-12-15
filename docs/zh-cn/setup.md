@@ -39,13 +39,13 @@
 
 使用 MySQL 或 PostgreSQL 时，创建专用空数据库并为服务账号授予建表权限。首次启动会建立完整的当前结构。服务端发现不支持的旧格式会拒绝启动。
 
-系统内置两个角色，管理员（`admin`）和用户（`user`）。空库安装只创建管理员账号 `admin`。设置 12–256 字节的初始密码，可使用 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD`、配置项 `admin_password`，也可用 `admin_password_file` 指定密码文件。初始化成功后即可移除这些设置。后续启动从数据库读取已保存的密码哈希，跳过初始密码设置。 [服务端配置](reference.md#服务端配置)
+系统内置两个角色，管理员（`admin`）和用户（`user`）。空库安装只创建管理员账号 `admin`。首次启动前，通过环境变量 `TUNNEL_INIT_ADMIN_PASSWORD` 或命令行参数 `--admin-password` 设置 12–256 字节的初始密码。初始化成功后即可移除该设置，后续启动从数据库读取已保存的密码哈希。 [服务端配置](reference.md#服务端配置)
 
 首次启动时，服务端将离线签发的 Tunnel CA 导入数据库，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
 
-`managed_pki_seed` 仅用于首次导入。之后启动时，服务端从数据库加载当前签发材料。
+将离线签发的 `pki/` 中的三个文件放入服务端工作目录下的 `cert/`。首次导入后，服务端从数据库加载当前签发材料。改用其他目录时，通过 `TUNNEL_CERT_PATH`、`--cert-path` 或配置文件中的 `cert_path` 指定路径。
 
-原生部署执行 `server --config ./server.yml run --managed-pki-seed ./pki`。使用 Compose 时，按服务端部署步骤准备 `.env` 和挂载目录，将 `pki/` 的三个文件放入部署目录的 `cert/`。 [Compose 服务端](../../deploy/README.md#服务端)
+原生部署执行 `server --config ./server.yml run`。使用 Compose 时，按服务端部署步骤准备 `.env`，将 `./cert` 只读挂载到 `/app/cert`。镜像内置启动命令，使用默认目录无需设置证书路径。 [Compose 服务端](../../deploy/README.md#服务端)
 
 在可信网络使用 `http://服务器地址:9650/`，对外通过前置 Nginx 的 HTTPS 入口访问。用 `admin` 和初始密码登录。后续启动沿用原数据库和启动配置。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口) · [证书轮换](operations.md#证书轮换)
 
@@ -72,4 +72,4 @@ KCP 中继默认使用控制地址的主机和 `9654/UDP`。跨主机部署时�
 
 创建原生 TCP 或 UDP 映射前，先在「资源 → 端口资源」登记外部端口。可登记完整的 `1–65535` 端口空间，同一业务端口号可分别用于 TCP 和 UDP。映射启用时仍需满足操作系统端口绑定和权限条件。[原生端口映射示例](examples.md#通过-tcp-端口访问内网-ssh)
 
-TCPMUX 在「穿透映射 → 路由穿透 → 业务路由」中配置。启用路由前，从端口池选择已授权的 TCP 端口。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
+在「穿透映射 → 路由穿透」从端口池选择已授权的 TCP 端口。「业务路由」中的 HTTPS 透传和 TCPMUX 可以与 Web 反向代理、WS 和 WSS 共用同一个端口。网关根据启用的路由动态监听。 [端口复用示例](examples.md#在同一端口接入多种协议) · [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)

@@ -26,7 +26,7 @@
    TUNNEL_INIT_ADMIN_PASSWORD='REPLACE_WITH_ADMIN_PASSWORD'
    ```
 
-2. 在服务端部署目录执行 `mkdir -p cert`。在离线环境生成 ML-DSA-87 根 CA 并签发 Tunnel CA。将 `root.pem`、`issuer.pem` 和 `issuer.key` 放入 `cert/`。根私钥留在离线环境。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
+2. 在服务端部署目录执行 `mkdir -p cert`。在离线环境生成 ML-DSA-87 根 CA 并签发 Tunnel CA。将 `root.pem`、`issuer.pem` 和 `issuer.key` 放入 `cert/`，根私钥留在离线环境。模板把此目录只读挂载到默认路径 `/app/cert`。仅在改用其他容器内路径时设置 `TUNNEL_CERT_PATH`。两端镜像都提供默认启动命令，Compose 无需覆盖。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
 
    ```sh
    sudo install -d -m 0700 -o 10001 -g 10001 backups
@@ -70,7 +70,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到管理套接字。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
-TCPMUX 在管理台的「穿透映射 → 路由穿透 → 业务路由」中创建，从端口池选择监听端口。 [TCPMUX 示例](../docs/zh-cn/examples.md#用-tcpmux-共享-tcp-入口)
+在「穿透映射 → 路由穿透」从端口池选择已授权的业务端口，无需修改服务启动命令。HTTPS 透传、TCPMUX、WS、WSS 和 Web 反向代理可以共用 TCP 入口。启用首条路由时网关绑定端口，停用或删除最后一条时释放。桥接网络下要预先发布所选端口。 [端口复用示例](../docs/zh-cn/examples.md#在同一端口接入多种协议) · [TCPMUX 示例](../docs/zh-cn/examples.md#用-tcpmux-共享-tcp-入口)
 
 XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到提供端所用的工作中继。探测地址按网关主机名解析。容器使用桥接网络时，向客户端开放与探测监听相同的 UDP 端口。
 
@@ -119,7 +119,6 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_HOST -e TUNNEL_DATABASE_URL -e TUNNEL_INIT_ADMIN_PASSWORD \
-  -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/backups:/app/backups" \
   tunnel-local/server:dev
 ```
@@ -136,10 +135,12 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。空库安装需要为 `admin` 提供初始密码，可使用 `admin_password`、`--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 或 `admin_password_file`。后续启动使用数据库保存的密码哈希。在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。空库安装时，将离线签发的三个证书材料文件放入工作目录的 `cert/`，通过 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `--admin-password` 提供管理员初始密码。后续启动从数据库读取签发材料和密码哈希。使用其他证书目录时，设置 `cert_path`、`TUNNEL_CERT_PATH` 或 `--cert-path`。
+
+在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 
 ```sh
-./server --config ./server.yml run --managed-pki-seed ./pki
+./server --config ./server.yml run
 ./client --config ./client.yml run
 ```
 

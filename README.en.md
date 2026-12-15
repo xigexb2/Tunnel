@@ -54,7 +54,7 @@ With SQLite, the server stores its database files in `data/`. MySQL and PostgreS
 | Reach a private SSH server or forward a UDP service | TCP / UDP port mapping |
 | Reach an internal web application through your own domain | Web Reverse Proxy for HTTP, HTTPS, WebSocket, and HTTP/3 |
 | Give only authorized devices access to a private service | STCP / SUDP, or XTCP for direct connection attempts |
-| Reach several services through one TCP entry point | TCPMUX with a port selected in the console and routing by CONNECT target name and optional username |
+| Reach several services through one TCP entry point | Select a port from the pool in the console and [share it across Web Reverse Proxy, WS/WSS, HTTPS passthrough, and TCPMUX](docs/en/examples.md#share-one-port-across-protocols) |
 | Forward IP traffic between authorized devices | Virtual networking |
 
 ## Features

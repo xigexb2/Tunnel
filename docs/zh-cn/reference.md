@@ -13,9 +13,8 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `host` | 必填。填写客户端实际连接的网关域名或 IP，网关证书将其写入 SAN。优先读取 `--host`，其次是 `TUNNEL_HOST` 和配置文件中的 `host`。缺少此值时服务端拒绝启动。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 提供连接串。空库首次启动时直接建立完整当前结构。服务端拒绝不支持的数据库格式。 |
 | `data_path`、`log_path` | [数据和日志目录](#数据和日志目录)，两端共用。 |
-| `managed_pki_seed` | 首次安装导入的 PQC 材料目录。包含 `root.pem`、`issuer.pem` 和 `issuer.key`。可用 `--managed-pki-seed` 或 `TUNNEL_MANAGED_PKI_SEED` 设置。 [离线签发](setup.md#生成根-ca) |
-| `admin_password` | 创建内置管理员 `admin` 时使用的初始密码。也可使用 `--admin-password` 或 `TUNNEL_INIT_ADMIN_PASSWORD`。 |
-| `admin_password_file` | 可选的初始密码文件，仅首次初始化 `admin` 时读取。 |
+| `cert_path` | 首次安装导入证书的目录。默认使用进程工作目录下的 `cert/`，容器内为 `/app/cert`。使用离线签发的材料时放入 `root.pem`、`issuer.pem` 和 `issuer.key`。自定义目录可用 `--cert-path` 或 `TUNNEL_CERT_PATH`。 [离线签发](setup.md#生成根-ca) |
+| `native_bind` | 原生 TCP/UDP 映射与路由穿透动态监听共用的本地绑定 IP，默认为 `0.0.0.0`。端口由各业务从端口池选择。 |
 | `advertised_control_port`、`advertised_web_port` | 配置导出使用的对外控制端口和 HTTP/3 领证端口。网关外有 NAT 或 Docker 端口转发时填外部端口，域名使用 `host`。 |
 | `advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 QUIC 和 KCP 公网 UDP 端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
 | `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。 |
@@ -57,7 +56,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | 映射创建或修改、映射下线和新业务连接钩子地址列表。 |
 | `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | 在上面任一完整钩子键后追加后缀。对应钩子须已配置。整链 25–5000 毫秒，并发额度 1–256。 |
 
-首次初始化 `admin` 时，初始密码按命令行、环境变量、配置文件的顺序读取。对应的直接设置是 `--admin-password`、`TUNNEL_INIT_ADMIN_PASSWORD` 和 YAML 或 TOML 中的 `admin_password`。也可在任一层使用 `--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 或 `admin_password_file`。同一优先级同时设置时，直接值优先。后续启动跳过这些设置，登录以数据库中保存的密码哈希为准。
+首次初始化 `admin` 时，必须通过环境变量 `TUNNEL_INIT_ADMIN_PASSWORD` 或命令行参数 `--admin-password` 提供 12–256 字节的密码。两者同时设置时，命令行优先。服务端启动配置文件不接受初始密码。初始化完成后即可移除该设置，后续登录使用数据库保存的密码哈希。
 
 表中端口是程序默认值。容器使用桥接网络时按部署需求发布端口。 [Nginx 示例](../../deploy/nginx-console.conf)
 
@@ -93,11 +92,26 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 在路由上设置 `listen_port`，值为端口池中已启用并授权的端口号。多个域名和路径可共用这个 TCP 入口。设置 `web_tls` 开启 HTTPS/WSS，并在「域名与证书」配置证书。设置 `web_http3` 后再监听同号 UDP，要求开启 TLS 且 UDP 未被原生映射占用。`force_https` 要求同一端口启用 `web_tls`。由 Nginx 终止 TLS 时，将业务站点转发到业务 TCP 入口，保留 `Host` 和 WebSocket 升级头。 [路由示例](examples.md)
 
-### 固定业务监听
+### 动态监听与端口复用
 
-在「穿透映射 → 路由穿透 → 业务路由」选择 TCPMUX，并从端口池选择已启用且已授权的 TCP 端口。同一端口上的多条 TCPMUX 路由按 CONNECT 目标名称和可选用户名分流。 [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
+在「资源 → 端口资源」登记、启用并授权端口，再到「穿透映射 → 路由穿透」选择入口。每条路由可独立选端口，多种协议也能共用一个 TCP 监听。无需在服务端启动命令中指定业务端口。 [同端口示例](examples.md#在同一端口接入多种协议)
 
-固定业务监听使用启动配置中的 `http_proxy`（专用 WS）、`https_terminate`（专用 WSS）和 `https_proxy`（HTTPS SNI 透传）。专用 WebSocket TCP/UDP 路由还需登记监听端口。固定监听默认按启用的路由绑定，设置 `public_listen_always` 可以预先绑定。由 Tunnel 终止 TLS 时，在「域名与证书」上传对应域名的 ML-DSA-87 证书链和私钥，对端须支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。HTTPS 透传由目标服务完成 TLS 握手。
+| 管理台入口 | 必填端口字段 | 同一 TCP 端口的选路规则 |
+| --- | --- | --- |
+| 业务路由 · TCPMUX | `listen_port` | 明文 HTTP CONNECT 按目标名称和可选用户名分流。 |
+| 业务路由 · HTTPS 透传 | `listen_port` | 按 TLS 握手中的 SNI 选择目标，由目标服务持有证书并完成握手。 |
+| WebSocket TCP/UDP · WS 或 WSS | `port` | WebSocket 升级请求优先匹配协议、精确域名和精确路径，再查找 Web 反向代理路由。 |
+| Web 反向代理 | `listen_port` | 按域名和路径转发 HTTP 请求。开启 `web_tls` 时由 Tunnel 终止 TLS。 |
+
+同一端口上，HTTPS 透传与 Tunnel 终止 TLS 的 HTTPS 或 WSS 路由不能匹配同一个 SNI。TLS 握手早于 HTTP 请求，换 URL 路径无法区分这两种处理方式。请使用不同域名或端口。由 Tunnel 终止 TLS 时，在「域名与证书」上传对应域名的 ML-DSA-87 证书链和私钥，对端须支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。
+
+同域同路径可以分别配置 HTTP 与 HTTPS 反向代理。启用强制跳转时，HTTPS 路由也要处理明文请求，因此不能同时配置匹配条件相同的 HTTP 路由。
+
+启动时会核对已保存路由的端口关联和匹配键。旧的固定入口路由缺少端口关联，或已保存的 HTTPS 路由使用旧匹配键时，服务端会报错并保留原数据，不会自动迁移。
+
+启用首条路由时，网关绑定端口。禁用或删除最后一条路由后，网关释放该端口。提供端离线期间保留监听，服务端重启后按已启用的路由恢复。原生 TCP 映射独占其 TCP 端口。同号 UDP 独立分配，原生 UDP 映射和 HTTP/3 不能同时占用同一个 UDP 端口。
+
+### 管理入口的访问限制
 
 按默认策略，同一客户端 IP 第 11 次连续密码验证失败时会被封禁 30 天，系统最多保留 10,000 条有效封禁。这些值可在「安全 → 安全管理」中调整。封禁记录保存在数据库，服务重启后继续生效，容量满时淘汰最早的记录。命中封禁的请求在管理台页面、静态资源和管理 API 路由前被拦截，已建立的实时事件流在下一次采样时结束。直连返回空的 HTTP 444 并关闭 HTTP/1.x 连接。Nginx 部署示例收到上游 444 时直接断开客户端连接。
 
@@ -243,7 +257,8 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `server init-pki-root --output DIR` | 此命令也可离线生成 ML-DSA-87 根证书和私钥。部署流程使用 OpenSSL。 [生成根 CA](setup.md#生成根-ca) |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 使用离线根签发首次在线 Tunnel CA。 |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
-| `server init-admin` / `server export-openapi` | 初始化本机管理员或导出 API 定义。 |
+| `server init-admin` | 初始化本机管理员，使用 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `--admin-password` 提供初始密码。 |
+| `server export-openapi` | 导出 API 定义。 |
 | `server inspect-database` | 核对数据库格式和结构。`schema_ready` 为 `null` 表示空库，为 `false` 表示当前结构尚未建成，为 `true` 表示当前结构可用。 |
 | `server restore-from-s3` | 从 OSS 归档恢复同引擎空库并进入受控恢复。 |
 | `server secure-recovery --help` / `server rewrap-notification-keys --help` | 查看受控恢复和通知渠道存储密钥重加密命令。 |

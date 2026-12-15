@@ -9,7 +9,7 @@
 | 原生穿透 | 在网关发布 TCP / UDP 端口。客户端将流量转发给所选内网目标。 |
 | 路由穿透 · Web 反向代理 | 从端口池选择业务端口，按域名和路径发布网页、API 和 WebSocket。HTTPS 和 HTTP/3 可使用同号 TCP 与 UDP。 |
 | 路由穿透 · WebSocket 字节转发 | 按域名和精确路径接收 WS / WSS 消息，每条路径可转发到最多八个 TCP 或 UDP 目标。 |
-| 路由穿透 · HTTPS 透传与 TCPMUX | HTTPS 透传按 SNI 分流，内网目标处理 TLS。TCPMUX 从端口池选择 TCP 端口，同一端口可按 CONNECT 目标名称与可选用户名分流。 |
+| 路由穿透 · HTTPS 透传与 TCPMUX | 两者均从端口池选择监听端口，可与 Web 和 WS/WSS [共用 TCP 入口](examples.md#在同一端口接入多种协议)。HTTPS 透传按 SNI 分流，内网目标处理 TLS。TCPMUX 按 CONNECT 目标名称与可选用户名分流。 |
 | 访问者穿透 | 已授权的客户端在本机提供访问入口。STCP 转发 TCP，SUDP 转发 UDP，XTCP 优先直连并可经网关中继。 |
 
 设备控制、原生工作中继和访问者会话使用双向 TLS 1.3，采用 ML-DSA-87 证书认证、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 Web 使用 `9650/TCP` HTTP，原生设备领证则走 `9650/UDP` PQC HTTP/3。

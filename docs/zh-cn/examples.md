@@ -86,7 +86,8 @@ sudo chmod 0600 ./mqtt-client/client.key ./mqtt-client/mqtt-password
 services:
   client:
     image: xigexb/xigexb-tunnelc:RELEASE_TAG
-    command: ["--config", "/app/mqtt-client/app.yml", "run"]
+    environment:
+      TUNNEL_CLIENT_CONFIG: /app/mqtt-client/app.yml
     network_mode: host
     restart: always
     cap_drop:
@@ -98,7 +99,7 @@ services:
       - ./data:/app/data
 ```
 
-保存为 `docker-compose.yml`。运行 `docker compose up -d client`，再用 `docker compose exec -T client /app/xtc --config /app/mqtt-client/app.yml status` 确认客户端上线。
+保存为 `docker-compose.yml`。`TUNNEL_CLIENT_CONFIG` 指向部署包中的 `app.yml`，客户端沿用镜像的启动命令。运行 `docker compose up -d client`，再用 `docker compose exec -T client /app/xtc status` 确认客户端上线。
 
 ## 用 TCPMUX 共享 TCP 入口
 
@@ -108,7 +109,7 @@ services:
 
 ## 将 WebSocket 消息转发到 TCP 或 UDP
 
-在「资源 → 域名与证书」登记域名。使用 Tunnel 的 WSS 监听时，上传对应域名的 ML-DSA-87 证书链和私钥。在端口资源中登记可用的 WS 或 WSS 监听端口。在「穿透映射 → 路由穿透 → WebSocket TCP/UDP」创建入口，打开「详情 → URL 路径」，添加以 `/` 开头的精确路径，选择目标客户端、协议和内网地址。每条路径最多配置八个目标。
+在「资源 → 域名与证书」登记域名。使用 Tunnel 的 WSS 监听时，上传对应域名的 ML-DSA-87 证书链和私钥。在「穿透映射 → 路由穿透 → WebSocket TCP/UDP」创建入口，选择 WS 或 WSS 和端口池中已授权的端口。打开「详情 → URL 路径」，添加以 `/` 开头的精确路径，选择目标客户端、协议和内网地址，再启用路径。每条路径最多配置八个目标。
 
 到达路径的 WebSocket 消息会投递给其全部目标。TCP 目标收到原始字节流，UDP 目标每条消息收到一个数据报。各目标收到的原始响应会以 WebSocket 二进制消息返回。不同目标的回复可能交错，TCP 回包的分段取决于目标输出及网络读取。
 
@@ -116,7 +117,20 @@ services:
 
 由 Tunnel 终止 TLS 时，在「资源 → 域名与证书」手动上传 ML-DSA-87 证书链及私钥。证书和私钥须匹配，证书 SAN 须包含该域名。对端预置信任 CA，并支持 `MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。证书更新后重新上传，后续连接使用新证书。
 
-Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器的公网 HTTPS 可由 Nginx 终止，站点证书在 Nginx 部署侧签发和续签，Nginx 使用 HTTP 转发到业务入口。HTTPS 透传用 `https_proxy`，网关根据 SNI 选路，由内网服务持有证书并完成 TLS 握手。 [业务监听说明](reference.md#web-反向代理)
+Tunnel 内置的 Let’s Encrypt DNS-01 签发已停用。面向普通浏览器的公网 HTTPS 可由 Nginx 终止，站点证书在 Nginx 部署侧签发和续签，Nginx 使用 HTTP 转发到业务入口。若内网服务已有站点证书，可在「业务路由」选择 HTTPS 透传，由内网服务直接完成 TLS 握手。 [业务监听说明](reference.md#动态监听与端口复用)
+
+## 在同一端口接入多种协议
+
+在「资源 → 端口资源」启用并授权 `62500`，放行网关的 `62500/TCP`。登记下表的域名并分配给账号，将 Web 和 WebSocket 域名解析到网关。在「穿透映射 → 路由穿透」分别创建下列业务，监听端口都选 `62500`。
+
+| 入口 | 访问方式 | 目标与证书 |
+| --- | --- | --- |
+| 业务路由 · HTTPS 透传 | `https://git.example.com:62500/` | `192.168.1.10:443` 持有 Git 站点证书 |
+| Web 反向代理 · HTTPS | `https://app.example.com:62500/` | 转到 `192.168.1.20:3000`，在 Tunnel 为 `app.example.com` 配置证书 |
+| WebSocket TCP/UDP · WSS | `wss://app.example.com:62500/device` | 匹配升级请求的精确路径 `/device`，沿用应用域名证书，将消息转到 TCP `192.168.1.30:8080` |
+| 业务路由 · TCPMUX | 经网关 `62500` 发送 HTTP CONNECT 请求，目标为 `ssh.example.com:22` | 转到 `192.168.1.40:22` |
+
+启用路由后，网关按 SNI 区分 Git 站点的透传连接与应用的 TLS 终止连接。禁用 Git 站点的路由，其他三项仍可使用 `62500/TCP`。只有最后一条路由停用或删除后，网关才会释放该监听。
 
 ## 用 Web 反向代理发布内网应用
 

@@ -39,13 +39,13 @@ Set the required gateway hostname or IP address that clients will connect to. Us
 
 For MySQL or PostgreSQL, create a dedicated empty database and an account with schema permissions. The server creates the complete current schema on first startup and rejects unsupported database formats.
 
-The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Set its 12–256 byte initial password with `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password`. To use a password file, set `admin_password_file`. After initialization, you can remove these settings. Later starts use the stored password hash and skip the initial password settings. [Server settings](reference.md#server-configuration)
+The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Before first startup, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. After initialization, you can remove this setting. Later starts use the stored password hash. [Server settings](reference.md#server-configuration)
 
 On the first start, the server imports the offline-issued Tunnel CA into the database and uses it to sign gateway and client certificates. The gateway certificate rotates every six hours by default.
 
-`managed_pki_seed` imports the initial PKI. The server loads active signing material from the database on subsequent starts.
+Copy the three files from the offline `pki/` directory into `cert/` under the server’s working directory. After importing them, the server loads active signing material from the database on subsequent starts. To use a different directory, set `TUNNEL_CERT_PATH`, `--cert-path`, or the `cert_path` configuration key.
 
-For native deployment, run `server --config ./server.yml run --managed-pki-seed ./pki`. With Compose, follow the server deployment steps to prepare `.env` and the bind mount directories. Place the three files from `pki/` in the deployment directory's `cert/`. [Compose server](../../deploy/README.en.md#server)
+For native deployment, run `server --config ./server.yml run`. With Compose, prepare `.env` as described in the deployment guide and mount `./cert` read-only at `/app/cert`. The image supplies its startup command and uses this directory by default. [Compose server](../../deploy/README.en.md#server)
 
 Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Nginx HTTPS address for public access. Sign in as `admin` with the initial password. Reuse the existing database and startup configuration on subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access) · [Certificate rotation](operations.md#certificate-rotation)
 
@@ -72,4 +72,4 @@ The default KCP relay uses the control host at `9654/UDP`. Allow access to that 
 
 Register the external port under **Resources → Port Resources** before creating a native TCP or UDP mapping. You can register ports `1–65535`. TCP and UDP can use the same business port number independently. Tunnel checks whether a port is usable when creating a mapping. [Native port mapping example](examples.md#reach-an-internal-ssh-server-over-tcp)
 
-Configure TCPMUX under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由). Select an assigned TCP port from the pool before enabling the route. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
+Under **Mappings → Route Tunnels**, select an assigned TCP port from the pool. HTTPS passthrough and TCPMUX under **Business Routes** can share a port with Web Reverse Proxy, WS, and WSS. The gateway listens on ports with enabled routes. [Shared port example](examples.md#share-one-port-across-protocols) · [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)

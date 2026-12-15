@@ -9,7 +9,7 @@
 | Native tunnels | Publish a TCP or UDP port on the gateway. The client forwards traffic to the selected internal target. |
 | Route tunnels · Web Reverse Proxy | Select a business port from the pool and publish pages, APIs, and WebSocket services by domain and path. HTTPS and HTTP/3 can share the port number over TCP and UDP. |
 | Route tunnels · WebSocket byte forwarding | Match WS or WSS messages by domain and exact path. Each path can forward to up to eight TCP or UDP targets. |
-| Route tunnels · HTTPS passthrough and TCPMUX | HTTPS passthrough routes by SNI and the target handles TLS. TCPMUX uses a TCP port from the port pool and can share that port across routes by HTTP CONNECT target name and optional username. |
+| Route tunnels · HTTPS passthrough and TCPMUX | Both select a port from the pool and can [share a TCP listener with Web Reverse Proxy and WS/WSS](examples.md#share-one-port-across-protocols). HTTPS passthrough routes by SNI and the target handles TLS. TCPMUX routes by HTTP CONNECT target name and optional username. |
 | Visitor mapping | Authorized clients provide a local entry point. STCP carries TCP, SUDP carries UDP, and XTCP tries a direct connection and can keep a second path ready. New connections try the standby path if the primary fails, then fall back to the gateway relay. |
 
 Device control, native work relays, and visitor sessions use mutual TLS 1.3 with ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management Web UI uses HTTP on `9650/TCP`, and native device enrollment uses PQC HTTP/3 on `9650/UDP`.

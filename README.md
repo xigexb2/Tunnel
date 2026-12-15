@@ -54,7 +54,7 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | 访问内网 SSH 或转发 UDP 服务 | TCP / UDP 端口映射 |
 | 通过域名访问内网 Web 应用 | Web 反向代理，支持 HTTP、HTTPS、WebSocket 和 HTTP/3 |
 | 仅向授权设备开放内网服务 | STCP / SUDP，或使用 XTCP 尝试直连 |
-| 通过同一 TCP 入口访问多个服务 | TCPMUX，在管理台从端口池选用端口，按 CONNECT 目标名称与可选用户名分流 |
+| 通过同一 TCP 入口访问多个服务 | 在管理台选择端口池中的端口，让 Web 反向代理、WS/WSS、HTTPS 透传和 TCPMUX [共享监听](docs/zh-cn/examples.md#在同一端口接入多种协议) |
 | 在授权设备之间转发 IP 流量 | 虚拟网络 |
 
 ## 功能

@@ -13,9 +13,8 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
 | `database` | Defaults to `sqlite`. For `postgres` or `mysql`, set `TUNNEL_DATABASE_URL`. Startup creates the complete current schema in an empty database. The server rejects unsupported database formats. |
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
-| `managed_pki_seed` | PQC material to import on first installation. The directory contains `root.pem`, `issuer.pem`, and `issuer.key`. Set it with `--managed-pki-seed` or `TUNNEL_MANAGED_PKI_SEED`. [Offline issuance](setup.md#generate-a-root-ca) |
-| `admin_password` | Initial password used to create the built-in administrator account `admin`. Also available as `--admin-password` or `TUNNEL_INIT_ADMIN_PASSWORD`. |
-| `admin_password_file` | Optional initial password file. The server reads it only when it first initializes `admin`. |
+| `cert_path` | Directory for the initial certificate import. Defaults to `cert/` under the process working directory, which is `/app/cert` in the image. For offline issuance, place `root.pem`, `issuer.pem`, and `issuer.key` here. To select another directory, use `--cert-path` or `TUNNEL_CERT_PATH`. [Offline issuance](setup.md#generate-a-root-ca) |
+| `native_bind` | Local IP address for native TCP/UDP mappings and dynamic route listeners. Defaults to `0.0.0.0`. Each mapping or route selects its port from the pool. |
 | `advertised_control_port`, `advertised_web_port` | External control and HTTP/3 enrollment ports for client configuration exports. For NAT or Docker port mappings, use the public port numbers. The hostname comes from `host`. |
 | `advertised_quic_port`, `advertised_kcp_port` | Public UDP ports for QUIC and KCP in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
 | `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
@@ -57,7 +56,7 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | Lists of hook addresses for creating or changing mappings, closing mappings and admitting new application connections. |
 | `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | Append these suffixes to any full hook key above. The corresponding hook is required. Each chain allows 25–5,000 ms and 1–256 in-flight calls. |
 
-When the server first initializes `admin`, command-line options override environment variables, which override YAML or TOML. The direct settings are `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, and `admin_password`. The optional file settings are `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and `admin_password_file`. A direct value takes precedence over a file at the same level. Later starts skip these settings and use the stored password hash for sign-in.
+When initializing `admin`, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. The command-line option takes precedence. The server configuration file does not accept an initial password. Remove the setting after initialization. Subsequent sign-ins use the password hash stored in the database.
 
 The table lists binary defaults. With Docker bridge networking, publish listeners as needed for your deployment. [Nginx example](../../deploy/nginx-console.conf)
 
@@ -93,11 +92,26 @@ The shared TCP endpoint follows `control` and defaults to `9651/TCP`. The compat
 
 Set the route's `listen_port` to an enabled and assigned port from the pool. Multiple domains and paths can share the TCP listener. Enable `web_tls` for HTTPS/WSS and configure the business certificate under **Domains and Certificates**. Set `web_http3` to listen on UDP on the same port. HTTP/3 requires TLS and the UDP port must be available for routing. Using `force_https` requires `web_tls` on that port. When Nginx terminates TLS, forward requests to the business TCP listener and retain the `Host` and WebSocket upgrade headers. [Routing examples](examples.md)
 
-### Fixed business listeners
+### Dynamic listeners and port sharing
 
-Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), select TCPMUX and choose an enabled, assigned TCP port from the pool. Multiple TCPMUX routes on the same port match by CONNECT target name and optional username. [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
+Register, enable, and assign ports under **Resources → Port Resources**. Select a port for each entry under **Mappings → Route Tunnels**. Several protocols can share one TCP listener. Business ports require no server startup options. [Shared port example](examples.md#share-one-port-across-protocols)
 
-Fixed business listeners use `http_proxy` for dedicated WS, `https_terminate` for dedicated WSS, and `https_proxy` for HTTPS SNI passthrough. Dedicated WebSocket TCP/UDP routes also require a registered listener port. Fixed listeners bind when a corresponding route is enabled. Set `public_listen_always` to bind them at startup. When Tunnel terminates TLS, upload each domain’s ML-DSA-87 certificate chain and private key under **Domains and Certificates**. Peers need support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. With HTTPS passthrough, the target service completes the TLS handshake.
+| Console entry | Required port field | How Tunnel chooses a route on the same TCP port |
+| --- | --- | --- |
+| Business Routes · TCPMUX | `listen_port` | Plain HTTP CONNECT requests match the target name and optional username. |
+| Business Routes · HTTPS passthrough | `listen_port` | Tunnel reads the SNI in the TLS handshake. The target service holds the certificate and completes the handshake. |
+| WebSocket TCP/UDP · WS or WSS | `port` | WebSocket upgrades match the protocol, exact domain, and exact path before falling back to Web Reverse Proxy. |
+| Web Reverse Proxy | `listen_port` | HTTP requests match by domain and path. Tunnel terminates TLS when `web_tls` is enabled. |
+
+On a given port, HTTPS passthrough and TLS termination for HTTPS or WSS must use non-overlapping SNI names. The TLS handshake precedes the HTTP request, so different URL paths cannot distinguish the two modes. Use different domains or ports. When Tunnel terminates TLS, upload each domain’s ML-DSA-87 certificate chain and private key under **Domains and Certificates**. Peers need support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`.
+
+HTTP and HTTPS reverse proxies can serve the same host and path. An HTTPS route with forced redirects also handles plaintext requests, so it conflicts with an HTTP route with the same matching criteria.
+
+At startup, the server checks the port bindings and matching keys of saved routes. If a route from a fixed listener lacks a port binding or an HTTPS route uses an old matching key, startup fails with an explicit error. The server preserves existing data and does not migrate it automatically.
+
+Tunnel binds the port when the first route is enabled and releases it when the last route is disabled or deleted. The listener stays active while a provider is offline. After a restart, the server restores listeners for enabled routes. Native TCP mappings require exclusive use of their TCP port. UDP uses a separate allocation on the same number. Native UDP mappings and HTTP/3 cannot share a UDP port.
+
+### Management access limits
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the database and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
 
@@ -243,7 +257,8 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 | `server init-pki-root --output DIR` | This command can also generate the ML-DSA-87 root certificate and private key offline. The deployment workflow uses OpenSSL. [Generate a root CA](setup.md#generate-a-root-ca) |
 | `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
-| `server init-admin` / `server export-openapi` | Initialize the local administrator or export the API schema. |
+| `server init-admin` | Initialize the local administrator with `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. |
+| `server export-openapi` | Export the API schema. |
 | `server inspect-database` | Inspect the database format and schema. `schema_ready` is `null` for an empty database, `false` during initialization, and `true` when the current schema is ready. |
 | `server restore-from-s3` | Restore an object storage archive into an empty database of the same engine and enter controlled recovery. |
 | `server secure-recovery --help` / `server rewrap-notification-keys --help` | See the commands for controlled recovery and re-encrypting notification channel credentials. |

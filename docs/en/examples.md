@@ -86,7 +86,8 @@ sudo chmod 0600 ./mqtt-client/client.key ./mqtt-client/mqtt-password
 services:
   client:
     image: xigexb/xigexb-tunnelc:RELEASE_TAG
-    command: ["--config", "/app/mqtt-client/app.yml", "run"]
+    environment:
+      TUNNEL_CLIENT_CONFIG: /app/mqtt-client/app.yml
     network_mode: host
     restart: always
     cap_drop:
@@ -98,11 +99,11 @@ services:
       - ./data:/app/data
 ```
 
-Save the file as `docker-compose.yml`. Run `docker compose up -d client`, then use `docker compose exec -T client /app/xtc --config /app/mqtt-client/app.yml status` to confirm the client is online.
+Save the file as `docker-compose.yml`. The client uses the image’s default startup command and loads the bundle’s `app.yml` through `TUNNEL_CLIENT_CONFIG`. Run `docker compose up -d client`, then use `docker compose exec -T client /app/xtc status` to confirm the client is online.
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-87 certificate chain and private key for the domain. Register the WS or WSS listener port under **Port Resources** (端口资源). Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**, then open its details to add exact URL paths starting with `/` and choose their client, protocol, and target address.
+Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-87 certificate chain and private key for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, choose their client, protocol, and target address, and enable the paths.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
@@ -110,7 +111,20 @@ Each path can have up to eight TCP or UDP targets. Every WebSocket message goes 
 
 When Tunnel terminates TLS, upload the ML-DSA-87 certificate chain and private key under **Resources → Domains and Certificates**. The key must match the certificate, and the certificate's SAN must contain the domain. Peers need the trusted CA and support for `MLKEM1024` key exchange and the `TLS_AES_256_GCM_SHA384` cipher suite. Upload a replacement chain and key when renewing the certificate. New connections use the replacement.
 
-Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. For public browser HTTPS, issue and renew the site certificate at Nginx and forward HTTP to the business listener. Use `https_proxy` for TLS passthrough. Tunnel routes by SNI and the target service holds the certificate and completes TLS. [Web Reverse Proxy](reference.md#web-reverse-proxy)
+Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. For public browser HTTPS, issue and renew the site certificate at Nginx and forward HTTP to the business listener. If the internal service holds the site certificate, select HTTPS passthrough under **Business Routes** to let that service complete the TLS handshake. [Listener reference](reference.md#dynamic-listeners-and-port-sharing)
+
+## Share one port across protocols
+
+Enable and assign port `62500` under **Resources → Port Resources** and allow access to `62500/TCP` on the gateway. Register the names below, assign them to the account, and point the web and WebSocket domains at the gateway. Under **Mappings → Route Tunnels**, create these entries and select port `62500` for each.
+
+| Entry | Request | Target and certificate |
+| --- | --- | --- |
+| Business Routes · HTTPS passthrough | `https://git.example.com:62500/` | The Git service at `192.168.1.10:443` holds its site certificate. |
+| Web Reverse Proxy · HTTPS | `https://app.example.com:62500/` | Forward to `192.168.1.20:3000`. Configure the certificate for `app.example.com` in Tunnel. |
+| WebSocket TCP/UDP · WSS | `wss://app.example.com:62500/device` | Match upgrades on the exact path `/device`, use the application’s certificate, and forward messages to TCP `192.168.1.30:8080`. |
+| Business Routes · TCPMUX | Send HTTP CONNECT for `ssh.example.com:22` to the gateway on `62500`. | Forward to `192.168.1.40:22`. |
+
+Once these routes are enabled, Tunnel uses SNI to pass Git connections through and terminate TLS for the application. Disable the Git route and the other three services keep using `62500/TCP`. Tunnel releases the listener only when the last route is disabled or removed.
 
 ## Publish an internal application with Web Reverse Proxy
 

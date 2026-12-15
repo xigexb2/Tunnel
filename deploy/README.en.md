@@ -26,7 +26,7 @@ When switching to the current cryptographic policy, use a dedicated empty databa
    TUNNEL_INIT_ADMIN_PASSWORD='REPLACE_WITH_ADMIN_PASSWORD'
    ```
 
-2. Run `mkdir -p cert` in the server deployment directory. Generate the ML-DSA-87 root CA and issue the Tunnel CA offline. Place `root.pem`, `issuer.pem`, and `issuer.key` in `cert/`. Keep the root private key offline. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
+2. Run `mkdir -p cert` in the server deployment directory. Generate the ML-DSA-87 root CA and issue the Tunnel CA offline. Place `root.pem`, `issuer.pem`, and `issuer.key` in `cert/`. Keep the root private key offline. The template mounts the directory read-only at the default path `/app/cert`. Set `TUNNEL_CERT_PATH` only for a different path inside the container. Both images supply their startup commands by default. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
 
    ```sh
    sudo install -d -m 0700 -o 10001 -g 10001 backups
@@ -70,7 +70,7 @@ Device enrollment uses the gateway's PQC HTTP/3 listener. Set `web_endpoint` to 
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to the management socket. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
-Create TCPMUX routes under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由) and select a listener port from the pool. [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
+Under **Mappings → Route Tunnels**, choose an authorized port from the pool without changing the server startup command. HTTPS passthrough, TCPMUX, WS, WSS, and Web Reverse Proxy can share one TCP listener. The gateway binds the port when you enable the first route and releases it when you disable or delete the last one. With bridge networking, publish the selected ports in advance. [Shared port example](../docs/en/examples.md#share-one-port-across-protocols) · [TCPMUX example](../docs/en/examples.md#share-a-tcp-entry-point-with-tcpmux)
 
 If XTCP establishes a direct peer QUIC session, application traffic travels between the clients. When direct negotiation times out, the visitor connects to `9653`, and the gateway bridges traffic through the provider’s work relay. The probe address is derived from the gateway hostname. With bridge networking, expose the same UDP port as the probe listener to clients.
 
@@ -119,7 +119,6 @@ Use the MySQL deployment directory and certificate files from the Compose steps 
 docker run -d --restart always --name tunnel-server --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -e TUNNEL_HOST -e TUNNEL_DATABASE_URL -e TUNNEL_INIT_ADMIN_PASSWORD \
-  -e TUNNEL_MANAGED_PKI_SEED=/app/cert \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/backups:/app/backups" \
   tunnel-local/server:dev
 ```
@@ -136,10 +135,12 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. On a fresh database, set the initial password for `admin` with `admin_password`, `--admin-password`, `TUNNEL_INIT_ADMIN_PASSWORD`, or `admin_password_file`. Later starts use the stored password hash. Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. For a fresh database, place the three files from offline issuance in `cert/` under the working directory and supply the initial administrator password through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. Later starts load signing material and the password hash from the database. To use another certificate directory, set `cert_path`, `TUNNEL_CERT_PATH`, or `--cert-path`.
+
+Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 
 ```sh
-./server --config ./server.yml run --managed-pki-seed ./pki
+./server --config ./server.yml run
 ./client --config ./client.yml run
 ```
 
