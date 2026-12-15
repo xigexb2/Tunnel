@@ -211,7 +211,7 @@ impl PublicIngress {
         mapping.proxy_protocol = route.config.proxy_protocol;
         let (bound, _) =
             request_work_with_proxy(&self.state, &mapping, Kind::Tcp, addresses).await?;
-        Ok((Backend::Relay(bound), index, origin))
+        Ok((Backend::Relay(Box::new(bound)), index, origin))
     }
 }
 

@@ -140,7 +140,7 @@ impl PublicIngress {
                     mapping.kind = protocol.name().into();
                     let (bound, _) =
                         request_work_with_proxy(&self.state, &mapping, protocol, None).await?;
-                    Backend::Relay(bound)
+                    Backend::Relay(Box::new(bound))
                 };
                 let attribution = self
                     .state
@@ -190,7 +190,7 @@ impl SocketTarget {
         let _udp = datagrams.then(|| self.account.track_udp());
         let bound = match self.bound {
             Backend::Direct(socket) => return socket.forward(uploads, downloads, metrics).await,
-            Backend::Relay(bound) => bound,
+            Backend::Relay(bound) => *bound,
         };
         let (mut output, mut input) = wire::split(bound.socket);
         let upload = async {

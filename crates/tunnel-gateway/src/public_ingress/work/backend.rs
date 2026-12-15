@@ -29,6 +29,7 @@ impl Backend<TcpStream> {
                 result = direct_bridge(stream, remote, metrics, bandwidth, None) => result,
             },
             Self::Relay(bound) => {
+                let bound = *bound;
                 let (read, write) = split(stream);
                 wire::stream_bridge_limited(
                     bound.socket,

@@ -136,7 +136,9 @@ async fn forward(
                         Backend::Direct(socket) => direct_bridge(
                             &mut tcp, socket, metrics, bandwidth, Some((quota, route.mapping.target_idle_ms)),
                         ).await,
-                        Backend::Relay(bound) => tokio::select! {
+                        Backend::Relay(bound) => {
+                            let bound = *bound;
+                            tokio::select! {
                             biased;
                             _ = bound.device_use.cancelled() => Ok(()),
                             result = timeout(
@@ -147,6 +149,7 @@ async fn forward(
                                     |len, upload| quota.take(len, upload),
                                 ),
                             ) => result?,
+                            }
                         },
                     }
                 } => result,

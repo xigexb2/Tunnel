@@ -112,7 +112,7 @@ impl Backends {
             }
             request_work_with_proxy(&route.state, &mapping, S::KIND, addresses)
                 .await
-                .map(|(bound, _)| Backend::Relay(bound))
+                .map(|(bound, _)| Backend::Relay(Box::new(bound)))
         };
         if self.extra.is_empty() && self.health.is_none() {
             return Ok((dial(0).await?, 0));

@@ -17,7 +17,7 @@ use tunnel_transport::bandwidth::{ConnectionBandwidth, ConnectionBucket};
 
 /// 设备中继保留真实控制代次，服务端套接字不创建虚拟客户端和工作票据。
 pub(crate) enum Backend<S> {
-    Relay(Bound),
+    Relay(Box<Bound>),
     Direct(S),
 }
 

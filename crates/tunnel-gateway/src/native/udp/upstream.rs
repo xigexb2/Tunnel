@@ -48,6 +48,7 @@ pub(super) fn split(
 ) -> Result<(Upload, Download, Lease)> {
     match target {
         Backend::Relay(bound) => {
+            let bound = *bound;
             let deadline = Instant::now() + lifetime(bound.expires);
             let (out, input) = wire::split(bound.socket);
             Ok((

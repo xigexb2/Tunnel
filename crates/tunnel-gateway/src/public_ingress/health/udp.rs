@@ -90,7 +90,9 @@ fn decode(hex: &str) -> Result<Vec<u8>, ProbeError> {
         return Err(ProbeError::UdpResponse);
     }
     hex.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|bytes| {
             let digit = |byte: u8| (byte as char).to_digit(16).ok_or(ProbeError::UdpResponse);
             Ok((digit(bytes[0])? * 16 + digit(bytes[1])?) as u8)
