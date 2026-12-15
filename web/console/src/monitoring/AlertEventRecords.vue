@@ -163,7 +163,7 @@ onUnmounted(() => request?.abort())
           <dl class="monitor-records__facts">
             <div><dt>规则</dt><dd>{{ eventLabel(details) }}</dd></div>
             <div><dt>事件</dt><dd>{{ eventTypeLabel(details.event_type) }}</dd></div>
-            <div><dt>资源</dt><dd>{{ details.resource || '—' }}</dd></div>
+            <div><dt>资源</dt><dd>{{ details.resource_name || '—' }}</dd></div>
           </dl>
           <pre class="monitor-records__message">{{ details.body || '暂无补充详情' }}</pre>
         </a-tab-pane>

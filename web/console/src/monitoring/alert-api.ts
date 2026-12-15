@@ -13,6 +13,7 @@ export type AlertEvent = {
   rule_name: string
   event_type: EventKind
   resource: string
+  resource_name?: string | null
   severity: AlertEventSeverity
   status: AlertEventStatus
   title: string

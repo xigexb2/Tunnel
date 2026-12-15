@@ -1,6 +1,6 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Modal } from 'ant-design-vue'
-import { api, ApiError, type Client } from '../api'
+import { api, ApiError, type Client, type Mapping } from '../api'
 import { useCompactContent } from '../layout/useCompactContent'
 import { listPageSizes, matchesKeyword, useListPage } from '../lists/useListPage'
 import { useConsole } from '../store'
@@ -10,7 +10,7 @@ import {
 } from './api'
 import { deliveryResultLabels } from './delivery-labels'
 
-export function useNotificationCenter(props: { devices: Client[] }) {
+export function useNotificationCenter(props: { devices: Client[]; mappings: Mapping[] }) {
   const compact = useCompactContent()
   const consoleState = useConsole()
   const canConfigure = computed(() => consoleState.can('notifications.manage'))
@@ -54,16 +54,16 @@ export function useNotificationCenter(props: { devices: Client[] }) {
   ]
   const channelPage = useListPage(() => channelRows.value.filter(row =>
     (!channelKind.value || row.kind === channelKind.value) && (!channelEnabled.value || String(row.enabled) === channelEnabled.value)
-    && matchesKeyword(channelKeyword.value, row.name, row.id, row.kind, channelLabels[row.kind])), () =>
+    && matchesKeyword(channelKeyword.value, row.name, row.kind, channelLabels[row.kind])), () =>
     [channelKeyword.value, channelKind.value, channelEnabled.value])
   const rulePage = useListPage(() => ruleRows.value.filter(row =>
     (!ruleEvent.value || row.event_type === ruleEvent.value) && (!ruleEnabled.value || String(row.enabled) === ruleEnabled.value)
-    && matchesKeyword(ruleKeyword.value, row.name, row.id, row.event_type, eventLabels[row.event_type], row.resource, resourceLabel(row.resource))),
+    && matchesKeyword(ruleKeyword.value, row.name, row.event_type, eventLabels[row.event_type], resourceLabel(row))),
     () => [ruleKeyword.value, ruleEvent.value, ruleEnabled.value])
   const alertPage = useListPage(() => alerts.value.filter(row =>
     (!alertEvent.value || row.event_type === alertEvent.value)
     && (!alertState.value || (row.status === 'active' ? 'firing' : row.status) === alertState.value)
-    && matchesKeyword(alertKeyword.value, row.id, row.event_type, eventLabels[row.event_type], row.resource, resourceLabel(row.resource), row.status, phaseLabels[row.status])),
+    && matchesKeyword(alertKeyword.value, row.event_type, eventLabels[row.event_type], resourceLabel(row), row.status, phaseLabels[row.status])),
     () => [alertKeyword.value, alertEvent.value, alertState.value])
 
   const channelOptions = computed(() => channelRows.value.map(channel => ({ label: channel.name, value: channel.id })))
@@ -242,8 +242,12 @@ export function useNotificationCenter(props: { devices: Client[] }) {
     return 'default'
   }
 
-  function resourceLabel(id: string | null) {
-    return id ? props.devices.find(device => device.id === id)?.label ?? id : '全部'
+  const resourceNames = computed(() => new Map([
+    ...props.devices.map(device => [device.id, device.label] as const),
+    ...props.mappings.map(mapping => [mapping.path, mapping.label] as const),
+  ]))
+  function resourceLabel(row: Alert | Rule) {
+    return row.resource_name || (row.resource ? resourceNames.value.get(row.resource) || '资源不可用' : '全部')
   }
 
   watch(canConfigure, allowed => {

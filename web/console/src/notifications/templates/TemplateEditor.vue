@@ -150,7 +150,7 @@ onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
-  <BusinessDrawer :title="templateEventLabel(editing.event_type)" :description="channel.name"
+  <BusinessDrawer :title="editing.event_name || templateEventLabel(editing.event_type)" :description="channel.name"
     :width="780" :busy="Boolean(action || confirmation)" :dirty="false" @close="close">
     <template #summary>
       <div class="template-summary">

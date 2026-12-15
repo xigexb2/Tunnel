@@ -8,7 +8,7 @@ import { deliveryResultLabel } from './delivery-labels'
 
 const props = defineProps<{
   record: Alert | Delivery
-  resourceLabel: (resource: string) => string
+  resourceLabel: (row: Alert) => string
   statusColor: (status: string) => string
   canRetry: boolean
   retryDisabled: boolean
@@ -30,13 +30,12 @@ const severity = computed(() => severityOptions.find(option => option.value === 
       <div class="summary">
         <a-tag :color="statusColor(record.status)">{{ notificationPhaseLabel(record.status) }}</a-tag>
         <span v-if="delivery">{{ delivery.channel_name }}</span>
-        <span v-else-if="alert">{{ severity }} · {{ resourceLabel(alert.resource) }}</span>
+        <span v-else-if="alert">{{ severity }} · {{ resourceLabel(alert) }}</span>
       </div>
     </template>
     <a-tabs>
       <a-tab-pane v-if="delivery" key="result" tab="投递结果">
         <dl class="facts">
-          <div><dt>投递 ID</dt><dd>{{ delivery.id }}</dd></div>
           <div><dt>尝试次数</dt><dd>{{ delivery.attempts }} / {{ delivery.max_attempts }}</dd></div>
           <div><dt>执行耗时</dt><dd>{{ formatLatency(delivery.elapsed_ms) }}</dd></div>
           <div><dt>结果摘要</dt><dd>{{ deliveryResultLabel(delivery.result_code) }}</dd></div>
@@ -52,7 +51,6 @@ const severity = computed(() => severityOptions.find(option => option.value === 
       </a-tab-pane>
       <a-tab-pane v-if="alert" key="alert" tab="告警记录">
         <dl class="facts">
-          <div><dt>告警 ID</dt><dd>{{ alert.id }}</dd></div>
           <div><dt>最近变化</dt><dd>{{ when(alert.changed_at) }}</dd></div>
           <div><dt>抑制次数</dt><dd>{{ alert.suppressed }}</dd></div>
         </dl>

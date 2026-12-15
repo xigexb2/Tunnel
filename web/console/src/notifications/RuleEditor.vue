@@ -8,6 +8,7 @@ import RulePolicyFields from './RulePolicyFields.vue'
 import { templateFormats } from './templates/presentation'
 import { getPublicDomains, type PublicDomain } from '../ingress/public-api'
 import { useConsole } from '../store'
+import { jobNames } from '../history/api'
 import { metricSetting, policyError, rulePolicy } from './rule-policy'
 
 const props = defineProps<{
@@ -53,10 +54,14 @@ const eventResource = computed({
   get: () => resources[draft.event_type],
   set: value => { resources[draft.event_type] = value },
 })
-const jobResource = computed({
-  get: () => eventResource.value ?? '',
-  set: value => { eventResource.value = value },
-})
+const jobOptions = Object.entries(jobNames).map(([value, label]) => ({ value, label }))
+// 原资源可能已移除，编辑时保留绑定，避免选择框直接显示内部编号。
+function withCurrent(options: { value: string; label: string }[]) {
+  const value = eventResource.value
+  if (!value || options.some(option => option.value === value)) return options
+  const label = current?.resource === value && current.resource_name || '资源不可用'
+  return [...options, { value, label, disabled: true }]
+}
 watch(() => draft.event_type, (event, previous) => {
   metricByEvent.set(previous, policy.value.metric)
   policy.value = rulePolicy(event, { ...policy.value, metric: metricByEvent.get(event) ?? null })
@@ -126,14 +131,14 @@ const mappingScope = computed(() => {
 const mappingOptions = computed(() => {
   if (!mappingScope.value) return []
   return props.mappings.filter(mappingScope.value.filter)
-    .map(mapping => ({ value: mapping.path, label: `${mapping.label} · ${mapping.path}` }))
+    .map(mapping => ({ value: mapping.path, label: mapping.label || '未命名映射' }))
 })
 const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
 const resource = computed(() => {
   if (needsDevice.value || domainEvent.value || mappingScope.value) return eventResource.value || null
-  return draft.event_type === 'job_failed' ? jobResource.value.trim() || null : null
+  return draft.event_type === 'job_failed' ? eventResource.value || null : null
 })
 const submission = computed(() => ({
   name: draft.name.trim(), event_type: draft.event_type, severity: draft.severity, resource: resource.value,
@@ -243,19 +248,19 @@ async function save() {
             <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="label" show-search />
           </a-form-item>
           <a-form-item v-if="needsDevice" label="设备范围" :html-for="resourceFieldId" extra="留空时适用于当前账号的所有设备。">
-            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="deviceOptions" placeholder="所有设备" allow-clear />
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(deviceOptions)" placeholder="所有设备" allow-clear />
           </a-form-item>
           <a-form-item v-else-if="domainEvent" label="业务证书范围" :html-for="resourceFieldId" :extra="domainError || '留空时监控当前账号下的所有业务证书。'">
-            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="domainOptions" placeholder="所有业务证书"
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(domainOptions)" placeholder="所有业务证书"
               show-search option-filter-prop="label" allow-clear />
           </a-form-item>
           <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" :html-for="resourceFieldId"
             :extra="`留空时覆盖当前账号下的所有${mappingScope.name}。${mappingScope.hint}`">
-            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="mappingOptions" :placeholder="'所有' + mappingScope.name"
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(mappingOptions)" :placeholder="'所有' + mappingScope.name"
               option-filter-prop="label" show-search allow-clear />
           </a-form-item>
-          <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务 ID" :html-for="resourceFieldId" extra="留空时适用于所有定时任务。">
-            <a-input :id="resourceFieldId" v-model:value="jobResource" :maxlength="40" />
+          <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务范围" :html-for="resourceFieldId" extra="留空时适用于所有定时任务。">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(jobOptions)" placeholder="所有定时任务" allow-clear />
           </a-form-item>
           <div class="rule-fields">
             <a-form-item label="严重级别" name="severity" required><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>

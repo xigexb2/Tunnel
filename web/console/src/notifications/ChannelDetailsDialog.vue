@@ -28,11 +28,11 @@ const deliveryStatuses = computed(() => Array.from(new Set(details.value?.recent
   .map(value => ({ value, label: notificationPhaseLabel(value) })))
 const references = useListPage(() => (details.value?.references ?? []).filter(row =>
   (!ruleStatus.value || ruleStatus.value === String(row.enabled))
-  && matchesKeyword(ruleKeyword.value, row.id, row.name, row.enabled ? '已启用' : '已停用'),
+  && matchesKeyword(ruleKeyword.value, row.name, row.enabled ? '已启用' : '已停用'),
 ), () => [ruleKeyword.value, ruleStatus.value])
 const deliveries = useListPage(() => (details.value?.recent_deliveries ?? []).filter(row =>
   (!deliveryStatus.value || deliveryStatus.value === row.status)
-  && matchesKeyword(deliveryKeyword.value, row.id, row.event_type, row.channel_name, row.source,
+  && matchesKeyword(deliveryKeyword.value, row.event_type, row.channel_name, row.source,
     deliveryEventLabel(row), row.status, notificationPhaseLabel(row.status), row.result_code, deliveryResultLabel(row.result_code)),
 ), () => [deliveryKeyword.value, deliveryStatus.value])
 
@@ -97,7 +97,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
       <template #rightExtra><a-button :loading="loading" :disabled="deleting" @click="load">刷新</a-button></template>
       <a-tab-pane key="references" tab="引用规则">
         <div class="filters">
-          <a-input-search v-model:value="ruleKeyword" aria-label="搜索引用规则" placeholder="搜索规则名称、ID" allow-clear />
+          <a-input-search v-model:value="ruleKeyword" aria-label="搜索引用规则" placeholder="搜索规则名称" allow-clear />
           <a-select v-model:value="ruleStatus" aria-label="规则状态" placeholder="全部状态" :options="enabledOptions" allow-clear />
         </div>
         <business-table :data="references.visibleRows.value" :loading="loading" :row-config="{ keyField: 'id' }" empty-text="暂无规则引用" :first-row="((references.page.value) - 1) * (references.pageSize.value)">
@@ -113,7 +113,7 @@ watch(() => props.canConfigure, allowed => { if (!allowed) confirming.value = fa
       </a-tab-pane>
       <a-tab-pane key="deliveries" tab="最近投递">
         <div class="filters">
-          <a-input-search v-model:value="deliveryKeyword" aria-label="搜索最近投递" placeholder="搜索事件、结果、ID" allow-clear />
+          <a-input-search v-model:value="deliveryKeyword" aria-label="搜索最近投递" placeholder="搜索事件、结果" allow-clear />
           <a-select v-model:value="deliveryStatus" aria-label="投递状态" placeholder="全部状态" :options="deliveryStatuses" allow-clear />
         </div>
         <business-table :data="deliveries.visibleRows.value" :loading="loading" :row-config="{ keyField: 'id' }" empty-text="暂无投递记录" :first-row="((deliveries.page.value) - 1) * (deliveries.pageSize.value)">

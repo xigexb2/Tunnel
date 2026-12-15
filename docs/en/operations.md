@@ -2,6 +2,12 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/operations.md)
 
+## Notification templates
+
+Open **Notifications → Notification Templates** to browse DingTalk, WeCom, Feishu, Webhook and SMTP email templates before adding a channel. Select an event and preview an alert, recovery or channel test. Previews use sample data and do not send messages.
+
+Messages show the client, mapping, domain or channel name. For a configured channel, edit the title and body for each event and preview changes before saving. Email uses HTML, bots use platform-specific Markdown or cards, and webhooks use JSON. Restoring defaults clears only the selected override.
+
 ## Startup and acceptance checks
 
 1. Start an existing server with its original startup configuration and database. The database holds its managed signing material, transport token, and other runtime state. The client keeps its local identity and its registration key or broker credentials. [Deployment directories](../../deploy/README.en.md#data-and-log-directories)

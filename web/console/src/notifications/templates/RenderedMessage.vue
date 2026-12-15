@@ -14,7 +14,14 @@ const props = defineProps<{
 
 // 预览仅呈现排版，外部图片和可点击跳转由实际消息客户端处理。
 const markdown = new MarkdownIt({ html: false, linkify: false }).disable(['image', 'link', 'autolink'])
-const markdownBody = computed(() => props.format === 'markdown' ? markdown.render(props.content.body) : '')
+const markdownBody = computed(() => {
+  if (props.format !== 'markdown') return ''
+  const rendered = markdown.render(props.content.body)
+  if (props.channelKind !== 'wecom') return rendered
+  // 只在转义后的纯文字上恢复企业微信支持的三种颜色，保留其余 HTML 的转义。
+  return rendered.replace(/&lt;font color=&quot;(info|warning|comment)&quot;&gt;([^<\n]*?)&lt;\/font&gt;/g,
+    '<span class="wecom-$1">$2</span>')
+})
 const showMarkdownTitle = computed(() => props.channelKind !== 'dingtalk' || !/^#{1,6}\s/.test(props.content.body))
 const tone = computed(() => {
   if (props.phase === 'recovery') return 'recovery'
@@ -54,10 +61,12 @@ const emailDocument = computed(() => {
 
 <style scoped>
 .message-preview {
+  min-width: 0;
   overflow: hidden;
   border: 1px solid var(--console-border);
   border-radius: 12px;
-  background: var(--console-surface-muted);
+  background: var(--console-surface);
+  box-shadow: 0 4px 20px #22354a0a;
 }
 .message-subject {
   display: grid;
@@ -71,29 +80,39 @@ const emailDocument = computed(() => {
 }
 .message-subject span { font-size: 12px; font-weight: 400; color: var(--console-muted); }
 .message-email { display: block; border: 0; inline-size: 100%; block-size: clamp(350px, 58vh, 520px); }
-.message-json { margin: 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.message-robot { background: var(--console-surface); overflow-wrap: anywhere; }
-.message-robot-title { margin: 0; padding: 14px 18px 0; font-size: 17px; font-weight: 650; }
+.message-json { margin: 0; padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere; color: #c7e5f9; background: #192635; font-size: 13px; line-height: 1.8; }
+.message-robot { background: var(--console-surface); overflow-wrap: anywhere; font-size: 15px; }
+.message-robot-title { margin: 0; padding: 20px 22px 0; font-size: 18px; font-weight: 650; }
 .message-robot[data-kind='feishu'] .message-robot-title {
   border-bottom: 1px solid color-mix(in srgb, var(--message-tone) 22%, var(--console-border));
-  background: color-mix(in srgb, var(--message-tone) 12%, var(--console-surface));
-  padding-block-end: 14px;
+  background: color-mix(in srgb, var(--message-tone) 16%, var(--console-surface));
+  color: color-mix(in srgb, var(--message-tone) 54%, var(--console-text));
+  padding-block: 16px;
 }
-.message-robot[data-tone='fault'] { --message-tone: #c88735; }
-.message-robot[data-tone='recovery'] { --message-tone: #43a67e; }
-.message-robot[data-tone='test'] { --message-tone: #5889d3; }
-.message-robot[data-tone='critical'] { --message-tone: #df687c; }
-.message-markdown { padding: 16px 18px; line-height: 1.6; }
-.message-markdown :deep(h2) { margin: 0 0 10px; font-size: 18px; }
+.message-robot[data-tone='fault'] { --message-tone: #d87b0c; }
+.message-robot[data-tone='recovery'] { --message-tone: #119666; }
+.message-robot[data-tone='test'] { --message-tone: #4284d9; }
+.message-robot[data-tone='critical'] { --message-tone: #d94648; }
+.message-markdown { padding: 18px 22px; line-height: 1.7; }
+.message-markdown :deep(.wecom-warning) { color: var(--console-warning); font-weight: 650; }
+.message-markdown :deep(.wecom-info) { color: var(--console-success); font-weight: 650; }
+.message-markdown :deep(.wecom-comment) { color: var(--console-muted); }
+.message-markdown :deep(h2), .message-markdown :deep(h3) { margin: 0 0 14px; font-size: 19px; font-weight: 650; }
 .message-markdown :deep(p), .message-markdown :deep(ul), .message-markdown :deep(ol) { margin: 0 0 10px; }
 .message-markdown :deep(ul), .message-markdown :deep(ol) { padding-inline-start: 20px; }
 .message-markdown :deep(blockquote) {
-  margin: 10px 0;
-  padding: 8px 12px;
+  margin: 16px 0;
+  padding: 10px 14px;
   border-inline-start: 3px solid var(--message-tone);
-  background: var(--console-surface-muted);
+  background: color-mix(in srgb, var(--message-tone) 7%, var(--console-surface));
+  font-size: 14px;
+  border-radius: 0 6px 6px 0;
 }
 .message-markdown :deep(:last-child) { margin-block-end: 0; }
 .message-markdown :deep(pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-markdown :deep(table) { width: 100%; }
+@media (max-width: 640px) {
+  .message-markdown, .message-robot-title { padding-inline: 14px; }
+  .message-markdown :deep(h3), .message-robot-title { font-size: 17px; }
+}
 </style>

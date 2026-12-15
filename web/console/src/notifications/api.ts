@@ -17,12 +17,12 @@ export type RulePolicy = {
   skip_unsent_recovery: boolean
 }
 export type Rule = {
-  id: string; name: string; event_type: EventKind; severity: string; resource: string | null
+  id: string; name: string; event_type: EventKind; severity: string; resource: string | null; resource_name?: string | null
   channel_ids: string[]; enabled: boolean; fire_after_secs: number; recover_after_secs: number
   mute_until: number; revision: number; policy?: RulePolicy
 }
 export type Alert = {
-  id: string; resource: string; event_type: EventKind; severity: string; status: string
+  id: string; resource: string; resource_name?: string | null; event_type: EventKind; severity: string; status: string
   changed_at: number; suppressed: number
 }
 export type Delivery = {

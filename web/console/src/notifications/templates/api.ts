@@ -11,6 +11,7 @@ export type TemplateContent = {
 
 export type ChannelTemplate = TemplateContent & {
   event_type: string
+  event_name?: string
   phase: TemplatePhase
   customized: boolean
   built_in: boolean
@@ -43,6 +44,18 @@ const templatePath = (channel: string, template: Pick<ChannelTemplate, 'event_ty
 export const channelTemplates = (channel: string, signal: AbortSignal) =>
   api<ChannelTemplateCatalog>(templatesPath(channel), 'GET', undefined, signal)
 
+export type TemplateKind = { kind: ChannelKind; name: string; format: TemplateFormat }
+export type MessagePreview = TemplateContent & { format: TemplateFormat }
+const builtIns = '/notification-templates'
+export const templateKinds = (signal: AbortSignal) => api<{ kinds: TemplateKind[] }>(builtIns, 'GET', undefined, signal)
+export const defaultTemplates = (kind: ChannelKind, signal: AbortSignal) =>
+  api<ChannelTemplateCatalog>(builtIns + '/' + kind, 'GET', undefined, signal)
+
+export function previewDefault(kind: ChannelKind, row: ChannelTemplate, signal: AbortSignal) {
+  const url = [builtIns, kind, encodeURIComponent(row.event_type), row.phase, 'preview'].join('/')
+  return api<MessagePreview>(url, 'POST', { title: row.title, body: row.body }, signal)
+}
+
 export const saveTemplate = (channel: string, template: ChannelTemplate, content: TemplateContent, signal: AbortSignal) =>
   api<ChannelTemplate>(templatePath(channel, template), 'PUT', { ...content, revision: template.revision }, signal)
 
@@ -50,4 +63,4 @@ export const resetTemplate = (channel: string, template: ChannelTemplate, signal
   api<ChannelTemplate>(templatePath(channel, template) + '?' + new URLSearchParams({ revision: template.revision ?? '' }), 'DELETE', undefined, signal)
 
 export const previewTemplate = (channel: string, template: ChannelTemplate, content: TemplateContent, signal: AbortSignal) =>
-  api<TemplateContent & { format: TemplateFormat }>(templatePath(channel, template) + '/preview', 'POST', content, signal)
+  api<MessagePreview>(templatePath(channel, template) + '/preview', 'POST', content, signal)

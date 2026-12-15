@@ -65,7 +65,7 @@ function retryDelivery(delivery: Delivery) {
       </template>
       <a-tab-pane key="channels" tab="通知渠道">
         <div class="filters">
-          <a-input-search v-model:value="channelKeyword" placeholder="搜索渠道名称、ID" aria-label="搜索渠道名称、ID" allow-clear />
+          <a-input-search v-model:value="channelKeyword" placeholder="搜索渠道名称或类型" aria-label="搜索渠道名称或类型" allow-clear />
           <a-select v-model:value="channelKind" :options="channelKinds" placeholder="渠道类型" aria-label="渠道类型" allow-clear />
           <a-select v-model:value="channelEnabled" :options="enabledOptions" placeholder="渠道状态" aria-label="渠道状态" allow-clear />
         </div>
@@ -94,7 +94,7 @@ function retryDelivery(delivery: Delivery) {
         <business-table :data="rulePage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警规则" :first-row="((rulePage.page) - 1) * (rulePage.pageSize)">
           <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
           <vxe-column title="事件" min-width="136"><template #default="{ row }">{{ notificationEventLabel(row.event_type) }}</template></vxe-column>
-          <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
+          <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
           <vxe-column title="渠道数" width="78"><template #default="{ row }">{{ row.channel_ids.length }}</template></vxe-column>
           <vxe-column title="状态" min-width="95"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column title="静默至" min-width="130"><template #default="{ row }">{{ row.mute_until * 1000 > Date.now() ? when(row.mute_until) : '—' }}</template></vxe-column>
@@ -118,13 +118,13 @@ function retryDelivery(delivery: Delivery) {
             <template #default="{ row }">
               <span>{{ notificationEventLabel(row.event_type) }}</span>
               <div v-if="compact" class="record-meta">
-                <span>{{ resourceLabel(row.resource) }}</span>
+                <span>{{ resourceLabel(row) }}</span>
                 <RecordTime :seconds="row.changed_at" />
                 <a-tag :color="statusColor(row.status)">{{ notificationPhaseLabel(row.status) }}</a-tag>
               </div>
             </template>
           </vxe-column>
-          <vxe-column v-if="!compact" title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row.resource) }}</template></vxe-column>
+          <vxe-column v-if="!compact" title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
           <vxe-column v-if="!compact" title="状态" width="110"><template #default="{ row }"><a-tag :color="statusColor(row.status)">{{ notificationPhaseLabel(row.status) }}</a-tag></template></vxe-column>
           <vxe-column v-if="!compact" title="最近变化" min-width="145"><template #default="{ row }"><RecordTime :seconds="row.changed_at" /></template></vxe-column>
           <vxe-column v-if="!compact" field="suppressed" title="抑制次数" width="105" />
