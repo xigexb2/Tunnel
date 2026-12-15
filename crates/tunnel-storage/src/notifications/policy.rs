@@ -22,7 +22,7 @@ pub struct RulePolicy {
 }
 
 /// 指标阈值，比较方式及单位由规则指标确定
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricThreshold {
     pub trigger: u64,

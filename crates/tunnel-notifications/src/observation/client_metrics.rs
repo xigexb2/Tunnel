@@ -132,11 +132,14 @@ fn average(
     let latest = samples.last()?;
     let at_ms = latest.received_at_ms;
     let (metric, scope, _) = percentage(event, &latest.report)?;
-    let start = now.saturating_sub(i64::from(policy.window_secs) * 1000);
+    // 同一报告只处理一次，均值窗口须与报告时间一致，避免轮询延迟挤掉窗口首个样本。
+    let window_ms = i64::from(policy.window_secs) * 1000;
+    let start = at_ms.saturating_sub(window_ms);
     let mut sum = 0.0;
     let mut count = 0;
     let mut since_ms = at_ms;
-    if !(0..=FRESH_MS).contains(&now.saturating_sub(at_ms)) {
+    let age = now.saturating_sub(at_ms);
+    if !(0..=FRESH_MS).contains(&age) || age >= window_ms {
         return None;
     }
     for sample in samples.iter().rev() {
