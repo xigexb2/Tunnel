@@ -3,6 +3,7 @@
 //! 设备只处理经过网关认证的工作命令和管理端下发的业务配置。
 
 use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
 use std::{future::pending, sync::Arc, time::Duration};
 use tokio::{
     sync::{Semaphore, mpsc, watch},
@@ -14,6 +15,7 @@ use tunnel_protocol::{IO_TIMEOUT_SECS, Kind, Request, Response, device_logs::Eve
 use tunnel_transport as wire;
 
 mod device_logs;
+mod device_resources;
 mod managed_visitors;
 mod mqtt;
 pub mod operations;
@@ -79,6 +81,8 @@ async fn control(
     let target_trust = id.trust.clone();
     let mut last_runtime = None;
     let mut last_visitor_applied = true;
+    let resources = device_resources::reports();
+    tokio::pin!(resources);
     loop {
         while jobs.try_join_next().is_some() {}
         let reservation_deadline = visitors
@@ -120,6 +124,10 @@ async fn control(
                     extensions.logs.record(if applied { Event::RuntimeApplied } else { Event::RuntimeApplyFailed });
                 }
                 wire::send(&mut socket, &Request::DeviceRuntimeApplied { session, revision, applied }).await?;
+                continue;
+            }
+            Some(report) = resources.next() => {
+                wire::send(&mut socket, &Request::DeviceResources { report }).await?;
                 continue;
             }
             renewed = async {

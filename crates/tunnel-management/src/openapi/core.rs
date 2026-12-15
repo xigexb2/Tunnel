@@ -55,6 +55,7 @@ fn client_schemas(schemas: &mut Value) {
             "annotations":{"type":"object","additionalProperties":{"type":"string"}}
         }),
     );
+    schemas["DeviceResources"] = device_resources();
     schemas["Client"] = object(
         &[
             "id",
@@ -84,12 +85,49 @@ fn client_schemas(schemas: &mut Value) {
                 "rotate":{"type":"boolean"},"online":{"type":"boolean"},"certificate":nullable("string"),
                 "control_heartbeat_secs":nullable("integer"),
             "peer_generation":nullable("integer"),"profile":nullable_ref("ClientProfile"),
+            "resources":nullable_ref("DeviceResources"),
             "last_peer_generation":nullable("integer"),
             "last_connected_at":{"type":["integer","null"],"format":"int64","description":"最近成功控制握手的 Unix 毫秒时间戳"},
             "capabilities":nullable_ref("ClientCapabilities"),"relay_protocols":array("RelayProtocol"),
             "default_relay_protocol":nullable_ref("RelayProtocol"),"default_relay_compression":nullable("boolean")
         }),
     );
+}
+
+/// 客户端列表和管理实时快照共享同一资源对象。未采集到的指标保留 null。
+fn device_resources() -> Value {
+    let scope = json!({"type":"string","enum":["host","cgroup","unknown"]});
+    let mut sample = object(
+        &[
+            "received_at_ms",
+            "deployment",
+            "cpu_scope",
+            "memory_scope",
+            "cpu_percent",
+            "cpu_cores",
+            "memory_used_bytes",
+            "memory_total_bytes",
+            "disk_used_bytes",
+            "disk_total_bytes",
+        ],
+        json!({
+            "received_at_ms":{"type":"integer","format":"int64","description":"服务端收到该报告时的 Unix 毫秒时间戳"},
+            "deployment":{"type":"string","enum":["native","container","unknown"]},
+            "cpu_scope":scope, "memory_scope":scope,
+            "cpu_percent":{"type":["number","null"],"minimum":0,"maximum":100},
+            "cpu_cores":{"type":["number","null"],"exclusiveMinimum":0,"maximum":65536},
+            "memory_used_bytes":{"type":["integer","null"],"minimum":0},
+            "memory_total_bytes":{"type":["integer","null"],"minimum":1},
+            "disk_used_bytes":{"type":["integer","null"],"minimum":0},
+            "disk_total_bytes":{"type":["integer","null"],"minimum":1}
+        }),
+    );
+    sample["description"] = json!(concat!(
+        "仅返回当前账号客户端最新的资源样本，每 15 秒上报一次。离线、尚无样本或超过 45 秒时 resources 为空或省略。",
+        "容器的 CPU、内存按各自 scope 区分 cgroup 配额与可见主机，unknown 表示无法识别。",
+        "容量以字节计，同一资源的已用量和总量成对返回或同时为空。磁盘统计客户端工作目录所在文件系统。"
+    ));
+    sample
 }
 
 fn mapping_schemas(schemas: &mut Value) {

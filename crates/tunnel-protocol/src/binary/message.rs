@@ -52,6 +52,7 @@ impl WireMessage for Request {
             Self::VisitorListenerReserved { .. } => 0x24,
             Self::VisitManagedSource { .. } => 0x25,
             Self::P2pLinkBandwidthApplied { .. } => 0x26,
+            Self::DeviceResources { .. } => 0x27,
         }
     }
 }

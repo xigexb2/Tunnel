@@ -7,6 +7,9 @@ use tunnel_storage::Client;
 use tunnel_transport::Socket;
 use uuid::Uuid;
 
+mod resources;
+pub use resources::{ResourceSample, ResourceWindow};
+
 /// 由一个已认证设备控制任务持有的命令通道和协商能力
 pub struct Control {
     pub peer_generation: u8,
@@ -18,6 +21,8 @@ pub struct Control {
     /// 协商的主动心跳间隔，单位为秒，无值时未协商此能力
     pub heartbeat_secs: Option<u16>,
     pub heartbeat: Option<std::sync::Arc<crate::ControlHeartbeat>>,
+    /// 资源样本归当前控制连接所有，断开或接管后随旧连接一起释放。
+    pub resources: ResourceWindow,
     pub managed: bool,
     pub visits: Option<crate::VisitorLease>,
     pub visitor_ports: Option<mpsc::Sender<VisitorPortExchange>>,

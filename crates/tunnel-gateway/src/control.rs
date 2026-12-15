@@ -82,6 +82,7 @@ pub(super) async fn control(
                 connected_at: pki::now(),
                 heartbeat_secs: capabilities.heartbeat_secs,
                 heartbeat: None,
+                resources: Default::default(),
                 managed: true,
                 visits: None,
                 visitor_ports: (capabilities.visitor_listener && !capabilities.mqtt)
@@ -303,8 +304,10 @@ async fn handle_peer(
         Request::ConfigSnapshot { .. } if snapshots => {}
         Request::VisitorConfigApplied { .. } | Request::VisitorListenerReserved { .. }
             if visitor => {}
-        request @ (Request::DeviceRuntimeApplied { .. } | Request::DeviceLogs { .. }) => {
-            let runtime = runtime.context("主控制连接收到未协商的设备日志")?;
+        request @ (Request::DeviceRuntimeApplied { .. }
+        | Request::DeviceLogs { .. }
+        | Request::DeviceResources { .. }) => {
+            let runtime = runtime.context("主控制连接未启用设备运行消息")?;
             ensure!(
                 runtime.handle_request(state, socket, &request).await?,
                 "主控制连接收到未协商的设备日志"

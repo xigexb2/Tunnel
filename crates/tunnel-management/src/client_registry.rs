@@ -18,7 +18,7 @@ use std::{
 };
 use tunnel_authorization::Permission;
 use tunnel_protocol::{device_profile::DeviceProfile, relay_protocol::RelayProtocols};
-use tunnel_session::{ClientProtocol, Control, State};
+use tunnel_session::{ClientProtocol, Control, ResourceSample, State};
 use tunnel_storage::Client;
 use uuid::Uuid;
 
@@ -173,6 +173,7 @@ pub(crate) async fn options(
 
 /// 控制会话仅在复制展示字段期间加锁。客户端资料由共享引用持有，JSON 在锁外构建。
 struct ControlView {
+    resources: Option<ResourceSample>,
     peer_generation: u8,
     profile: Option<Arc<DeviceProfile>>,
     heartbeat_secs: Option<u16>,
@@ -188,6 +189,8 @@ struct ControlView {
 impl From<&Control> for ControlView {
     fn from(active: &Control) -> Self {
         Self {
+            // 同一批次仅复制本代控制连接的最近有效样本，不复制历史和跨设备数据。
+            resources: active.latest_device_resources(),
             peer_generation: active.peer_generation,
             profile: active.profile.clone(),
             heartbeat_secs: active.heartbeat_secs,
@@ -232,6 +235,7 @@ fn describe(
         "has_legacy_neutrino": availability.has_legacy_binding(client),
         "rotate": client.rotate != 0,
         "online": online,
+        "resources": active.filter(|_| online).and_then(|control| control.resources.as_ref()),
         "access": access,
         "certificate": active.map(|control| &control.certificate),
         "peer_generation": active.map(|control| control.peer_generation),

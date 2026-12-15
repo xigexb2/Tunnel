@@ -2,6 +2,8 @@
 
 use super::managed_visitors::VisitorControl;
 use anyhow::{Result, ensure};
+use std::time::Duration;
+use tokio::time::Instant;
 use tunnel_protocol::{
     Request, Response,
     device_extensions::{Config, LEASE_SECONDS, VirtualNetwork},
@@ -10,6 +12,9 @@ use tunnel_session::State;
 use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
+
+/// 正常采样间隔为 15 秒，预留网络抖动余量。进入共享控制索引前先限频。
+const MIN_RESOURCE_INTERVAL: Duration = Duration::from_secs(10);
 
 pub(super) struct RuntimeControl<'a> {
     owner: &'a str,
@@ -20,6 +25,7 @@ pub(super) struct RuntimeControl<'a> {
     acknowledged: Option<(i64, bool)>,
     logs_enabled: bool,
     log_poll_pending: bool,
+    last_resource_report: Option<Instant>,
 }
 
 impl<'a> RuntimeControl<'a> {
@@ -38,6 +44,7 @@ impl<'a> RuntimeControl<'a> {
             acknowledged: None,
             logs_enabled,
             log_poll_pending: false,
+            last_resource_report: None,
         }
     }
 
@@ -91,7 +98,7 @@ impl<'a> RuntimeControl<'a> {
         Ok(())
     }
 
-    /// 等待其他配置回执时仍接收当前控制连接的扩展回执和设备日志。
+    /// 等待其他配置回执时仍接收本代控制连接的资源、扩展回执和设备日志。
     pub(super) async fn handle_request(
         &mut self,
         state: &State,
@@ -99,6 +106,18 @@ impl<'a> RuntimeControl<'a> {
         request: &Request,
     ) -> Result<bool> {
         match request {
+            Request::DeviceResources { report } => {
+                let now = Instant::now();
+                if self
+                    .last_resource_report
+                    .is_none_or(|last| now.duration_since(last) >= MIN_RESOURCE_INTERVAL)
+                {
+                    self.last_resource_report = Some(now);
+                    state
+                        .record_device_resources(&self.device.id, self.generation, *report)
+                        .await;
+                }
+            }
             Request::DeviceRuntimeApplied {
                 session,
                 revision,

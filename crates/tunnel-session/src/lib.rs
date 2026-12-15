@@ -49,7 +49,7 @@ pub use route_quota::RouteQuota;
 pub use snapshot::{SnapshotError, SnapshotExchange};
 pub use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
 pub use visitor_ports::{VisitorPortError, VisitorPortExchange};
-pub use work::{Bound, Control, Pending, matches_provider};
+pub use work::{Bound, Control, Pending, ResourceSample, ResourceWindow, matches_provider};
 
 type Routes = HashMap<String, HashMap<String, Route>>;
 

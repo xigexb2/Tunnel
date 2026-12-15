@@ -13,6 +13,7 @@ pub mod device_extensions;
 pub mod device_key;
 pub mod device_logs;
 pub mod device_profile;
+pub mod device_resources;
 pub mod frame;
 pub mod http_headers;
 pub mod managed_visitors;
@@ -148,6 +149,10 @@ pub enum Request {
         batch_id: Uuid,
         records: Vec<device_logs::Record>,
         dropped: u32,
+    },
+    /// 已认证控制连接的资源快照，设备归属和接收时间由网关确定。
+    DeviceResources {
+        report: device_resources::Report,
     },
     DeviceRuntimeApplied {
         session: Uuid,
