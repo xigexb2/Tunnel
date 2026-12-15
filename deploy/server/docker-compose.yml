@@ -1,6 +1,6 @@
 services:
   server:
-    image: xigexb/xigexb-tunnels:RELEASE_TAG
+    image: &server-image xigexb/xigexb-tunnels:latest
     # 宿主机网络直接使用服务端默认监听，KCP 使用 9654/UDP
     network_mode: host
     restart: always
@@ -10,11 +10,8 @@ services:
       - "no-new-privileges:true"
     environment:
       TUNNEL_HOST: "${TUNNEL_HOST:?请设置客户端使用的网关域名或地址}"
-      # 网关经端口转发时，客户端配置使用对应的对外端口。
-      TUNNEL_ADVERTISED_CONTROL_PORT:
-      TUNNEL_ADVERTISED_WEB_PORT:
-      TUNNEL_ADVERTISED_QUIC_PORT:
-      TUNNEL_ADVERTISED_KCP_PORT:
+      # 默认使用 SQLite。选用 postgres 或 mysql 时再填写对应的连接串。
+      TUNNEL_DATABASE: "${TUNNEL_DATABASE:-sqlite}"
       TUNNEL_DATABASE_URL:
       # 仅用于空库安装时创建 admin，初始化成功后可移除。
       TUNNEL_INIT_ADMIN_PASSWORD:
@@ -25,4 +22,16 @@ services:
     volumes:
       # 首次启动用 root.pem 和 root.key 自动签发 Tunnel CA，容器用户 10001 需可读。
       - ./cert:/app/cert:ro
-      - ./backups:/app/backups
+      # 重建容器时保留 SQLite 数据，宿主机目录须允许 UID 10001 读写。
+      - ./data:/app/data
+
+  # 仅在首次部署时手动执行 docker compose run --rm init-ca。
+  init-ca:
+    image: *server-image
+    profiles: ["init"]
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["init-ca"]
+    volumes:
+      - ./cert:/app/cert:rw

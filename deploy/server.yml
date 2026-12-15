@@ -1,6 +1,8 @@
 # 配置中填写的相对路径以本文件所在目录为基准。
 # 必填。取消下一行注释并填写客户端实际连接的网关域名或 IP，也可设置 TUNNEL_HOST 或使用 --host。
 # host: api.tunnel.example.com
+# 默认 SQLite 无需连接串。使用 PostgreSQL 或 MySQL 时，将 database 改为 postgres 或 mysql，
+# 再通过 TUNNEL_DATABASE_URL 提供对应的连接串。
 database: sqlite
 # 空库首次启动时通过 TUNNEL_INIT_ADMIN_PASSWORD 或 --admin-password 设置管理员密码。
 # 首次启动从工作目录读取 cert/root.pem 和 cert/root.key，自动签发 Tunnel CA 并存入数据库。

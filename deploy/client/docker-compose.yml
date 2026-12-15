@@ -1,6 +1,6 @@
 services:
   client:
-    image: xigexb/xigexb-tunnelc:RELEASE_TAG
+    image: xigexb/xigexb-tunnelc:latest
     network_mode: host
     restart: always
     cap_drop:

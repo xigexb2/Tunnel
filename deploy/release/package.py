@@ -148,9 +148,11 @@ def package_compose(revision, version):
     for role in ROLES:
         relative = f"deploy/{role}/docker-compose.yml"
         content = (ROOT / relative).read_bytes()
-        if content.count(b"RELEASE_TAG") != 1:
-            raise ValueError(f"{relative} 须包含一个发布镜像标签占位符")
-        entries.append((relative, content.replace(b"RELEASE_TAG", version.encode("ascii")), 0o644))
+        # 部署模板统一跟随最新镜像，归档名称和来源信息仍使用本次发布版本。
+        image = f"xigexb/xigexb-tunnel{role[0]}:latest".encode("ascii")
+        if image not in content:
+            raise ValueError(f"{relative} 须使用对应角色的 latest 镜像")
+        entries.append((relative, content, 0o644))
         relative = f"deploy/{role}/app.yml"
         entries.append((relative, ROOT / relative, 0o644))
     package = OUTPUT / f"xigexb-tunnel-{version}-compose.tar.gz"
