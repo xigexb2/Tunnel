@@ -37,7 +37,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `transport_token_file` | — | 首次导入外部 PKI 时使用的固定通信口令文件。 |
 | `transport_token_ring_file` | — | 首次导入外部 PKI 时使用的通信口令环文件，与固定口令互斥。 |
 | `flow_batch_devices` | `256` | 每批次扫描的设备、凭据和映射组合数量，1–1024。 |
-| `mqtt_profiles` | — | 可选的 MQTT 中继初始配置文件。对应 `--mqtt-profiles` 和 `TUNNEL_MQTT_PROFILES`。首次初始化 MQTT 配置时导入数据库，后续启动从数据库加载。启用的中继须提供 ML-DSA-87 Broker CA。设置 `enabled: false` 时可省略 CA。可在「资源 → 中继 MQTT」新建和管理托管中继。 [服务端 MQTT 设置](#geox-数据下载代理与-mqtt-中继) |
+| `mqtt_profiles` | — | 可选的 MQTT 中继初始配置文件。对应 `--mqtt-profiles` 和 `TUNNEL_MQTT_PROFILES`。首次初始化 MQTT 配置时导入数据库，后续启动从数据库加载。每个中继通过 `security` 选择 Broker 连接方式，省略时为 `pqc`。可在「资源 → 中继 MQTT」新建和管理托管中继。 [服务端 MQTT 设置](#geox-数据下载代理与-mqtt-中继) |
 | `device_web` / `device_web_host` | — | 设备控制、中继和访问共用的双向 TLS Web 地址及唯一允许的域名或 IP。两个字段必须同时设置。 |
 | `quic_relay` | 跟随 `relay` | 覆盖 QUIC 中继 UDP 地址。 |
 | `tcp_relay` / `ws_tls_relay` | — | 独立 TCP/TLS 或外层 WebSocket、内层双向 TLS 的工作中继。 |
@@ -387,9 +387,15 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 「系统 → 代理配置」支持 HTTP、HTTPS、SOCKS5 与 SOCKS5H。为代理指定备用项后，下载会沿备用链依次尝试。系统拒绝形成循环的配置。
 
-在「资源 → 中继 MQTT」登记 Broker 的地址、认证、MQTT 主题命名空间及 TLS 配置。登记 MQTT 接入客户端时绑定一个中继，再应用新客户端配置。Broker 要求双向 TLS 时可填写客户端证书和私钥。此后可以在穿透中为该目标选择 MQTT 工作中继。添加穿透时也可打开 MQTT 资源配置。
+在「资源 → 中继 MQTT」登记 Broker 的地址、认证、MQTT 主题命名空间及连接方式。登记 MQTT 接入客户端时绑定一个中继，再应用新客户端配置。Broker 要求双向 TLS 时可填写客户端证书和私钥。此后可以在穿透中为该目标选择 MQTT 工作中继。添加穿透时也可打开 MQTT 资源配置。
 
-Broker 配置必须提供独立的 ML-DSA-87 CA，Broker 需支持 TLS 1.3、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。Broker 客户端认证证书和私钥须成对提供，采用 ML-DSA-87。MQTT 隧道内层设备身份使用 ZIP 中的客户端证书和 Tunnel CA。
+服务端中继配置使用 `security`，客户端使用 `mqtt.broker.security`，取值如下。省略时使用 `pqc`。三种模式的内层控制和工作流都使用部署包中的设备证书和 Tunnel CA，强制双向 PQC 认证。
+
+| `security` | Broker 连接 | Broker 证书材料 |
+| --- | --- | --- |
+| `plain` | 明文 MQTT 5 | 省略 CA、客户端证书和私钥。 |
+| `tls` | 常规 TLS 1.2 或 1.3 | 省略 `ca_pem` 时信任内置公共根。填写后只信任指定 CA，可用于私有 CA。 |
+| `pqc` | TLS 1.3，`MLKEM1024`、`TLS_AES_256_GCM_SHA384` | 启用中继时须配置 ML-DSA-87 Broker CA。 |
 
 在中继列表查看「配置状态」和「运行状态」。中继启用后，运行状态会显示在线、等待接入、连接中和重试的设备数量，以及最近连接成功、最近异常和状态更新的时间。排查重试时，先按异常阶段检查 Broker 连接、主题订阅、设备 TLS、授权或控制流。 [MQTT 状态接口](management-api.md#mqtt-中继状态)
 
@@ -399,10 +405,11 @@ Broker 配置必须提供独立的 ML-DSA-87 CA，Broker 需支持 TLS 1.3、`ML
 | --- | --- |
 | `mqtt.server_name` | 与隧道网关证书 SAN 匹配的域名或 IP。 |
 | `mqtt.topics.namespace` / `mqtt.topics.device` | Topic 命名空间和设备标识，各由 1–80 个 ASCII 字母、数字、连字符或下划线组成。 |
-| `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker 的主机名或 IP、非零 TLS 端口和 MQTT Client ID。通过部署包提供；文件字段要求显式配置。 |
-| `mqtt.broker.ca_pem` | 必需的 Broker ML-DSA-87 CA 文件。相对路径以包含 `mqtt` 的配置文件为准。 |
+| `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker 的主机名或 IP、与所选模式匹配的非零端口和 MQTT Client ID。通过部署包提供；文件字段要求显式配置。 |
+| `mqtt.broker.security` | `plain`、`tls` 或 `pqc`，默认 `pqc`。 |
+| `mqtt.broker.ca_pem` | Broker CA 文件。`pqc` 必填，`tls` 可选，`plain` 省略。相对路径以包含 `mqtt` 的配置文件为准。 |
 | `mqtt.broker.username` / `mqtt.broker.password_file` / `mqtt.broker.password` | 使用口令认证时设置用户名，并选择密码文件或内联密码。 |
-| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Broker 要求双向 TLS 时成对配置的 ML-DSA-87 证书链与匹配私钥。 |
+| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Broker 要求双向认证时，成对配置与所选 TLS 模式匹配的证书链和私钥。`plain` 省略。 |
 
 ## 管理 API
 

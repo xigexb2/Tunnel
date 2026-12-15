@@ -57,7 +57,7 @@ Keep `./data:/app/data` mounted on the server to preserve SQLite data across con
 | --- | --- |
 | Reach a private SSH server or forward a UDP service | TCP / UDP port mapping |
 | Reach an internal web application through your own domain | [Web Reverse Proxy](docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy) supports HTTP, HTTPS, WS, and WSS upstreams and optional HTTP/3 at the gateway. |
-| Enable HTTPS, WSS, and HTTP/3 for public domains | [Upload business certificates](docs/en/examples.md#deploy-business-certificates) or [configure ACME issuers, keys, and validation](docs/en/acme.md). Let’s Encrypt is the default for automated issuance and renewal via DNS-01 or HTTP-01. |
+| Enable HTTPS, WSS, and HTTP/3 for public domains | [Upload business certificates](docs/en/examples.md#deploy-business-certificates) or [configure ACME issuers, keys, validation, and retries](docs/en/acme.md). Let’s Encrypt is the default for automated issuance and renewal via DNS-01 or HTTP-01. |
 | Reuse an existing reverse proxy configuration | [Import and export Nginx and Pingora YAML routes](docs/en/examples.md#import-and-export-web-routes) in the console. |
 | Give only authorized devices access to a private service | STCP / SUDP, or XTCP for direct connection attempts |
 | Reach several services through one TCP entry point | Select a port from the pool in the console and [share it across Web Reverse Proxy, WS/WSS, HTTPS passthrough, and TCPMUX](docs/en/examples.md#share-one-port-across-protocols) |
@@ -69,7 +69,7 @@ Public business endpoints use conventional TLS. Both control connections and tra
 
 - Authenticate devices with certificates and transport tokens. Manage devices, mappings, and account permissions in the web console.
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
-- Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
+- [MQTT 5 access](docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) supports `plain`, `tls`, and `pqc` broker connections, defaulting to `pqc`. Inner control and work streams always use mutually authenticated PQC.
 - Native clients report CPU, memory, and usage of the filesystem containing the working directory every 15 seconds. [View resources and configure per-client alerts](docs/en/operations.md#client-resource-monitoring-and-alerts).
 - View device status, traffic, and logs in the console and configure Prometheus metrics. Set up [target health checks and alerts](docs/en/operations.md#target-health-checks-and-alerts) per mapping to detect failed TCP connections, missing UDP replies, and HTTP 502/503 responses.
 - On a single gateway, create manual or scheduled database archives in S3-compatible object storage and restore the complete database to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)

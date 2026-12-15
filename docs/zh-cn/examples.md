@@ -38,9 +38,9 @@
 
 ## 通过 MQTT Broker 接入内网客户端
 
-服务端和内网客户端分别连接同一个 Broker。Broker 需提供 MQTT 5 和 TLS 1.3，配置 ML-DSA-87 服务端证书并启用纯 `MLKEM1024` 与 `TLS_AES_256_GCM_SHA384`。两端显式信任 Broker CA。Tunnel 的控制、心跳、映射和业务数据在 Broker 内再经过独立的端到端双向 TLS 1.3，会话使用 Tunnel 设备证书认证。
+服务端和内网客户端分别连接同一个 MQTT 5 Broker。中继的 `security` 只控制两端到 Broker 的连接。三种模式下，Tunnel 的控制、心跳、映射和业务数据都经过独立的端到端双向 PQC TLS 1.3 会话，使用 Tunnel 设备证书认证。
 
-OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups = MLKEM1024`、`Ciphersuites = TLS_AES_256_GCM_SHA384` 和 `SignatureAlgorithms = mldsa87`。 [MQTT 验收中的 OpenSSL 配置](../../deploy/smoke/mqtt.mjs#L90)
+以下示例使用默认的 `pqc` 模式。OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups = MLKEM1024`、`Ciphersuites = TLS_AES_256_GCM_SHA384` 和 `SignatureAlgorithms = mldsa87`。 [MQTT 验收中的 OpenSSL 配置](../../deploy/smoke/mqtt.mjs#L90)
 
 1. 在「资源 → 中继 MQTT」创建中继。若要在空库首次启动时导入中继，也可以在服务端的 `server.yml` 设置 `mqtt_profiles: mqtt-profiles.yml`，在同一目录保存以下示例配置，并将账号和地址替换为实际值。
 
@@ -50,6 +50,7 @@ OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups =
      owner: admin
      namespace: prod-a
      host: broker.example.com
+     security: pqc
      port: 8883
      server_name: tunnel.example.com
      ca_pem: broker-ca.pem
@@ -63,7 +64,9 @@ OpenSSL 版 Mosquitto 可通过 Broker 进程的 `OPENSSL_CONF` 指定 `Groups =
          password_file: secrets/mqtt-device-a
    ```
 
-   `owner` 是中继所属的管理账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-87 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。数据库初始化后，请在「资源 → 中继 MQTT」修改中继。如果 Broker 要求双向 TLS，为对应凭据填写 ML-DSA-87 客户端证书链和匹配的未加密 PKCS #8 私钥。
+   `owner` 是中继所属的管理账号，`server_name` 匹配 Tunnel 服务端证书的 SAN，`host` 匹配 Broker 证书的 SAN。`ca_pem` 指向 ML-DSA-87 Broker CA 的 PEM 文件。在 Broker 创建账号，将至少 20 字节的随机密码分别写入对应密码文件。Broker CA 和密码路径以 `mqtt-profiles.yml` 所在目录为基准。数据库初始化后，请在「资源 → 中继 MQTT」修改中继。在本例中，如果 Broker 要求双向 TLS，为对应凭据填写 ML-DSA-87 客户端证书链和匹配的未加密 PKCS #8 私钥。
+
+   如使用常规 TLS，将 `security` 改为 `tls`。公信证书可省略 `ca_pem`，私有 CA 则填写对应的 PEM 文件。明文 MQTT 使用 `security: plain`，端口改为 Broker 的明文端口（例如 `1883`），移除 Broker CA、客户端证书和私钥字段。三种模式都保留 Tunnel 设备证书和 Tunnel CA。[中继字段](reference.md#mqtt-文件字段)
 
 2. 在管理台添加客户端，接入方式选择「MQTT 桥接」，选择「生产 MQTT」及认证方式。独立认证时填入已配置的凭据引用，例如 `device-a`。两端需要共用账号时，将 `allow_shared` 设为 `true`，创建客户端时选择「共用认证」。共用账号时，两端共享 Broker 为该账号授予的主题权限。
 3. 下载客户端证书 ZIP。在 Broker 上按其中的 `mqtt-topics.txt` 给两端账号配置主题 ACL。固定主题用于建立会话。认证后使用会话主题，控制和业务主题每小时轮换。解压到内网设备，限制私钥和口令文件的读取权限。将同一版本的 `client` 放入 `PATH`，在解压目录执行 `client --config app.yml run`。 [获取客户端](setup.md#准备安装包或镜像)
@@ -126,7 +129,7 @@ services:
    | DNS-01 | 支持普通域名及 `*.example.com` 等通配域名。选择 [DNS 服务商](reference.md#acme-验证方式和凭据)，提供有权管理该域名验证记录的凭据。 |
    | HTTP-01 | 适用于 `app.example.com` 等明确的域名。确保公网 `80/TCP` 上该域名的验证路径能到达 Tunnel，无需 DNS 凭据。 |
 
-2. 设置「提前续签天数」（1–60 天，默认 10 天），启用策略并点击「保存续签配置」。缺少证书或证书已过期时，服务端会自动安排签发。需要手动调度时，点击「立即签发」或「立即重签」。签发后检查[签发日志和 TXT 清理](acme.md#签发日志和-txt-清理)，再核对新证书有效期。由 DNS-01 切换到 HTTP-01 会清除原 DNS 凭据。
+2. 设置「提前续签天数」（1–60 天，默认 10 天），启用策略并点击「保存续签配置」。缺少证书或证书已过期时，服务端会自动安排签发。需要手动调度时，点击「立即签发」或「立即重签」。签发后检查[签发日志和 TXT 清理](acme.md#签发日志和-txt-清理)，再核对新证书有效期。由 DNS-01 切换到 HTTP-01 会清除原 DNS 凭据。 初次失败后默认最多[自动重试 5 次](acme.md#自动重试)。
 3. 在「通知 → 通知渠道 → 告警规则」选择「业务域名证书即将到期」，配置提醒时间（1–90 天，默认 14 天）。提醒和自动续签独立。例如按默认值，提醒时间比计划续签窗口早 4 天。若希望只在预计续签后仍未换证时提醒，可将告警阈值设为 7 天。
 
 ### 上传和下载

@@ -56,6 +56,8 @@ Both download endpoints select the current certificate by default. To select a h
 
 Manage the global issuer with `GET /api/v1/acme-settings` and `PUT /api/v1/acme-settings`. A domain’s `options` can specify the key source, algorithm, DNS settings, and an issuer override. [Advanced options and EAB rules](acme.md#management-api-example)
 
+`options.max_retries` limits [automatic retries](acme.md#automatic-retries) after the initial attempt, from 0 to 10 with a default of 5. An exhausted policy returns `status` of `exhausted` and `next_attempt_at` of `null`. After the cooldown, `POST /api/v1/public-domains/{host}/renewal/run` starts a new round.
+
 For initial HTTP-01 issuance, send the following to `PUT /api/v1/public-domains/app.example.com/renewal`. Replace the example host and contact email.
 
 ```json

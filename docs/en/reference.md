@@ -37,7 +37,7 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `transport_token_file` | — | Initial fixed transport token file for importing external PKI. |
 | `transport_token_ring_file` | — | Initial transport token ring for importing external PKI. Mutually exclusive with the fixed token. |
 | `flow_batch_devices` | `256` | Number of device, credential and mapping combinations scanned per batch, 1–1024. |
-| `mqtt_profiles` | — | Optional initial MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Tunnel imports the file when it initializes MQTT settings and loads the database on later starts. Enabled relays require an ML-DSA-87 broker CA. Relays with `enabled: false` can omit the CA. Create or manage console-controlled relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
+| `mqtt_profiles` | — | Optional initial MQTT relay configuration file. Set with `--mqtt-profiles` or `TUNNEL_MQTT_PROFILES`. Tunnel imports the file when it initializes MQTT settings and loads the database on later starts. Each relay sets `security` for the broker connection. It defaults to `pqc`. Create or manage console-controlled relays under **Resources → MQTT Relays**. [Server MQTT settings](#geox-data-download-proxies-and-mqtt-relays) |
 | `device_web` / `device_web_host` | — | Shared mutual-TLS web listener for control, relay and access, paired with its one allowed DNS name or IP. Set both fields together. |
 | `quic_relay` | Same as `relay` | Override the QUIC relay UDP address. |
 | `tcp_relay` / `ws_tls_relay` | — | Dedicated TCP/TLS work relay, or WebSocket work relay with mutual TLS inside. |
@@ -387,9 +387,15 @@ Security groups and login ban rules accept an IP address, CIDR range, `GEOIP,CN`
 
 Under **System → Proxy Configuration**, register an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy. Downloads try the configured backup chain in order after a failure. The system rejects circular backup chains.
 
-Under **Resources → MQTT Relays**, register each broker with its address, authentication, topic namespace, and TLS configuration. Bind an MQTT relay when enrolling an MQTT client, then apply the new client configuration. Supply a client certificate and private key when the broker requires mutual TLS. Mappings can select MQTT as the work relay for that target. The mapping editor also provides access to the relay configuration.
+Under **Resources → MQTT Relays**, register each broker with its address, authentication, topic namespace, and connection mode. Bind an MQTT relay when enrolling an MQTT client, then apply the new client configuration. Supply a client certificate and private key when the broker requires mutual TLS. Mappings can select MQTT as the work relay for that target. The mapping editor also provides access to the relay configuration.
 
-Supply a dedicated ML-DSA-87 CA for the broker. The broker must support TLS 1.3, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. When the broker requires client authentication, provide the ML-DSA-87 certificate and private key together. The inner MQTT tunnel uses the device certificate and Tunnel CA from the ZIP.
+Select the broker mode with `security` in a server relay profile and `mqtt.broker.security` on the client. Omitting it selects `pqc`. In all three modes, inner control and work streams require mutual PQC authentication using the device certificate and Tunnel CA from the deployment bundle.
+
+| `security` | Broker connection | Broker certificates |
+| --- | --- | --- |
+| `plain` | Plain MQTT 5 | Omit the CA, client certificate, and private key. |
+| `tls` | Conventional TLS 1.2 or 1.3 | Omitting `ca_pem` uses built-in public roots. Setting it trusts only the supplied CA, including a private CA. |
+| `pqc` | TLS 1.3 with `MLKEM1024` and `TLS_AES_256_GCM_SHA384` | An enabled relay requires an ML-DSA-87 broker CA. |
 
 Check the configuration and runtime columns in the relay list. An enabled relay shows device counts for online, waiting, connecting, and retrying devices and timestamps for the latest successful connection, failure, and observation. When a device keeps retrying, use the last failure stage to check the broker connection, topic subscription, device TLS, authorization, or control stream. [MQTT activity endpoint](management-api.md#mqtt-relay-activity)
 
@@ -399,10 +405,11 @@ Check the configuration and runtime columns in the relay list. An enabled relay 
 | --- | --- |
 | `mqtt.server_name` | DNS name or IP matching the tunnel gateway certificate SAN. |
 | `mqtt.topics.namespace` / `mqtt.topics.device` | Topic namespace and device identifier, each 1–80 ASCII letters, digits, hyphens, or underscores. |
-| `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker hostname or IP, nonzero TLS port, and MQTT Client ID. The deployment archive sets these required file fields. |
-| `mqtt.broker.ca_pem` | Required ML-DSA-87 CA file for the broker. Relative paths resolve from the file containing the `mqtt` block. |
+| `mqtt.broker.host` / `mqtt.broker.port` / `mqtt.broker.client_id` | Broker hostname or IP, nonzero port matching the selected mode, and MQTT Client ID. The deployment archive sets these required file fields. |
+| `mqtt.broker.security` | `plain`, `tls`, or `pqc` (default). |
+| `mqtt.broker.ca_pem` | Broker CA file. Required with `pqc`, optional with `tls`, omitted with `plain`. Relative paths resolve from the file containing the `mqtt` block. |
 | `mqtt.broker.username` / `mqtt.broker.password_file` / `mqtt.broker.password` | For password authentication, set the username and choose either a password file or an inline password. |
-| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | Matching ML-DSA-87 certificate chain and private key when the broker requires mutual TLS. |
+| `mqtt.broker.client_cert_pem` / `mqtt.broker.client_key_pem` | For broker mutual authentication, supply a matching certificate chain and private key for the selected TLS mode. Omit both in `plain` mode. |
 
 ## Management API
 

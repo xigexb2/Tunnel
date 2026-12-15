@@ -75,6 +75,14 @@ Omit these settings with HTTP-01. See [deployment instructions](../../deploy/REA
 | TTL | `dns_ttl_seconds`, 1–86400 seconds for challenge TXT records. Cloudflare requires at least 120 seconds, GoDaddy v3 requires 600, and Porkbun, Linode, and Gandi require 300. Other provider and plan limits can apply. |
 | Disable CNAME | `disable_cname` defaults to `false`. Enabling it stops following challenge CNAME records. Keep the default for delegated validation. |
 
+## Automatic retries
+
+Set `options.max_retries` per issuance policy from 0 to 10 (default 5). The initial attempt does not count toward the retry limit. Setting 0 stops automatic retries after a failure. The default allows up to 6 attempts per round.
+
+After each failure, the base delay doubles from 5 minutes up to 6 hours, with an additional 0–59 seconds per retry. The 5 default retries use base intervals of 5, 10, 20, 40, and 80 minutes from the preceding failure.
+
+After the last allowed failure, the policy status becomes `exhausted` and `next_attempt_at` is `null`. Check the issuance log and resolve the cause before starting a new round manually. Manual runs still observe the 5-minute cooldown. Check the log for individual results and the domain policy for the retry limit.
+
 ## Issuance logs and TXT cleanup
 
 Open **Resources → Domains and Certificates → Manage Certificate** (or **View Certificate**) **→ Issuance Logs**. Filter by result, show only TXT cleanup problems, or expand a record. Refresh manually or wait for the 5-second refresh while a job runs. The last 50 attempts per primary domain appear newest first. Other active members of the same account’s certificate group can view the primary domain’s logs. Deleting the primary domain removes its logs.
@@ -104,6 +112,7 @@ Add the following fields to the [domain renewal request](management-api.md#busin
       "order_timeout_seconds": 420
     },
     "key_source": "random",
+    "max_retries": 5,
     "key_algorithm": "EC384",
     "omit_common_name": true,
     "disable_ari": true

@@ -38,9 +38,9 @@ Create a **Native Tunnel**, select TCP or UDP ingress, and choose an available p
 
 ## Connect an internal client through an MQTT broker
 
-The server and internal client connect to the same broker using MQTT 5 over TLS 1.3. Configure the broker with an ML-DSA-87 server certificate and enable pure `MLKEM1024` with `TLS_AES_256_GCM_SHA384`. Both sides explicitly trust the broker CA. Tunnel authenticates devices and protects control and business traffic with a separate end-to-end mutual TLS 1.3 session carried over the broker. Bootstrap uses fixed topics. The session topics rotate every hour.
+The server and internal client each connect to the same MQTT 5 broker. The relay’s `security` setting controls their connections to the broker. In all three modes, Tunnel protects control messages, heartbeats, mappings, and application traffic with a separate end-to-end TLS 1.3 session using mutually authenticated PQC device certificates. Bootstrap uses fixed topics. The session topics rotate every hour.
 
-For Mosquitto built with OpenSSL, use the broker process's `OPENSSL_CONF` to set `Groups = MLKEM1024`, `Ciphersuites = TLS_AES_256_GCM_SHA384`, and `SignatureAlgorithms = mldsa87`. [OpenSSL configuration in the MQTT smoke test](../../deploy/smoke/mqtt.mjs#L90)
+This example uses the default `pqc` mode. For Mosquitto built with OpenSSL, use the broker process's `OPENSSL_CONF` to set `Groups = MLKEM1024`, `Ciphersuites = TLS_AES_256_GCM_SHA384`, and `SignatureAlgorithms = mldsa87`. [OpenSSL configuration in the MQTT smoke test](../../deploy/smoke/mqtt.mjs#L90)
 
 1. Create a relay under **Resources → MQTT Relays**. To import a relay when starting with an empty database, set `mqtt_profiles: mqtt-profiles.yml` in `server.yml` and create the following file beside it. Replace the example addresses and accounts. Write a randomly generated password of at least 20 bytes to each broker credential file.
 
@@ -50,6 +50,7 @@ For Mosquitto built with OpenSSL, use the broker process's `OPENSSL_CONF` to set
      owner: admin
      namespace: prod-a
      host: broker.example.com
+     security: pqc
      port: 8883
      server_name: tunnel.example.com
      ca_pem: broker-ca.pem
@@ -63,7 +64,9 @@ For Mosquitto built with OpenSSL, use the broker process's `OPENSSL_CONF` to set
          password_file: secrets/mqtt-device-a
    ```
 
-   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Once the database is initialized, edit the relay under **Resources → MQTT Relays**. If the broker requires mutual TLS, enter the ML-DSA-87 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
+   Set `owner` to the account that owns the relay. Match `host` to the broker certificate SAN and `server_name` to the Tunnel certificate SAN. Resolve `ca_pem` and password paths relative to `mqtt-profiles.yml`. Once the database is initialized, edit the relay under **Resources → MQTT Relays**. In this example, if the broker requires mutual TLS, enter the ML-DSA-87 client certificate chain and matching unencrypted PKCS #8 private key for the relevant credentials.
+
+   For conventional TLS, set `security: tls`. Omit `ca_pem` for a publicly trusted certificate or supply the private CA’s PEM file. For plain MQTT, set `security: plain`, use the broker’s plaintext port (for example `1883`), and remove the broker CA, client certificate, and private key fields. Keep the Tunnel device certificate and Tunnel CA in all three modes. [Relay fields](reference.md#mqtt-file-fields)
 
 2. Add the client in the console, select **MQTT Bridge**, and choose the broker profile and authentication mode. With independent authentication, enter the client's credential reference from the catalogue. Shared authentication gives both endpoints the broker topic permissions granted to the shared account.
 3. Download the client certificate ZIP and use its `mqtt-topics.txt` to configure the broker ACL. Extract the ZIP on the internal device and restrict access to the private key and password. Put the matching `client` binary on your `PATH` and run `client --config app.yml run` from the extracted directory. [Get the client binary](setup.md#prepare-binaries-or-images)
@@ -120,7 +123,7 @@ For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator regist
    | DNS-01 | Supports specific domains and wildcards such as `*.example.com`. Choose a [DNS provider](reference.md#acme-validation-and-credentials) and supply credentials that can manage challenge records for the domain. |
    | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
 
-2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save renewal configuration**. The server schedules issuance automatically for a missing or expired certificate. To schedule a request manually, select **Issue now** or **Reissue now**. Check [issuance logs and TXT cleanup](acme.md#issuance-logs-and-txt-cleanup), then verify the new validity dates. Switching from DNS-01 to HTTP-01 clears the saved DNS credentials.
+2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save renewal configuration**. The server schedules issuance automatically for a missing or expired certificate. To schedule a request manually, select **Issue now** or **Reissue now**. Check [issuance logs and TXT cleanup](acme.md#issuance-logs-and-txt-cleanup), then verify the new validity dates. Switching from DNS-01 to HTTP-01 clears the saved DNS credentials. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
 3. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
 
 ### Upload and download

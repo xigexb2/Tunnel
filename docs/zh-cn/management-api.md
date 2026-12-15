@@ -56,6 +56,8 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 通过 `GET /api/v1/acme-settings` 和 `PUT /api/v1/acme-settings` 管理全局签发机构。域名请求中的 `options` 可设置私钥来源、算法、DNS 参数及机构覆盖。[高级参数与 EAB 规则](acme.md#管理-api-示例)
 
+`options.max_retries` 限定每轮首次签发失败后的[自动重试次数](acme.md#自动重试)，范围 0–10，默认 5。策略耗尽时 `status` 为 `exhausted`，`next_attempt_at` 为 `null`。冷却期结束后可通过 `POST /api/v1/public-domains/{host}/renewal/run` 开始新一轮。
+
 首次通过 HTTP-01 签发时，向 `PUT /api/v1/public-domains/app.example.com/renewal` 提交以下配置，将域名和联系邮箱替换成自己的值。
 
 ```json
