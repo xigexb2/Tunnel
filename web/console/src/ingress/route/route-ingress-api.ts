@@ -1,4 +1,6 @@
 import { api } from '../../api'
+import type { HealthCheck } from '../health/check'
+import type { PublicHealth } from '../public-api'
 
 export type RouteKind = 'ws' | 'wss'
 export type RouteIngressInput = {
@@ -9,8 +11,13 @@ export type RouteIngressInput = {
 }
 export type RouteIngress = RouteIngressInput & { id: string; revision: string | number }
 export type RouteTarget = { provider: string; target: string; protocol: 'tcp' | 'udp' }
-export type RoutePathInput = { label: string; path: string; enabled: boolean; targets: RouteTarget[] }
-export type RoutePath = RoutePathInput & { id: string; revision: string | number; listening: boolean }
+export type RoutePathInput = {
+  label: string; path: string; enabled: boolean; targets: RouteTarget[]; health_check?: HealthCheck | null
+}
+export type RoutePath = Omit<RoutePathInput, 'targets'> & {
+  id: string; revision: string | number; listening: boolean; health: PublicHealth
+  targets: (RouteTarget & { health: PublicHealth; online: boolean })[]
+}
 
 const routes = '/route-ingresses'
 const routePath = (id: string) => routes + '/' + encodeURIComponent(id)

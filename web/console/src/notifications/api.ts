@@ -5,9 +5,10 @@ export type Channel = { id: string; name: string; kind: ChannelKind; enabled: bo
 export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
   | 'public_domain_certificate_expiry'
   | 'gateway_certificate_expiry' | 'gateway_rotation_failed' | 'database_unavailable' | 'mapping_apply_failed' | 'p2p_fallback'
-  | 'route_quota_threshold' | 'native_target_unhealthy' | 'flow_collection_delayed'
+  | 'route_quota_threshold' | 'native_target_unhealthy' | 'public_target_unhealthy' | 'flow_collection_delayed'
   | 'gateway_access_failure_rate' | 'gateway_active_sessions' | 'gateway_traffic_rate' | 'relay_unavailable'
   | 'gateway_traffic_volume' | 'gateway_cpu_usage' | 'gateway_memory_usage' | 'gateway_disk_usage'
+  | 'client_cpu_usage' | 'client_memory_usage' | 'client_disk_usage'
 export type MetricThreshold = { trigger: number; recovery: number; window_secs: number; min_samples: number }
 export type RulePolicy = {
   metric: MetricThreshold | null
@@ -50,10 +51,12 @@ export const notificationChannelLabel = (kind: string) => Object.hasOwn(channelL
 export const eventLabels: Record<EventKind | 'channel_test', string> = {
   public_domain_certificate_expiry: '业务域名证书即将到期',
   device_offline: '设备离线', certificate_expiry: '设备证书到期', job_failed: '定时任务失败',
+  client_cpu_usage: '客户端 CPU 使用率', client_memory_usage: '客户端内存使用率', client_disk_usage: '客户端磁盘使用率',
   gateway_certificate_expiry: '网关证书到期', gateway_rotation_failed: '网关轮换失败', channel_test: '渠道测试',
   database_unavailable: '数据库不可用', mapping_apply_failed: '原生映射监听失败',
   p2p_fallback: 'XTCP 改走中继', route_quota_threshold: '映射额度预警',
-  native_target_unhealthy: '原生映射目标健康异常', flow_collection_delayed: '流量统计积压',
+  native_target_unhealthy: '原生映射目标健康异常', public_target_unhealthy: '业务路由目标健康异常',
+  flow_collection_delayed: '流量统计积压',
   gateway_access_failure_rate: '业务工作连接失败率', gateway_active_sessions: '网关活跃会话',
   gateway_traffic_rate: '网关中继速率', relay_unavailable: '工作中继不可用',
   gateway_traffic_volume: '网关中继流量', gateway_cpu_usage: '网关 CPU 使用率',

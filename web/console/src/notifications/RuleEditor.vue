@@ -9,7 +9,8 @@ import { templateFormats } from './templates/presentation'
 import { getPublicDomains, type PublicDomain } from '../ingress/public-api'
 import { useConsole } from '../store'
 import { jobNames } from '../history/api'
-import { metricSetting, policyError, rulePolicy } from './rule-policy'
+import { isClientMetric, metricSetting, policyError, rulePolicy } from './rule-policy'
+import { healthKeywords, useHealthRoutes } from './health-rule'
 
 const props = defineProps<{
   existing: Rule | null
@@ -70,10 +71,14 @@ watch(() => draft.event_type, (event, previous) => {
   }
 })
 const permittedEvents = Object.entries(eventLabels)
-  .filter(([value]) => value !== 'channel_test' && (props.isAdmin ||
-    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold', 'native_target_unhealthy', 'public_domain_certificate_expiry'].includes(value)))
+  .filter(([value]) => value !== 'channel_test' && (props.isAdmin || isClientMetric(value) ||
+    ['device_offline', 'certificate_expiry', 'mapping_apply_failed', 'p2p_fallback', 'route_quota_threshold',
+      'native_target_unhealthy', 'public_target_unhealthy', 'public_domain_certificate_expiry'].includes(value)))
   .filter(([value]) => !props.eventTypes || props.eventTypes.includes(value as EventKind))
-  .map(([value, label]) => ({ value, label }))
+  .map(([value, label]) => ({ value, label, search: label + ' ' + healthKeywords(value) }))
+const { active: routeEvent, options: routeOptions, loading: loadingRoutes, hint: routeHint } =
+  useHealthRoutes(() => draft.event_type, () => eventResource.value)
+const healthEvent = computed(() => routeEvent.value || draft.event_type === 'native_target_unhealthy')
 const consoleState = useConsole()
 const domainEvent = computed(() => draft.event_type === 'public_domain_certificate_expiry')
 const domainError = ref('')
@@ -96,8 +101,11 @@ watch(domainEvent, async (active, _, cleanup) => {
     if (!controller.signal.aborted) domainError.value = '域名列表加载失败，可以留空监控所有业务证书。'
   }
 }, { immediate: true })
-const needsDevice = computed(() => ['device_offline', 'certificate_expiry'].includes(draft.event_type))
-const deviceOptions = computed(() => props.devices.map(device => ({ value: device.id, label: device.label })))
+const clientMetric = computed(() => isClientMetric(draft.event_type))
+const needsDevice = computed(() => clientMetric.value || ['device_offline', 'certificate_expiry'].includes(draft.event_type))
+const deviceOptions = computed(() => props.devices.map(device => ({
+  value: device.id, label: (device.label || '未命名客户端') + (clientMetric.value && !device.online ? '（离线）' : ''),
+})))
 const offlineConfirmation = computed(() => {
   const interval = props.devices.find(device => device.id === eventResource.value)?.control_heartbeat_secs
   const period = interval == null ? '默认心跳间隔下约 120 秒' : `当前设备约 ${interval * 12} 秒`
@@ -113,8 +121,8 @@ const mappingScopes = {
     hint: '启用的原生映射没有发布监听时告警。',
   },
   native_target_unhealthy: {
-    name: '原生 TCP 映射', filter: (mapping: Mapping) => mapping.kind === 'tcp' && mapping.port !== undefined,
-    hint: '监控启用主动探测的映射，目标探测失败达到阈值时告警。',
+    name: '原生映射', filter: (mapping: Mapping) => ['tcp', 'udp'].includes(mapping.kind) && mapping.port != null,
+    hint: '仅监控已开启健康检查的 TCP、UDP 端口映射。',
   },
   route_quota_threshold: {
     name: '映射', filter: () => true,
@@ -131,13 +139,17 @@ const mappingScope = computed(() => {
 const mappingOptions = computed(() => {
   if (!mappingScope.value) return []
   return props.mappings.filter(mappingScope.value.filter)
-    .map(mapping => ({ value: mapping.path, label: mapping.label || '未命名映射' }))
+    .map(mapping => {
+      const name = mapping.label || '未命名映射'
+      const label = healthEvent.value ? name + ' · ' + mapping.kind.toUpperCase() + ' ' + mapping.port : name
+      return { value: mapping.path, label }
+    })
 })
 const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
 const resource = computed(() => {
-  if (needsDevice.value || domainEvent.value || mappingScope.value) return eventResource.value || null
+  if (needsDevice.value || domainEvent.value || routeEvent.value || mappingScope.value) return eventResource.value || null
   return draft.event_type === 'job_failed' ? eventResource.value || null : null
 })
 const submission = computed(() => ({
@@ -162,7 +174,7 @@ watch(previewInput, () => {
   previewRequest?.abort()
   previews.value = undefined
   previewError.value = ''
-})
+}, { flush: 'sync' })
 onUnmounted(() => previewRequest?.abort())
 
 async function preview() {
@@ -245,14 +257,20 @@ async function save() {
         <a-tab-pane key="basic" tab="基本信息">
           <a-form-item label="规则名称" name="name" required><a-input v-model:value="draft.name" :maxlength="120" /></a-form-item>
           <a-form-item label="告警事件" name="event_type" required>
-            <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="label" show-search />
+            <a-select v-model:value="draft.event_type" :options="permittedEvents" option-filter-prop="search" show-search />
           </a-form-item>
-          <a-form-item v-if="needsDevice" label="设备范围" :html-for="resourceFieldId" extra="留空时适用于当前账号的所有设备。">
-            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(deviceOptions)" placeholder="所有设备" allow-clear />
+          <a-form-item v-if="needsDevice" :label="clientMetric ? '客户端范围' : '设备范围'" :html-for="resourceFieldId"
+            :extra="clientMetric ? '留空时对当前账号的所有客户端分别判断。每 15 秒采样一次，离线或缺失的读数不计入平均值。' : '留空时适用于当前账号的所有设备。'">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(deviceOptions)"
+              :placeholder="clientMetric ? '所有客户端' : '所有设备'" allow-clear show-search option-filter-prop="label" />
           </a-form-item>
           <a-form-item v-else-if="domainEvent" label="业务证书范围" :html-for="resourceFieldId" :extra="domainError || '留空时监控当前账号下的所有业务证书。'">
             <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(domainOptions)" placeholder="所有业务证书"
               show-search option-filter-prop="label" allow-clear />
+          </a-form-item>
+          <a-form-item v-else-if="routeEvent" label="业务路由范围" :html-for="resourceFieldId" :extra="routeHint">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(routeOptions)" :loading="loadingRoutes"
+              placeholder="所有业务路由" option-filter-prop="label" show-search allow-clear />
           </a-form-item>
           <a-form-item v-else-if="mappingScope" :label="mappingScope.name + '范围'" :html-for="resourceFieldId"
             :extra="`留空时覆盖当前账号下的所有${mappingScope.name}。${mappingScope.hint}`">
@@ -262,6 +280,9 @@ async function save() {
           <a-form-item v-else-if="draft.event_type === 'job_failed'" label="任务范围" :html-for="resourceFieldId" extra="留空时适用于所有定时任务。">
             <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(jobOptions)" placeholder="所有定时任务" allow-clear />
           </a-form-item>
+          <a-alert v-if="healthEvent" class="rule-error" type="info" show-icon message="按目标健康检查结果告警"
+            :description="'检查可发现目标端口不通、TLS 或 WebSocket 握手失败、HTTP 502/503 等异常。'
+              + (routeEvent ? '' : 'UDP 可检查回包。') + '请在对应' + (routeEvent ? '业务路由' : '原生映射') + '中配置检查方式和连续失败次数。'" />
           <div class="rule-fields">
             <a-form-item label="严重级别" name="severity" required><a-select v-model:value="draft.severity" :options="severityOptions" /></a-form-item>
             <a-form-item label="启用规则" name="enabled"><a-switch v-model:checked="draft.enabled" /></a-form-item>
@@ -287,6 +308,8 @@ async function save() {
           </a-form-item>
         </a-tab-pane>
         <a-tab-pane key="policy" tab="触发与恢复">
+          <a-alert v-if="healthEvent" class="rule-error" type="info" show-icon message="任一目标异常时触发，全部目标健康后恢复"
+            description="目标连续检查失败达到阈值后开始计算触发持续时间。设为 0 秒可在确认异常后立即告警。停用或移除检查将解除告警。" />
           <div class="rule-fields">
             <a-form-item :label="draft.event_type === 'device_offline' ? '离线后额外等待（秒）' : '触发持续时间（秒）'"
               name="fire_after_secs" required :extra="draft.event_type === 'device_offline' ? offlineConfirmation : '条件连续满足此时长后发送告警。'">

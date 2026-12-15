@@ -9,6 +9,7 @@ import ListPagination from '../../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../../lists/useListPage'
 import { useConsole } from '../../store'
 import RoutePathEditor from './RoutePathEditor.vue'
+import HealthStatus from '../health/HealthStatus.vue'
 import { removeRoutePath, routeEndpoint, routePaths, type RouteIngress, type RoutePath, type RouteTarget } from './route-ingress-api'
 
 const props = defineProps<{ route: RouteIngress; clients: Client[] }>()
@@ -116,8 +117,12 @@ function saved() {
               <div v-if="compact" class="route-path-summary">
                 <code>{{ row.path }}</code>
                 <a-tag :color="states[statusOf(row)].color">{{ states[statusOf(row)].label }}</a-tag>
+                <HealthStatus v-if="row.health" :health="row.health" :kind="row.health_check?.kind" />
                 <ul class="target-list">
-                  <li v-for="target in row.targets" :key="targetText(target)">{{ targetText(target) }}</li>
+                  <li v-for="target in row.targets" :key="targetText(target)">
+                    {{ targetText(target) }}
+                    <HealthStatus v-if="target.health && row.health_check" :health="target.health" />
+                  </li>
                 </ul>
               </div>
             </template>
@@ -126,12 +131,18 @@ function saved() {
           <vxe-column v-if="!compact" title="目标" min-width="220" class-name="wrap-table-cell">
             <template #default="{ row }">
               <ul class="target-list">
-                <li v-for="target in row.targets" :key="targetText(target)">{{ targetText(target) }}</li>
+                <li v-for="target in row.targets" :key="targetText(target)">
+                  {{ targetText(target) }}
+                  <HealthStatus v-if="target.health && row.health_check" :health="target.health" />
+                </li>
               </ul>
             </template>
           </vxe-column>
           <vxe-column v-if="!compact" title="状态" width="92"><template #default="{ row }">
             <a-tag :color="states[statusOf(row)].color">{{ states[statusOf(row)].label }}</a-tag>
+          </template></vxe-column>
+          <vxe-column v-if="!compact" title="健康检查" width="164"><template #default="{ row }">
+            <HealthStatus v-if="row.health" :health="row.health" :kind="row.health_check?.kind" />
           </template></vxe-column>
           <vxe-column v-if="consoleState.can('mappings.edit') || consoleState.can('mappings.delete')"
             title="操作" :width="compact ? 66 : 130" fixed="right">

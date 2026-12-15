@@ -1,9 +1,11 @@
 import { api } from '../api'
 import type { EventKind } from '../notifications/api'
+import { clientMetrics } from '../notifications/rule-policy'
 
 export const runtimeEvents: EventKind[] = [
   'gateway_access_failure_rate', 'gateway_active_sessions', 'gateway_traffic_rate', 'relay_unavailable',
   'gateway_traffic_volume', 'gateway_cpu_usage', 'gateway_memory_usage', 'gateway_disk_usage',
+  ...clientMetrics,
 ]
 export type AlertEventStatus = 'firing' | 'resolved'
 export type AlertEventSeverity = 'info' | 'warning' | 'critical'

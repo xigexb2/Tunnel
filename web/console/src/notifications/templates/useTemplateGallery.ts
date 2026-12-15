@@ -8,6 +8,7 @@ import {
   type ChannelTemplate, type ChannelTemplateCatalog, type MessagePreview, type TemplateKind, type TemplatePhase,
 } from './api'
 import { templateEventLabel, templateStateLabel } from './presentation'
+import { healthKeywords } from '../health-rule'
 
 /** 每次切换渠道、场景或阶段均取消上一次请求，避免显示错位的示例。 */
 export function useTemplateGallery() {
@@ -50,7 +51,7 @@ export function useTemplateGallery() {
   })
   const allEvents = computed(() => grouped.value.map(({ label, value }) => ({ label, value })))
   const groups = computed(() => grouped.value.filter(entry => entry.items.some(row =>
-    matchesKeyword(keyword.value, entry.label, row.title, row.body, templateStateLabel(row)))))
+    matchesKeyword(keyword.value, entry.label, healthKeywords(entry.value), row.title, row.body, templateStateLabel(row)))))
   const active = computed(() => groups.value.find(item => item.value === event.value) ?? groups.value[0])
   const template = computed(() => active.value?.items.find(item => item.phase === phase.value) ?? active.value?.items[0])
 

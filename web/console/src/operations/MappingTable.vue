@@ -27,6 +27,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   detail: [mapping: Mapping]
+  health: [mapping: Mapping]
   edit: [mapping: Mapping]
   toggle: [mapping: Mapping]
   refresh: []
@@ -158,11 +159,11 @@ function activating(row: Mapping) {
       <vxe-column v-if="!compact" title="配置生效" width="145">
         <template #default="{ row }"><MappingApplyStatus :config="row" /></template>
       </vxe-column>
-      <vxe-column title="操作" :width="compact ? 70 : 230" fixed="right">
+      <vxe-column title="操作" :width="compact ? 80 : 304" fixed="right">
         <template #default="{ row }">
           <div class="mapping-row-actions">
             <MappingRowActions :mapping="row" :busy="busy" :activating="activating(row)"
-              @detail="emit('detail', row)" @edit="emit('edit', row)" @toggle="emit('toggle', row)" @delete="deletingPath = row.path" />
+              @detail="emit('detail', row)" @health="emit('health', row)" @edit="emit('edit', row)" @toggle="emit('toggle', row)" @delete="deletingPath = row.path" />
           </div>
         </template>
       </vxe-column>

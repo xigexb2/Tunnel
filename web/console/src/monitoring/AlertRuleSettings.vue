@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { api, type Client, type Mapping } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -7,10 +7,11 @@ import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import RuleEditor from '../notifications/RuleEditor.vue'
 import { eventLabels, type Channel, type EventKind, type Rule } from '../notifications/api'
+import { isClientMetric, metricSetting } from '../notifications/rule-policy'
 import { runtimeEvents } from './alert-api'
 import './records.css'
 
-defineProps<{ devices: Client[]; mappings: Mapping[]; isAdmin: boolean }>()
+const props = defineProps<{ devices: Client[]; mappings: Mapping[]; isAdmin: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const configured = ref<Rule[]>([])
 const channelRows = ref<Channel[]>([])
@@ -25,13 +26,25 @@ const keyword = ref('')
 const event = ref<EventKind>()
 const status = ref<'enabled' | 'disabled'>()
 const statuses = [{ value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]
-const eventOptions = runtimeEvents.map(value => ({ value, label: eventLabels[value] }))
+const permittedEvents = computed(() => props.isAdmin ? runtimeEvents : runtimeEvents.filter(isClientMetric))
+const eventOptions = computed(() => permittedEvents.value.map(value => ({ value, label: eventLabels[value] })))
+const deviceNames = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
+function scopeName(rule: Rule) {
+  if (!isClientMetric(rule.event_type)) return '网关'
+  return rule.resource ? rule.resource_name || deviceNames.value.get(rule.resource) || '客户端不可用' : '全部客户端'
+}
+function threshold(rule: Rule) {
+  const metric = rule.policy?.metric
+  if (!metric) return '—'
+  const unit = metricSetting(rule.event_type)?.label ?? ''
+  return '触发 ' + metric.trigger + unit + ' · 恢复 ' + metric.recovery + unit
+}
 const eventLabel = (value: EventKind) => Object.hasOwn(eventLabels, value) ? eventLabels[value] : '未知告警事件'
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => configured.value.filter(rule =>
-  runtimeEvents.includes(rule.event_type) &&
+  permittedEvents.value.includes(rule.event_type) &&
   (!event.value || rule.event_type === event.value) &&
   (status.value === undefined || rule.enabled === (status.value === 'enabled')) &&
-  matchesKeyword(keyword.value, rule.name, rule.id, rule.event_type, eventLabel(rule.event_type), rule.resource,
+  matchesKeyword(keyword.value, rule.name, rule.event_type, eventLabel(rule.event_type), scopeName(rule),
     rule.severity, rule.enabled ? '已启用' : '已停用'),
 ), () => [keyword.value, event.value, status.value])
 
@@ -82,13 +95,13 @@ onUnmounted(() => lifetime.abort())
 </script>
 
 <template>
-  <BusinessDrawer title="运维告警规则" description="管理网关运行指标的告警规则" :width="840"
+  <BusinessDrawer title="运维告警规则" :description="isAdmin ? '管理网关和客户端的运行指标告警' : '管理客户端的资源使用告警'" :width="940"
     :busy="draft !== undefined || Boolean(removal)" @close="emit('close')">
     <a-alert v-if="error" class="monitor-records__notice" type="error" show-icon :message="error" />
     <a-tabs>
       <a-tab-pane key="rules" tab="规则列表">
         <div class="monitor-records__actions">
-          <a-button v-if="isAdmin" type="primary" :disabled="!loaded || busy" @click="draft = null">新建规则</a-button>
+          <a-button type="primary" :disabled="!loaded || busy" @click="draft = null">新建规则</a-button>
           <a-button :loading="busy" @click="load">刷新</a-button>
         </div>
         <div class="monitor-records__filters">
@@ -101,15 +114,16 @@ onUnmounted(() => lifetime.abort())
           <vxe-column title="事件" min-width="145" class-name="wrap-table-cell">
             <template #default="{ row }">{{ eventLabel(row.event_type) }}</template>
           </vxe-column>
-          <vxe-column title="阈值" min-width="144">
-            <template #default="{ row }">
-              {{ row.policy?.metric ? `触发 ${row.policy.metric.trigger} · 恢复 ${row.policy.metric.recovery}` : '—' }}
-            </template>
+          <vxe-column title="范围" min-width="118" class-name="wrap-table-cell">
+            <template #default="{ row }">{{ scopeName(row) }}</template>
+          </vxe-column>
+          <vxe-column title="阈值" min-width="172" class-name="wrap-table-cell">
+            <template #default="{ row }">{{ threshold(row) }}</template>
           </vxe-column>
           <vxe-column title="状态" width="90">
             <template #default="{ row }"><a-tag :color="row.enabled ? 'success' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
           </vxe-column>
-          <vxe-column v-if="isAdmin" title="操作" width="126" fixed="right">
+          <vxe-column title="操作" width="126" fixed="right">
             <template #default="{ row }">
               <a-button type="link" @click="draft = row">编辑</a-button>
               <a-button type="link" danger @click="removal = row">删除</a-button>
@@ -120,7 +134,8 @@ onUnmounted(() => lifetime.abort())
       </a-tab-pane>
     </a-tabs>
     <RuleEditor v-if="draft !== undefined" :existing="draft" :channels="channelRows" :devices="devices"
-      :mappings="mappings" :is-admin="isAdmin" :event-types="runtimeEvents" initial-event="gateway_cpu_usage" modal
+      :mappings="mappings" :is-admin="isAdmin" :event-types="permittedEvents"
+      :initial-event="isAdmin ? 'gateway_cpu_usage' : 'client_cpu_usage'" modal
       @close="draft = undefined" @saved="saved" />
     <a-modal v-if="removal" :open="true" centered title="删除告警规则" ok-text="删除" cancel-text="取消"
       :ok-button-props="{ danger: true }" :confirm-loading="removing" :mask-closable="false"

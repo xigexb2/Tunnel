@@ -1,4 +1,5 @@
 import { api, type MappingRelay, type RelayProtocol } from '../api'
+import type { HealthCheck } from './health/check'
 import type { HttpHeaderRule } from '../generated/openapi'
 import { securityBindingInput, type SecurityGroup } from './api'
 
@@ -9,19 +10,17 @@ export const publicRouteKinds = [
   { value: 'https', label: 'HTTPS 透传（目标处理 TLS）' },
   { value: 'tcpmux', label: 'TCPMUX' },
 ] satisfies { value: PublicKind; label: string }[]
-export type PublicHealthCheck = {
-  kind: 'tcp' | 'http'
-  interval_seconds: number
-  timeout_seconds: number
-  failure_threshold: number
-  path?: string
-  headers?: Record<string, string>
-}
+export type PublicHealthCheck = HealthCheck
 export type PublicHealth = {
   status: 'disabled' | 'paused' | 'waiting_for_listener' | 'pending' | 'healthy' | 'degraded' | 'unhealthy'
   checked_at_ms: number | null
   consecutive_failures: number
-  reason: 'timeout' | 'backend_connection_failed' | 'invalid_http_response' | 'unexpected_http_status' | null
+  latency_ms?: number | null
+  consecutive_successes?: number
+  reason: 'timeout' | 'backend_connection_failed' | 'invalid_http_response' | 'unexpected_http_status'
+    | 'tls_handshake_failed' | 'invalid_websocket_upgrade' | 'udp_response_mismatch'
+    | 'response_too_slow' | 'body_mismatch' | 'body_forbidden' | 'body_too_large'
+    | 'invalid_http_body' | 'unsupported_content_encoding' | 'recovering' | null
   http_status: number | null
 }
 export type PublicDomainCertificate = { fingerprint: string; expires_at: number; uploaded_at: number; resource_id: string }

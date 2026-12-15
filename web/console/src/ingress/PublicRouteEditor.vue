@@ -13,7 +13,9 @@ import HttpHeaderRules from '../operations/mapping-editor/HttpHeaderRules.vue'
 import { validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
-import { healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
+import { validBasicUsername, validRoutePath } from './route/route-form'
+import HealthCheckEditor from './health/HealthCheckEditor.vue'
+import { healthSettings } from './health/check'
 import { createRouteDraft, draftKey } from './route/public-route-draft'
 import { importRoute } from './route/public-route-import'
 import type { NginxCandidate } from './nginx'
@@ -89,15 +91,6 @@ const relayProviders = computed(() => {
 })
 const proxyChangeDisconnects = computed(() => original?.enabled
   && (original.proxy_protocol === 'v2') !== draft.forwardSourceAddress)
-const healthOptions = computed(() => [
-  { label: '不启用', value: 'off' },
-  { label: 'TCP 连接', value: 'tcp' },
-  ...(draft.kind === 'http' ? [{ label: 'HTTP 请求', value: 'http' }] : []),
-])
-watch(() => draft.kind, kind => {
-  if (kind !== 'http' && draft.healthKind === 'http') draft.healthKind = 'tcp'
-})
-
 const initialDraft = draftKey(draft)
 const dirty = computed(() => draftKey(draft) !== initialDraft || Boolean(primaryTarget.value?.hasIncompleteTarget())
   || draft.backends.some(item => backendTargets.get(item.id)?.hasIncompleteTarget()))
@@ -206,7 +199,7 @@ function submit(preview = false) {
       proxy_protocol: draft.forwardSourceAddress ? 'v2' : null,
       relay_protocol: direct.value ? undefined : draft.relayProtocol,
       relay_compression: direct.value ? undefined : draft.relayCompression,
-      health_check: healthSettings(draft),
+      health_check: healthSettings(draft.health),
       backends: backendSettings({ provider: draft.provider, target }),
     }
     if (preview) exported.value = config
@@ -305,34 +298,7 @@ function submit(preview = false) {
       <PublicRouteAuthentication v-if="draft.kind !== 'https'" v-model:route-user="draft.routeUser"
         v-model:username="draft.username" v-model:password="draft.password" :tcpmux="isTcpmux"
         :requires-password="route?.requires_password && draft.username.trim() === original?.username" />
-      <a-form-item label="健康检查" html-for="public-health-kind">
-        <a-select id="public-health-kind" v-model:value="draft.healthKind" :options="healthOptions" />
-      </a-form-item>
-      <template v-if="draft.healthKind !== 'off'">
-        <div class="form-trio">
-          <a-form-item label="检查间隔（秒）" html-for="public-health-interval" required>
-            <a-input-number id="public-health-interval" v-model:value="draft.healthInterval"
-              :min="1" :max="3600" :precision="0" />
-          </a-form-item>
-          <a-form-item label="检查超时（秒）" html-for="public-health-timeout" required>
-            <a-input-number id="public-health-timeout" v-model:value="draft.healthTimeout"
-              :min="1" :max="30" :precision="0" />
-          </a-form-item>
-          <a-form-item label="连续失败阈值" html-for="public-health-threshold" required>
-            <a-input-number id="public-health-threshold" v-model:value="draft.healthThreshold"
-              :min="1" :max="20" :precision="0" />
-          </a-form-item>
-        </div>
-        <div v-if="draft.healthKind === 'http'" class="form-pair">
-          <a-form-item label="检查路径" html-for="public-health-path">
-            <a-input id="public-health-path" v-model:value="draft.healthPath" :maxlength="512" placeholder="留空使用 /" />
-          </a-form-item>
-          <a-form-item label="检查请求头" html-for="public-health-headers">
-            <a-textarea id="public-health-headers" v-model:value="draft.healthHeaders" :rows="2"
-              placeholder="每行一个，填写名称: 值" />
-          </a-form-item>
-        </div>
-      </template>
+      <HealthCheckEditor v-model="draft.health" transport="tcp" id-prefix="public-health" :disabled="busy" />
       <Checkbox v-model:checked="draft.enabled">启用路由</Checkbox>
     </a-form>
     <template #footer="{ requestClose }">
@@ -350,13 +316,11 @@ function submit(preview = false) {
 .domain-certificate :deep(.ant-btn) { padding-inline: 0; }
 .entry-preview { display: flex; flex-wrap: wrap; gap: 0 12px; overflow-wrap: anywhere; }
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.form-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.form-trio :deep(.ant-input-number) { width: 100%; }
 .public-backends { border: 1px solid var(--console-border); border-radius: 8px; padding: 12px; margin-bottom: 16px; }
 .public-backends-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .public-backends h2 { margin: 0; font-size: 15px; }
 .public-backends-help { margin: 6px 0 0; color: var(--console-muted); }
 .public-backend { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--console-border); }
 .public-backend .ant-form-item { margin-bottom: 0; }
-@media (max-width: 560px) { .form-pair, .form-trio { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+@media (max-width: 560px) { .form-pair { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 </style>

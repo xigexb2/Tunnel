@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { Dropdown, Menu, MenuItem, message } from 'ant-design-vue'
 import { api, ApiError, type Client } from '../api'
 import { formatCount } from '../display/quantities'
@@ -9,6 +9,7 @@ import { useConsole } from '../store'
 import ClientDeleteDialog from './ClientDeleteDialog.vue'
 import ClientDetailsDrawer from './ClientDetailsDrawer.vue'
 import ClientNameEditor from './ClientNameEditor.vue'
+import ClientResources from './ClientResources.vue'
 import { clientStatus, clientTypeLabel, clientTypeOptions, type ClientType } from './client-types'
 
 const props = defineProps<{ devices: Client[]; busy: boolean }>()
@@ -37,9 +38,46 @@ const loading = ref(false)
 const error = ref('')
 const revision = ref(0)
 const checkedClients = computed(() => rows.value.filter(row => checkedIds.value.has(row.id)))
+const liveClients = computed(() => new Map(props.devices.map(client => [client.id, client])))
 const current = computed(() => {
   const client = selected.value
-  return client && (props.devices.find(row => row.id === client.id) ?? rows.value.find(row => row.id === client.id) ?? client)
+  return client && (liveClients.value.get(client.id) ?? rows.value.find(row => row.id === client.id) ?? client)
+})
+type Sample = NonNullable<Client['resources']>
+const sampleValidityMs = 45_000
+const samples = shallowRef(new Map<string, Sample>())
+const pageIsLatest = ref(false)
+
+function latestSample(client?: Client, other?: Client) {
+  if (client?.client_type !== 'native' || !client.online || !client.protocol_enabled || !client.resources) return
+  // 分页与实时快照可能交错到达，仅同一连接的两个有效样本可按服务端时间比较。
+  if (other?.online && other.last_connected_at === client.last_connected_at && other.resources
+    && other.resources.received_at_ms > client.resources.received_at_ms) return other.resources
+  return client.resources
+}
+
+// 仅更新可见行和详情的读数，不重新加载分页或重置表格勾选。最新快照缺少样本时立即清空旧值。
+watch([liveClients, rows, current, pageIsLatest], ([live, pageRows, opened, preferPage], _, cleanup) => {
+  const visible = new Map(pageRows.map(row => [row.id, row]))
+  if (opened && !visible.has(opened.id)) visible.set(opened.id, opened)
+  let timer: number | undefined
+  function update() {
+    const next = new Map<string, Sample>()
+    const now = Date.now()
+    let expires = Infinity
+    for (const [id, row] of visible) {
+      const snapshot = live.get(id)
+      const sample = preferPage ? latestSample(row, snapshot) : latestSample(snapshot, row)
+      if (!sample || !Number.isFinite(sample.received_at_ms) || now - sample.received_at_ms > sampleValidityMs) continue
+      next.set(id, sample)
+      expires = Math.min(expires, sample.received_at_ms + sampleValidityMs + 1)
+    }
+    samples.value = next
+    // 共享最近一次到期的定时器，快照中断时也能自动隐藏过期数据。
+    if (next.size) timer = window.setTimeout(update, Math.min(sampleValidityMs + 1, expires - now))
+  }
+  update()
+  cleanup(() => window.clearTimeout(timer))
 })
 const statusOptions = [
   { label: '全部状态', value: '' }, { label: '在线', value: 'online' }, { label: '离线', value: 'offline' },
@@ -65,6 +103,7 @@ watch([keyword, status, clientType, page, pageSize], clearChecked)
 watch([keyword, status, clientType], () => { page.value = 1 })
 // 全量快照中的客户端可能已在另一窗口删除，及时关闭旧实例的详情和编辑表单。
 watch(() => props.devices, devices => {
+  pageIsLatest.value = false
   if (selected.value && !devices.some(row => row.id === selected.value?.id)) selected.value = undefined
   if (editing.value && !devices.some(row => row.id === editing.value?.id)) editing.value = undefined
 })
@@ -80,6 +119,7 @@ watch([keyword, status, clientType, page, pageSize, revision, clientRevision, ()
       if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
       if (status.value) query.set('status', status.value)
       if (clientType.value) query.set('client_type', clientType.value)
+      const devicesAtRequest = props.devices
       const result = await api<{ items: Client[]; total: number }>('/clients?' + query, 'GET', undefined, request.signal)
       if (request.signal.aborted) return
       total.value = result.total
@@ -88,6 +128,7 @@ watch([keyword, status, clientType, page, pageSize, revision, clientRevision, ()
         page.value = lastPage
       } else {
         rows.value = result.items
+        pageIsLatest.value = devicesAtRequest === props.devices
         checkedIds.value = new Set(checkedClients.value.map(row => row.id))
         error.value = ''
       }
@@ -172,6 +213,7 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
               {{ clientTypeLabel(row.client_type) }}
               <a-tag :color="clientStatus(row).color">{{ clientStatus(row).label }}</a-tag>
             </span>
+            <ClientResources v-if="compact" :sample="samples.get(row.id)" />
           </div>
         </template>
       </vxe-column>
@@ -183,7 +225,9 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
           <a-tag :color="clientStatus(row).color">{{ clientStatus(row).label }}</a-tag>
         </template>
       </vxe-column>
-      <vxe-column v-if="!compact" field="id" title="客户端 ID" min-width="220" class-name="wrap-table-cell" />
+      <vxe-column v-if="!compact" title="资源使用率" min-width="255" class-name="wrap-table-cell">
+        <template #default="{ row }"><ClientResources :sample="samples.get(row.id)" /></template>
+      </vxe-column>
       <vxe-column title="操作" :width="actionWidth" fixed="right" align="center">
         <template #default="{ row }">
           <Dropdown v-if="compact && (canEdit || canDelete)" :trigger="['click']" placement="bottomRight" autofocus>
@@ -209,7 +253,7 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
       </vxe-column>
     </business-table>
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
-    <ClientDetailsDrawer v-if="current" :key="current.id" :client="current" :busy="busy"
+    <ClientDetailsDrawer v-if="current" :key="current.id" :client="current" :sample="samples.get(current.id)" :busy="busy"
       @changed="reloadClients" @close="selected = undefined" />
     <ClientNameEditor v-if="canEdit && editing" :client="editing" @saved="renamed" @close="editing = undefined" />
     <ClientDeleteDialog v-if="canDelete && deletion" :clients="deletion.clients" :batch="deletion.batch"

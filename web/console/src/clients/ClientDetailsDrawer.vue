@@ -8,6 +8,7 @@ import { useConsole } from '../store'
 import ClientCertificateDownload from './ClientCertificateDownload.vue'
 import ClientDeleteDialog from './ClientDeleteDialog.vue'
 import ClientKeyPanel from './ClientKeyPanel.vue'
+import ClientResources from './ClientResources.vue'
 import { clientStatus, clientTypeLabel } from './client-types'
 
 const ClientDeployment = defineAsyncComponent(() => import('./deployment/ClientDeployment.vue'))
@@ -21,7 +22,7 @@ const DeviceRotation = defineAsyncComponent(() => import('../rotation/DeviceRota
 const DeviceLogs = defineAsyncComponent(() => import('../history/device-logs/DeviceLogs.vue'))
 const ConfigurationHistory = defineAsyncComponent(() => import('../history/configuration/ConfigurationHistory.vue'))
 
-const props = defineProps<{ client: Client; busy: boolean }>()
+const props = defineProps<{ client: Client; busy: boolean; sample?: Client['resources'] }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const state = useConsole()
 const isNative = computed(() => props.client.client_type === 'native')
@@ -70,6 +71,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
     </template>
     <a-tabs v-model:active-key="tab" class="client-tabs">
       <a-tab-pane v-if="isNative" key="runtime" tab="运行状态" :disabled="saving && tab !== 'runtime'">
+        <ClientResources :sample="sample" details />
         <DeviceRuntimeDetails :device="client" />
       </a-tab-pane>
       <a-tab-pane key="access" tab="管理" :disabled="saving && tab !== 'access'">

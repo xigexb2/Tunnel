@@ -173,7 +173,7 @@ function apply() {
         </ul>
         <template v-if="current">
           <p v-if="invalid" class="error">请先修正错误，或选择其他路由。</p>
-          <p v-else>只填入所选路由。请核对域名和目标客户端，确认后再保存。</p>
+          <p v-else>只填入所选路由。请核对域名和提供端（服务器直连或客户端），确认后再保存。</p>
           <a-button type="primary" class="apply" :disabled="blocked || invalid" @click="apply">应用到表单</a-button>
         </template>
       </template>

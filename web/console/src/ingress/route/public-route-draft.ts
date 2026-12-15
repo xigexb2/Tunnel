@@ -1,6 +1,6 @@
 import type { RelayProtocol } from '../../api'
-import type { PublicHealthCheck, PublicRouteConfig, WebProxy } from '../public-api'
-import { headerLines, healthDraftKey } from './route-form'
+import type { PublicRouteConfig, WebProxy } from '../public-api'
+import { createHealthDraft, healthDraftKey } from '../health/check'
 
 export function copyProxy(input?: WebProxy | null): WebProxy | undefined {
   if (!input) return undefined
@@ -30,12 +30,7 @@ export function createRouteDraft(host: string, original?: PublicRouteConfig) {
     relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
     requestHeaders: (original?.request_header_rules ?? []).map(rule => ({ ...rule })),
     responseHeaders: (original?.response_header_rules ?? []).map(rule => ({ ...rule })),
-    healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
-    healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
-    healthTimeout: original?.health_check?.timeout_seconds ?? 3 as number | null,
-    healthThreshold: original?.health_check?.failure_threshold ?? 3 as number | null,
-    healthPath: original?.health_check?.path ?? '/',
-    healthHeaders: headerLines(original?.health_check?.headers),
+    health: createHealthDraft(original?.health_check),
   }
 }
 
@@ -62,6 +57,6 @@ export function draftKey(draft: RouteDraft) {
     passthrough: draft.kind === 'tcpmux' && draft.passthrough, forwardSourceAddress: draft.forwardSourceAddress,
     relayProtocol: draft.relayProtocol, relayCompression: draft.relayCompression,
     requestHeaders: http ? headerDraft(draft.requestHeaders) : [], responseHeaders: http ? headerDraft(draft.responseHeaders) : [],
-    health: healthDraftKey(draft),
+    health: healthDraftKey(draft.health),
   })
 }

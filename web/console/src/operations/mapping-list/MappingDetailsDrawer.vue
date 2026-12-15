@@ -18,7 +18,7 @@ const ConfigurationHistory = defineAsyncComponent(() => import('../../history/co
 
 const props = defineProps<{
   mapping: Mapping
-  detailsTab: 'overview' | 'access'
+  detailsTab: 'overview' | 'access' | 'backends'
   detailMetrics?: RouteMetrics
   devices: Client[]
   busy: boolean
@@ -97,7 +97,7 @@ const traffic = computed(() => {
         <MappingVisitorAccess :key="mapping.path" :mapping="mapping" :can-configure="state.can('mappings.configureVisitors')"
           :devices="devices" :mappings="state.mappings" @history="emit('history', $event)" />
       </a-tab-pane>
-      <a-tab-pane v-if="mapping.port != null" key="backends" tab="负载与健康">
+      <a-tab-pane v-if="mapping.port != null" key="backends" tab="健康检查与负载">
         <NativeRouteBackends :key="mapping.path" :mapping="mapping" :devices="devices"
           :can-configure="state.can('mappings.configure')" />
       </a-tab-pane>

@@ -28,6 +28,7 @@ export type Client = {
   profile: ((ClientProfile) | (null))
   protocol_enabled: boolean
   relay_protocols: Array<RelayProtocol>
+  resources?: ((DeviceResources) | (null))
   rotate: boolean
 }
 
@@ -238,6 +239,19 @@ export type CredentialEnvelope = {
 
 export type Decimal = string
 
+export type DeviceResources = {
+  cpu_cores: (number | null)
+  cpu_percent: (number | null)
+  cpu_scope: ("host" | "cgroup" | "unknown")
+  deployment: ("native" | "container" | "unknown")
+  disk_total_bytes: (number | null)
+  disk_used_bytes: (number | null)
+  memory_scope: ("host" | "cgroup" | "unknown")
+  memory_total_bytes: (number | null)
+  memory_used_bytes: (number | null)
+  received_at_ms: number
+}
+
 export type Error = {
   code?: string
   error: string
@@ -274,7 +288,7 @@ export type MappingInput = {
   label: string
   path: string
   port?: number
-  provider: string
+  provider: MappingProvider
   proxy_protocol?: ("v2" | null)
   relay_compression?: (boolean | null)
   relay_protocol?: ((RelayProtocol) | (null))
@@ -287,6 +301,8 @@ export type MappingInput = {
     timeout_ms: number
   }
 }
+
+export type MappingProvider = ((string) | ("server")) & string
 
 export type MappingRelay = {
   effective_relay_compression?: (boolean | null)

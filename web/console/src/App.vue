@@ -88,6 +88,11 @@ const providerTitle = computed(() => ingress.value === 'native' ? '转发方式'
 const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
 const visitorMappings = computed(() => state.mappings.filter(row => row.port == null))
 const currentOwner = computed(() => state.account?.username ?? '')
+function showMappingHealth(row: import('./api').Mapping) {
+  mappingDetail.value = row
+  mappingDetailTab.value = 'backends'
+}
+
 function startMapping(type: MappingType, routeMode: 'http' | 'websocket') {
   if (!state.can('mappings.create') || (type === 'native' && !native.value)) return
   if (type === 'visitor' && !state.can('mappings.configureVisitors')) return
@@ -168,20 +173,21 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             @failures="showConfigurationHistory({ phase: 'failed' })" />
           <OperationsMonitor v-else-if="panel === 'monitoring'">
             <template #actions>
-              <a-button v-if="isAdmin && state.can('page.notifications') && state.can('notifications.manage')" @click="rulesOpen = true">
+              <a-button v-if="state.can('page.notifications') && state.can('notifications.manage')" @click="rulesOpen = true">
                 <ConsoleIcon name="bell" /> 告警规则
               </a-button>
             </template>
             <AlertEventRecords :revision="eventsVersion" />
             <SystemLogRecords v-if="state.can('monitoring.logs')" :can-manage="state.can('monitoring.manageLogs')" />
-            <AlertRuleSettings v-if="rulesOpen && isAdmin && state.can('page.notifications') && state.can('notifications.manage')"
+            <AlertRuleSettings v-if="rulesOpen && state.can('page.notifications') && state.can('notifications.manage')"
               :devices="state.devices" :mappings="state.mappings" :is-admin="isAdmin"
               @close="rulesOpen = false" @changed="eventsVersion++" />
           </OperationsMonitor>
           <a-tabs v-else-if="panel === 'mappings'" v-model:active-key="mappingTab">
             <a-tab-pane key="native" tab="原生穿透">
               <MappingTable :mappings="nativeMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
-                :device-label="label" @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle"
+                :device-label="label" @detail="mappingDetail = $event" @health="showMappingHealth"
+                @edit="openMapping" @toggle="toggle"
                 @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
                 <template #tools="{ matching }">
                   <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="perform(() => refresh(true))" />

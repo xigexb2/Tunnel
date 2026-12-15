@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Modal, Tooltip, message } from 'ant-design-vue'
+import { Modal, message } from 'ant-design-vue'
+import HealthStatus from './health/HealthStatus.vue'
 import { ApiError, type Account, type Client } from '../api'
-import { formatCount } from '../display/quantities'
+import { healthLabels, healthLabel, healthDetails } from './health/status'
 import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
@@ -90,23 +91,6 @@ const groupOptions = computed(() => [
   { value: '', label: '解除绑定' },
   ...Array.from(groupLabels.value, ([value, label]) => ({ value, label, disabled: stoppedGroups.value.has(value) })),
 ])
-const healthLabels: Record<PublicHealth['status'], { title: string; color?: string }> = {
-  disabled: { title: '未启用' },
-  paused: { title: '已暂停' },
-  waiting_for_listener: { title: '等待监听' },
-  pending: { title: '待检查', color: 'processing' },
-  healthy: { title: '健康', color: 'success' },
-  degraded: { title: '探测失败', color: 'warning' },
-  unhealthy: { title: '暂停接入', color: 'error' },
-}
-const healthReasons: Record<NonNullable<PublicHealth['reason']>, string> = {
-  timeout: '健康检查超时',
-  backend_connection_failed: '无法连接配置的目标',
-  invalid_http_response: '目标未返回有效的 HTTP 响应',
-  unexpected_http_status: '目标返回非 2xx 状态码',
-}
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
-
 const memberKeyword = ref('')
 const memberHealth = ref<PublicHealth['status']>()
 const healthOptions = Object.entries(healthLabels).map(([value, { title: label }]) => ({ value, label }))
@@ -115,21 +99,6 @@ const memberPage = useListPage(() => healthMembers.value.filter(row => (!memberH
     row.provider === SERVER_PROVIDER ? undefined : row.online == null ? '未知' : row.online ? '在线' : '离线',
     healthLabel(row.health.status).title, healthDetails(row.health))),
   () => [memberKeyword.value, memberHealth.value, healthRouteId.value])
-function healthLabel(state: PublicHealth['status']) {
-  return Object.hasOwn(healthLabels, state) ? healthLabels[state] : { title: '未知健康状态' }
-}
-
-function healthDetails(health: PublicHealth) {
-  if (health.checked_at_ms == null) return undefined
-  const details = [`最近检查 ${dateTime.format(health.checked_at_ms)}`]
-  if (health.reason) {
-    const reason = Object.hasOwn(healthReasons, health.reason) ? healthReasons[health.reason] : '未知探测失败原因'
-    details.push(reason, `连续失败 ${formatCount(health.consecutive_failures)} 次`)
-  }
-  if (health.http_status != null) details.push(`HTTP ${health.http_status}`)
-  return details.join(' · ')
-}
-
 async function refresh() {
   const [updatedDomains, snapshot, security] = await Promise.all([getPublicDomains(), getPublicRoutes(), getSecurity()])
   domains.value = updatedDomains
@@ -257,11 +226,9 @@ onMounted(() => void run(refresh))
           <a-tag v-if="routeStatus(row) === '拒绝接入'" color="red">拒绝接入</a-tag>
           <a-tag v-else :color="row.route.config.enabled && row.listening ? 'green' : undefined">{{ routeStatus(row) }}</a-tag>
         </template></vxe-column>
-        <vxe-column title="健康检查" width="135"><template #default="{ row }">
+        <vxe-column title="健康检查" width="166"><template #default="{ row }">
           <a-space direction="vertical" :size="0" align="start">
-            <Tooltip :title="healthDetails(row.health)">
-              <a-tag :color="healthLabel(row.health.status).color">{{ healthLabel(row.health.status).title }}</a-tag>
-            </Tooltip>
+            <HealthStatus :health="row.health" :kind="row.route.config.health_check?.kind" />
             <a-button type="link" size="small" class="backend-link"
               :aria-label="`查看 ${row.route.config.label} 的后端状态`" @click="healthRouteId = row.route.id">
               {{ 1 + (row.route.config.backends?.length ?? 0) }} 个后端

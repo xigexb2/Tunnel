@@ -3,13 +3,15 @@ import { computed, useId } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
 import TimeZoneSelect from '../display/TimeZoneSelect.vue'
 import type { EventKind, RulePolicy } from './api'
-import { clockLabel, clockMinute, metricSetting, within } from './rule-policy'
+import { clientSampleLimit, clockLabel, clockMinute, isClientMetric, metricSetting, within } from './rule-policy'
 
 const props = defineProps<{ event: EventKind; fireAfter: number; recoverAfter: number }>()
 const policy = defineModel<RulePolicy>({ required: true })
 const timeZoneId = 'quiet-hours-timezone-' + useId()
 let previousQuietHours: RulePolicy['quiet_hours']
 const metric = computed(() => metricSetting(props.event))
+const clientMetric = computed(() => isClientMetric(props.event))
+const sampleLimit = computed(() => clientSampleLimit(policy.value.metric?.window_secs ?? 0))
 const recoveryMaximum = computed(() => Math.max(0, (policy.value.metric?.trigger ?? 1) - 1))
 const summary = computed(() => {
   const setting = metric.value
@@ -18,7 +20,11 @@ const summary = computed(() => {
     || !within(thresholds.recovery, 0, thresholds.trigger - 1) || !within(thresholds.window_secs, 15, 300)
     || !within(props.fireAfter, 0, 86_400) || !within(props.recoverAfter, 0, 86_400)) return ''
   const timing = (seconds: number) => seconds === 0 ? '即' : `并持续 ${seconds} 秒后`
-  return `按最近 ${thresholds.window_secs} 秒取值。达到或超过 ${thresholds.trigger} ${setting.label}${timing(props.fireAfter)}告警，降至 ${thresholds.recovery} ${setting.label}或以下${timing(props.recoverAfter)}恢复。`
+  if (clientMetric.value && !within(thresholds.min_samples, 0, sampleLimit.value)) return ''
+  const basis = clientMetric.value
+    ? `各客户端分别取最近 ${thresholds.window_secs} 秒内的有效样本均值。`
+    : `按最近 ${thresholds.window_secs} 秒取值。`
+  return basis + `达到或超过 ${thresholds.trigger} ${setting.label}${timing(props.fireAfter)}告警，降至 ${thresholds.recovery} ${setting.label}或以下${timing(props.recoverAfter)}恢复。`
 })
 
 function setQuiet(enabled: boolean) {
@@ -50,7 +56,11 @@ function setQuiet(enabled: boolean) {
       <a-form-item label="观察窗口（秒）" required>
         <a-input-number v-model:value="policy.metric.window_secs" aria-label="观察窗口（秒）" :min="15" :max="300" :precision="0" />
       </a-form-item>
-      <a-form-item v-if="metric.initial.min_samples" label="最少建连样本" required>
+      <a-form-item v-if="clientMetric" label="最少有效样本" required
+        :extra="`每 15 秒采样一次，当前最多 ${sampleLimit} 条。0 表示至少 1 条。样本不足时保持原告警状态。`">
+        <a-input-number v-model:value="policy.metric.min_samples" aria-label="最少有效样本" :min="0" :max="sampleLimit" :precision="0" />
+      </a-form-item>
+      <a-form-item v-else-if="metric.initial.min_samples" label="最少建连样本" required>
         <a-input-number v-model:value="policy.metric.min_samples" aria-label="最少建连样本" :min="1" :max="10000" :precision="0" />
       </a-form-item>
     </div>

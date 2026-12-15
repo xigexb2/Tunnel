@@ -10,6 +10,8 @@ import { splitTarget, targetAuthority, type TargetAddress } from '../../operatio
 import { useConsole } from '../../store'
 import { saveRoutePath, type RouteIngress, type RoutePath, type RouteTarget } from './route-ingress-api'
 import { validRoutePath } from './route-form'
+import HealthCheckEditor from '../health/HealthCheckEditor.vue'
+import { createHealthDraft, healthDraftKey, healthSettings, type Transport } from '../health/check'
 
 const props = defineProps<{ route: RouteIngress; path?: RoutePath; clients: Client[] }>()
 const emit = defineEmits<{ changed: []; close: [] }>()
@@ -29,6 +31,11 @@ const draft = reactive({
   enabled: props.path?.enabled ?? true,
   connection: (props.path ? props.path.targets[0]?.provider === SERVER_PROVIDER : !props.clients.length) ? SERVER_PROVIDER : 'client',
   targets: props.path?.targets.map(newTarget) ?? [newTarget()],
+  health: createHealthDraft(props.path?.health_check),
+})
+const transport = computed<Transport>(() => {
+  const first = draft.targets[0]?.protocol ?? 'tcp'
+  return draft.targets.every(row => row.protocol === first) ? first : 'mixed'
 })
 function draftKey() {
   const targets = draft.targets.map(({ host, port, provider, protocol }) => {
@@ -38,7 +45,7 @@ function draftKey() {
       return [provider, protocol, host.trim(), port]
     }
   })
-  return JSON.stringify([draft.label.trim(), draft.path.trim(), draft.enabled, draft.connection, targets])
+  return JSON.stringify([draft.label.trim(), draft.path.trim(), draft.enabled, draft.connection, targets, healthDraftKey(draft.health)])
 }
 const initialDraft = draftKey()
 const dirty = computed(() => draftKey() !== initialDraft)
@@ -81,7 +88,8 @@ async function save() {
     if (new Set(targets.map(row => JSON.stringify([row.provider, row.protocol, row.target.toLowerCase()]))).size !== targets.length) {
       throw new Error('提供端、协议和目的地址不能重复')
     }
-    await saveRoutePath(props.route.id, { label, path, enabled: draft.enabled, targets }, props.path)
+    const health_check = healthSettings(draft.health, transport.value)
+    await saveRoutePath(props.route.id, { label, path, enabled: draft.enabled, targets, health_check }, props.path)
     emit('changed')
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '路径保存失败'
@@ -141,6 +149,7 @@ function enrolled(client: Client) {
           </div>
         </fieldset>
       </section>
+      <HealthCheckEditor v-model="draft.health" :disabled="busy" :transport="transport" id-prefix="route-path-health" />
       <div class="route-path-toggle">
         <label :for="enabledId">启用路径</label>
         <ASwitch :id="enabledId" v-model:checked="draft.enabled" aria-label="启用路径" :disabled="busy" />

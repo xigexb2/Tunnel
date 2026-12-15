@@ -56,7 +56,7 @@ export function useConsoleState() {
   const udpMode = ref<'session' | 'request'>('session')
   const udpPolicy = reactive({ responses: 1, timeout_ms: 3000 })
   const mappingDetailPath = ref<string>()
-  const mappingDetailTab = ref<'overview' | 'access'>('overview')
+  const mappingDetailTab = ref<'overview' | 'access' | 'backends'>('overview')
   const mappingVersionsPath = ref<string>()
   const disablingMappingPath = ref<string>()
   const versionMapping = computed(() => state.mappings.find(row => row.path === mappingVersionsPath.value))
