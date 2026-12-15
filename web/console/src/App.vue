@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SERVER_PROVIDER } from './operations/server-provider'
 import SignInForm from './accounts/SignInForm.vue'
 import VerificationField from './accounts/VerificationField.vue'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
@@ -78,29 +79,28 @@ const {
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleState()
 const mappingTab = ref<MappingType | 'activeLinks'>('native')
-const routeTab = ref('http')
+const routeTab = ref<'http' | 'websocket'>('http')
 const chooseMappingType = ref(false)
 const routeCreateRevision = ref(0)
 const webRouteCreateRevision = ref(0)
+const serverDirect = computed(() => ingress.value === 'native' && mapping.provider === SERVER_PROVIDER)
+const providerTitle = computed(() => ingress.value === 'native' ? '转发方式' : '目标客户端')
 const nativeMappings = computed(() => state.mappings.filter(row => row.port != null))
 const visitorMappings = computed(() => state.mappings.filter(row => row.port == null))
 const currentOwner = computed(() => state.account?.username ?? '')
-function startMapping(type: MappingType) {
+function startMapping(type: MappingType, routeMode: 'http' | 'websocket') {
   if (!state.can('mappings.create') || (type === 'native' && !native.value)) return
   if (type === 'visitor' && !state.can('mappings.configureVisitors')) return
+  if (type === 'route' && routeMode === 'http' && !(state.can('page.public') && state.can('public.manage'))) return
   chooseMappingType.value = false
   if (type === 'native') {
     mappingTab.value = 'native'
     openMapping()
   } else if (type === 'route') {
     mappingTab.value = 'route'
-    if (state.can('page.public') && state.can('public.manage') && routeTab.value !== 'websocket') {
-      routeTab.value = 'http'
-      webRouteCreateRevision.value += 1
-    } else {
-      routeTab.value = 'websocket'
-      routeCreateRevision.value += 1
-    }
+    routeTab.value = routeMode
+    if (routeMode === 'http') webRouteCreateRevision.value += 1
+    else routeCreateRevision.value += 1
   } else {
     mappingTab.value = 'visitor'
     openMapping(undefined, 'visitor')
@@ -195,7 +195,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
                     :create-revision="webRouteCreateRevision" @history="showConfigurationHistory"
                     @domains="selectPanel({ key: 'public' })" />
                 </a-tab-pane>
-                <a-tab-pane key="websocket" tab="WebSocket TCP/UDP">
+                <a-tab-pane key="websocket" tab="WebSocket 转 TCP/UDP">
                   <RouteIngressList :owner="currentOwner" :clients="nativeClients" :create-revision="routeCreateRevision" />
                 </a-tab-pane>
               </a-tabs>
@@ -268,6 +268,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
     <MappingVersionDialog v-if="versionMapping" :key="versionMapping.path" :mapping="versionMapping" :can-configure="state.can('mappings.rollback')"
       @close="mappingVersionsPath = undefined" @changed="perform(() => refresh(true))" />
     <MappingTypePicker v-if="chooseMappingType && state.can('mappings.create')" :initial="mappingTab === 'activeLinks' ? 'native' : mappingTab" :native-available="Boolean(native)"
+      :initial-route="mappingTab === 'route' ? routeTab : 'http'" :web-available="state.can('page.public') && state.can('public.manage')"
       :visitor-available="state.can('mappings.configureVisitors')"
       @select="startMapping" @close="chooseMappingType = false" />
     <ClientKeyDialog v-if="createdClient && state.can('clients.key')" :client="createdClient" :mqtt="createdClient.mqtt" @close="createdClient = undefined" />
@@ -300,18 +301,19 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </a-form-item>
           <VisitorSourceFields v-if="!editingMapping" v-model="source" :devices="nativeClients" :provider="mapping.provider" />
         </template>
-        <a-form-item label="目标客户端" html-for="mapping-provider" required>
-          <a-select id="mapping-provider" aria-label="目标客户端" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
+        <a-form-item :label="providerTitle" html-for="mapping-provider" required
+          :extra="serverDirect ? '网关通过入口协议直接连接目标，无需客户端。' : undefined">
+          <a-select id="mapping-provider" :aria-label="providerTitle" :placeholder="ingress === 'native' ? '选择服务器直连或目标客户端' : '请选择目标客户端'" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
         </a-form-item>
-        <MappingRelayField v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" @provider="mapping.provider = $event" />
-        <MappingCompressionField v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
+        <MappingRelayField v-if="!serverDirect" v-model="mapping.relay_protocol" :providers="[mappingProvider]" :disabled="busy" @provider="mapping.provider = $event" />
+        <MappingCompressionField v-if="!serverDirect" v-model="mapping.relay_compression" :providers="[mappingProvider]" :disabled="busy" />
         <NativePortField v-if="ingress === 'native'" v-model="mapping.port" :provider="mapping.provider" :kind="mapping.kind"
           :current-port="currentNativePort" :hint="portHint" />
         <MappingTargetAddress v-model:host="mappingTargetAddress.host" v-model:port="mappingTargetAddress.port" />
         <a-form-item v-if="mapping.kind === 'xtcp'" label="目标协议" extra="XTCP 直连使用 TCP 目标。">
           <a-input value="TCP" readonly />
         </a-form-item>
-        <NativeTargetFields v-else :ingress="ingressProtocol" :source-address="true"
+        <NativeTargetFields v-else-if="!serverDirect" :ingress="ingressProtocol" :source-address="true"
           v-model:target="mappingTargetProtocol" v-model:idle-ms="mappingTargetIdleMs" v-model:adapter="mappingTargetAdapter" />
         <NativeProxyProtocolField v-if="ingress === 'native' && mapping.kind === mappingTargetProtocol"
           v-model="mapping.proxy_protocol" :kind="mapping.kind"

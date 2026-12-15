@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import { computed, reactive, ref, useId, watch } from 'vue'
 import { Checkbox, Modal, Switch } from 'ant-design-vue'
-import type { Client, RelayProtocol } from '../api'
+import type { Client } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import MappingRelayField from '../operations/MappingRelayField.vue'
 import MappingCompressionField from '../operations/MappingCompressionField.vue'
-import TargetSocketField from '../target-presets/TargetSocketField.vue'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../operations/server-provider'
+import PublicTargetField from './route/PublicTargetField.vue'
+import { publicWebEndpoints, websocketOnly } from './route/web-target'
 import { validPort } from '../operations/mapping-editor/mapping-target'
 import HttpHeaderRules from '../operations/mapping-editor/HttpHeaderRules.vue'
 import { validateHeaderRules } from '../operations/mapping-editor/http-header-rules'
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
-import { headerLines, healthDraftKey, healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
-import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicHealthCheck,
+import { healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
+import { createRouteDraft, draftKey } from './route/public-route-draft'
+import { importRoute } from './route/public-route-import'
+import type { NginxCandidate } from './nginx'
+import NginxImport from './nginx/NginxImport.vue'
+import RouteConfigExport from './nginx/RouteConfigExport.vue'
+import WebProxyEditor from './nginx/WebProxyEditor.vue'
+import { publicRouteKinds, type PublicBackend, type PublicDomain,
   type PublicRoute, type PublicRouteConfig } from './public-api'
 
 const props = defineProps<{
@@ -28,33 +36,18 @@ const emit = defineEmits<{
   save: [config: PublicRouteConfig, password?: string]
 }>()
 const original = props.route?.config
-const primaryTarget = ref<InstanceType<typeof TargetSocketField>>()
-const backendTargets = new Map<number, InstanceType<typeof TargetSocketField>>()
+const primaryTarget = ref<InstanceType<typeof PublicTargetField>>()
+const backendTargets = new Map<number, InstanceType<typeof PublicTargetField>>()
 const maxExtraBackends = 7
-let nextBackendId = 0
-const draft = reactive({
-  label: original?.label ?? '', host: original?.host ?? props.domains[0]?.host ?? '',
-  provider: original?.provider ?? '', target: original?.target ?? '',
-  backends: (original?.backends ?? []).map(backend => ({ ...backend, id: ++nextBackendId })),
-  kind: original?.kind ?? 'http', enabled: original?.enabled ?? true,
-  listenPort: original?.listen_port,
-  webTls: original?.web_tls ?? false, webHttp3: original?.web_http3 ?? false,
-  redirectHttps: original?.force_https ?? false,
-  path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
-  password: '',
-  passthrough: original?.connect_passthrough ?? false,
-  forwardSourceAddress: original?.proxy_protocol === 'v2',
-  relayProtocol: original?.relay_protocol ?? undefined as RelayProtocol | undefined,
-  relayCompression: original?.relay_compression ?? undefined as boolean | undefined,
-  requestHeaders: (original?.request_header_rules ?? []).map(rule => ({ ...rule })),
-  responseHeaders: (original?.response_header_rules ?? []).map(rule => ({ ...rule })),
-  healthKind: original?.health_check?.kind ?? 'off' as 'off' | PublicHealthCheck['kind'],
-  healthInterval: original?.health_check?.interval_seconds ?? 10 as number | null,
-  healthTimeout: original?.health_check?.timeout_seconds ?? 3 as number | null,
-  healthThreshold: original?.health_check?.failure_threshold ?? 3 as number | null,
-  healthPath: original?.health_check?.path ?? '/',
-  healthHeaders: headerLines(original?.health_check?.headers),
-})
+const draft = reactive(createRouteDraft(props.domains[0]?.host ?? '', original))
+if (!original && !props.devices.length) draft.provider = SERVER_PROVIDER
+let nextBackendId = draft.backends.length
+const importRevision = ref(0)
+const imported = ref('')
+const exported = ref<PublicRouteConfig>()
+const webProxyEditor = ref<InstanceType<typeof WebProxyEditor>>()
+const secureUpstream = computed(() => [draft.target, ...draft.backends.map(row => row.target)]
+  .some(target => /^(https|wss):\/\//i.test(target.trim())))
 const validation = ref('')
 const errorSummary = ref<HTMLElement>()
 const formId = 'public-route-form-' + useId()
@@ -64,11 +57,13 @@ watch(formError, message => {
 }, { flush: 'post' })
 const isTcpmux = computed(() => draft.kind === 'tcpmux')
 const kindHelp = computed(() => ({
-  http: '网关处理 HTTP、WebSocket 和 HTTPS/WSS 握手，可按路径匹配并设置请求头。',
+  http: '按域名和路径转发请求，自动处理 WebSocket 升级。HTTPS 和 WSS 在网关终止 TLS。',
   https: '网关按 SNI 域名分流，目标服务提供证书。同一端口上，透传和 TLS 终止须使用不同域名。',
   tcpmux: '同一 TCP 端口可承载多条路由，网关按 HTTP CONNECT 的目标名称分流。',
 })[draft.kind])
 const listenerFields = ref<InstanceType<typeof PublicRouteListenerFields>>()
+const hostRule = computed(() => draft.requestHeaders.some(rule => rule.name.trim().toLowerCase() === 'host'))
+const endpoints = computed(() => publicWebEndpoints(draft.host, draft.listenPort, draft.path, draft.webTls, draft.target))
 const domainOptions = computed(() => props.domains.map(({ host }) => ({ label: host, value: host })))
 const certificate = computed(() => props.domains.find(domain => domain.host === draft.host)?.certificate)
 const expires = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
@@ -78,9 +73,16 @@ const certificateStatus = computed(() => {
   if (expiry * 1000 <= Date.now()) return '此域名的证书已过期'
   return `证书有效期至 ${expires.format(expiry * 1000)}`
 })
-const providerOptions = computed(() => props.devices.map(item => ({
+const clients = computed(() => props.devices.filter(item => item.id !== SERVER_PROVIDER).map(item => ({
   label: `${item.label}（${item.online ? '在线' : '离线'}）`, value: item.id,
 })))
+const providerOptions = computed(() => [{ label: SERVER_PROVIDER_LABEL, value: SERVER_PROVIDER }, ...clients.value])
+const direct = computed(() => draft.provider === SERVER_PROVIDER)
+watch(direct, enabled => {
+  if (!enabled) for (const backend of draft.backends) {
+    if (backend.provider === SERVER_PROVIDER) backend.provider = ''
+  }
+})
 const relayProviders = computed(() => {
   const providers = new Set([draft.provider, ...draft.backends.map(backend => backend.provider)])
   return [...providers].map(id => props.devices.find(item => item.id === id))
@@ -96,33 +98,9 @@ watch(() => draft.kind, kind => {
   if (kind !== 'http' && draft.healthKind === 'http') draft.healthKind = 'tcp'
 })
 
-function headerDraft(rules: typeof draft.requestHeaders) {
-  return rules.map(({ name, source, value }) => ({
-    name: name.trim().toLowerCase(), source,
-    value: source === 'fixed' ? value ?? '' : source === 'request_header' ? value?.trim().toLowerCase() : undefined,
-  }))
-}
-
-function draftKey() {
-  const http = draft.kind === 'http'
-  const supportsUser = draft.kind !== 'https'
-  return JSON.stringify({
-    label: draft.label.trim(), host: draft.host, provider: draft.provider, target: draft.target,
-    backends: draft.backends.map(({ provider, target }) => [provider, target]), enabled: draft.enabled, kind: draft.kind,
-    port: draft.listenPort,
-    webTls: http && draft.webTls, webHttp3: http && draft.webTls && draft.webHttp3,
-    redirectHttps: http && draft.webTls && draft.redirectHttps,
-    path: http ? draft.path.trim() || '/' : '/',
-    credentials: supportsUser ? [draft.username.trim(), draft.routeUser.trim(), draft.password] : undefined,
-    passthrough: isTcpmux.value && draft.passthrough, forwardSourceAddress: draft.forwardSourceAddress,
-    relayProtocol: draft.relayProtocol, relayCompression: draft.relayCompression,
-    requestHeaders: http ? headerDraft(draft.requestHeaders) : [], responseHeaders: http ? headerDraft(draft.responseHeaders) : [],
-    health: healthDraftKey(draft),
-  })
-}
-
-const initialDraft = draftKey()
-const dirty = computed(() => draftKey() !== initialDraft || Boolean(primaryTarget.value?.hasIncompleteTarget()))
+const initialDraft = draftKey(draft)
+const dirty = computed(() => draftKey(draft) !== initialDraft || Boolean(primaryTarget.value?.hasIncompleteTarget())
+  || draft.backends.some(item => backendTargets.get(item.id)?.hasIncompleteTarget()))
 
 function configureDomain() {
   if (props.busy) return
@@ -142,17 +120,33 @@ function addBackend() {
   draft.backends.push({ id: ++nextBackendId, provider: '', target: '' })
 }
 
+function applyNginx(candidate: NginxCandidate) {
+  if (props.busy) return
+  importRoute(candidate, {
+    draft, domains: props.domains, devices: props.devices, confirm: !!original || dirty.value,
+    onApplied(message) {
+      validation.value = ''
+      imported.value = message
+      nextBackendId = draft.backends.length
+      importRevision.value += 1
+    },
+  })
+}
+
 function backendSettings(primary: PublicBackend): PublicBackend[] | undefined {
   if (!draft.backends.length) return undefined
   const seen = new Set([JSON.stringify([primary.provider, primary.target])])
   return draft.backends.map((backend, index) => {
-    const provider = backend.provider
-    if (!provider) throw new Error(`请选择第 ${index + 2} 个后端的目标客户端`)
+    const provider = direct.value ? SERVER_PROVIDER : backend.provider
+    if (!provider || (!direct.value && provider === SERVER_PROVIDER)) throw new Error(`请选择第 ${index + 2} 个后端的目标客户端`)
     let target: string
     try {
       target = backendTargets.get(backend.id)?.validate() ?? backend.target
     } catch (reason) {
       throw new Error(`第 ${index + 2} 个后端：${reason instanceof Error ? reason.message : '请检查目的地址和端口'}`)
+    }
+    if (draft.kind === 'http' && websocketOnly(target) !== websocketOnly(primary.target)) {
+      throw new Error('同一路由的后端须全部使用 WS/WSS，或全部使用 HTTP/HTTPS 和普通地址')
     }
     const key = JSON.stringify([provider, target])
     if (seen.has(key)) throw new Error(`第 ${index + 2} 个后端的提供端和目标与前面的后端重复`)
@@ -161,7 +155,7 @@ function backendSettings(primary: PublicBackend): PublicBackend[] | undefined {
   })
 }
 
-function save() {
+function submit(preview = false) {
   if (props.busy) return
   validation.value = ''
   const label = draft.label.trim()
@@ -178,8 +172,8 @@ function save() {
     }
     if (!draft.host) throw new Error(isTcpmux.value ? '请选择 CONNECT 目标名称' : '请选择业务域名')
     if (!validPort(draft.listenPort)) throw new Error('请选择业务监听端口')
-    if (draft.enabled) listenerFields.value?.validate()
-    if (!draft.provider) throw new Error('请选择目标客户端')
+    if (draft.enabled && !preview) listenerFields.value?.validate()
+    if (!draft.provider) throw new Error('请选择服务器直连或目标客户端')
     const target = primaryTarget.value?.validate() ?? draft.target
     if (!validRoutePath(path)) throw new Error('请输入以 / 开头的路径前缀，例如 /service，或留空使用 /')
     if (username && !validBasicUsername(username)) throw new Error('Basic 认证用户名最多 128 字节，请删除冒号和控制字符')
@@ -200,7 +194,7 @@ function save() {
         force_https: draft.webTls && draft.redirectHttps,
       } : {}),
     }
-    emit('save', {
+    const config: PublicRouteConfig = {
       label, target, host: draft.host, provider: draft.provider,
       enabled: draft.enabled, kind: draft.kind, path,
       username, route_user: routeUser,
@@ -208,12 +202,15 @@ function save() {
       connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
       request_header_rules: http ? validateHeaderRules(draft.requestHeaders) : [],
       response_header_rules: http ? validateHeaderRules(draft.responseHeaders) : [],
+      web_proxy: http ? webProxyEditor.value?.validate() : undefined,
       proxy_protocol: draft.forwardSourceAddress ? 'v2' : null,
-      relay_protocol: draft.relayProtocol,
-      relay_compression: draft.relayCompression,
+      relay_protocol: direct.value ? undefined : draft.relayProtocol,
+      relay_compression: direct.value ? undefined : draft.relayCompression,
       health_check: healthSettings(draft),
       backends: backendSettings({ provider: draft.provider, target }),
-    }, password)
+    }
+    if (preview) exported.value = config
+    else emit('save', config, password)
   } catch (reason) {
     validation.value = reason instanceof Error ? reason.message : '表单格式有误'
   }
@@ -222,10 +219,12 @@ function save() {
 
 <template>
   <BusinessDrawer :title="route ? '编辑业务路由' : '新建业务路由'" :busy="busy" :dirty="dirty" @close="emit('close')">
+    <NginxImport v-if="draft.kind === 'http'" :disabled="busy" @apply="applyNginx" />
+    <a-alert v-if="imported" type="info" show-icon closable :message="imported" @close="imported = ''" />
     <div v-if="formError" ref="errorSummary" class="route-error" tabindex="-1">
       <a-alert :message="formError" type="error" show-icon />
     </div>
-    <a-form :id="formId" :model="draft" layout="vertical" class="public-route-form" :disabled="busy" @finish="save">
+    <a-form :key="importRevision" :id="formId" :model="draft" layout="vertical" class="public-route-form" :disabled="busy" @finish="submit()">
       <div class="form-pair">
         <a-form-item label="路由名称" html-for="public-label" required>
           <a-input id="public-label" v-model:value="draft.label" :maxlength="120" />
@@ -239,7 +238,7 @@ function save() {
         :busy="busy" :kind="draft.kind" />
       <a-form-item :label="isTcpmux ? 'CONNECT 目标名称' : '业务域名'" html-for="public-host" required>
         <a-select id="public-host" v-model:value="draft.host" :options="domainOptions" show-search option-filter-prop="label" />
-        <template v-if="draft.kind === 'http'" #extra>
+        <template v-if="draft.kind === 'http' && draft.webTls" #extra>
           <div class="domain-certificate">
             <span>{{ certificateStatus }}</span>
             <a-button type="link" size="small" :disabled="busy" @click="configureDomain">域名与证书</a-button>
@@ -248,11 +247,20 @@ function save() {
       </a-form-item>
       <a-form-item v-if="draft.kind === 'http'" label="路径前缀" html-for="public-path">
         <a-input id="public-path" v-model:value="draft.path" placeholder="留空使用 /" :maxlength="128" />
+        <template v-if="endpoints.length" #extra>
+          <div class="entry-preview">
+            <span>外部访问</span>
+            <code v-for="endpoint in endpoints" :key="endpoint">{{ endpoint }}</code>
+          </div>
+        </template>
       </a-form-item>
-      <a-form-item label="目标客户端" html-for="public-provider" required>
-        <a-select id="public-provider" v-model:value="draft.provider" :options="providerOptions" show-search option-filter-prop="label" />
+      <a-form-item label="提供端" html-for="public-provider" required
+        :extra="direct ? '服务器直接连接全部上游，无需安装客户端。127.0.0.1 指向服务器自身。' : undefined">
+        <a-select id="public-provider" v-model:value="draft.provider" :options="providerOptions" show-search option-filter-prop="label"
+          placeholder="选择服务器直连或客户端" />
       </a-form-item>
-      <TargetSocketField ref="primaryTarget" id-prefix="public-target" v-model="draft.target" ip-only :disabled="busy" />
+      <PublicTargetField ref="primaryTarget" id-prefix="public-target" v-model="draft.target" :web="draft.kind === 'http'"
+        :path="draft.path" :host-rule="hostRule" :proxy="draft.webProxy" :disabled="busy" />
       <section class="public-backends" aria-labelledby="public-backends-title">
         <div class="public-backends-bar">
           <h2 id="public-backends-title">其他后端</h2>
@@ -265,20 +273,24 @@ function save() {
             <a-button type="link" danger :disabled="busy" :aria-label="`移除后端 ${index + 2}`"
               @click="draft.backends.splice(index, 1)">移除</a-button>
           </div>
-          <a-form-item label="提供端" :html-for="`public-backend-provider-${backend.id}`" required>
+          <a-form-item v-if="!direct" label="目标客户端" :html-for="`public-backend-provider-${backend.id}`" required>
             <a-select :id="`public-backend-provider-${backend.id}`" v-model:value="backend.provider"
-              :options="providerOptions" :disabled="busy" show-search option-filter-prop="label" />
+              :options="clients" :disabled="busy" show-search option-filter-prop="label" />
           </a-form-item>
-          <TargetSocketField :ref="field => {
-            if (field) backendTargets.set(backend.id, field as InstanceType<typeof TargetSocketField>)
+          <PublicTargetField :ref="field => {
+            if (field) backendTargets.set(backend.id, field as InstanceType<typeof PublicTargetField>)
             else backendTargets.delete(backend.id)
-          }" :id-prefix="'public-backend-target-' + backend.id" v-model="backend.target" ip-only :disabled="busy" />
+          }" :id-prefix="'public-backend-target-' + backend.id" v-model="backend.target" :web="draft.kind === 'http'"
+            :path="draft.path" :host-rule="hostRule" :proxy="draft.webProxy" :disabled="busy" />
         </div>
       </section>
-      <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy"
-        @provider="draft.provider = $event" />
-      <MappingCompressionField id="public-relay-compression" v-model="draft.relayCompression" :providers="relayProviders" :disabled="busy" />
+      <template v-if="!direct">
+        <MappingRelayField id="public-relay-protocol" v-model="draft.relayProtocol" :providers="relayProviders" :disabled="busy"
+          @provider="draft.provider = $event" />
+        <MappingCompressionField id="public-relay-compression" v-model="draft.relayCompression" :providers="relayProviders" :disabled="busy" />
+      </template>
       <template v-if="draft.kind === 'http'">
+        <WebProxyEditor ref="webProxyEditor" v-model="draft.webProxy" :https="secureUpstream" :disabled="busy" />
         <HttpHeaderRules v-model="draft.requestHeaders" title="转发请求头" original-request :disabled="busy" />
         <HttpHeaderRules v-model="draft.responseHeaders" title="转发响应头" original-request :disabled="busy" />
       </template>
@@ -324,16 +336,19 @@ function save() {
       <Checkbox v-model:checked="draft.enabled">启用路由</Checkbox>
     </a-form>
     <template #footer="{ requestClose }">
+      <a-button v-if="draft.kind === 'http'" :disabled="busy" @click="submit(true)">导出配置</a-button>
       <a-button :disabled="busy" @click="requestClose">取消</a-button>
       <a-button type="primary" html-type="submit" :form="formId" :loading="busy">保存</a-button>
     </template>
   </BusinessDrawer>
+  <RouteConfigExport v-if="exported" :config="exported" @close="exported = undefined" />
 </template>
 
 <style scoped>
-.route-error + :is(.ant-alert, .ant-form) { margin-block-start: 16px; }
+:is(.route-error, .ant-alert) + :is(.route-error, .ant-form) { margin-block-start: 16px; }
 .domain-certificate { display: flex; align-items: center; flex-wrap: wrap; column-gap: 12px; }
 .domain-certificate :deep(.ant-btn) { padding-inline: 0; }
+.entry-preview { display: flex; flex-wrap: wrap; gap: 0 12px; overflow-wrap: anywhere; }
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .form-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .form-trio :deep(.ant-input-number) { width: 100%; }

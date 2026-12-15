@@ -9,6 +9,7 @@ import { clientTypeOptions, type ClientType } from './clients/client-types'
 import { followConsoleEvents } from './console-events'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from './operations/server-provider'
 import { FormInputError, mappingDraftValue, mappingSubmission } from './operations/mapping-editor/mapping-submission'
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
@@ -133,11 +134,17 @@ export function useConsoleState() {
     }
   }, { flush: 'sync' })
   watch(() => [mapping.provider, mapping.kind], () => {
-    if (dialog.value === 'mapping' && ingress.value === 'native') mapping.port = currentNativePort.value
+    if (dialog.value !== 'mapping' || ingress.value !== 'native') return
+    mapping.port = currentNativePort.value
+    if (mapping.provider === SERVER_PROVIDER) mappingTargetProtocol.value = ingressProtocol.value
   }, { flush: 'sync' })
   const nativeClients = computed(() => state.devices.filter(device => device.client_type === 'native'))
-  const clientOptions = computed(() => nativeClients.value.map(device => ({ value: device.id, label: device.label })))
-  const label = (id: string) => state.devices.find(device => device.id === id)?.label ?? id
+  const clientOptions = computed(() => {
+    const clients = nativeClients.value.map(device => ({ value: device.id, label: device.label }))
+    if (ingress.value === 'native') clients.unshift({ value: SERVER_PROVIDER, label: SERVER_PROVIDER_LABEL })
+    return clients
+  })
+  const label = (id: string) => id === SERVER_PROVIDER ? SERVER_PROVIDER_LABEL : state.devices.find(device => device.id === id)?.label ?? id
   let pendingRefresh: { work: Promise<void>; metadataOnly: boolean } | undefined
 
   async function refresh(afterMutation = false, metadataOnly = false) {
@@ -243,7 +250,7 @@ export function useConsoleState() {
           }
           if (saved.config_state === 'pending' || saved.config_state === 'committed') {
             mappingDetailPath.value = payload.path
-            message.info('已保存映射，正在等待客户端确认')
+            message.info(payload.provider === SERVER_PROVIDER ? '已保存映射，等待监听生效' : '已保存映射，正在等待客户端确认')
           } else {
             message.success('映射已创建')
           }
@@ -366,8 +373,7 @@ export function useConsoleState() {
     source, ingressProtocol, accessMode,
     ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
     portHint, publicPort, editingMapping, originalNativeMapping,
-    currentNativePort,
-    clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, logout, submit,
+    currentNativePort, clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, logout, submit,
     openDevice, openMapping, retryMapping, toggle,
     mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
   }

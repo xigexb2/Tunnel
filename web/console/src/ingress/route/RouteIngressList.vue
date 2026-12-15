@@ -93,14 +93,16 @@ function saved(row: RouteIngress) {
 </script>
 
 <template>
-  <section class="table-panel" aria-label="路由穿透列表">
+  <section class="table-panel" aria-label="WebSocket 转 TCP/UDP">
+    <p class="route-help">网关将 WS 或 WSS 消息内容转发到 TCP 或 UDP 服务。代理原生 WebSocket 服务请使用「业务路由」中的 Web 反向代理。</p>
     <a-alert v-if="error" class="route-list-error" type="error" show-icon :message="error" />
     <div class="tools">
       <a-input-search v-model:value="keyword" aria-label="搜索路由入口" placeholder="搜索名称、域名、协议或端口" allow-clear />
       <a-select v-model:value="kind" aria-label="按入口协议筛选" placeholder="全部协议" :options="kinds" allow-clear />
       <a-button :loading="loading" @click="reload += 1">刷新</a-button>
+      <a-button v-if="consoleState.can('mappings.create')" type="primary" :disabled="opening" @click="create">新建转换入口</a-button>
     </div>
-    <business-table :data="visibleRows" :loading="loading" stripe empty-text="暂无路由穿透入口" :first-row="(page - 1) * pageSize">
+    <business-table :data="visibleRows" :loading="loading" stripe empty-text="暂无 WebSocket 转换入口" :first-row="(page - 1) * pageSize">
       <vxe-column :title="compact ? '路由入口' : '名称'" field="label" :min-width="compact ? 90 : 140" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div>{{ row.label }}</div>
@@ -129,6 +131,7 @@ function saved(row: RouteIngress) {
 
 <style scoped>
 .route-list-error { margin-block-end: 16px; }
+.route-help { color: var(--console-muted); margin: 0 0 12px; }
 .route-summary-address { display: block; margin-block-start: 4px; color: var(--console-muted); }
 @media (max-width: 767px) {
   .route-actions { display: flex; flex-direction: column; }

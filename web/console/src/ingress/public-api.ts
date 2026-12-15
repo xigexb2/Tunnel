@@ -28,6 +28,17 @@ export type PublicDomainCertificate = { fingerprint: string; expires_at: number;
 export type PublicDomain = { host: string; owner: string; certificate?: PublicDomainCertificate | null }
 export type PublicBackend = { provider: string; target: string }
 export type PublicMember = PublicBackend & { online: boolean; health: PublicHealth }
+export type WebProxy = {
+  connect_timeout_ms?: number
+  read_timeout_ms?: number
+  send_timeout_ms?: number
+  client_max_body_size?: number
+  hide_headers?: string[]
+  clear_request_headers?: string[]
+  host_mode?: 'original' | 'domain' | 'proxy'
+  ssl_name?: string
+  redirect?: { from: string; to: string }
+}
 export type PublicRouteConfig = {
   label: string
   host: string
@@ -40,6 +51,7 @@ export type PublicRouteConfig = {
   listen_port: number
   web_tls?: boolean
   web_http3?: boolean
+  web_proxy?: WebProxy | null
   force_https?: boolean
   username?: string | null
   route_user?: string | null

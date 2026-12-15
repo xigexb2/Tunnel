@@ -84,7 +84,7 @@ async function save() {
 </script>
 
 <template>
-  <BusinessDrawer :title="current ? '编辑路由入口' : '新建路由穿透'" :width="520" :busy="busy" :dirty="dirty"
+  <BusinessDrawer :title="current ? '编辑 WebSocket 转换入口' : '新建 WebSocket 转换入口'" :width="520" :busy="busy" :dirty="dirty"
     @close="!busy && emit('close')">
     <a-form :id="formId" layout="vertical" class="route-entry-form" @submit="save">
       <div v-if="error || loadingError" class="route-entry-feedback">

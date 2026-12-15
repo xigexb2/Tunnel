@@ -1,3 +1,4 @@
+import { SERVER_PROVIDER } from '../server-provider'
 import { targetAuthority, targetHost, targetSettings, validPort, webProtocol, websocketProtocol, type MappingDraftInput, type TargetAdapter,
   type TargetAddress, type TargetProtocol } from './mapping-target'
 
@@ -38,7 +39,9 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   if (!label) throw new FormInputError('请填写名称', 'mapping-label')
   if (new TextEncoder().encode(label).length > 120) throw new FormInputError('名称太长，请缩短后再保存', 'mapping-label')
   const path = normalizePath(mapping.path, options.native ? '映射标识' : '映射路径')
-  if (!mapping.provider) throw new FormInputError('请选择目标客户端', 'mapping-provider')
+  if (!mapping.provider || (!options.native && mapping.provider === SERVER_PROVIDER)) {
+    throw new FormInputError(options.native ? '请选择服务器直连或目标客户端' : '请选择目标客户端', 'mapping-provider')
+  }
   const port = mapping.port ?? undefined
   if (options.native && !validPort(port)) throw new FormInputError('请选择监听端口', 'mapping-port')
   if (options.native && port !== undefined && options.allowedPorts
@@ -54,11 +57,16 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   if (!validPort(target.port)) throw new FormInputError('目的端口须为 1 至 65535 的整数', 'mapping-target-port')
   const payload: MappingDraftInput = {
     label, path, kind: mapping.kind, provider: mapping.provider, target: targetAuthority(target), enabled: mapping.enabled,
-    relay_protocol: mapping.relay_protocol ?? undefined, relay_compression: mapping.relay_compression ?? undefined,
+  }
+  // 切换直连后保留可切回的客户端草稿，但不提交中继和协议转换参数。
+  const direct = mapping.provider === SERVER_PROVIDER
+  if (!direct) {
+    payload.relay_protocol = mapping.relay_protocol ?? undefined
+    payload.relay_compression = mapping.relay_compression ?? undefined
   }
   if (options.native) {
     payload.port = port
-    if (mapping.kind === options.protocol && mapping.proxy_protocol === 'v2') payload.proxy_protocol = 'v2'
+    if ((direct || mapping.kind === options.protocol) && mapping.proxy_protocol === 'v2') payload.proxy_protocol = 'v2'
   }
   if (options.udpPolicy) {
     const { responses, timeout_ms } = options.udpPolicy
@@ -70,7 +78,7 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
     }
     payload.udp_policy = { responses, timeout_ms }
   }
-  return Object.assign(payload, targetSettings(options.ingress, options.protocol, options.idleMs, options.adapter))
+  return direct ? payload : Object.assign(payload, targetSettings(options.ingress, options.protocol, options.idleMs, options.adapter))
 }
 
 export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions) {

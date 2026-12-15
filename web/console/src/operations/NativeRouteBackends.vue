@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from './server-provider'
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId } from 'vue'
 import { message } from 'ant-design-vue'
 import { api, type Client, type Mapping } from '../api'
@@ -42,7 +43,9 @@ const statusLabels: Record<PublicHealth['status'], string> = {
 const statusColors: Partial<Record<PublicHealth['status'], string>> =
   { healthy: 'success', degraded: 'warning', unhealthy: 'error' }
 
-const deviceLabels = computed(() => new Map(props.devices.map(device => [device.id, device.label])))
+const serverDirect = computed(() => props.mapping.provider === SERVER_PROVIDER)
+const deviceLabels = computed(() => new Map(props.devices.map(device => [device.id, device.label] as const))
+  .set(SERVER_PROVIDER, SERVER_PROVIDER_LABEL))
 const keyword = ref('')
 const online = ref<string>()
 const onlineOptions = [{ value: 'online', label: '在线' }, { value: 'offline', label: '离线' }]
@@ -138,7 +141,7 @@ function open() {
 }
 
 function add() {
-  if (draft.value.length < maxExtras) draft.value.push({ key: ++nextKey, provider: '', target: '' })
+  if (draft.value.length < maxExtras) draft.value.push({ key: ++nextKey, provider: serverDirect.value ? SERVER_PROVIDER : '', target: '' })
 }
 
 function validatedBackends(): Backend[] {
@@ -192,7 +195,7 @@ onUnmounted(() => lifetime.abort())
   </a-space>
   <template v-if="selection">
     <div class="tools">
-      <a-input-search v-model:value="keyword" placeholder="搜索客户端、目标或探测状态" aria-label="搜索负载组后端" allow-clear />
+      <a-input-search v-model:value="keyword" placeholder="搜索提供端、目标或探测状态" aria-label="搜索负载组后端" allow-clear />
       <a-select v-model:value="online" :options="onlineOptions" placeholder="全部在线状态" aria-label="筛选后端在线状态" allow-clear />
       <a-button size="small" :loading="loading" @click="load">刷新</a-button>
       <a-button v-if="canConfigure" size="small" :disabled="loading" @click="open">
@@ -200,7 +203,7 @@ onUnmounted(() => lifetime.abort())
       </a-button>
     </div>
     <business-table :data="visibleRows" :row-config="{ keyField: 'key' }" stripe empty-text="暂无匹配的负载组后端" :first-row="((page) - 1) * (pageSize)">
-      <vxe-column title="客户端" min-width="138" class-name="wrap-table-cell">
+      <vxe-column title="提供端" min-width="138" class-name="wrap-table-cell">
         <template #default="{ row }">{{ deviceLabels.get(row.provider) ?? row.provider }}</template>
       </vxe-column>
       <vxe-column field="target" title="目标地址" min-width="166" class-name="wrap-table-cell" />
@@ -237,7 +240,8 @@ onUnmounted(() => lifetime.abort())
           <a-button type="link" danger :disabled="saving" :aria-label="`移除后端 ${index + 2}`"
             @click="draft.splice(index, 1)">移除</a-button>
         </div>
-        <a-form-item label="提供端" :html-for="`${formId}-provider-${backend.key}`" required>
+        <a-tag v-if="serverDirect" color="blue">{{ SERVER_PROVIDER_LABEL }}</a-tag>
+        <a-form-item v-else label="提供端" :html-for="`${formId}-provider-${backend.key}`" required>
           <a-select :id="`${formId}-provider-${backend.key}`" v-model:value="backend.provider" :options="providerOptions"
             :disabled="saving" show-search option-filter-prop="label" />
         </a-form-item>

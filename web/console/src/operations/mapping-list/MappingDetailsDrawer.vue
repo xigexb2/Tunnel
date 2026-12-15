@@ -7,6 +7,7 @@ import type { ConfigurationFilters } from '../../history/configuration/api'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { useConsole } from '../../store'
 import MappingApplyStatus from '../MappingApplyStatus.vue'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../server-provider'
 import { mappingCompressionText, mappingRelayText } from '../mapping-fields'
 
 const MappingBandwidth = defineAsyncComponent(() => import('../MappingBandwidth.vue'))
@@ -35,7 +36,8 @@ const emit = defineEmits<{
 }>()
 const state = useConsole()
 const tab = ref(props.detailsTab)
-const providerLabel = computed(() => props.devices.find(device => device.id === props.mapping.provider)?.label ?? props.mapping.provider)
+const serverDirect = computed(() => props.mapping.provider === SERVER_PROVIDER)
+const providerLabel = computed(() => serverDirect.value ? SERVER_PROVIDER_LABEL : props.devices.find(device => device.id === props.mapping.provider)?.label ?? props.mapping.provider)
 const traffic = computed(() => {
   const { upload, download } = props.detailMetrics ?? {}
   const unit = byteDisplayUnit((Number(upload) || 0) >= (Number(download) || 0) ? upload : download)
@@ -58,10 +60,10 @@ const traffic = computed(() => {
         <a-descriptions class="mapping-facts" :column="1" size="small" bordered>
           <a-descriptions-item :label="mapping.port == null ? '映射路径' : '外部入口'">{{ mapping.port == null ? mapping.path : publicPort(mapping.port) }}</a-descriptions-item>
           <a-descriptions-item v-if="mapping.port != null" label="映射标识">{{ mapping.path }}</a-descriptions-item>
-          <a-descriptions-item label="目标客户端">{{ providerLabel }}</a-descriptions-item>
-          <a-descriptions-item label="内网目标">{{ mapping.target }}</a-descriptions-item>
-          <a-descriptions-item label="工作中继">{{ mappingRelayText(mapping) }}</a-descriptions-item>
-          <a-descriptions-item label="中继压缩">{{ mappingCompressionText(mapping) }}</a-descriptions-item>
+          <a-descriptions-item label="提供端">{{ providerLabel }}</a-descriptions-item>
+          <a-descriptions-item label="目标地址">{{ mapping.target }}</a-descriptions-item>
+          <a-descriptions-item v-if="!serverDirect" label="工作中继">{{ mappingRelayText(mapping) }}</a-descriptions-item>
+          <a-descriptions-item v-if="!serverDirect" label="中继压缩">{{ mappingCompressionText(mapping) }}</a-descriptions-item>
           <a-descriptions-item label="配置生效">
             <MappingApplyStatus :config="mapping" detail />
             <a-button v-if="state.can('page.configurationHistory')" type="link" @click="emit('history', { kind: 'mapping', resource: mapping.path })">配置记录</a-button>

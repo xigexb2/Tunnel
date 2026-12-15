@@ -7,9 +7,12 @@ import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
 import { getSecurity, type SecurityGroup } from './api'
 import PublicRouteEditor from './PublicRouteEditor.vue'
+import RouteConfigExport from './nginx/RouteConfigExport.vue'
+import { websocketOnly } from './route/web-target'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../operations/server-provider'
 import {
   bindPublicGroup, getPublicDomains, getPublicRoutes, publicRouteKinds, removePublicRoute,
   savePublicRoute, type PublicDomain, type PublicHealth, type PublicRouteConfig, type PublicRouteInfo,
@@ -28,6 +31,7 @@ const formError = ref('')
 const filter = ref('')
 const editor = ref<'route' | 'group'>()
 const current = ref<PublicRouteInfo>()
+const exported = ref<PublicRouteConfig>()
 const healthRouteId = ref<string>()
 const selectedGroup = ref('')
 const currentGroup = computed(() => current.value?.security_group_id ?? '')
@@ -43,7 +47,7 @@ const healthMembers = computed(() => {
   return [{ provider, target, online: devicesById.value.get(provider)?.online, health: row.health }]
 })
 const mine = computed(() => domains.value.filter(item => item.owner === props.account.username))
-const canCreateRoute = computed(() => mine.value.length > 0 && (props.devices.length > 0 || consoleState.can('clients.create')))
+const canCreateRoute = computed(() => mine.value.length > 0)
 let handledCreateRevision = 0
 watch([() => props.createRevision, () => loaded.value && !busy.value], ([revision, ready]) => {
   if (!ready || revision === handledCreateRevision) return
@@ -60,7 +64,7 @@ const kindLabels = new Map(publicRouteKinds.map(item => [item.value, item.label]
 function entryText(config: PublicRouteConfig) {
   if (config.listen_port == null) return '缺少业务端口'
   if (config.kind !== 'http') return `${config.listen_port}/TCP`
-  const mode = config.web_tls ? 'HTTPS / WSS' : 'HTTP / WS'
+  const mode = websocketOnly(config.target) ? (config.web_tls ? 'WSS' : 'WS') : (config.web_tls ? 'HTTPS / WSS' : 'HTTP / WS')
   return `${mode} · ${config.listen_port}${config.web_http3 ? ' · HTTP/3' : ''}`
 }
 const statuses = ['监听就绪', '未监听', '已停用', '拒绝接入'].map(value => ({ value, label: value }))
@@ -77,8 +81,10 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
       ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
       config.proxy_protocol ? '转发来源地址' : undefined,
       row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
-      mappingRelayText({ ...row, relay_protocol: config.relay_protocol }, Boolean(config.backends?.length)),
-      mappingCompressionText({ ...row, relay_compression: config.relay_compression }), healthLabel(row.health.status).title, routeStatus(row))
+      config.provider === SERVER_PROVIDER ? SERVER_PROVIDER_LABEL
+        : mappingRelayText({ ...row, relay_protocol: config.relay_protocol }, Boolean(config.backends?.length)),
+      config.provider === SERVER_PROVIDER ? undefined : mappingCompressionText({ ...row, relay_compression: config.relay_compression }),
+      healthLabel(row.health.status).title, routeStatus(row))
 }), () => [filter.value, kind.value, status.value, props.account.username])
 const groupOptions = computed(() => [
   { value: '', label: '解除绑定' },
@@ -95,7 +101,7 @@ const healthLabels: Record<PublicHealth['status'], { title: string; color?: stri
 }
 const healthReasons: Record<NonNullable<PublicHealth['reason']>, string> = {
   timeout: '健康检查超时',
-  backend_connection_failed: '提供端离线或无法连接配置的目标',
+  backend_connection_failed: '无法连接配置的目标',
   invalid_http_response: '目标未返回有效的 HTTP 响应',
   unexpected_http_status: '目标返回非 2xx 状态码',
 }
@@ -105,8 +111,9 @@ const memberKeyword = ref('')
 const memberHealth = ref<PublicHealth['status']>()
 const healthOptions = Object.entries(healthLabels).map(([value, { title: label }]) => ({ value, label }))
 const memberPage = useListPage(() => healthMembers.value.filter(row => (!memberHealth.value || row.health.status === memberHealth.value)
-  && matchesKeyword(memberKeyword.value, devicesById.value.get(row.provider)?.label ?? row.provider, row.target,
-    row.online == null ? '未知' : row.online ? '在线' : '离线', healthLabel(row.health.status).title, healthDetails(row.health))),
+  && matchesKeyword(memberKeyword.value, row.provider === SERVER_PROVIDER ? SERVER_PROVIDER_LABEL : devicesById.value.get(row.provider)?.label ?? row.provider, row.target,
+    row.provider === SERVER_PROVIDER ? undefined : row.online == null ? '未知' : row.online ? '在线' : '离线',
+    healthLabel(row.health.status).title, healthDetails(row.health))),
   () => [memberKeyword.value, memberHealth.value, healthRouteId.value])
 function healthLabel(state: PublicHealth['status']) {
   return Object.hasOwn(healthLabels, state) ? healthLabels[state] : { title: '未知健康状态' }
@@ -223,26 +230,28 @@ onMounted(() => void run(refresh))
           <a-button v-if="canConfigure" type="primary" :disabled="busy || !canCreateRoute" @click="show('route')">新建路由</a-button>
         </a-space>
       </div>
-      <a-alert v-if="loaded && canConfigure && !canCreateRoute" type="info" show-icon>
-        <template #message>
-          {{ !mine.length ? '请先登记业务域名。' : '请先添加运行内网服务的客户端。' }}
-        </template>
-        <template v-if="!mine.length" #action><a-button size="small" @click="emit('domains')">域名与证书</a-button></template>
+      <p class="route-help">Web 反向代理按域名和路径转发 HTTP、HTTPS、WS 和 WSS，可与其他路由共用端口。</p>
+      <a-alert v-if="loaded && canConfigure && !canCreateRoute" type="info" show-icon message="请先登记业务域名。">
+        <template #action><a-button size="small" @click="emit('domains')">域名与证书</a-button></template>
       </a-alert>
       <business-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由" :first-row="((page) - 1) * (pageSize)">
         <vxe-column title="名称" min-width="140"><template #default="{ row }">{{ row.route.config.label }}</template></vxe-column>
-        <vxe-column title="域名与路径" min-width="210"><template #default="{ row }">
+        <vxe-column title="域名与路径" min-width="210" class-name="wrap-table-cell"><template #default="{ row }">
           <span class="mono">{{ row.route.config.host }}{{ row.route.config.kind === 'http' ? row.route.config.path : '' }}</span>
           <a-tag v-if="row.route.requires_password">Basic</a-tag>
           <a-tag v-if="row.route.config.proxy_protocol">转发来源地址</a-tag>
+          <div v-if="row.route.config.kind === 'http'" class="health-detail">上游 {{ row.route.config.target }}</div>
         </template></vxe-column>
         <vxe-column title="类型与监听端口" min-width="190"><template #default="{ row }">
           {{ kindLabels.get(row.route.config.kind) }}
           <div class="health-detail">{{ entryText(row.route.config) }}</div>
         </template></vxe-column>
-        <vxe-column title="工作中继" min-width="165"><template #default="{ row }">
-          <div>{{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}</div>
-          <div>压缩 {{ mappingCompressionText({ ...row, relay_compression: row.route.config.relay_compression }) }}</div>
+        <vxe-column title="连接方式" min-width="165"><template #default="{ row }">
+          <span v-if="row.route.config.provider === SERVER_PROVIDER">{{ SERVER_PROVIDER_LABEL }}</span>
+          <template v-else>
+            <div>{{ mappingRelayText({ ...row, relay_protocol: row.route.config.relay_protocol }, Boolean(row.route.config.backends?.length)) }}</div>
+            <div>压缩 {{ mappingCompressionText({ ...row, relay_compression: row.route.config.relay_compression }) }}</div>
+          </template>
         </template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
           <a-tag v-if="routeStatus(row) === '拒绝接入'" color="red">拒绝接入</a-tag>
@@ -261,8 +270,10 @@ onMounted(() => void run(refresh))
         </template></vxe-column>
         <vxe-column title="实时连接" width="100" field="metrics.active" />
         <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupLabels.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>
-        <vxe-column title="操作" :width="canConfigure ? 258 : 115"><template #default="{ row }">
+        <vxe-column title="操作" :width="canConfigure ? 320 : 115"><template #default="{ row }">
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
+          <a-button v-if="canConfigure && row.route.config.kind === 'http'" type="link" size="small" :disabled="busy"
+            :aria-label="'导出配置 ' + row.route.config.label" @click="exported = row.route.config">导出</a-button>
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('group', row)">安全组</a-button>
           <a-button v-if="canConfigure" danger type="link" size="small" :disabled="busy" @click="deleteRoute(row)">删除</a-button>
           <a-button v-if="consoleState.can('page.configurationHistory')" type="link" size="small" @click="emit('history', { kind: 'public_route', resource: row.route.id })">配置记录</a-button>
@@ -283,12 +294,12 @@ onMounted(() => void run(refresh))
       </div>
       <business-table :data="memberPage.visibleRows.value" stripe empty-text="暂无后端状态" :first-row="((memberPage.page.value) - 1) * (memberPage.pageSize.value)">
         <vxe-column title="提供端" min-width="130" class-name="wrap-table-cell"><template #default="{ row }">
-          {{ devicesById.get(row.provider)?.label ?? row.provider }}
+          {{ row.provider === SERVER_PROVIDER ? SERVER_PROVIDER_LABEL : devicesById.get(row.provider)?.label ?? row.provider }}
         </template></vxe-column>
         <vxe-column title="目标地址" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">
           <code class="mono">{{ row.target }}</code>
         </template></vxe-column>
-        <vxe-column title="设备状态" width="90"><template #default="{ row }">
+        <vxe-column v-if="healthRoute?.route.config.provider !== SERVER_PROVIDER" title="设备状态" width="90"><template #default="{ row }">
           <a-tag :color="row.online ? 'green' : undefined">{{ row.online == null ? '未知' : row.online ? '在线' : '离线' }}</a-tag>
         </template></vxe-column>
         <vxe-column title="健康检查" min-width="220"><template #default="{ row }">
@@ -301,6 +312,7 @@ onMounted(() => void run(refresh))
     <PublicRouteEditor v-if="canConfigure && editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
       :domains="mine" :devices="devices" :busy="busy" :error="formError"
       @close="editor = undefined" @save="saveRoute" @domains="emit('domains')" />
+    <RouteConfigExport v-if="canConfigure && exported" :config="exported" @close="exported = undefined" />
     <a-modal :open="canConfigure && editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
       :mask-closable="false" :keyboard="!busy" :ok-text="unbindingGroup ? '解除绑定' : '保存'"
       :ok-button-props="{ disabled: !groupChanged, danger: unbindingGroup }" :cancel-button-props="{ disabled: busy }"
@@ -326,4 +338,5 @@ onMounted(() => void run(refresh))
 .mono { font-family: ui-monospace, monospace; }
 .backend-link { padding-inline: 0; }
 .health-detail { color: var(--console-muted); white-space: normal; }
+.route-help { color: var(--console-muted); margin: 0 0 12px; }
 </style>

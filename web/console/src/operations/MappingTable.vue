@@ -12,6 +12,7 @@ import MappingDeleteDialog from './MappingDeleteDialog.vue'
 import MappingBulkDeleteDialog from './MappingBulkDeleteDialog.vue'
 import MappingRowActions from './mapping-list/MappingRowActions.vue'
 import MappingRowStatus from './mapping-list/MappingRowStatus.vue'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from './server-provider'
 import { mappingRelayText } from './mapping-fields'
 import { mappingProtocol } from './mapping-editor/mapping-target'
 import { mappingBatchLimit } from './mapping-lifecycle-api'
@@ -46,7 +47,7 @@ const matching = computed(() => props.mappings.filter(row =>
   && (!status.value || mappingStatus(row, props.observedAt) === status.value)
   && matchesKeyword(keyword.value, row.label, row.path, row.target, row.kind, mappingProtocol(row), row.port?.toString(), row.port == null ? '访问者穿透' : '原生穿透', row.port == null ? undefined : props.publicPort(row.port),
     mappingStatuses[mappingStatus(row, props.observedAt)].label,
-    props.deviceLabel(row.provider), mappingRelayText(row))))
+    props.deviceLabel(row.provider), row.provider === SERVER_PROVIDER ? undefined : mappingRelayText(row))))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => matching.value,
   () => [keyword.value, kind.value, status.value, consoleState.account?.username])
 const selected = ref(new Set<string>())
@@ -91,7 +92,7 @@ function activating(row: Mapping) {
 <template>
   <section class="table-panel">
     <div class="tools">
-      <a-input-search v-model:value="keyword" aria-label="筛选映射" placeholder="搜索名称、路径、客户端或目标" allow-clear />
+      <a-input-search v-model:value="keyword" aria-label="筛选映射" placeholder="搜索名称、路径、提供端或目标" allow-clear />
       <a-select v-model:value="kind" aria-label="按协议筛选映射" placeholder="全部协议" :options="kinds" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选映射" placeholder="全部状态" :options="statuses" allow-clear />
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
@@ -126,6 +127,7 @@ function activating(row: Mapping) {
           <div v-if="compact" class="mapping-compact">
             <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
             <span>{{ mappingProtocol(row) }}</span>
+            <a-tag v-if="row.provider === SERVER_PROVIDER" color="blue">{{ SERVER_PROVIDER_LABEL }}</a-tag>
             <MappingRowStatus :mapping="row" :observed-at="observedAt" />
             <MappingApplyStatus :config="row" />
           </div>
@@ -140,12 +142,15 @@ function activating(row: Mapping) {
       <vxe-column v-if="!compact" field="kind" title="协议" min-width="116">
         <template #default="{ row }">{{ mappingProtocol(row) }}</template>
       </vxe-column>
-      <vxe-column v-if="!compact" field="target" title="内网目标" min-width="150" class-name="wrap-table-cell" />
-      <vxe-column v-if="!compact" title="目标客户端" min-width="150" class-name="wrap-table-cell">
-        <template #default="{ row }">{{ deviceLabel(row.provider) }}</template>
+      <vxe-column v-if="!compact" field="target" title="目标地址" min-width="150" class-name="wrap-table-cell" />
+      <vxe-column v-if="!compact" title="提供端" min-width="150" class-name="wrap-table-cell">
+        <template #default="{ row }">
+          <a-tag v-if="row.provider === SERVER_PROVIDER" color="blue">{{ SERVER_PROVIDER_LABEL }}</a-tag>
+          <template v-else>{{ deviceLabel(row.provider) }}</template>
+        </template>
       </vxe-column>
       <vxe-column v-if="!compact" title="工作中继" min-width="165">
-        <template #default="{ row }">{{ mappingRelayText(row) }}</template>
+        <template #default="{ row }">{{ row.provider === SERVER_PROVIDER ? '—' : mappingRelayText(row) }}</template>
       </vxe-column>
       <vxe-column v-if="!compact" title="状态" width="105">
         <template #default="{ row }"><MappingRowStatus :mapping="row" :observed-at="observedAt" /></template>

@@ -4,6 +4,7 @@ import { Modal, message, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-v
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import { useCompactContent } from '../../layout/useCompactContent'
 import type { Client } from '../../api'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../../operations/server-provider'
 import ListPagination from '../../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../../lists/useListPage'
 import { useConsole } from '../../store'
@@ -23,7 +24,7 @@ const loading = ref(false)
 const removing = ref(false)
 const reload = ref(0)
 const editor = ref<{ row?: RoutePath }>()
-const clientsById = computed(() => new Map(props.clients.map(client => [client.id, client.label])))
+const clientsById = computed(() => new Map(props.clients.map(client => [client.id, client.label])).set(SERVER_PROVIDER, SERVER_PROVIDER_LABEL))
 const states = {
   ready: { label: '监听就绪', color: 'green' },
   waiting: { label: '未监听', color: 'orange' },

@@ -77,7 +77,8 @@ onUnmounted(() => lifetime.abort())
           <a-button :disabled="busy || loading" aria-label="刷新可用监听端口" @click="refresh">刷新</a-button>
         </div>
       </a-form-item>
-      <a-form-item v-if="kind === 'http'" label="接入方式" html-for="public-web-mode" :required="port != null">
+      <a-form-item v-if="kind === 'http'" label="外部协议" html-for="public-web-mode" required
+        :extra="tls ? '网关使用业务域名证书，自动处理 WSS 升级。' : 'HTTP 和 WS 共用入口，自动处理 WebSocket 升级。'">
         <a-select id="public-web-mode" v-model:value="mode" :options="modes" :disabled="busy" />
       </a-form-item>
     </div>

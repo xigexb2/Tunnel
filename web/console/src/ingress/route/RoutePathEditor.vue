@@ -5,6 +5,7 @@ import { Switch as ASwitch } from 'ant-design-vue'
 import type { Client } from '../../api'
 import MqttClientEnrollment from '../../clients/mqtt/relay/MqttClientEnrollment.vue'
 import MappingTargetAddress from '../../operations/mapping-editor/MappingTargetAddress.vue'
+import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../../operations/server-provider'
 import { splitTarget, targetAuthority, type TargetAddress } from '../../operations/mapping-editor/mapping-target'
 import { useConsole } from '../../store'
 import { saveRoutePath, type RouteIngress, type RoutePath, type RouteTarget } from './route-ingress-api'
@@ -17,12 +18,16 @@ const enrollingTarget = ref<TargetDraft>()
 let nextTarget = 0
 type TargetDraft = TargetAddress & Pick<RouteTarget, 'provider' | 'protocol'> & { key: number }
 function newTarget(row?: RouteTarget): TargetDraft {
-  return { key: ++nextTarget, provider: row?.provider ?? '', protocol: row?.protocol ?? 'tcp', ...splitTarget(row?.target ?? '') }
+  const provider = row?.provider === SERVER_PROVIDER ? '' : row?.provider ?? ''
+  return { key: ++nextTarget, provider, protocol: row?.protocol ?? 'tcp', ...splitTarget(row?.target ?? '') }
 }
+const connections = [{ label: SERVER_PROVIDER_LABEL, value: SERVER_PROVIDER }, { label: '通过客户端', value: 'client' }]
+const direct = computed(() => draft.connection === SERVER_PROVIDER)
 const draft = reactive({
   label: props.path?.label ?? '',
   path: props.path?.path ?? '/',
   enabled: props.path?.enabled ?? true,
+  connection: (props.path ? props.path.targets[0]?.provider === SERVER_PROVIDER : !props.clients.length) ? SERVER_PROVIDER : 'client',
   targets: props.path?.targets.map(newTarget) ?? [newTarget()],
 })
 function draftKey() {
@@ -33,11 +38,11 @@ function draftKey() {
       return [provider, protocol, host.trim(), port]
     }
   })
-  return JSON.stringify([draft.label.trim(), draft.path.trim(), draft.enabled, targets])
+  return JSON.stringify([draft.label.trim(), draft.path.trim(), draft.enabled, draft.connection, targets])
 }
 const initialDraft = draftKey()
 const dirty = computed(() => draftKey() !== initialDraft)
-const providers = computed(() => props.clients.map(device => ({
+const providers = computed(() => props.clients.filter(device => device.id !== SERVER_PROVIDER).map(device => ({
   label: device.label + (device.online ? '' : '（离线）'), value: device.id,
 })))
 const mqttProfiles = computed(() => new Map(props.clients.flatMap(client =>
@@ -62,18 +67,19 @@ async function save() {
     if (!path) throw new Error('请输入 URL 路径，例如 / 或 /sensor/data')
     if (!validRoutePath(path)) throw new Error('请输入以 / 开头、不超过 128 字节的 URL 路径，例如 /sensor/data')
     const targets = draft.targets.map((row, index) => {
-      if (!row.provider) throw new Error('请选择第 ' + (index + 1) + ' 个目标客户端')
+      const provider = direct.value ? SERVER_PROVIDER : row.provider
+      if (!provider) throw new Error('请选择第 ' + (index + 1) + ' 个目标客户端')
       if (!row.host.trim()) throw new Error('请输入第 ' + (index + 1) + ' 个目标的目的地址')
       if (row.port == null) throw new Error('请为第 ' + (index + 1) + ' 个目标输入有效的目的端口')
       try {
-        return { target: targetAuthority(row), provider: row.provider, protocol: row.protocol }
+        return { target: targetAuthority(row), provider, protocol: row.protocol }
       } catch (reason) {
         if (reason instanceof Error) throw new Error('第 ' + (index + 1) + ' 个目标：' + reason.message)
         throw reason
       }
     })
     if (new Set(targets.map(row => JSON.stringify([row.provider, row.protocol, row.target.toLowerCase()]))).size !== targets.length) {
-      throw new Error('目标客户端、协议和目的地址不能重复')
+      throw new Error('提供端、协议和目的地址不能重复')
     }
     await saveRoutePath(props.route.id, { label, path, enabled: draft.enabled, targets }, props.path)
     emit('changed')
@@ -103,6 +109,10 @@ function enrolled(client: Client) {
           <a-input id="route-path-url" v-model:value="draft.path" :maxlength="128" placeholder="例如 /sensor/data" :disabled="busy" />
         </a-form-item>
       </div>
+      <a-form-item label="连接方式" html-for="route-connection" required
+        :extra="direct ? '服务器直接连接此路径下的全部目标。127.0.0.1 指向服务器自身。' : '此路径下的每个目标可分别选择客户端。'">
+        <a-select id="route-connection" v-model:value="draft.connection" :options="connections" :disabled="busy" />
+      </a-form-item>
       <section class="route-targets">
         <div class="targets-bar">
           <div>
@@ -114,7 +124,7 @@ function enrolled(client: Client) {
         <fieldset v-for="(row, index) in draft.targets" :key="row.key" class="route-target" :disabled="busy">
           <legend>目标 {{ index + 1 }}</legend>
           <div class="field-pair">
-            <a-form-item label="目标客户端" :html-for="'route-provider-' + row.key"
+            <a-form-item v-if="!direct" label="目标客户端" :html-for="'route-provider-' + row.key"
               :extra="mqttProfiles.has(row.provider) ? `工作中继继承 MQTT 桥接 · ${mqttProfiles.get(row.provider)}` : undefined" required>
               <a-select :id="'route-provider-' + row.key" v-model:value="row.provider" :options="providers"
                 show-search option-filter-prop="label" :disabled="busy" />
