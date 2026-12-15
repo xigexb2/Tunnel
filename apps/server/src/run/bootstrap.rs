@@ -88,31 +88,45 @@ struct InitialMaterials {
 }
 
 impl BootstrapArgs {
-    /// 首次运行自动准备证书目录，不改动现有目录或只读挂载的权限。
+    /// 在连接数据库前检查启动参数，不要求已有安装重新提供首次签发目录。
     pub(super) fn prepare(&self) -> Result<()> {
         if self.pki.is_some() {
             ensure!(
                 self.transport_token_file.is_some() || self.transport_token_ring_file.is_some(),
                 "指定 --pki 时须同时提供初始通信口令文件或口令环文件"
             );
-        } else if self.root_ca_pem_path.is_none() || self.root_ca_key_path.is_none() {
-            let directory = self.cert_directory();
-            ensure!(!directory.as_os_str().is_empty(), "证书目录不能为空");
-            if !directory.is_dir() {
-                let mut builder = std::fs::DirBuilder::new();
-                builder.recursive(true);
-                #[cfg(unix)]
-                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-                builder
-                    .create(directory)
-                    .with_context(|| format!("创建证书目录 {}", directory.display()))?;
-            }
         }
+        ensure!(
+            !self.cert_directory().as_os_str().is_empty(),
+            "证书目录不能为空"
+        );
         Ok(())
+    }
+
+    /// 仅首次安装准备目录，避免已安装实例恢复时要求工作目录可写。
+    async fn prepare_certificate_directory(&self) -> Result<()> {
+        if self.pki.is_some()
+            || (self.root_ca_pem_path.is_some() && self.root_ca_key_path.is_some())
+        {
+            return Ok(());
+        }
+        let directory = self.cert_directory();
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
+            .create(directory)
+            .await
+            .with_context(|| format!("创建证书目录 {}", directory.display()))
     }
 
     /// 从原子登记的数据库快照重建安全材料并完成管理员初始化
     pub(super) async fn load(mut self, database: &Database) -> Result<DeploymentSecurity> {
+        let mut binding = database.bootstrap_binding().await?;
+        if binding.is_none() {
+            self.prepare_certificate_directory().await?;
+        }
         let admin_password = std::mem::take(&mut self.password);
         let initial_hash: Option<Zeroizing<String>> = if database.needs_admin_password().await? {
             let source = admin_password.clone();
@@ -121,7 +135,6 @@ impl BootstrapArgs {
             None
         };
         let rotation_root = self.rotation_root();
-        let mut binding = database.bootstrap_binding().await?;
         if binding.is_none() {
             ensure!(
                 !database.has_bootstrap_security_state().await?,

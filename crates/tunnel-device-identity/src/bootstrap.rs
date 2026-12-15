@@ -156,6 +156,10 @@ impl Config {
     }
 
     fn activate_mqtt(&self, mut stored: StoredIdentity) -> Result<ActiveIdentity> {
+        ensure!(
+            stored.device_key_fingerprint == pki::fingerprint(b"mqtt"),
+            "已保存的设备身份使用其他接入方式，请为 MQTT 指定独立身份目录"
+        );
         if let Some(tunnel_ca) = self.deployment_files()?.configured_tunnel_ca()? {
             // 本机配置可提前更新网关信任，设备证书仍由原签发者验证。
             stored.tunnel_ca = Some(tunnel_ca);
