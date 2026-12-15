@@ -25,21 +25,29 @@ pub(super) async fn routes(
     )
     .await;
     let owner = &account.username;
-    let (routes, permitted) = {
+    // 路由、端口授权、监听与安全组采用同一份配置快照，避免切换端口期间混用两代状态。
+    let (routes, bindings) = {
         let _guard = state.mapping_gate.read().await;
-        tokio::try_join!(
+        let (routes, permitted, bindings) = tokio::try_join!(
             state.db.public_routes(owner),
             state.db.permitted_public_route_ids(owner),
+            state.db.security_bindings(owner),
         )
-        .map_err(failure)?
+        .map_err(failure)?;
+        let rows: Vec<_> = routes
+            .into_iter()
+            .map(|route| {
+                let listening =
+                    permitted.contains(&route.id) && endpoints.listens_route(&route.config);
+                let health = endpoints.health(&route);
+                let members = endpoints.member_health(&route);
+                (route, listening, health, members)
+            })
+            .collect();
+        (rows, bindings)
     };
-    let metrics: std::collections::HashMap<_, _> =
-        state.route_metrics(owner).await.into_iter().collect();
-    let bindings: std::collections::HashMap<_, _> = state
-        .db
-        .security_bindings(owner)
-        .await
-        .map_err(failure)?
+    let metrics: HashMap<_, _> = state.route_metrics(owner).await.into_iter().collect();
+    let bindings: HashMap<_, _> = bindings
         .into_iter()
         .map(|binding| (binding.path, binding.group_id))
         .collect();
@@ -47,7 +55,7 @@ pub(super) async fn routes(
         let controls = state.controls.lock().await;
         routes
             .iter()
-            .flat_map(|route| route.config.members())
+            .flat_map(|(route, ..)| route.config.members())
             .map(|(provider, _)| provider)
             .filter_map(|provider| {
                 controls.get(provider).map(|control| {
@@ -61,19 +69,19 @@ pub(super) async fn routes(
     };
     let rows: Vec<_> = routes
         .into_iter()
-        .map(|mut route| {
+        .map(|(mut route, listening, health, member_health)| {
             let path = route.runtime_path();
             let stats = metrics.get(&path);
-            // 共享端口可能继续服务其他账号，单条路由的状态还需核对当前授权。
-            let listening = permitted.contains(&route.id) && endpoints.listens_route(&route.config);
+            // 同端口的其他路由仍可能在运行，失去授权时不得沿用本路由旧的健康读数。
+            let waiting = !listening && route.config.enabled && route.config.health_check.is_some();
             let members: Vec<_> = route
                 .config
                 .members()
-                .zip(endpoints.member_health(&route))
+                .zip(member_health)
                 .map(|((provider, target), health)| {
                     json!({
                         "provider": provider, "target": target, "online": online.contains_key(provider),
-                        "health": health_json(health),
+                        "health": health_json(health, waiting),
                     })
                 })
                 .collect();
@@ -90,7 +98,7 @@ pub(super) async fn routes(
             }
             json!({
                 "route": route_config, "listening": listening, "security_group_id": bindings.get(&path),
-                "health": health_json(endpoints.health(&route)), "members": members,
+                "health": health_json(health, waiting), "members": members,
                 "effective_relay_protocol": relay::effective(
                     &state, route.config.relay_protocol,
                     route.config.members().map(|(id, _)| online.get(id).and_then(|status| status.0)),
@@ -122,7 +130,13 @@ fn hide_fixed_headers(config: &mut tunnel_storage::PublicRouteConfig) {
     }
 }
 
-fn health_json(health: HealthSnapshot) -> Value {
+fn health_json(health: HealthSnapshot, waiting: bool) -> Value {
+    if waiting {
+        return json!({
+            "status": "waiting_for_listener", "checked_at_ms": null,
+            "consecutive_failures": 0, "reason": null, "http_status": null
+        });
+    }
     json!({
         "status": health.status,
         "checked_at_ms": health.checked_at_ms,

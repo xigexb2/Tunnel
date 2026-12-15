@@ -190,13 +190,13 @@ pub(super) async fn update_path(
             .ok_or_else(conflict)?;
         reservation.activate();
         state.stop_route(owner, &before.runtime_path()).await;
-        if before.config.enabled && !change.route.config.enabled {
-            endpoints
-                .close_unused(&state.db)
-                .await
-                .map_err(configuration::release_error)?;
-        }
+        let release = if before.config.enabled && !change.route.config.enabled {
+            endpoints.close_unused(&state.db).await
+        } else {
+            Ok(())
+        };
         configuration::finish(&state, &endpoints, &change).await;
+        release.map_err(configuration::release_error)?;
         let listening =
             change.route.config.enabled && endpoints.listens_route(&change.route.config);
         Ok(Json(path_view(change.route, listening)))
@@ -241,13 +241,13 @@ pub(super) async fn remove_path(
         state
             .forget_route(owner, &change.route.runtime_path())
             .await;
-        if change.route.config.enabled {
-            endpoints
-                .close_unused(&state.db)
-                .await
-                .map_err(configuration::release_error)?;
-        }
+        let release = if change.route.config.enabled {
+            endpoints.close_unused(&state.db).await
+        } else {
+            Ok(())
+        };
         configuration::finish(&state, &endpoints, &change).await;
+        release.map_err(configuration::release_error)?;
         Ok(Json(json!({"deleted":true})))
     })
     .await

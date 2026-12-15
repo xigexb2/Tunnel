@@ -100,7 +100,12 @@ async fn confirm(
         Some(route) if route.revision == operation.revision && operation.action != "delete" => {
             if !route.config.enabled {
                 (Phase::PlatformApplied, "gateway_disabled")
-            } else if endpoints.listens_route(&route.config) {
+            } else if endpoints.listens_route(&route.config)
+                && state
+                    .db
+                    .public_socket_ports_permitted(&route.owner, &route.config)
+                    .await?
+            {
                 (Phase::PlatformApplied, "gateway_listening")
             } else {
                 (Phase::Failed, "public_listener_unavailable")

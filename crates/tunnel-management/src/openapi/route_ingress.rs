@@ -1,6 +1,6 @@
 //! WebSocket 路由入口、URL 路径和多目标配置。
 
-use super::{Access, array, object, parameter, path_uuid, reference, uuid_schema};
+use super::{Access, array, error, object, parameter, path_uuid, reference, uuid_schema};
 use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
@@ -59,4 +59,11 @@ pub(super) fn register(document: &mut Value) {
         "put":Access::Write.operation("updateRouteIngressPath","更新 URL 路径及转发目标",&[id.clone(),path_id.clone()],Some(update("RoutePathInput")),reference("RoutePath")),
         "delete":Access::Write.operation("deleteRouteIngressPath","删除 URL 路径",&[id,path_id,query],None,removed)
     });
+    for (path, method) in [
+        ("/route-ingresses/{id}", "put"),
+        ("/route-ingresses/{id}/paths/{path_id}", "put"),
+        ("/route-ingresses/{id}/paths/{path_id}", "delete"),
+    ] {
+        paths[path][method]["responses"]["503"] = error("配置已保存，旧监听端口释放待确认");
+    }
 }

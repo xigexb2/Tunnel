@@ -17,6 +17,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 use tunnel_authorization::Permission;
+use tunnel_protocol::{device_profile::DeviceProfile, relay_protocol::RelayProtocols};
 use tunnel_session::{ClientProtocol, Control, State};
 use tunnel_storage::Client;
 use uuid::Uuid;
@@ -94,17 +95,22 @@ pub(crate) async fn list(
         .client_protocols
         .read(selected.iter().map(|(client, _)| client.id.as_str()))
         .await;
-    let controls = state.controls.lock().await;
+    let controls = control_views(
+        &state,
+        selected.iter().map(|(client, _)| client.id.as_str()),
+    )
+    .await;
     let items: Vec<_> = selected
         .into_iter()
-        .map(|(client, online)| {
+        .zip(controls)
+        .map(|((client, online), active)| {
             let last = Uuid::parse_str(&client.id)
                 .ok()
                 .and_then(|id| recent.get(&id));
             describe(
                 &client,
                 online,
-                controls.get(&client.id),
+                active.as_ref(),
                 last,
                 &state,
                 &availability,
@@ -144,31 +150,71 @@ pub(crate) async fn options(
         .client_protocols
         .read(rows.iter().map(|client| client.id.as_str()))
         .await;
-    let controls = state.controls.lock().await;
+    let controls = control_views(&state, rows.iter().map(|client| client.id.as_str())).await;
     let response: Vec<_> = rows
         .into_iter()
-        .map(|client| {
-            let active = controls.get(&client.id);
+        .zip(controls)
+        .map(|(client, active)| {
             let last = Uuid::parse_str(&client.id)
                 .ok()
                 .and_then(|id| recent.get(&id));
             describe(
                 &client,
                 active.is_some() || compat_online.contains(&client.id),
-                active,
+                active.as_ref(),
                 last,
                 &state,
                 &availability,
             )
         })
         .collect();
-    Ok(Json(json!(response)))
+    Ok(Json(Value::Array(response)))
+}
+
+/// 控制会话仅在复制展示字段期间加锁。客户端资料由共享引用持有，JSON 在锁外构建。
+struct ControlView {
+    peer_generation: u8,
+    profile: Option<Arc<DeviceProfile>>,
+    heartbeat_secs: Option<u16>,
+    certificate: String,
+    udp_session: bool,
+    proxy_protocol: bool,
+    p2p: bool,
+    snapshots: bool,
+    relay_protocols: Option<RelayProtocols>,
+    relay_compression: Option<bool>,
+}
+
+impl From<&Control> for ControlView {
+    fn from(active: &Control) -> Self {
+        Self {
+            peer_generation: active.peer_generation,
+            profile: active.profile.clone(),
+            heartbeat_secs: active.heartbeat_secs,
+            certificate: active.certificate.clone(),
+            udp_session: active.udp_session,
+            proxy_protocol: active.proxy_protocol,
+            p2p: active.p2p,
+            snapshots: active.snapshots.is_some(),
+            relay_protocols: active.relay_protocols,
+            relay_compression: active.relay_compression,
+        }
+    }
+}
+
+async fn control_views<'a>(
+    state: &State,
+    ids: impl Iterator<Item = &'a str>,
+) -> Vec<Option<ControlView>> {
+    let controls = state.controls.lock().await;
+    ids.map(|id| controls.get(id).map(ControlView::from))
+        .collect()
 }
 
 fn describe(
     client: &Client,
     online: bool,
-    active: Option<&Control>,
+    active: Option<&ControlView>,
     last: Option<&ClientProtocol>,
     state: &State,
     availability: &types::Availability,
@@ -197,7 +243,7 @@ fn describe(
             "udp_session": control.udp_session,
             "proxy_protocol": control.proxy_protocol,
             "p2p": control.p2p && state.p2p_enabled.load(Ordering::Relaxed),
-            "config_snapshot": control.snapshots.is_some(),
+            "config_snapshot": control.snapshots,
         })),
         "relay_protocols": relays.into_iter().flat_map(|protocols| protocols.iter())
             .filter(|protocol| state.relay_protocols.contains(*protocol)).collect::<Vec<_>>(),
