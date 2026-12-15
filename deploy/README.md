@@ -14,7 +14,7 @@
 
 在 Linux 部署一个网关实例，并在网关和各客户端分别建部署目录，复制各自的 Compose 文件。两端镜像均内置 `/app/app.yml`。发布包已填入镜像标签。使用源码模板时，将两端的 `RELEASE_TAG` 替换为同一版本的镜像标签。在各自的部署目录运行 `docker compose pull server` 或 `docker compose pull client`，也可加载已构建的对应镜像。绑定挂载使用相对路径，容器以 `10001:10001` 运行，重启策略为 `always`。 [服务端文件](server/) · [客户端文件](client/)
 
-启用当前密码套件时，为网关准备专用空库和新的 CA 材料，为各客户端准备空的身份目录并重新登记。 [全新安装](../docs/zh-cn/setup.md)
+全新安装时，为网关准备专用空库和根证书及私钥。每个客户端使用独立的身份目录和登记密钥。 [全新安装](../docs/zh-cn/setup.md)
 
 ### 服务端
 
@@ -26,16 +26,19 @@
    TUNNEL_INIT_ADMIN_PASSWORD='REPLACE_WITH_ADMIN_PASSWORD'
    ```
 
-2. 在服务端部署目录执行 `mkdir -p cert`。在离线环境生成 ML-DSA-87 根 CA 并签发 Tunnel CA。将 `root.pem`、`issuer.pem` 和 `issuer.key` 放入 `cert/`，根私钥留在离线环境。模板把此目录只读挂载到默认路径 `/app/cert`。仅在改用其他容器内路径时设置 `TUNNEL_CERT_PATH`。两端镜像都提供默认启动命令，Compose 无需覆盖。 [生成根 CA](../docs/zh-cn/setup.md#生成根-ca)
+2. 按[生成根 CA](../docs/zh-cn/setup.md#生成根-ca)在服务端部署目录生成 `cert/root.pem` 和 `cert/root.key`。模板将 `./cert:/app/cert:ro` 只读挂载到默认目录。按下列命令让容器用户 `10001` 可读，并限制私钥权限。单独加密备份根私钥，离线保管。
 
    ```sh
    sudo install -d -m 0700 -o 10001 -g 10001 backups
-   sudo chmod 0644 cert/root.pem cert/issuer.pem
-   sudo chown 10001:10001 cert/issuer.key
-   sudo chmod 0600 cert/issuer.key
+   sudo chown 10001:10001 cert cert/root.pem cert/root.key
+   sudo chmod 0700 cert
+   sudo chmod 0644 cert/root.pem
+   sudo chmod 0600 cert/root.key
    ```
 
-3. 执行 `docker compose up -d server`。在服务端本机打开 `http://127.0.0.1:9650/` 并用 `admin` 与初始密码登录。管理入口经 Nginx 对外提供 HTTPS。初始化成功后可从 `.env` 删除初始密码，数据库会保留已设置的密码哈希。 [配置 HTTPS](#https-管理入口)
+   仅在自定义位置时设置容器内路径。用 `TUNNEL_CERT_PATH` 指定目录，或用 `ROOT_CA_PEM_PATH` 和 `ROOT_CA_KEY_PATH` 分别指定文件，二选一。两端镜像均提供默认启动命令。
+
+3. 执行 `docker compose up -d server`。首次启动自动签发 Tunnel CA 并将签发材料写入数据库。在服务端本机打开 `http://127.0.0.1:9650/` 并用 `admin` 与初始密码登录。管理入口经 Nginx 对外提供 HTTPS。初始化成功后可从 `.env` 删除初始密码，数据库会保留已设置的密码哈希。 [配置 HTTPS](#https-管理入口)
 
 模板使用 Linux 宿主机网络。SQLite 部署在服务端 `environment` 中增加 `TUNNEL_DATABASE: sqlite`，删除 `TUNNEL_DATABASE_URL`，创建 UID `10001` 可写的 `data/` 并增加 `./data:/app/data`。PostgreSQL 部署增加 `TUNNEL_DATABASE: postgres` 并使用 PostgreSQL 连接串。 [数据库配置](../docs/zh-cn/reference.md#服务端配置)
 
@@ -76,7 +79,7 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端专用监听端口也可登记，配置原生映射时仍按服务端保留端口、宿主机端口占用及操作系统权限校验。端口池和端口组初始为空。
 
-在「系统 → 系统设置 → 备份」配置 OSS 后可在线创建数据库归档。使用 `server restore-from-s3` 将归档导入新主机的同引擎空库。另行保管离线根 CA、启动配置和显式设置的外部材料。客户端备份保留本机身份、登记密钥和连接配置。 [备份与恢复](../docs/zh-cn/operations.md#备份与恢复)
+在「系统 → 系统设置 → 备份」配置 OSS 后可在线创建数据库归档。使用 `server restore-from-s3` 将归档导入新主机的同引擎空库。单独备份根证书、启动配置和外部材料，根私钥加密后离线保管。客户端备份保留本机身份、登记密钥和连接配置。 [备份与恢复](../docs/zh-cn/operations.md#备份与恢复)
 
 ### 客户端
 
@@ -99,7 +102,7 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 3. 执行 `docker compose up -d client`。运行 `docker compose exec -T client /app/xtc status`，并在管理台确认客户端在线。客户端默认使用网关的 `9654/UDP` KCP 工作中继。
 
-使用根证书直接领证时，将公开根证书放到 `./cert/root.pem`，并在 Compose 的客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。自定义 YAML 时，增加 `./app.yml:/app/app.yml:ro` 并使用容器内的路径。 [客户端配置](../docs/zh-cn/reference.md#客户端配置) · [MQTT 部署](../docs/zh-cn/examples.md#通过-mqtt-broker-接入内网客户端) · [证书轮换](../docs/zh-cn/operations.md#证书轮换)
+使用根证书直接领证时，客户端仅复制公开根证书到 `./cert/root.pem`，并在 Compose 的客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。切勿分发根私钥或挂载服务端证书目录。自定义 YAML 时，增加 `./app.yml:/app/app.yml:ro` 并使用容器内的路径。 [客户端配置](../docs/zh-cn/reference.md#客户端配置) · [MQTT 部署](../docs/zh-cn/examples.md#通过-mqtt-broker-接入内网客户端) · [证书轮换](../docs/zh-cn/operations.md#证书轮换)
 
 ### 重新部署与验收
 
@@ -135,7 +138,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。空库安装时，将离线签发的三个证书材料文件放入工作目录的 `cert/`，通过 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `--admin-password` 提供管理员初始密码。后续启动从数据库读取签发材料和密码哈希。使用其他证书目录时，设置 `cert_path`、`TUNNEL_CERT_PATH` 或 `--cert-path`。
+启动服务端前，设置 `host`、`TUNNEL_HOST` 或 `--host`，填写客户端实际连接的网关域名或 IP。空库安装时，在工作目录准备 `cert/root.pem` 和 `cert/root.key`，通过 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `--admin-password` 提供管理员初始密码。服务端自动签发 Tunnel CA，后续启动从数据库读取签发材料和密码哈希。使用其他证书目录时，设置 `tunnel_cert_path`、`TUNNEL_CERT_PATH` 或 `--tunnel-cert-path`。
 
 在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
 

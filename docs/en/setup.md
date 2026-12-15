@@ -11,27 +11,30 @@ Build the server and client from the same source commit and use the matching dep
 
 The server defaults to `data/state.db` for SQLite, or `/app/data/state.db` in Docker. MySQL and PostgreSQL store server runtime state in the configured database. The client keeps its identity locally in `data/`. [Data and log directories](reference.md#data-and-log-directories)
 
-For the first installation with this cryptographic policy, prepare a dedicated empty database or SQLite data directory and issue a new CA. Enroll each client with an empty identity directory and a new registration key. For PEM-based access, download newly issued deployment bundles. Earlier databases, backups, and certificates belong to the previous deployment.
+For a fresh installation, prepare a dedicated empty database or an empty SQLite data directory for the gateway. Enroll each client with an empty identity directory and a new registration key.
 
 ## Generate a root CA
 
-The deployment root, Tunnel CA, gateway, and device certificates use ML-DSA-87. In an offline signing environment, use OpenSSL 3.5 or later to generate the root certificate and its PKCS#8 private key. Then use the Tunnel server binary to issue the initial Tunnel CA. Use new directories for `offline-root` and `pki`.
+From the server deployment directory, use OpenSSL 3.5 or later to generate `cert/root.pem` and `cert/root.key`. If you already have these files, reuse them to preserve the existing root identity.
 
 ```sh
 (
+  set -e
   umask 077
-  mkdir ./offline-root &&
-  openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
+  mkdir -p cert
+  cd cert
+  test ! -e root.key
+  test ! -e root.pem
+  openssl req -x509 -newkey ML-DSA-87 -noenc -days 36500 \
     -subj '/CN=Tunnel Root CA' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:1' \
     -addext 'keyUsage=critical,keyCertSign,cRLSign' \
     -addext 'subjectKeyIdentifier=hash' \
-    -keyout ./offline-root/root.key -out ./offline-root/root.pem &&
-  server init-pki --pki ./pki --offline-root ./offline-root
+    -keyout root.key -out root.pem
 )
 ```
 
-Deploy the public root certificate `root.pem`, Tunnel CA certificate `issuer.pem`, and Tunnel CA private key `issuer.key` from `pki/` to the server. Keep `offline-root/root.key` in the offline environment. Distribute the public root certificate to clients through a trusted channel. [ML-DSA in X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
+`root.key` is an unencrypted private key. Restrict access to the server account, set mode `0600` on Linux, and keep a separate encrypted backup offline. For root-based enrollment, distribute only the public certificate `root.pem` to clients. Never send clients `root.key` or mount the server certificate directory on a client. [ML-DSA in X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 ## Start the server for the first time
 
@@ -41,11 +44,16 @@ For MySQL or PostgreSQL, create a dedicated empty database and an account with s
 
 The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Before first startup, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. After initialization, you can remove this setting. Later starts use the stored password hash. [Server settings](reference.md#server-configuration)
 
-On the first start, the server imports the offline-issued Tunnel CA into the database and uses it to sign gateway and client certificates. The gateway certificate rotates every six hours by default.
+On first startup, the server uses the root certificate and private key to issue the Tunnel CA automatically. It saves the signing material in the database and reloads it on subsequent starts. The gateway certificate rotates every six hours by default.
 
-Copy the three files from the offline `pki/` directory into `cert/` under the server’s working directory. After importing them, the server loads active signing material from the database on subsequent starts. To use a different directory, set `TUNNEL_CERT_PATH`, `--cert-path`, or the `cert_path` configuration key.
+For native deployment, run `server --config ./server.yml run` from the same working directory. Compose mounts `./cert` read-only at `/app/cert`. Container user `10001` needs permission to enter this directory and read both files. The image supplies its startup command. [Compose server and file permissions](../../deploy/README.en.md#server)
 
-For native deployment, run `server --config ./server.yml run`. With Compose, prepare `.env` as described in the deployment guide and mount `./cert` read-only at `/app/cert`. The image supplies its startup command and uses this directory by default. [Compose server](../../deploy/README.en.md#server)
+If the files have their default names and share a directory, set `TUNNEL_CERT_PATH=/srv/ca` or `--tunnel-cert-path /srv/ca`. To specify individual files, use either example below. Supply paths readable by the server and omit the directory option. [Certificate paths](reference.md#server-configuration)
+
+```sh
+ROOT_CA_PEM_PATH=/srv/ca/root.pem ROOT_CA_KEY_PATH=/srv/keys/root.key server run
+server run --root-ca-pem-path /srv/ca/root.pem --root-ca-key-path /srv/keys/root.key
+```
 
 Open `http://SERVER_ADDRESS:9650/` on a trusted network and use the frontend Nginx HTTPS address for public access. Sign in as `admin` with the initial password. Reuse the existing database and startup configuration on subsequent starts. [HTTPS access](../../deploy/README.en.md#https-management-access) · [Certificate rotation](operations.md#certificate-rotation)
 

@@ -12,5 +12,6 @@ services:
       TUNNEL_CLIENT_WEB_ENDPOINT:
       TUNNEL_CLIENT_KEY:
     volumes:
+      # 用根证书领证时只复制公开的 root.pem，禁止挂载服务端根私钥。
       - ./cert:/app/cert:ro
       - ./data:/app/data

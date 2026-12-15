@@ -2,6 +2,7 @@
 endpoint: "tls://api.tunnel.example.com:9651"
 # 填写网关 PQC HTTP/3 领证地址。省略端口时使用 9650/UDP。
 web_endpoint: "https://api.tunnel.example.com:9650"
+# 使用根证书领证时，将下列三个证书配置替换为 root: cert/root.pem。只分发公开根证书。
 certificate: cert/client.pem
 certificate_key: cert/client.key
 tunnel_ca: cert/tunnel-ca.pem

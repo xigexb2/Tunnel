@@ -11,27 +11,30 @@
 
 服务端的 SQLite 数据库默认位于 `data/state.db`，Docker 中位于 `/app/data/state.db`。MySQL 和 PostgreSQL 直接保存服务端运行状态。客户端仍在本机 `data/` 保存身份。 [数据和日志目录](reference.md#数据和日志目录)
 
-首次使用当前密码套件时，准备专用空数据库或空 SQLite 数据目录，为网关签发新 CA。各客户端使用空身份目录和新登记密钥。采用 PEM 接入时，下载新签发的部署包。此前的数据库、备份和证书对应原部署。
+全新安装时，为网关准备专用空数据库或空 SQLite 数据目录。每个客户端使用空身份目录和新的登记密钥。
 
 ## 生成根 CA
 
-部署根 CA、Tunnel CA、网关及设备证书使用 ML-DSA-87。在离线签发环境使用 OpenSSL 3.5 或更高版本生成根证书及 PKCS#8 私钥，再用 Tunnel 服务端程序签发初始 Tunnel CA。`offline-root` 和 `pki` 都应使用尚未创建的目录。
+在服务端部署目录使用 OpenSSL 3.5 或更高版本生成 `cert/root.pem` 和 `cert/root.key`。已有这两个文件时直接使用，避免覆盖原有根证书和私钥。
 
 ```sh
 (
+  set -e
   umask 077
-  mkdir ./offline-root &&
-  openssl req -x509 -newkey ML-DSA-87 -noenc -days 3650 \
+  mkdir -p cert
+  cd cert
+  test ! -e root.key
+  test ! -e root.pem
+  openssl req -x509 -newkey ML-DSA-87 -noenc -days 36500 \
     -subj '/CN=Tunnel Root CA' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:1' \
     -addext 'keyUsage=critical,keyCertSign,cRLSign' \
     -addext 'subjectKeyIdentifier=hash' \
-    -keyout ./offline-root/root.key -out ./offline-root/root.pem &&
-  server init-pki --pki ./pki --offline-root ./offline-root
+    -keyout root.key -out root.pem
 )
 ```
 
-将 `pki/` 中的公开根证书 `root.pem`、Tunnel CA 证书 `issuer.pem` 和 Tunnel CA 私钥 `issuer.key` 部署到服务端。离线环境保管 `offline-root/root.key`。通过受信渠道向客户端分发公开根证书。 [ML-DSA 的 X.509 编码](https://www.rfc-editor.org/rfc/rfc9881.html)
+`root.key` 是未加密的根私钥。仅允许服务端运行账号读取，在 Linux 上设为 `0600`，另行加密备份并离线保管。使用根证书领证的客户端只需收到公开证书 `root.pem`，严禁向客户端分发 `root.key` 或挂载服务端的证书目录。 [ML-DSA 的 X.509 编码](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 ## 首次启动服务端
 
@@ -41,11 +44,16 @@
 
 系统内置两个角色，管理员（`admin`）和用户（`user`）。空库安装只创建管理员账号 `admin`。首次启动前，通过环境变量 `TUNNEL_INIT_ADMIN_PASSWORD` 或命令行参数 `--admin-password` 设置 12–256 字节的初始密码。初始化成功后即可移除该设置，后续启动从数据库读取已保存的密码哈希。 [服务端配置](reference.md#服务端配置)
 
-首次启动时，服务端将离线签发的 Tunnel CA 导入数据库，并用它签发网关和客户端证书。网关证书默认每 6 小时轮换一次。
+服务端首次启动时用根证书和私钥自动签发 Tunnel CA，将签发材料写入数据库。后续启动从数据库加载签发材料。网关证书默认每 6 小时轮换一次。
 
-将离线签发的 `pki/` 中的三个文件放入服务端工作目录下的 `cert/`。首次导入后，服务端从数据库加载当前签发材料。改用其他目录时，通过 `TUNNEL_CERT_PATH`、`--cert-path` 或配置文件中的 `cert_path` 指定路径。
+原生部署在上述工作目录执行 `server --config ./server.yml run`。Compose 将 `./cert` 只读挂载到 `/app/cert`，需让容器用户 `10001` 能进入目录并读取两个文件。镜像内置启动命令。 [Compose 服务端与权限设置](../../deploy/README.md#服务端)
 
-原生部署执行 `server --config ./server.yml run`。使用 Compose 时，按服务端部署步骤准备 `.env`，将 `./cert` 只读挂载到 `/app/cert`。镜像内置启动命令，使用默认目录无需设置证书路径。 [Compose 服务端](../../deploy/README.md#服务端)
+根证书与私钥放在同一目录且文件名保持默认时，只需设置 `TUNNEL_CERT_PATH=/srv/ca` 或 `--tunnel-cert-path /srv/ca`。若要分别指定文件，以下两行任选其一。参数值为服务端可读的文件路径，不能与目录选项混用。 [证书路径](reference.md#服务端配置)
+
+```sh
+ROOT_CA_PEM_PATH=/srv/ca/root.pem ROOT_CA_KEY_PATH=/srv/keys/root.key server run
+server run --root-ca-pem-path /srv/ca/root.pem --root-ca-key-path /srv/keys/root.key
+```
 
 在可信网络使用 `http://服务器地址:9650/`，对外通过前置 Nginx 的 HTTPS 入口访问。用 `admin` 和初始密码登录。后续启动沿用原数据库和启动配置。 [HTTPS 入口配置](../../deploy/README.md#https-管理入口) · [证书轮换](operations.md#证书轮换)
 

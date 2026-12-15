@@ -13,7 +13,9 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `host` | Required gateway hostname or IP address that clients connect to. The gateway certificate includes it as a subject alternative name (SAN). The server reads `--host` first, then `TUNNEL_HOST`, then `host` from the configuration file. Startup fails if none supplies a value. |
 | `database` | Defaults to `sqlite`. For `postgres` or `mysql`, set `TUNNEL_DATABASE_URL`. Startup creates the complete current schema in an empty database. The server rejects unsupported database formats. |
 | `data_path`, `log_path` | [Data and log directories](#data-and-log-directories), shared by both binaries. |
-| `cert_path` | Directory for the initial certificate import. Defaults to `cert/` under the process working directory, which is `/app/cert` in the image. For offline issuance, place `root.pem`, `issuer.pem`, and `issuer.key` here. To select another directory, use `--cert-path` or `TUNNEL_CERT_PATH`. [Offline issuance](setup.md#generate-a-root-ca) |
+| `tunnel_cert_path` | The server creates the root CA directory if missing. It defaults to `cert/` under the working directory or `/app/cert` in the image. Supply the root certificate and private key. To use another directory, set `TUNNEL_CERT_PATH` or `--tunnel-cert-path`. [Generate a root CA](setup.md#generate-a-root-ca) |
+| `root_ca_pem_path` | Root certificate file, default `cert/root.pem`. Use `ROOT_CA_PEM_PATH` or `--root-ca-pem-path`. |
+| `root_ca_key_path` | Root private key file, default `cert/root.key`. Use `ROOT_CA_KEY_PATH` or `--root-ca-key-path`. |
 | `native_bind` | Local IP address for native TCP/UDP mappings and dynamic route listeners. Defaults to `0.0.0.0`. Each mapping or route selects its port from the pool. |
 | `advertised_control_port`, `advertised_web_port` | External control and HTTP/3 enrollment ports for client configuration exports. For NAT or Docker port mappings, use the public port numbers. The hostname comes from `host`. |
 | `advertised_quic_port`, `advertised_kcp_port` | Public UDP ports for QUIC and KCP in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
@@ -55,6 +57,8 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `device_login_hook` / `control_heartbeat_hook` / `work_connection_hook` | `[]` | Lists of hook addresses for device login, control heartbeats and work connections. |
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | Lists of hook addresses for creating or changing mappings, closing mappings and admitting new application connections. |
 | `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | Append these suffixes to any full hook key above. The corresponding hook is required. Each chain allows 25–5,000 ms and 1–256 in-flight calls. |
+
+On first startup with an empty database, the server uses the root certificate and key to issue the Tunnel CA and stores the online signing material in the database. The default directory requires no configuration. Set either a custom directory or individual file paths. File options take paths readable by the server. Never paste PEM contents into these options.
 
 When initializing `admin`, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. The command-line option takes precedence. The server configuration file does not accept an initial password. Remove the setting after initialization. Subsequent sign-ins use the password hash stored in the database.
 
@@ -255,7 +259,7 @@ All three endpoints support GET and HEAD. Health and readiness queries are avail
 | --- | --- |
 | `server --config server.yml run` | Start the gateway, console, and configured listeners. |
 | `server init-pki-root --output DIR` | This command can also generate the ML-DSA-87 root certificate and private key offline. The deployment workflow uses OpenSSL. [Generate a root CA](setup.md#generate-a-root-ca) |
-| `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Sign the initial online Tunnel CA from an offline root. |
+| `server init-pki --pki DIR --offline-root OFFLINE_DIR` | Optional offline signing utility. A standard installation issues the Tunnel CA automatically on first startup. |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | Issue a successor CA offline and prepare staged root rotation material. |
 | `server init-admin` | Initialize the local administrator with `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. |
 | `server export-openapi` | Export the API schema. |

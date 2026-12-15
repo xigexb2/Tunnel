@@ -14,7 +14,7 @@ The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain
 
 Run one gateway instance on Linux. Use separate deployment directories for the gateway and each client, then copy the corresponding Compose files. Both images include `/app/app.yml`. The release archive already contains the image tags. When using the source templates, replace `RELEASE_TAG` with the same release tag in both files. Run `docker compose pull server` or `docker compose pull client` in the respective deployment directory, or load the matching images from a local build. The files use relative bind mounts, and containers run as UID/GID `10001:10001` with `restart: always`. [Server files](server/) · [Client files](client/)
 
-When switching to the current cryptographic policy, use a dedicated empty database and new CA material for the gateway. Enroll each client again with an empty identity directory. [Fresh installation](../docs/en/setup.md)
+For a fresh installation, prepare a dedicated empty database, a root certificate, and its private key for the gateway. Use a separate identity directory and registration key for each client. [Fresh installation](../docs/en/setup.md)
 
 ### Server
 
@@ -26,16 +26,19 @@ When switching to the current cryptographic policy, use a dedicated empty databa
    TUNNEL_INIT_ADMIN_PASSWORD='REPLACE_WITH_ADMIN_PASSWORD'
    ```
 
-2. Run `mkdir -p cert` in the server deployment directory. Generate the ML-DSA-87 root CA and issue the Tunnel CA offline. Place `root.pem`, `issuer.pem`, and `issuer.key` in `cert/`. Keep the root private key offline. The template mounts the directory read-only at the default path `/app/cert`. Set `TUNNEL_CERT_PATH` only for a different path inside the container. Both images supply their startup commands by default. [Generate a root CA](../docs/en/setup.md#generate-a-root-ca)
+2. Follow [Generate a root CA](../docs/en/setup.md#generate-a-root-ca) to create `cert/root.pem` and `cert/root.key` in the server deployment directory. The template mounts `./cert:/app/cert:ro` read-only at the default location. Give container user `10001` read access and restrict the private key to its owner. Keep a separate encrypted backup of the root key offline.
 
    ```sh
    sudo install -d -m 0700 -o 10001 -g 10001 backups
-   sudo chmod 0644 cert/root.pem cert/issuer.pem
-   sudo chown 10001:10001 cert/issuer.key
-   sudo chmod 0600 cert/issuer.key
+   sudo chown 10001:10001 cert cert/root.pem cert/root.key
+   sudo chmod 0700 cert
+   sudo chmod 0644 cert/root.pem
+   sudo chmod 0600 cert/root.key
    ```
 
-3. Run `docker compose up -d server`. Open `http://127.0.0.1:9650/` on the server host and sign in as `admin` using the initial password. Use Nginx for HTTPS access from remote browsers. After initialization, you can remove the initial password from `.env`. Later starts use the stored password hash. [Configure HTTPS](#https-management-access)
+   For custom locations, set either `TUNNEL_CERT_PATH` for the directory or `ROOT_CA_PEM_PATH` and `ROOT_CA_KEY_PATH` for individual files. Use paths inside the container. Both images supply their startup commands.
+
+3. Run `docker compose up -d server`. On first startup the server issues the Tunnel CA automatically and saves the signing material in the database. Open `http://127.0.0.1:9650/` on the server host and sign in as `admin` using the initial password. Use Nginx for HTTPS access from remote browsers. After initialization, you can remove the initial password from `.env`. Later starts use the stored password hash. [Configure HTTPS](#https-management-access)
 
 The template uses Linux host networking. For SQLite, add `TUNNEL_DATABASE: sqlite` under `environment`, remove `TUNNEL_DATABASE_URL`, create a `data/` directory writable by UID `10001`, and add `./data:/app/data`. For PostgreSQL, add `TUNNEL_DATABASE: postgres` and use a PostgreSQL database URL. [Database settings](../docs/en/reference.md#server-configuration)
 
@@ -76,7 +79,7 @@ If XTCP establishes a direct peer QUIC session, application traffic travels betw
 
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. The port pool accepts Tunnel service port numbers. The gateway reserves them when checking native mappings. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
-Configure object storage under **System → System Settings → Backup** to create archives online. On a new host, use `server restore-from-s3` to import an archive into an empty database of the same engine. Keep separate backups of the offline root CA, startup configuration, and explicitly configured external inputs. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/operations.md#backup-and-restore)
+Configure object storage under **System → System Settings → Backup** to create archives online. On a new host, use `server restore-from-s3` to import an archive into an empty database of the same engine. Back up the root certificate, startup configuration, and external inputs separately. Keep an encrypted copy of the root key offline. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/operations.md#backup-and-restore)
 
 ### Client
 
@@ -99,7 +102,7 @@ Configure object storage under **System → System Settings → Backup** to crea
 
 3. Run `docker compose up -d client`. Run `docker compose exec -T client /app/xtc status` and confirm the client is online in the console. The default KCP work relay connects to the gateway over `9654/UDP`.
 
-For direct enrollment, place the public root certificate at `./cert/root.pem` and add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` under the client service's `environment`. To use custom YAML, add `./app.yml:/app/app.yml:ro` and use paths from inside the container. [Client settings](../docs/en/reference.md#client-configuration) · [MQTT deployment](../docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) · [Certificate rotation](../docs/en/operations.md#certificate-rotation)
+For direct enrollment, place only the public root certificate at `./cert/root.pem` and add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` under the client service's `environment`. Never distribute the root key or mount the server certificate directory on a client. To use custom YAML, add `./app.yml:/app/app.yml:ro` and use paths from inside the container. [Client settings](../docs/en/reference.md#client-configuration) · [MQTT deployment](../docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) · [Certificate rotation](../docs/en/operations.md#certificate-rotation)
 
 ### Redeploy and verify
 
@@ -135,7 +138,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. For a fresh database, place the three files from offline issuance in `cert/` under the working directory and supply the initial administrator password through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. Later starts load signing material and the password hash from the database. To use another certificate directory, set `cert_path`, `TUNNEL_CERT_PATH`, or `--cert-path`.
+Before starting the server, set `host`, `TUNNEL_HOST`, or `--host` to the gateway hostname or IP address that clients will use. For a fresh database, prepare `cert/root.pem` and `cert/root.key` under the working directory and supply the initial administrator password through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. The server automatically issues the Tunnel CA. Later starts load signing material and the password hash from the database. To use another certificate directory, set `tunnel_cert_path`, `TUNNEL_CERT_PATH`, or `--tunnel-cert-path`.
 
 Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
 

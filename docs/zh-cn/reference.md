@@ -13,7 +13,9 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `host` | 必填。填写客户端实际连接的网关域名或 IP，网关证书将其写入 SAN。优先读取 `--host`，其次是 `TUNNEL_HOST` 和配置文件中的 `host`。缺少此值时服务端拒绝启动。 |
 | `database` | 默认 `sqlite`。可选 `postgres`、`mysql`，通过 `TUNNEL_DATABASE_URL` 提供连接串。空库首次启动时直接建立完整当前结构。服务端拒绝不支持的数据库格式。 |
 | `data_path`、`log_path` | [数据和日志目录](#数据和日志目录)，两端共用。 |
-| `cert_path` | 首次安装导入证书的目录。默认使用进程工作目录下的 `cert/`，容器内为 `/app/cert`。使用离线签发的材料时放入 `root.pem`、`issuer.pem` 和 `issuer.key`。自定义目录可用 `--cert-path` 或 `TUNNEL_CERT_PATH`。 [离线签发](setup.md#生成根-ca) |
+| `tunnel_cert_path` | 根证书目录，默认是工作目录下的 `cert/`，容器内为 `/app/cert`。目录不存在时自动创建，根证书和私钥由部署者提供。可用 `TUNNEL_CERT_PATH` 或 `--tunnel-cert-path` 指定其他目录。[生成根 CA](setup.md#生成根-ca) |
+| `root_ca_pem_path` | 根证书文件，默认 `cert/root.pem`。环境变量 `ROOT_CA_PEM_PATH`，命令行 `--root-ca-pem-path`。 |
+| `root_ca_key_path` | 根私钥文件，默认 `cert/root.key`。环境变量 `ROOT_CA_KEY_PATH`，命令行 `--root-ca-key-path`。 |
 | `native_bind` | 原生 TCP/UDP 映射与路由穿透动态监听共用的本地绑定 IP，默认为 `0.0.0.0`。端口由各业务从端口池选择。 |
 | `advertised_control_port`、`advertised_web_port` | 配置导出使用的对外控制端口和 HTTP/3 领证端口。网关外有 NAT 或 Docker 端口转发时填外部端口，域名使用 `host`。 |
 | `advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 QUIC 和 KCP 公网 UDP 端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
@@ -55,6 +57,8 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `device_login_hook` / `control_heartbeat_hook` / `work_connection_hook` | `[]` | 设备登录、控制心跳和工作连接钩子地址列表。 |
 | `new_proxy_hook` / `close_proxy_hook` / `new_user_connection_hook` | `[]` | 映射创建或修改、映射下线和新业务连接钩子地址列表。 |
 | `<hook>_timeout_ms` / `<hook>_max_inflight` | `1000` / `32` | 在上面任一完整钩子键后追加后缀。对应钩子须已配置。整链 25–5000 毫秒，并发额度 1–256。 |
+
+空库启动时，服务端用根证书和私钥签发 Tunnel CA，将在线签发材料写入数据库。默认目录无需配置。自定义目录和单独指定文件路径两种方式互斥，文件路径参数填写服务端可读的路径，切勿填入 PEM 内容。
 
 首次初始化 `admin` 时，必须通过环境变量 `TUNNEL_INIT_ADMIN_PASSWORD` 或命令行参数 `--admin-password` 提供 12–256 字节的密码。两者同时设置时，命令行优先。服务端启动配置文件不接受初始密码。初始化完成后即可移除该设置，后续登录使用数据库保存的密码哈希。
 
@@ -255,7 +259,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | --- | --- |
 | `server --config server.yml run` | 启动网关、管理台和已配置的入口。 |
 | `server init-pki-root --output DIR` | 此命令也可离线生成 ML-DSA-87 根证书和私钥。部署流程使用 OpenSSL。 [生成根 CA](setup.md#生成根-ca) |
-| `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 使用离线根签发首次在线 Tunnel CA。 |
+| `server init-pki --pki DIR --offline-root OFFLINE_DIR` | 可选的离线签发工具。常规首次部署由服务端自动签发 Tunnel CA。 |
 | `server issue-pki-successor --offline-root DIR --output NEXT_DIR` / `server stage-pki --help` | 离线签发后继 CA 并准备根轮换阶段。 |
 | `server init-admin` | 初始化本机管理员，使用 `TUNNEL_INIT_ADMIN_PASSWORD` 或 `--admin-password` 提供初始密码。 |
 | `server export-openapi` | 导出 API 定义。 |
