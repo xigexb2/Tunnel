@@ -56,18 +56,24 @@ pub enum VirtualNetwork {
 }
 
 impl Profile {
-    /// 校验数量、回环监听、素材路径与网络地址，拒绝重复绑定和指回本扩展的上游
+    /// 校验数量、主机监听、素材路径与网络地址，拒绝重复绑定和指回本扩展的上游
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.plugins.len() <= MAX_ENTRIES && self.virtual_networks.len() <= MAX_ENTRIES,
             "每类设备扩展不能超过 {MAX_ENTRIES} 项"
         );
-        let mut listeners = HashSet::new();
+        let mut listeners = Vec::new();
         let mut networks = HashSet::new();
         for plugin in &self.plugins {
             let listen = plugin.listen();
             validate_listener(listen)?;
-            ensure!(listeners.insert(listen), "托管扩展监听端口重复");
+            ensure!(
+                listeners
+                    .iter()
+                    .all(|other| !listener_conflicts(*other, listen)),
+                "托管扩展监听地址和端口冲突"
+            );
+            listeners.push(listen);
             for (_, path) in plugin.assets() {
                 validate_asset(path)?;
             }
@@ -81,7 +87,13 @@ impl Profile {
                     listen,
                 } => {
                     validate_listener(*listen)?;
-                    ensure!(listeners.insert(*listen), "托管扩展监听端口重复");
+                    ensure!(
+                        listeners
+                            .iter()
+                            .all(|other| !listener_conflicts(*other, *listen)),
+                        "托管扩展监听地址和端口冲突"
+                    );
+                    listeners.push(*listen);
                     validate_asset(key_file)?;
                     (*local_ip, *destination_ip)
                 }
@@ -111,7 +123,9 @@ impl Profile {
                     address.port() != 0
                         && !address.ip().is_unspecified()
                         && !address.ip().is_multicast()
-                        && !listeners.contains(&address)
+                        && listeners
+                            .iter()
+                            .all(|listen| !listener_conflicts(*listen, address))
                 }),
                 "插件上游地址无效或指向托管扩展监听端口"
             );
@@ -139,12 +153,38 @@ pub fn validate_asset(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_listener(listen: SocketAddr) -> Result<()> {
+/// 校验设备扩展的本地 TCP 监听地址。
+///
+/// 监听可以绑定当前主机的具体地址，也可以使用通配地址。实际绑定时操作系统
+/// 仍会拒绝不属于本机的具体地址。多播地址没有 TCP 监听语义，因此提前拒绝。
+pub fn validate_listener(listen: SocketAddr) -> Result<()> {
+    let valid_ip = match listen.ip() {
+        IpAddr::V4(value) => !value.is_multicast() && !value.is_broadcast(),
+        IpAddr::V6(value) => !value.is_multicast(),
+    };
     ensure!(
-        listen.ip().is_loopback() && listen.port() != 0,
-        "托管扩展只允许非零回环监听"
+        listen.port() != 0 && valid_ip,
+        "托管扩展监听必须使用非零端口和本机可绑定的单播或通配地址"
     );
     Ok(())
+}
+
+/// 判断两个 TCP 监听地址是否可能由操作系统视为同一端口。
+///
+/// 通配地址可能覆盖双栈套接字的另一地址族，因此跨地址族也按冲突处理。
+/// 两个不同地址族的具体地址可以复用端口。
+pub fn listener_conflicts(left: SocketAddr, right: SocketAddr) -> bool {
+    if left.port() != right.port() {
+        return false;
+    }
+    if left.ip().is_unspecified() || right.ip().is_unspecified() {
+        return true;
+    }
+    match (left.ip().to_canonical(), right.ip().to_canonical()) {
+        (IpAddr::V4(left), IpAddr::V4(right)) => left == right,
+        (IpAddr::V6(left), IpAddr::V6(right)) => left == right,
+        _ => false,
+    }
 }
 
 fn private(ip: IpAddr) -> bool {
@@ -153,5 +193,35 @@ fn private(ip: IpAddr) -> bool {
             value.is_private() || (value.octets()[0] == 100 && value.octets()[1] & 0xc0 == 64)
         }
         IpAddr::V6(value) => value.is_unique_local(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{listener_conflicts, validate_listener};
+    use std::net::SocketAddr;
+
+    #[test]
+    fn accepts_host_and_wildcard_listeners() {
+        for value in ["0.0.0.0:18090", "192.0.2.10:18090", "[::]:18090"] {
+            assert!(validate_listener(value.parse::<SocketAddr>().expect("地址有效")).is_ok());
+        }
+    }
+
+    #[test]
+    fn rejects_multicast_broadcast_and_zero_port() {
+        for value in ["224.0.0.1:18090", "255.255.255.255:18090", "127.0.0.1:0"] {
+            assert!(validate_listener(value.parse::<SocketAddr>().expect("地址有效")).is_err());
+        }
+    }
+
+    #[test]
+    fn detects_wildcard_overlap_and_keeps_specific_families_separate() {
+        let wildcard = "0.0.0.0:18090".parse().expect("地址有效");
+        let loopback = "127.0.0.1:18090".parse().expect("地址有效");
+        let ipv6 = "[::1]:18090".parse().expect("地址有效");
+        assert!(listener_conflicts(wildcard, loopback));
+        assert!(listener_conflicts(wildcard, ipv6));
+        assert!(!listener_conflicts(loopback, ipv6));
     }
 }

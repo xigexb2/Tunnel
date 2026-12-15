@@ -19,6 +19,8 @@ use tunnel_transport as wire;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use super::valid_listener;
+
 mod auth;
 mod device;
 mod packets;
@@ -82,11 +84,11 @@ impl Network {
         Device::open(self.addresses).context("创建虚拟接口和主机路由，请检查 TUN 权限和地址冲突")
     }
 
-    /// 先预留回环端口和 TUN，成功后才将目标提供给工作连接
+    /// 先预留主机监听端口和 TUN，成功后才将目标提供给工作连接
     pub fn bind_provider(self, listen: SocketAddr) -> Result<Provider> {
         ensure!(
-            listen.ip().is_loopback() && listen.port() != 0,
-            "虚拟网络提供端需要非零回环端口"
+            valid_listener(listen),
+            "虚拟网络提供端需要非零端口和本机可绑定的单播或通配地址"
         );
         let socket = if listen.is_ipv4() {
             TcpSocket::new_v4()?

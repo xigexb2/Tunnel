@@ -59,23 +59,37 @@ impl Plugins {
             plugins.len() <= MAX_PLUGINS,
             "本地插件不能超过 {MAX_PLUGINS} 个"
         );
-        let mut addresses = HashSet::new();
+        let mut addresses = Vec::new();
         for plugin in plugins.iter_mut() {
             let listen = plugin.listen();
+            tunnel_protocol::device_extensions::validate_listener(listen)?;
             ensure!(
-                listen.ip().is_loopback() && listen.port() != 0,
-                "插件仅允许监听非零回环端口"
-            );
-            ensure!(
-                addresses.insert(listen) && !visitors.contains(&("tcp", listen)),
+                addresses.iter().all(|other| {
+                    !tunnel_protocol::device_extensions::listener_conflicts(*other, listen)
+                }) && visitors
+                    .iter()
+                    .filter(|(protocol, _)| *protocol == "tcp")
+                    .all(|(_, other)| {
+                        !tunnel_protocol::device_extensions::listener_conflicts(*other, listen)
+                    }),
                 "插件 TCP 监听地址 {listen} 已使用"
             );
+            addresses.push(listen);
             paths::resolve_paths(plugin, base);
         }
         for plugin in plugins.iter() {
             for upstream in plugin.upstreams() {
                 ensure!(
-                    !addresses.contains(&upstream) && !visitors.contains(&("tcp", upstream)),
+                    addresses.iter().all(|listen| {
+                        !tunnel_protocol::device_extensions::listener_conflicts(*listen, upstream)
+                    }) && visitors
+                        .iter()
+                        .filter(|(protocol, _)| *protocol == "tcp")
+                        .all(|(_, listen)| {
+                            !tunnel_protocol::device_extensions::listener_conflicts(
+                                *listen, upstream,
+                            )
+                        }),
                     "本地插件不能把其他插件或访问者监听端口作为上游"
                 );
             }

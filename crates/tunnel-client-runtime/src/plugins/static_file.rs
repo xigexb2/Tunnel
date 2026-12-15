@@ -17,6 +17,8 @@ use std::{convert::Infallible, fs, io::Read, path::Path, sync::Arc, time::Durati
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet, time::timeout};
 
+use super::valid_listener;
+
 mod directory;
 mod range;
 mod reply;
@@ -79,8 +81,8 @@ impl StaticFile {
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
         let bound = listener.local_addr()?;
         ensure!(
-            bound.ip().is_loopback() && bound.port() != 0,
-            "静态插件仅允许非零回环端口"
+            valid_listener(bound),
+            "静态插件监听必须使用非零端口和本机可绑定的单播或通配地址"
         );
         let state = Arc::new(self);
         let mut connections = JoinSet::new();

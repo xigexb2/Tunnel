@@ -30,6 +30,8 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tunnel_transport::{self as wire, Io};
 
+use super::valid_listener;
+
 pub(super) mod headers;
 mod tls;
 
@@ -46,7 +48,7 @@ pub struct ReverseHttpTls<'a> {
     pub ca_file: &'a Path,
 }
 
-/// 回环 HTTPS 入口使用的 PEM 证书链与独立私钥
+/// 本地主机 HTTPS 入口使用的 PEM 证书链与独立私钥
 pub struct ReverseListenerTls<'a> {
     pub certificate_file: &'a Path,
     pub key_file: &'a Path,
@@ -104,8 +106,8 @@ impl ReverseHttp {
     pub async fn serve(mut self, listener: TcpListener) -> Result<()> {
         let local = listener.local_addr()?;
         ensure!(
-            local.ip().is_loopback() && local.port() != 0,
-            "HTTP 插件仅允许监听非零回环端口"
+            valid_listener(local),
+            "HTTP 插件监听必须使用非零端口和本机可绑定的单播或通配地址"
         );
         ensure!(local != self.upstream, "HTTP 插件不能把自身作为上游");
         let tls = self

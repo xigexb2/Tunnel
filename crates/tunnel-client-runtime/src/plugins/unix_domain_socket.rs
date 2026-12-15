@@ -1,8 +1,11 @@
-//! 通过回环 TCP 访问固定的本地 Unix 流套接字
+//! 通过主机 TCP 监听访问固定的本地 Unix 流套接字
 
 use anyhow::Result;
 use std::path::Path;
 use tokio::net::TcpListener;
+
+#[cfg(unix)]
+use super::valid_listener;
 
 pub struct UnixDomainSocket {
     #[cfg(unix)]
@@ -39,8 +42,8 @@ impl UnixDomainSocket {
         const MAX_CONNECTIONS: usize = 128;
         let address = listener.local_addr()?;
         ensure!(
-            address.ip().is_loopback() && address.port() != 0,
-            "Unix 插件仅允许非零回环端口"
+            valid_listener(address),
+            "Unix 插件监听必须使用非零端口和本机可绑定的单播或通配地址"
         );
         let path = Arc::new(self.path);
         let mut connections = JoinSet::new();

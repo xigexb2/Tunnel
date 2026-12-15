@@ -1,4 +1,4 @@
-//! SOCKS5 回环监听，经过用户名和密码认证后接入固定目标
+//! SOCKS5 主机监听，经过用户名和密码认证后接入固定目标
 
 mod credentials;
 mod protocol;
@@ -16,6 +16,8 @@ use tokio::{
     time::timeout,
 };
 use tunnel_transport::{accept_tcp, tune_tcp};
+
+use super::valid_listener;
 
 const MAX_CONNECTIONS: usize = 128;
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,8 +59,8 @@ impl Socks5 {
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
         let local = listener.local_addr()?;
         ensure!(
-            local.ip().is_loopback() && local.port() != 0,
-            "SOCKS5 插件仅允许监听非零回环端口"
+            valid_listener(local),
+            "SOCKS5 插件监听必须使用非零端口和本机可绑定的单播或通配地址"
         );
         ensure!(
             !self.targets.contains(local),

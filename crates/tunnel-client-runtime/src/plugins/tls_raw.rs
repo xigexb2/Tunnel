@@ -1,4 +1,4 @@
-//! 回环 TLS 入口将解密后的字节流转发到固定 TCP 上游
+//! 本地主机 TLS 入口将解密后的字节流转发到固定 TCP 上游
 
 use super::listener_tls;
 use anyhow::{Context, Result, ensure};
@@ -15,6 +15,8 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use tunnel_transport as wire;
+
+use super::valid_listener;
 
 const MAX_CONNECTIONS: usize = 128;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -49,8 +51,8 @@ impl TlsRaw {
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
         let local = listener.local_addr()?;
         ensure!(
-            local.ip().is_loopback() && local.port() != 0,
-            "TLS 转发插件仅允许监听非零回环端口"
+            valid_listener(local),
+            "TLS 转发插件监听必须使用非零端口和本机可绑定的单播或通配地址"
         );
         ensure!(local != self.upstream, "TLS 转发插件不能把自身作为上游");
         // 监听结束时连接任务一并取消。握手、拨号和转发共用并发上限。
