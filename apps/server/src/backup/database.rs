@@ -10,10 +10,14 @@ use std::{
     env,
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+    time::timeout,
+};
 use url::Url;
 
 use crate::{DatabaseArgs, Driver};
@@ -88,15 +92,39 @@ fn tool(name: &str) -> Command {
 }
 
 async fn run(command: &mut Command, action: &str) -> Result<()> {
+    supervise(command, action, async |child| Ok(child.wait().await?)).await
+}
+
+/// 发生超时或管道错误时，先等待工具退出，再允许上层清理暂存文件或启动回滚。
+async fn supervise(
+    command: &mut Command,
+    action: &str,
+    operation: impl AsyncFnOnce(&mut Child) -> Result<ExitStatus>,
+) -> Result<()> {
     let name = command
         .as_std()
         .get_program()
         .to_string_lossy()
         .into_owned();
-    let status = timeout(TIMEOUT, command.status())
-        .await
-        .with_context(|| format!("{action}超时"))?
+    let mut child = command
+        .spawn()
         .with_context(|| format!("无法运行数据库工具 {name}"))?;
+    let outcome = timeout(TIMEOUT, operation(&mut child))
+        .await
+        .with_context(|| format!("{action}超时"))
+        .flatten();
+    let status = match outcome {
+        Ok(status) => status,
+        Err(error) => {
+            if child.try_wait()?.is_none() {
+                child
+                    .kill()
+                    .await
+                    .with_context(|| format!("回收数据库工具 {name} 失败"))?;
+            }
+            return Err(error);
+        }
+    };
     ensure!(status.success(), "{action}失败，{name} 退出状态 {status}");
     Ok(())
 }
@@ -111,31 +139,18 @@ async fn import_sql(
         Some(path) => Some(tokio::fs::File::open(path).await?),
         None => None,
     };
-    let mut child = command
-        .stdin(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("无法启动数据库工具来{action}"))?;
-    let mut input = child.stdin.take().context("数据库工具没有标准输入")?;
-    timeout(TIMEOUT, async move {
-        let result = async {
-            input.write_all(prefix).await?;
-            if let Some(mut file) = file {
-                tokio::io::copy(&mut file, &mut input).await?;
-            }
-            input.shutdown().await
+    command.stdin(Stdio::piped());
+    supervise(command, action, async move |child| {
+        let mut input = child.stdin.take().context("数据库工具没有标准输入")?;
+        input.write_all(prefix).await?;
+        if let Some(mut file) = file {
+            tokio::io::copy(&mut file, &mut input).await?;
         }
-        .await;
+        input.shutdown().await?;
         drop(input);
-        let status = child.wait().await?;
-        ensure!(
-            status.success(),
-            "{action}失败，数据库工具退出状态 {status}"
-        );
-        result?;
-        Ok(())
+        Ok(child.wait().await?)
     })
     .await
-    .with_context(|| format!("{action}超时"))?
 }
 
 fn parse_url(value: &str, schemes: &[&str]) -> Result<Url> {

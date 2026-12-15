@@ -1,6 +1,6 @@
 //! MySQL 使用 InnoDB 一致快照和当前数据库的全量覆盖恢复。
 
-use super::{TIMEOUT, decoded, parse_url, run, tool};
+use super::{decoded, parse_url, run, supervise, tool};
 use anyhow::{Context, Result, ensure};
 use std::{ffi::OsStr, fs::File, io::ErrorKind, path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -60,14 +60,11 @@ async fn import(
     replace: bool,
 ) -> Result<()> {
     let mut source = tokio::fs::File::open(sql).await?;
-    let mut child = import_command(connection, tool)?
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("无法启动 MySQL 恢复工具")?;
-    let mut input = child.stdin.take().context("MySQL 恢复工具缺少标准输入")?;
-    let mut output = BufReader::new(child.stdout.take().context("MySQL 恢复工具缺少标准输出")?);
-    timeout(TIMEOUT, async move {
+    let mut command = import_command(connection, tool)?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    supervise(&mut command, "导入 MySQL 数据库", async move |child| {
+        let mut input = child.stdin.take().context("MySQL 恢复工具缺少标准输入")?;
+        let mut output = BufReader::new(child.stdout.take().context("MySQL 恢复工具缺少标准输出")?);
         // 清单和导入共用一个持锁会话，防止异常退出后并发恢复使用过期清单。
         let prefix = restore_prefix(&mut input, &mut output, replace).await?;
         let mut discard = io::sink();
@@ -80,11 +77,9 @@ async fn import(
             io::copy(&mut output, &mut discard),
             child.wait(),
         )?;
-        ensure!(status.success(), "导入 MySQL 数据库失败，退出状态 {status}");
-        Ok(())
+        Ok(status)
     })
     .await
-    .context("导入 MySQL 数据库超时")?
 }
 
 fn import_command(connection: &Connection, tool: &ClientTool) -> Result<Command> {
