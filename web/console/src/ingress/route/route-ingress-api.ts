@@ -10,7 +10,7 @@ export type RouteIngressInput = {
 export type RouteIngress = RouteIngressInput & { id: string; revision: string | number }
 export type RouteTarget = { provider: string; target: string; protocol: 'tcp' | 'udp' }
 export type RoutePathInput = { label: string; path: string; enabled: boolean; targets: RouteTarget[] }
-export type RoutePath = RoutePathInput & { id: string; revision: string | number }
+export type RoutePath = RoutePathInput & { id: string; revision: string | number; listening: boolean }
 
 const routes = '/route-ingresses'
 const routePath = (id: string) => routes + '/' + encodeURIComponent(id)

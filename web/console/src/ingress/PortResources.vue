@@ -46,8 +46,6 @@ const scopeOptions = [
   { value: 'provider', label: '指定提供端客户端' },
 ]
 const groupOptions = computed(() => resources.value?.groups.map(row => ({ value: row.id, label: row.name })) ?? [])
-const routePorts = computed(() => new Set(resources.value?.route_ports ?? []))
-const supported = computed(() => props.nativeEnabled || routePorts.value.size > 0)
 const assignees = computed(() => draft.scope === 'account'
   ? props.accounts.map(row => ({ value: row.username, label: row.username }))
   : resources.value?.providers.map(row => ({ value: row.id, label: `${row.label}（${row.owner}）` })) ?? [])
@@ -261,7 +259,7 @@ function scopeLabel(row: PortGroup) {
 <template>
   <div class="resource-stack">
     <a-alert v-if="readyError" :message="readyError" type="error" show-icon />
-    <a-alert v-if="resources && !supported" message="服务端尚未配置可用端口入口" type="info" show-icon />
+    <a-alert v-if="resources && !nativeEnabled" message="网关尚未启用业务端口监听，当前可先登记端口资源。" type="info" show-icon />
     <section class="table-panel">
       <div class="resource-toolbar">
         <div>
@@ -271,7 +269,7 @@ function scopeLabel(row: PortGroup) {
           </p>
         </div>
         <a-space wrap>
-          <a-tag v-if="resources" color="blue">映射需使用已登记端口</a-tag>
+          <a-tag v-if="resources" color="blue">TCP 与 UDP 可使用同一端口号</a-tag>
           <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
           <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
         </a-space>
@@ -298,7 +296,7 @@ function scopeLabel(row: PortGroup) {
           <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
         </a-space>
       </div>
-      <PortPoolTable :rows="pageRows" :busy="busy" :can-manage="canManage" :route-ports="routePorts"
+      <PortPoolTable :rows="pageRows" :busy="busy" :can-manage="canManage"
         :first-row="(page - 1) * pageSize" :selected="selectedSet"
         @select-port="selectPort" @select-page="selectPage" @tested="applyPortTest" @testing="testing = $event" />
       <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />

@@ -7,7 +7,6 @@ const props = defineProps<{
   rows: PortEntry[]
   busy: boolean
   canManage: boolean
-  routePorts: ReadonlySet<number>
   firstRow: number
   selected: ReadonlySet<number>
 }>()
@@ -64,9 +63,7 @@ async function check(port: number) {
         </template>
       </vxe-column>
     </template>
-    <vxe-column title="端口" width="144"><template #default="{ row }">
-      <span>{{ row.port }}</span> <a-tag v-if="routePorts.has(row.port)" color="blue">路由专用</a-tag>
-    </template></vxe-column>
+    <vxe-column title="端口" field="port" width="86" />
     <vxe-column field="group_name" title="端口组" min-width="130" />
     <vxe-column title="登记状态" width="105">
       <template #default="{ row }">
@@ -75,11 +72,15 @@ async function check(port: number) {
         </a-tag>
       </template>
     </vxe-column>
-    <vxe-column title="实际状态" width="135">
+    <vxe-column title="TCP 状态" width="102">
       <template #default="{ row }">
-        <a-tooltip :title="protocolStatus(row)">
-          <a-tag :color="usageColors[(row as PortEntry).usage]">{{ usageLabels[(row as PortEntry).usage] }}</a-tag>
-        </a-tooltip>
+        <a-tag :color="usageColors[(row as PortEntry).tcp_usage]">{{ usageLabels[(row as PortEntry).tcp_usage] }}</a-tag>
+      </template>
+    </vxe-column>
+    <vxe-column title="UDP 状态" width="102">
+      <template #default="{ row }">
+        <a-tag v-if="row.udp_usage" :color="usageColors[row.udp_usage as PortUsage]">{{ usageLabels[row.udp_usage as PortUsage] }}</a-tag>
+        <span v-else>—</span>
       </template>
     </vxe-column>
     <vxe-column title="操作" width="90">

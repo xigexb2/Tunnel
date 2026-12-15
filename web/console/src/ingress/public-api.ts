@@ -37,7 +37,7 @@ export type PublicRouteConfig = {
   backends?: PublicBackend[]
   enabled: boolean
   path?: string
-  listen_port?: number
+  listen_port: number
   web_tls?: boolean
   web_http3?: boolean
   force_https?: boolean
@@ -66,13 +66,10 @@ export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compr
   members?: PublicMember[]
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
-export type PublicEndpoints = Record<'http' | 'https' | 'https_terminate', string | null>
 export type PublicRoutePort = { port: number; http: boolean; https: boolean; http3: boolean; tcpmux: boolean }
 export type PublicSnapshot = {
   routes: PublicRouteInfo[]
-  endpoints: PublicEndpoints
-  bound_endpoints?: PublicEndpoints
-  listener_mode?: 'on_demand' | 'always_on'
+  listener_mode: 'on_demand'
 }
 
 export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)

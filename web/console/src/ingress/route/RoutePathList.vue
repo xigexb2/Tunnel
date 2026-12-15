@@ -16,7 +16,7 @@ const consoleState = useConsole()
 const compact = useCompactContent()
 const tab = ref('paths')
 const keyword = ref('')
-const status = ref<'on' | 'off'>()
+const status = ref<'ready' | 'waiting' | 'off'>()
 const rows = ref<RoutePath[]>([])
 const error = ref('')
 const loading = ref(false)
@@ -24,10 +24,18 @@ const removing = ref(false)
 const reload = ref(0)
 const editor = ref<{ row?: RoutePath }>()
 const clientsById = computed(() => new Map(props.clients.map(client => [client.id, client.label])))
-const statuses = [{ value: 'on', label: '已启用' }, { value: 'off', label: '已停用' }]
+const states = {
+  ready: { label: '监听就绪', color: 'green' },
+  waiting: { label: '未监听', color: 'orange' },
+  off: { label: '已停用', color: 'default' },
+}
+function statusOf(row: RoutePath) {
+  return !row.enabled ? 'off' : row.listening ? 'ready' : 'waiting'
+}
+const statuses = Object.entries(states).map(([value, { label }]) => ({ value, label }))
 const endpoint = computed(() => routeEndpoint(props.route))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.value.filter(row =>
-  (!status.value || row.enabled === (status.value === 'on')) &&
+  (!status.value || statusOf(row) === status.value) &&
   matchesKeyword(keyword.value, row.label, row.path, endpoint.value + row.path,
     ...row.targets.flatMap(target => [target.protocol, target.target, clientsById.value.get(target.provider)]))),
   () => [keyword.value, status.value, props.route.id],
@@ -106,7 +114,7 @@ function saved() {
               <div>{{ row.label }}</div>
               <div v-if="compact" class="route-path-summary">
                 <code>{{ row.path }}</code>
-                <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+                <a-tag :color="states[statusOf(row)].color">{{ states[statusOf(row)].label }}</a-tag>
                 <ul class="target-list">
                   <li v-for="target in row.targets" :key="targetText(target)">{{ targetText(target) }}</li>
                 </ul>
@@ -122,7 +130,7 @@ function saved() {
             </template>
           </vxe-column>
           <vxe-column v-if="!compact" title="状态" width="92"><template #default="{ row }">
-            <a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+            <a-tag :color="states[statusOf(row)].color">{{ states[statusOf(row)].label }}</a-tag>
           </template></vxe-column>
           <vxe-column v-if="consoleState.can('mappings.edit') || consoleState.can('mappings.delete')"
             title="操作" :width="compact ? 66 : 130" fixed="right">

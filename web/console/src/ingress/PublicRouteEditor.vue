@@ -12,14 +12,13 @@ import { validateHeaderRules } from '../operations/mapping-editor/http-header-ru
 import PublicRouteListenerFields from './route/PublicRouteListenerFields.vue'
 import PublicRouteAuthentication from './route/PublicRouteAuthentication.vue'
 import { headerLines, healthDraftKey, healthSettings, validBasicUsername, validRoutePath } from './route/route-form'
-import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicEndpoints, type PublicHealthCheck,
+import { publicRouteKinds, type PublicBackend, type PublicDomain, type PublicHealthCheck,
   type PublicRoute, type PublicRouteConfig } from './public-api'
 
 const props = defineProps<{
   route?: PublicRoute
   domains: PublicDomain[]
   devices: Client[]
-  endpoints: PublicEndpoints
   busy: boolean
   error: string
 }>()
@@ -38,8 +37,7 @@ const draft = reactive({
   provider: original?.provider ?? '', target: original?.target ?? '',
   backends: (original?.backends ?? []).map(backend => ({ ...backend, id: ++nextBackendId })),
   kind: original?.kind ?? 'http', enabled: original?.enabled ?? true,
-  listenPort: original?.kind === 'http' ? original.listen_port : undefined,
-  tcpmuxPort: original?.kind === 'tcpmux' ? original.listen_port : undefined,
+  listenPort: original?.listen_port,
   webTls: original?.web_tls ?? false, webHttp3: original?.web_http3 ?? false,
   redirectHttps: original?.force_https ?? false,
   path: original?.path ?? '/', username: original?.username ?? '', routeUser: original?.route_user ?? '',
@@ -67,16 +65,10 @@ watch(formError, message => {
 const isTcpmux = computed(() => draft.kind === 'tcpmux')
 const kindHelp = computed(() => ({
   http: '网关处理 HTTP、WebSocket 和 HTTPS/WSS 握手，可按路径匹配并设置请求头。',
-  https: '网关按 TLS 握手中的域名选择目标。目标服务提供证书并处理 TLS。',
+  https: '网关按 SNI 域名分流，目标服务提供证书。同一端口上，透传和 TLS 终止须使用不同域名。',
   tcpmux: '同一 TCP 端口可承载多条路由，网关按 HTTP CONNECT 的目标名称分流。',
 })[draft.kind])
-const listenerPort = computed({
-  get: () => isTcpmux.value ? draft.tcpmuxPort : draft.listenPort,
-  set: port => {
-    if (isTcpmux.value) draft.tcpmuxPort = port
-    else draft.listenPort = port
-  },
-})
+const listenerFields = ref<InstanceType<typeof PublicRouteListenerFields>>()
 const domainOptions = computed(() => props.domains.map(({ host }) => ({ label: host, value: host })))
 const certificate = computed(() => props.domains.find(domain => domain.host === draft.host)?.certificate)
 const expires = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
@@ -95,7 +87,6 @@ const relayProviders = computed(() => {
 })
 const proxyChangeDisconnects = computed(() => original?.enabled
   && (original.proxy_protocol === 'v2') !== draft.forwardSourceAddress)
-const missingHttpsListener = computed(() => draft.kind === 'https' && !props.endpoints.https)
 const healthOptions = computed(() => [
   { label: '不启用', value: 'off' },
   { label: 'TCP 连接', value: 'tcp' },
@@ -118,7 +109,7 @@ function draftKey() {
   return JSON.stringify({
     label: draft.label.trim(), host: draft.host, provider: draft.provider, target: draft.target,
     backends: draft.backends.map(({ provider, target }) => [provider, target]), enabled: draft.enabled, kind: draft.kind,
-    port: supportsUser ? listenerPort.value : undefined,
+    port: draft.listenPort,
     webTls: http && draft.webTls, webHttp3: http && draft.webTls && draft.webHttp3,
     redirectHttps: http && draft.webTls && draft.redirectHttps,
     path: http ? draft.path.trim() || '/' : '/',
@@ -186,9 +177,8 @@ function save() {
       throw new Error('路由名称最多 120 字节，请删除控制字符')
     }
     if (!draft.host) throw new Error(isTcpmux.value ? '请选择 CONNECT 目标名称' : '请选择业务域名')
-    if ((http || isTcpmux.value) && !validPort(listenerPort.value)) {
-      throw new Error('请选择业务监听端口')
-    }
+    if (!validPort(draft.listenPort)) throw new Error('请选择业务监听端口')
+    if (draft.enabled) listenerFields.value?.validate()
     if (!draft.provider) throw new Error('请选择目标客户端')
     const target = primaryTarget.value?.validate() ?? draft.target
     if (!validRoutePath(path)) throw new Error('请输入以 / 开头的路径前缀，例如 /service，或留空使用 /')
@@ -203,7 +193,7 @@ function save() {
     }
     if (routeUser && username && routeUser !== username) throw new Error('请让匹配的 Basic 用户名与认证用户名一致')
     const listener = {
-      ...(http || isTcpmux.value ? { listen_port: listenerPort.value } : {}),
+      listen_port: draft.listenPort,
       ...(http ? {
         web_tls: draft.webTls,
         web_http3: draft.webTls && draft.webHttp3,
@@ -235,9 +225,6 @@ function save() {
     <div v-if="formError" ref="errorSummary" class="route-error" tabindex="-1">
       <a-alert :message="formError" type="error" show-icon />
     </div>
-    <a-alert v-if="missingHttpsListener"
-      message="请在服务端配置 HTTPS 透传监听后保存路由。"
-      type="warning" show-icon />
     <a-form :id="formId" :model="draft" layout="vertical" class="public-route-form" :disabled="busy" @finish="save">
       <div class="form-pair">
         <a-form-item label="路由名称" html-for="public-label" required>
@@ -247,7 +234,7 @@ function save() {
           <a-select id="public-kind" v-model:value="draft.kind" :options="publicRouteKinds" />
         </a-form-item>
       </div>
-      <PublicRouteListenerFields v-if="draft.kind === 'http' || draft.kind === 'tcpmux'" v-model:port="listenerPort"
+      <PublicRouteListenerFields ref="listenerFields" v-model:port="draft.listenPort"
         v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" v-model:redirect="draft.redirectHttps"
         :busy="busy" :kind="draft.kind" />
       <a-form-item :label="isTcpmux ? 'CONNECT 目标名称' : '业务域名'" html-for="public-host" required>
