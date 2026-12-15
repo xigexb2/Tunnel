@@ -113,7 +113,7 @@ impl FrpKcpListener {
                     let raw = datagram.get(4).is_some_and(|command| (81..=84).contains(command));
                     let mode = if raw {
                         let Some((_, tuning)) = &self.native else { continue };
-                        if size < KCP_OVERHEAD || size > 1400 { continue; }
+                        if !(KCP_OVERHEAD..=1400).contains(&size) { continue; }
                         Mode::Native(*tuning)
                     } else {
                         if size > DATAGRAM_BYTES || Packet::parse(datagram).is_none() { continue; }

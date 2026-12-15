@@ -1,11 +1,9 @@
 //! 在每个 HTTP 请求上选择 FRP 域名、路径和用户对应的代理。
 
 mod connection;
-mod h2;
 use super::{BoxStream, Business, HEADER_TIMEOUT, Protocol, Route, credentials};
 use anyhow::{Context, Result, ensure};
 pub(super) use connection::serve;
-pub(super) use h2::serve as serve_h2;
 use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Uri, Version,

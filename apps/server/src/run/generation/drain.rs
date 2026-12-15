@@ -21,17 +21,24 @@ pub(super) async fn metrics(task: impl FusedFuture<Output = Result<()>>) {
 
 /// 等待 MQTT 连接释放，超时后由代次结束回收剩余连接。
 pub(super) async fn mqtt(task: impl FusedFuture<Output = Result<()>>) {
-    if !task.is_terminated() {
-        let _ = timeout(Duration::from_secs(9), task).await;
-    }
+    wait_for_exit("MQTT", task, Duration::from_secs(9)).await;
 }
 
 /// 等待单个兼容协议入口回收会话和监听，并区分错误与超时。
 pub(super) async fn protocol(name: &str, task: impl FusedFuture<Output = Result<()>>) {
+    wait_for_exit(name, task, Duration::from_secs(5)).await;
+}
+
+/// 已经完成的任务由主循环带回结果，关闭期间异步结束的任务在此记录错误。
+async fn wait_for_exit(
+    name: &str,
+    task: impl FusedFuture<Output = Result<()>>,
+    deadline: Duration,
+) {
     if task.is_terminated() {
         return;
     }
-    match timeout(Duration::from_secs(5), task).await {
+    match timeout(deadline, task).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!(%error, "关闭 {name} 入口失败"),
         Err(_) => tracing::warn!("关闭 {name} 入口超时"),
@@ -40,15 +47,16 @@ pub(super) async fn protocol(name: &str, task: impl FusedFuture<Output = Result<
 
 /// 先送完管理入口正在处理的响应，再限时刷新历史与客户端协议统计。
 pub(super) async fn management(task: impl FusedFuture<Output = Result<()>>, state: &Arc<State>) {
-    if !task.is_terminated() {
-        let _ = timeout(Duration::from_secs(3), task).await;
-    }
-    let _ = timeout(Duration::from_secs(5), async {
+    wait_for_exit("管理", task, Duration::from_secs(3)).await;
+    if timeout(Duration::from_secs(5), async {
         tokio::join!(
             tunnel_management::flush_history(state),
             state.client_protocols.flush()
-        )
-        .0
+        );
     })
-    .await;
+    .await
+    .is_err()
+    {
+        tracing::warn!("退出网关代次时刷新操作历史和客户端协议统计超时");
+    }
 }

@@ -16,7 +16,7 @@ use super::{
 use crate::run::frp_ingress::FrpIngress;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hyper::{HeaderMap, Version, header::HeaderValue};
+use hyper::{HeaderMap, header::HeaderValue};
 use listeners::{ListenerLease, Listeners, SharedRoutes};
 use std::{
     collections::HashMap,
@@ -222,12 +222,11 @@ impl Business {
         ))
     }
 
-    /// 在控制端口上处理已有授权路由的 HTTP 连接
+    /// 预读内容会完整回放，两个 HTTP 版本共用首个请求超时和并发限制。
     pub(super) async fn serve_shared_http(
         self: &Arc<Self>,
         io: BoxStream,
         peer: SocketAddr,
-        version: Version,
     ) -> Result<()> {
         let connection = self.listeners.shared_connection(Protocol::Http)?;
         let _permit = self
@@ -238,13 +237,7 @@ impl Business {
         tokio::select! {
             biased;
             _ = connection.closed() => Ok(()),
-            result = async {
-                if version == Version::HTTP_2 {
-                    http::serve_h2(io, peer, self.clone()).await
-                } else {
-                    http::serve(io, peer, self.clone()).await
-                }
-            } => result,
+            result = http::serve(io, peer, self.clone()) => result,
         }
     }
 

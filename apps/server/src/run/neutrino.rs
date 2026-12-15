@@ -276,7 +276,7 @@ impl NeutrinoListener {
 /// 等待已启用的监听器接入新连接。Tokio 的接入等待可取消。
 async fn accept(listener: Option<&TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
     match listener {
-        Some(listener) => listener.accept().await,
+        Some(listener) => tunnel_transport::accept_tcp(listener).await,
         None => pending().await,
     }
 }

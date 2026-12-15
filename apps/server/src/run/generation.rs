@@ -315,11 +315,10 @@ pub(super) async fn run(
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
         result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
-        changed = compat_updates.changed() => {
-            changed.context("兼容客户端配置通知已关闭")?;
-            exit = Exit::ReopenForCompatibility;
-            Ok(())
-        },
+        // 即使通知通道异常关闭，也要先回收会话并刷新本代次统计。
+        changed = compat_updates.changed() => changed
+            .context("兼容客户端配置通知已关闭")
+            .inspect(|_| exit = Exit::ReopenForCompatibility),
         result = &mut neutrino_run => result,
         result = &mut frp_run => result,
         result = &mut mqtt_bridge => result,

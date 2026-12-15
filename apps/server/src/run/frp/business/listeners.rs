@@ -216,7 +216,7 @@ async fn serve(listener: &TcpListener, business: &Arc<Business>, protocol: Proto
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            result = listener.accept() => {
+            result = tunnel_transport::accept_tcp(listener) => {
                 let (stream, peer) = result?;
                 let Ok(permit) = business.slots.clone().try_acquire_owned() else { continue };
                 let business = business.clone();

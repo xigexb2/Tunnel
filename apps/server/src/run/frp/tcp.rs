@@ -22,8 +22,8 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-/// 上游 FRP 在 HTTP 业务分流前识别的 WebSocket 路径
-const WEBSOCKET_PREFIX: &[u8] = b"GET /~!frp";
+/// 匹配完整的 FRP WebSocket 路径，避免抢占前缀相同的普通 HTTP 业务。
+const WEBSOCKET_PREFIX: &[u8] = b"GET /~!frp ";
 /// 上游 HTTP 复用器识别的三字节前缀
 const HTTP_PREFIXES: &[&[u8; 3]] = &[
     b"GET", b"HEA", b"POS", b"PUT", b"DEL", b"CON", b"OPT", b"TRA", b"PAT", b"PRI",
@@ -94,7 +94,7 @@ fn overlaps(left: SocketAddr, right: SocketAddr) -> bool {
 
 enum Purpose {
     Control { websocket: bool },
-    Http(hyper::Version),
+    Http,
     Https,
 }
 
@@ -136,7 +136,7 @@ pub(super) async fn run(
                             .context("FRP TCP 入口协议识别超时")??;
                         drop(classifier);
                         match purpose {
-                            Purpose::Http(version) => business.serve_shared_http(socket, peer, version).await,
+                            Purpose::Http => business.serve_shared_http(socket, peer).await,
                             Purpose::Https => business.serve_shared_https(socket, peer, local).await,
                             Purpose::Control { websocket } => {
                                 let _permit = carriers.try_acquire_owned().context("FRP TCP 承载已达上限")?;
@@ -160,7 +160,7 @@ async fn accept_control(
 ) -> Result<(TcpStream, bool)> {
     let legacy = async {
         match listener {
-            Some(socket) => socket.accept().await,
+            Some(socket) => tunnel_transport::accept_tcp(socket).await,
             None => std::future::pending().await,
         }
     };
@@ -189,10 +189,10 @@ async fn classify(stream: TcpStream, shared: SharedPorts) -> Result<(Purpose, Bo
                 io.read_prefix(HTTP2_PREFACE.len()).await? == HTTP2_PREFACE,
                 "FRP HTTP/2 前言无效"
             );
-            purpose = Purpose::Http(hyper::Version::HTTP_2);
+            purpose = Purpose::Http;
         } else if HTTP_PREFIXES.iter().any(|method| prefix == *method) {
             // FRP 固定 WebSocket 路径优先于 HTTP 域名代理。
-            purpose = Purpose::Http(hyper::Version::HTTP_11);
+            purpose = Purpose::Http;
             if prefix == b"GET" {
                 for length in 4..=WEBSOCKET_PREFIX.len() {
                     if !WEBSOCKET_PREFIX.starts_with(io.read_prefix(length).await?) {
