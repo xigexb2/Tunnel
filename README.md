@@ -45,6 +45,8 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 2. 首次安装只创建 `admin`。通过可信网络中的 `http://服务器地址:9650/` 或前置 Nginx 的 HTTPS 入口，用初始密码登录并在「客户端 → 列表」添加客户端。原生接入可用公开根证书 `root.pem`、客户端密钥和 HTTP/3 领证地址，也可使用部署 ZIP。MQTT 接入使用对应的部署 ZIP。 [安装与上手](https://tunnel-projects.xigexb.top/docs/quick-start.html)
 3. 在「资源 → 穿透映射」创建映射，通过配置的入口访问内网服务。 [使用示例](https://tunnel-projects.xigexb.top/docs/examples.html)
 
+原生客户端可将控制地址写为 `tls://api.tunnel.example.com`，领证地址写为 `https://api.tunnel.example.com`。保留协议前缀，使用反向代理的 443 端口时显式填写 `:443`。 [客户端默认端口](docs/zh-cn/reference.md#客户端配置)
+
 使用 Docker 时保留服务端的 `./data:/app/data` 挂载，避免重建容器时丢失数据库。各客户端在自己的 `data/` 中保存身份。 [目录设置](deploy/README.md#数据和日志目录)
 
 ## 使用场景

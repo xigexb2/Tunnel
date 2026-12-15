@@ -1,3 +1,9 @@
+# 地址通常由环境变量提供。使用自定义配置文件时可参考以下示例。
+# endpoint: "tls://api.tunnel.example.com"
+# web_endpoint: "https://api.tunnel.example.com"
+# relay_endpoint: "kcp://api.tunnel.example.com"
+# relay_endpoints: ["quic://api.tunnel.example.com"]
+# 保留协议前缀。反向代理使用 443 时，须显式填写 :443。
 certificate: /app/cert/client.pem
 certificate_key: /app/cert/client.key
 tunnel_ca: /app/cert/tunnel-ca.pem

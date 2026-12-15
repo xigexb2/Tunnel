@@ -156,16 +156,26 @@ Structured frames have 16 bytes of fixed overhead and a maximum total length of 
 
 The native client reads `app.yml` or `client.yml` from the current directory, in that order. Set `--config` or `TUNNEL_CLIENT_CONFIG` to select the file. The container starts with the bundled `/app/app.yml`. Use `includes` to load separate files. Each relative path resolves from the file that declares it. Declare each key once across all files. [Native client template](../../deploy/client.yml) · [Container deployment](../../deploy/README.en.md#client)
 
+Native client files, environment variables, and CLI options use the same port rules. Keep the scheme. An explicit port overrides the defaults below. For a reverse proxy on port 443, use `wss://api.tunnel.example.com:443` or `https://api.tunnel.example.com:443`.
+
+| Key | Scheme | Default port |
+| --- | --- | --- |
+| `endpoint` | `tls://`, `tcp://`, `ws://`, `wss://` | `9651/TCP` |
+| `web_endpoint` | `https://` (HTTP/3) | `9650/UDP` |
+| `relay_endpoint`, `relay_endpoints` | `tls://`, `ws://`, `wss://` | `9652/TCP` |
+| `relay_endpoint`, `relay_endpoints` | `quic://` | `9652/UDP` |
+| `relay_endpoint`, `relay_endpoints` | `kcp://` | `9654/UDP` |
+
 | Key | Purpose |
 | --- | --- |
-| `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com:9651`. The hostname or IP address must match the server's `host` setting for TLS certificate verification. |
+| `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com`. The hostname or IP address must match the server's `host` setting for TLS certificate verification. |
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
 | `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
-| `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com:9650`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
+| `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
 | `web_ca` | Optional PEM file for the CA used to verify the gateway certificate. When set, this file determines trust for enrollment. Otherwise, the client trusts both its stored Tunnel CA and the certificate at its configured `tunnel_ca` path. On first launch, the client uses `tunnel-ca.pem` from the ZIP. You can also set `--web-ca`. |
 | `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client prefers KCP on the control host at `9654/UDP`. If KCP is unavailable, it can switch to an authenticated relay on `9652/TCP`. A different primary relay adds the default KCP address on its own host. Explicit addresses take precedence. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |

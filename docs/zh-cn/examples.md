@@ -25,7 +25,7 @@
 
 ## 使用 KCP 工作中继
 
-服务端默认监听 `0.0.0.0:9654`。放行 `9654/UDP` 后，控制地址为 `tls://api.tunnel.example.com:9651` 的客户端默认使用 `kcp://api.tunnel.example.com:9654`。映射沿用默认中继即可。使用其他主中继时，可在映射编辑页选择 KCP。原生工作中继使用双向 TLS 1.3、ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件，证书信任沿用设备部署配置。选择 QUIC 中继时，将 `quic://api.tunnel.example.com:9652` 加入提供端 `relay_endpoints`，放行 `9652/UDP`，重启提供端后在映射编辑页选择 QUIC。 [工作中继设置](reference.md#客户端配置)
+服务端默认监听 `0.0.0.0:9654`。放行 `9654/UDP` 后，控制地址为 `tls://api.tunnel.example.com` 的客户端默认使用 `kcp://api.tunnel.example.com`。映射沿用默认中继即可。使用其他主中继时，可在映射编辑页选择 KCP。原生工作中继使用双向 TLS 1.3、ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件，证书信任沿用设备部署配置。选择 QUIC 中继时，将 `quic://api.tunnel.example.com` 加入提供端 `relay_endpoints`，放行 `9652/UDP`，重启提供端后在映射编辑页选择 QUIC。 [工作中继设置](reference.md#客户端配置)
 
 ## 原生跨协议穿透
 

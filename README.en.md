@@ -45,6 +45,8 @@ The server defaults to SQLite and creates `data/state.db` on first startup. [Pos
 2. The first installation creates only `admin`. Sign in with the initial password at `http://SERVER_ADDRESS:9650/` from a trusted network or through the frontend Nginx HTTPS address. Add a client under **Clients → List**. Native access can enroll with the public root certificate `root.pem`, client key, and HTTP/3 enrollment address, or use a deployment ZIP. MQTT access uses its own deployment ZIP. [Setup](https://tunnel-projects.xigexb.top/en/docs/quick-start.html)
 3. Create a mapping under **Resources → Mappings** (资源 → 穿透映射) and reach the private service through the configured entry point. [Examples](https://tunnel-projects.xigexb.top/en/docs/examples.html)
 
+For a native client, use `tls://api.tunnel.example.com` for control and `https://api.tunnel.example.com` for enrollment. Keep the scheme and specify `:443` if a reverse proxy uses port 443. [Client port defaults](docs/en/reference.md#client-configuration)
+
 Keep `./data:/app/data` mounted on the server to preserve SQLite data across container recreation. Each client stores its identity in its own `data/` directory. [Directory settings](deploy/README.en.md#data-and-log-directories)
 
 ## Use cases

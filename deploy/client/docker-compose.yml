@@ -8,9 +8,13 @@ services:
     security_opt:
       - "no-new-privileges:true"
     environment:
+      # 在 .env 中保留协议前缀，例如 tls://api.tunnel.example.com 和 https://api.tunnel.example.com。
       TUNNEL_CLIENT_ENDPOINT:
       TUNNEL_CLIENT_WEB_ENDPOINT:
       TUNNEL_CLIENT_KEY:
+      # 可选。额外中继使用逗号分隔。反向代理使用 443 时须显式填写 :443。
+      TUNNEL_CLIENT_RELAY_ENDPOINT:
+      TUNNEL_CLIENT_RELAY_ENDPOINTS:
     volumes:
       # 用根证书领证时只复制公开的 root.pem，禁止挂载服务端根私钥。
       - ./cert:/app/cert:ro

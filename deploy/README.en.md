@@ -74,7 +74,7 @@ For native deployments, create `/run/xigexb-tunnel` owned by the Tunnel service 
 
 Browsers can reach `9650/TCP` directly over HTTP. Nginx terminates public HTTPS with a site certificate such as one issued by Let’s Encrypt. Restrict the management TCP port to the host, reverse proxy, or trusted management network at the firewall. Allow the UDP port needed by devices.
 
-Device enrollment uses the gateway's PQC HTTP/3 listener. Set `web_endpoint` to `https://GATEWAY_HOST:9650` and make the corresponding UDP port reachable from clients. The implicit port is `9650/UDP`. The server's `admin` setting determines both the TCP management and UDP enrollment listeners. Specify the reachable UDP port in the client for a custom listener. Clients first verify the gateway certificate. Initial root-based enrollment requires a registration key and proof of possession via the CSR. Later requests use the device identity to obtain a transport token and applicable Tunnel CA certificate.
+Device enrollment uses the gateway's PQC HTTP/3 listener. Set `web_endpoint` to `https://GATEWAY_HOST` and make the corresponding UDP port reachable from clients. The implicit port is `9650/UDP`. The server's `admin` setting determines both the TCP management and UDP enrollment listeners. Specify the reachable UDP port in the client for a custom listener. Clients first verify the gateway certificate. Initial root-based enrollment requires a registration key and proof of possession via the CSR. Later requests use the device identity to obtain a transport token and applicable Tunnel CA certificate.
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to the management socket. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
@@ -100,10 +100,12 @@ Configure object storage under **System → System Settings → Backup** to crea
 2. Put the control address, direct HTTP/3 enrollment address, and registration key in the client deployment directory's `.env`. Replace the example values and set file mode to `0600`. The address hostnames must match the server's `TUNNEL_HOST`.
 
    ```dotenv
-   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com:9651
-   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com:9650
+   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com
+   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com
    TUNNEL_CLIENT_KEY='REPLACE_WITH_CLIENT_KEY'
    ```
+
+   Keep the scheme. These addresses use `9651/TCP` for control and `9650/UDP` for HTTP/3 enrollment. For a WSS reverse proxy on port 443, use `wss://api.tunnel.example.com:443`. To select a relay, set `TUNNEL_CLIENT_RELAY_ENDPOINT=kcp://api.tunnel.example.com`. Use `TUNNEL_CLIENT_RELAY_ENDPOINTS` for a comma-separated list of additional relays.
 
 3. Run `docker compose up -d client`. Run `docker compose exec -T client /app/xtc status` and confirm the client is online in the console. The default KCP work relay connects to the gateway over `9654/UDP`.
 

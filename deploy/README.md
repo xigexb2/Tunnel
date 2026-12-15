@@ -74,7 +74,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 管理浏览器直连 `9650/TCP` 时使用 HTTP。公网 HTTPS 由 Nginx 使用站点证书终止，例如 Let’s Encrypt 签发的证书。通过防火墙将管理 TCP 访问限定到本机、反代或受信管理网络，同时为设备开放所需的 UDP 端口。
 
-设备领证使用网关的 PQC HTTP/3。将 `web_endpoint` 设为 `https://网关域名:9650`，并让客户端能访问对应 UDP 端口。省略端口时使用 `9650/UDP`。服务端的 `admin` 设置同时决定管理 TCP 和领证 UDP 的监听地址及端口，自定义时在客户端填写实际可达的 UDP 端口。客户端先验证服务端证书。首次根证书领证还需要登记密钥和 CSR 持钥证明。后续使用设备身份领取传输口令及适用的 Tunnel CA 证书。
+设备领证使用网关的 PQC HTTP/3。将 `web_endpoint` 设为 `https://网关域名`，并让客户端能访问对应 UDP 端口。省略端口时使用 `9650/UDP`。服务端的 `admin` 设置同时决定管理 TCP 和领证 UDP 的监听地址及端口，自定义时在客户端填写实际可达的 UDP 端口。客户端先验证服务端证书。首次根证书领证还需要登记密钥和 CSR 持钥证明。后续使用设备身份领取传输口令及适用的 Tunnel CA 证书。
 
 业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到管理套接字。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
@@ -100,10 +100,12 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 2. 将控制地址、网关直连 HTTP/3 地址和登记密钥写入客户端部署目录的 `.env`，替换示例值并将文件权限设为 `0600`。地址主机名须与服务端的 `TUNNEL_HOST` 一致。
 
    ```dotenv
-   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com:9651
-   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com:9650
+   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com
+   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com
    TUNNEL_CLIENT_KEY='REPLACE_WITH_CLIENT_KEY'
    ```
+
+   保留协议前缀。上例的控制地址使用 `9651/TCP`，HTTP/3 领证使用 `9650/UDP`。如反向代理在 443 上接收 WSS，填写 `wss://api.tunnel.example.com:443`。中继地址可选，例如 `TUNNEL_CLIENT_RELAY_ENDPOINT=kcp://api.tunnel.example.com`，额外中继用 `TUNNEL_CLIENT_RELAY_ENDPOINTS` 设置，多个地址用逗号分隔。
 
 3. 执行 `docker compose up -d client`。运行 `docker compose exec -T client /app/xtc status`，并在管理台确认客户端在线。客户端默认使用网关的 `9654/UDP` KCP 工作中继。
 

@@ -156,16 +156,26 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 原生客户端优先读取当前目录的 `app.yml`，其次读取 `client.yml`。用 `--config` 或 `TUNNEL_CLIENT_CONFIG` 可以指定文件。容器客户端的默认启动命令使用镜像内置的 `/app/app.yml`。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [原生客户端模板](../../deploy/client.yml) · [容器部署说明](../../deploy/README.md#客户端)
 
+原生客户端的配置文件、环境变量与命令行使用同一套端口规则。保留协议前缀。省略端口时使用下表的默认值，显式填写的端口保持不变。反向代理使用 443 时，请写成 `wss://api.tunnel.example.com:443` 或 `https://api.tunnel.example.com:443`。
+
+| 配置键 | 协议 | 默认端口 |
+| --- | --- | --- |
+| `endpoint` | `tls://`、`tcp://`、`ws://`、`wss://` | `9651/TCP` |
+| `web_endpoint` | `https://`（HTTP/3） | `9650/UDP` |
+| `relay_endpoint`、`relay_endpoints` | `tls://`、`ws://`、`wss://` | `9652/TCP` |
+| `relay_endpoint`、`relay_endpoints` | `quic://` | `9652/UDP` |
+| `relay_endpoint`、`relay_endpoints` | `kcp://` | `9654/UDP` |
+
 | 配置键 | 作用 |
 | --- | --- |
-| `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com:9651`。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。 |
+| `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com`。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。 |
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
 | `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
-| `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com:9650`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
+| `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
 | `web_ca` | 可选。用于验证网关证书的 CA PEM 文件，也可用 `--web-ca` 指定。显式设置时以该文件为准。未设置时，客户端信任已保存的 Tunnel CA 和本机 `tunnel_ca` 指向的证书。首次启动使用 ZIP 中的 `tunnel-ca.pem`。 |
 | `relay_endpoint` / `relay_endpoints` | 提供端的主中继和额外中继地址。全部省略时，优先使用控制地址主机的 KCP `9654/UDP`。KCP 不可用时，可切换到在 `9652/TCP` 通过认证的备用中继。设置其他主中继时，在其主机上补充默认 KCP 地址。显式指定的地址优先。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
