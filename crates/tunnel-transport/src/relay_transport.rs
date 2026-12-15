@@ -125,7 +125,7 @@ impl RelayConnector {
     /// 调用方继续负责上传工作票据并等待网关确认，成功返回表示承载就绪
     pub async fn connect(&self) -> Result<Socket> {
         let budget = Duration::from_millis(u64::from(self.tuning.dial_timeout_ms));
-        timeout(budget, async {
+        let socket = timeout(budget, async {
             if let Some(multiplex) = &self.multiplex {
                 return multiplex
                     .open(|| self.dial(), self.features.compression)
@@ -134,7 +134,14 @@ impl RelayConnector {
             self.dial().await
         })
         .await
-        .context("数据中继连接超时")?
+        .context("数据中继连接超时")??;
+        // 复用时底层套接字会移交给 Yamux，每条工作流都要保留自己的半关闭期限。
+        if matches!(self.mode, RelayMode::Kcp) {
+            return Ok(socket.with_half_close_idle(Duration::from_secs(u64::from(
+                self.tuning.transport.kcp_idle_timeout_secs,
+            ))));
+        }
+        Ok(socket)
     }
 
     async fn dial(&self) -> Result<Socket> {
@@ -164,13 +171,7 @@ impl RelayConnector {
             RelayMode::Quic(dialer) => Box::new(dialer.stream(&self.tls, hostname, port).await?),
             RelayMode::Wss | RelayMode::TcpTls | RelayMode::WsTls => unreachable!(),
         };
-        let socket = upgrade_client(&ws, stream, &self.tls.token, self.features).await?;
-        if matches!(self.mode, RelayMode::Kcp) {
-            return Ok(socket.with_half_close_idle(Duration::from_secs(u64::from(
-                self.tuning.transport.kcp_idle_timeout_secs,
-            ))));
-        }
-        Ok(socket)
+        upgrade_client(&ws, stream, &self.tls.token, self.features).await
     }
 }
 

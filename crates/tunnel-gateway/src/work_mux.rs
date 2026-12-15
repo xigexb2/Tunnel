@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     task::JoinSet,
-    time::{Instant, sleep},
+    time::sleep,
 };
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Response as HttpResponse},
@@ -95,13 +95,19 @@ pub(super) async fn serve(
     let mut tasks = JoinSet::new();
     let remaining = session.identity.expires.saturating_sub(pki::now()).max(0) as u64;
     let deadline = sleep(Duration::from_secs(remaining));
-    let idle = sleep(IDLE_TIMEOUT);
+    // 绑定任务会把套接字交给访问侧。最后一个子流释放后才开始计算承载空闲时间。
+    let streams = watch::Sender::new(());
+    let wait_idle = || async {
+        streams.closed().await;
+        sleep(IDLE_TIMEOUT).await;
+    };
+    let idle = wait_idle();
     tokio::pin!(deadline, idle);
     loop {
         tokio::select! {
             _ = &mut deadline => return Ok(()),
             _ = session.identity.device_use.cancelled() => return Ok(()),
-            _ = &mut idle, if tasks.is_empty() => return Ok(()),
+            _ = &mut idle => return Ok(()),
             stream = multiplexer.accept() => {
                 let Some(stream) = stream? else { return Ok(()) };
                 if !session.valid(token) {
@@ -110,7 +116,9 @@ pub(super) async fn serve(
                     continue;
                 }
                 let Ok(permit) = WORK_STREAMS.clone().try_acquire_owned() else { continue };
-                let socket = Socket::native(Box::new(RelayStream::new(stream, permit)))
+                let stream = RelayStream::new(stream, permit).with_carrier(streams.subscribe());
+                idle.set(wait_idle());
+                let socket = Socket::native(Box::new(stream))
                     .with_protocol(Protocol::Relay)
                     .with_relay_compression(session.compression);
                 let (state, session, token) = (state.clone(), session.clone(), token.clone());
@@ -123,9 +131,6 @@ pub(super) async fn serve(
             Some(result) = tasks.join_next() => {
                 if let Err(error) = result {
                     tracing::error!(%error, "复用工作流任务异常退出");
-                }
-                if tasks.is_empty() {
-                    idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
                 }
             },
         }

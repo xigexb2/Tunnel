@@ -50,10 +50,12 @@ impl NativeHealth {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    pub(super) fn rank(&self, candidates: &mut Vec<usize>) {
+    /// 使用同一份健康快照剔除故障成员，返回健康组与待检查组的分界。
+    pub(super) fn rank(&self, candidates: &mut Vec<usize>) -> usize {
         let members = self.members();
         candidates.retain(|&index| members[index].snapshot.status != "unhealthy");
         candidates.sort_by_key(|&index| members[index].snapshot.preference());
+        candidates.partition_point(|&index| members[index].snapshot.status == "healthy")
     }
 
     fn begin(&self, index: usize) -> bool {

@@ -106,19 +106,25 @@ impl Backends {
                 .filter(|&index| controls.contains_key(self.provider(route, index)))
                 .collect::<Vec<_>>()
         };
-        if !candidates.is_empty() && preferred.is_none_or(|member| !candidates.contains(&member)) {
-            let offset = self.cursor.fetch_add(1, Ordering::Relaxed) % candidates.len();
-            candidates.rotate_left(offset);
-        }
-        if let Some(health) = &self.health {
-            health.rank(&mut candidates);
-        }
+        let boundary = self
+            .health
+            .as_ref()
+            .map_or(candidates.len(), |health| health.rank(&mut candidates));
         if let Some(position) = candidates
             .iter()
             .position(|&candidate| Some(candidate) == preferred)
         {
             let member = candidates.remove(position);
             candidates.insert(0, member);
+        } else if !candidates.is_empty() {
+            // 各优先级独立轮询，避免故障成员的份额集中落到紧邻的健康成员。
+            let cursor = self.cursor.fetch_add(1, Ordering::Relaxed);
+            let (healthy, pending) = candidates.split_at_mut(boundary);
+            for group in [healthy, pending] {
+                if !group.is_empty() {
+                    group.rotate_left(cursor % group.len());
+                }
+            }
         }
         candidates.reverse();
         candidates

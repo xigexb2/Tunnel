@@ -7,13 +7,14 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::OwnedSemaphorePermit,
+    sync::{OwnedSemaphorePermit, watch},
 };
 
 /// 将并发名额随流移交给访问侧，转发结束或任务取消时释放。
 pub(crate) struct RelayStream<S> {
     stream: S,
     _permit: OwnedSemaphorePermit,
+    _carrier: Option<watch::Receiver<()>>,
 }
 
 impl<S> RelayStream<S> {
@@ -21,7 +22,14 @@ impl<S> RelayStream<S> {
         Self {
             stream,
             _permit: permit,
+            _carrier: None,
         }
+    }
+
+    /// 复用承载等待最后一条工作流实际释放，覆盖绑定完成后的整个转发阶段。
+    pub(crate) fn with_carrier(mut self, carrier: watch::Receiver<()>) -> Self {
+        self._carrier = Some(carrier);
+        self
     }
 }
 
