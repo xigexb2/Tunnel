@@ -8,7 +8,10 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
 };
-use tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT;
+use tunnel_protocol::{
+    DEFAULT_CONTROL_PORT, DEFAULT_RELAY_PORT, DEFAULT_WEB_PORT,
+    relay_protocol::DEFAULT_KCP_RELAY_PORT,
+};
 use tunnel_session as state;
 
 mod advertised;
@@ -45,7 +48,7 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "0.0.0.0:9653")]
     gateway: SocketAddr,
     /// 设备控制入口
-    #[arg(long, default_value = "0.0.0.0:9651")]
+    #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_CONTROL_PORT)))]
     control: SocketAddr,
     #[command(flatten)]
     advertised: advertised::Ports,
@@ -54,7 +57,7 @@ pub(crate) struct RunArgs {
     #[command(flatten)]
     device_web: DeviceWebArgs,
     /// 提供端 TCP 工作中继入口，默认在同号 UDP 端口提供 QUIC
-    #[arg(long, default_value = "0.0.0.0:9652")]
+    #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_RELAY_PORT)))]
     relay: SocketAddr,
     /// MQTT Broker 配置及服务端与客户端凭据引用文件
     #[arg(long, env = "TUNNEL_MQTT_PROFILES")]
@@ -92,7 +95,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     native_max_ports_per_provider: Option<usize>,
     /// 管理台与管理 API 的 TCP HTTP 和 UDP HTTP/3 共用地址
-    #[arg(long, default_value = "0.0.0.0:9650")]
+    #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_WEB_PORT)))]
     admin: SocketAddr,
     /// 用于 DNS-01 证书签发及续签的 lego 可执行文件。
     #[arg(long, env = "TUNNEL_ACME_LEGO")]

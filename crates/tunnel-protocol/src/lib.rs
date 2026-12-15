@@ -28,6 +28,13 @@ pub mod visitor_auth;
 pub use target_endpoint::validate_target_endpoint;
 pub use validation::{validate_path, validate_target};
 
+/// 管理服务与设备 HTTP/3 领证入口共用的默认端口。
+pub const DEFAULT_WEB_PORT: u16 = 9650;
+/// 原生设备控制入口的默认端口。
+pub const DEFAULT_CONTROL_PORT: u16 = 9651;
+/// 工作中继的默认端口，TCP 承载流式协议，UDP 承载 QUIC。
+pub const DEFAULT_RELAY_PORT: u16 = 9652;
+
 pub const CONTROL: &str = "/_xigexb/control";
 pub const VISIT_OUTER_WS_PROTOCOL: &str = "xigexb-tunnel.visit-inner-tls.msgpack.v1";
 pub const RELAY: &str = "/_xigexb/relay";

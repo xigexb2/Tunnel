@@ -9,15 +9,14 @@ use quinn::{
     Connection, Endpoint, TransportConfig,
     crypto::rustls::{HandshakeData, QuicClientConfig},
 };
-use rustls::pki_types::ServerName;
 use std::{
-    net::{IpAddr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
 use tokio::time::timeout;
 use tunnel_protocol::{
-    IO_TIMEOUT_SECS, MAX_FRAME,
+    DEFAULT_WEB_PORT, IO_TIMEOUT_SECS, MAX_FRAME,
     device_key::{MAX_REQUEST_BYTES, PATH, Request, Response},
 };
 
@@ -26,7 +25,6 @@ mod retry;
 pub use retry::is_retryable_enrollment_error;
 use retry::{RetryableEnrollment, classify_io_error, connected_error};
 
-const DEFAULT_PORT: u16 = 9650;
 const ALPN: &[u8] = b"h3";
 const MAX_FIELD_SECTION_SIZE: u64 = 32 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -51,33 +49,15 @@ pub async fn issue(
     .map_err(classify_io_error)
 }
 
-/// 校验客户端配置后，签发连接沿用相同的 HTTPS 地址规则。
-pub fn validate_endpoint(endpoint: &str) -> Result<()> {
-    endpoint_authority(endpoint).map(drop)
+/// 将省略端口和显式默认端口归为同一领证入口，避免重载时重复连接。
+pub fn normalize_endpoint(endpoint: &str) -> Result<String> {
+    Ok(format!("https://{}", endpoint_authority(endpoint)?))
 }
 
 fn endpoint_authority(endpoint: &str) -> Result<Authority> {
     let invalid = "服务端 Web 地址须为 https://主机[:端口]";
     let address = endpoint.strip_prefix("https://").context(invalid)?;
-    let authority: Authority = address.parse().context(invalid)?;
-    ensure!(
-        !address.contains(['/', '?', '#', '@'])
-            && !authority.host().is_empty()
-            && (authority.as_str() == authority.host()
-                || authority.port_u16().is_some_and(|port| port != 0)),
-        "{invalid}"
-    );
-    let host = authority_host(&authority);
-    if authority.host().starts_with('[') {
-        host.parse::<Ipv6Addr>().context(invalid)?;
-    }
-    ServerName::try_from(host).context(invalid)?;
-    if authority.port().is_none() {
-        return format!("{authority}:{DEFAULT_PORT}")
-            .parse()
-            .context(invalid);
-    }
-    Ok(authority)
+    crate::server_authority(address, DEFAULT_WEB_PORT).context(invalid)
 }
 
 fn authority_host(authority: &Authority) -> &str {

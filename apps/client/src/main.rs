@@ -31,6 +31,7 @@ struct Cli {
     config: Option<PathBuf>,
     #[command(flatten)]
     log: LogArgs,
+    /// 原生控制地址，例如 tls://gateway.example.com，省略端口时使用 9651。
     #[arg(long, env = "TUNNEL_CLIENT_ENDPOINT")]
     endpoint: Option<String>,
     #[arg(skip)]
@@ -98,10 +99,10 @@ enum Command {
 
 #[derive(clap::Args)]
 struct RelayConfig {
-    /// 网关工作中继地址，可按网关实际支持的协议设置
+    /// 工作中继地址，省略端口时 KCP 使用 9654，其他协议使用 9652。
     #[arg(long, env = "TUNNEL_CLIENT_RELAY_ENDPOINT")]
     relay_endpoint: Option<String>,
-    /// 额外工作中继地址，可按协议重复提供
+    /// 额外工作中继地址，可按协议重复提供，默认端口规则与主中继相同。
     #[arg(
         long = "relay-alternate-endpoint",
         env = "TUNNEL_CLIENT_RELAY_ENDPOINTS",
@@ -262,14 +263,14 @@ impl Cli {
                 control_heartbeat_secs: self.control_heartbeat_secs,
             });
         }
-        let endpoint = self.endpoint.as_ref().context("请设置服务端地址")?;
+        let endpoint =
+            endpoints::control_endpoint(self.endpoint.as_deref().context("请设置服务端地址")?)?;
         let client_key = self.client_key.clone().context("请设置客户端密钥")?;
-        endpoints::validate_endpoint(endpoint, false)?;
         let web_endpoint = self
             .web_endpoint
             .as_ref()
             .context("请通过 --web-endpoint、TUNNEL_CLIENT_WEB_ENDPOINT 或配置文件的 web_endpoint 设置网关 HTTP/3 领证地址，默认使用 9650/UDP")?;
-        identity::validate_web_endpoint(web_endpoint)?;
+        let web_endpoint = identity::normalize_web_endpoint(web_endpoint)?;
         let web_ca = match &self.web_ca {
             Some(path) => Some(
                 tokio::fs::read_to_string(path)
@@ -279,8 +280,8 @@ impl Cli {
             None => None,
         };
         Ok(identity::Config {
-            endpoint: endpoint.clone(),
-            web_endpoint: web_endpoint.clone(),
+            endpoint,
+            web_endpoint,
             client_key,
             source,
             web_ca,

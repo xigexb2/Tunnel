@@ -11,9 +11,9 @@ use tunnel_transport as wire;
 use uuid::Uuid;
 
 pub use wire::device_key::{
-    is_retryable_enrollment_error, validate_endpoint as validate_web_endpoint,
+    is_retryable_enrollment_error, normalize_endpoint as normalize_web_endpoint,
 };
-pub use wire::{DialConfig, TransportToken, UpstreamProxy};
+pub use wire::{DialConfig, TransportToken, UpstreamProxy, server_authority};
 
 mod bootstrap;
 mod deployment;

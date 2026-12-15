@@ -25,6 +25,8 @@ pub use bridge::{
 };
 mod client_websocket;
 pub mod device_key;
+mod server_address;
+pub use server_address::server_authority;
 mod dialer;
 pub mod http_stream;
 mod listener;

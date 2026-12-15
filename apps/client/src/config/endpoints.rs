@@ -2,10 +2,11 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::http::Uri;
-use tunnel_device_identity::DialConfig;
-use tunnel_protocol::relay_protocol::{DEFAULT_KCP_RELAY_PORT, RelayProtocol, RelayProtocols};
-
-const DEFAULT_STREAM_RELAY_PORT: u16 = 9652;
+use tunnel_device_identity::{DialConfig, server_authority};
+use tunnel_protocol::{
+    DEFAULT_CONTROL_PORT, DEFAULT_RELAY_PORT,
+    relay_protocol::{DEFAULT_KCP_RELAY_PORT, RelayProtocol, RelayProtocols},
+};
 
 /// 拨号前已确认传输方案的主、中继和探测地址
 pub struct RelayEndpoints {
@@ -20,8 +21,14 @@ pub fn resolve_relay_endpoints(
     control: &str,
     gateway: Option<&str>,
     default: Option<String>,
-    mut additional: Vec<String>,
+    additional: Vec<String>,
 ) -> Result<Option<RelayEndpoints>> {
+    // 自动回退与端口冲突检查必须使用与最终拨号相同的地址。
+    let default = default.as_deref().map(relay_endpoint).transpose()?;
+    let mut additional = additional
+        .iter()
+        .map(|addr| relay_endpoint(addr))
+        .collect::<Result<Vec<_>>>()?;
     let mut automatic_fallback = None;
     let primary = match default {
         Some(endpoint) => Some(endpoint),
@@ -56,7 +63,6 @@ pub fn resolve_relay_endpoints(
         supported.insert(RelayProtocol::from_endpoint(endpoint)?)?;
     }
     for endpoint in std::iter::once(primary.as_str()).chain(additional.iter().map(String::as_str)) {
-        validate_endpoint(endpoint, true)?;
         dial.validate_relay(endpoint)?;
         ensure_separate_endpoints(control, endpoint)?;
         if let Some(gateway) = gateway {
@@ -81,7 +87,7 @@ fn default_kcp_endpoint(
     gateway: Option<&str>,
     source: &str,
 ) -> Result<Option<String>> {
-    let uri = endpoint_uri(source)?;
+    let uri: Uri = source.parse()?;
     let host = uri.host().context("入口缺少主机")?;
     Ok(automatic_endpoint(
         dial,
@@ -96,7 +102,7 @@ fn default_stream_endpoint(
     control: &str,
     gateway: Option<&str>,
 ) -> Result<Option<String>> {
-    let uri = endpoint_uri(control)?;
+    let uri: Uri = control.parse()?;
     let host = uri.host().context("入口缺少主机")?;
     let scheme = match uri.scheme_str() {
         Some("ws") => "ws",
@@ -107,7 +113,7 @@ fn default_stream_endpoint(
         dial,
         control,
         gateway,
-        format!("{scheme}://{host}:{DEFAULT_STREAM_RELAY_PORT}"),
+        format!("{scheme}://{host}:{DEFAULT_RELAY_PORT}"),
     ))
 }
 
@@ -124,36 +130,30 @@ fn automatic_endpoint(
     allowed.then_some(endpoint)
 }
 
-/// 控制与工作中继各自支持显式声明的安全传输
-pub fn validate_endpoint(endpoint: &str, relay: bool) -> Result<()> {
-    let uri = endpoint_uri(endpoint)?;
-    let explicit_port = uri.port_u16().is_some_and(|port| port != 0);
-    let valid = match uri.scheme_str() {
-        Some("wss") => uri.port_u16() != Some(0),
-        Some("tls" | "ws") => explicit_port,
-        Some("quic" | "kcp") if relay => explicit_port,
-        Some("tcp") if !relay => explicit_port,
-        _ => false,
-    };
+/// 原生控制入口的默认端口由网关角色决定，包括 WS 和 WSS。
+pub fn control_endpoint(endpoint: &str) -> Result<String> {
+    let (scheme, address) = endpoint
+        .split_once("://")
+        .context("控制入口必须包含协议和主机")?;
     ensure!(
-        valid,
-        "控制入口支持 wss、tls（tcp）和 ws；工作中继支持 wss、tls、ws、quic 和 kcp"
+        matches!(scheme, "wss" | "tls" | "tcp" | "ws"),
+        "控制入口支持 wss、tls（tcp）和 ws"
     );
-    Ok(())
+    let authority = server_authority(address, DEFAULT_CONTROL_PORT).context("控制入口地址无效")?;
+    Ok(format!("{scheme}://{authority}"))
 }
 
-fn endpoint_uri(endpoint: &str) -> Result<Uri> {
-    let uri: Uri = endpoint.parse().context("入口地址格式无效")?;
-    let Some((_, address)) = endpoint.split_once("://") else {
-        bail!("入口必须包含传输协议和主机");
+fn relay_endpoint(endpoint: &str) -> Result<String> {
+    let (scheme, address) = endpoint
+        .split_once("://")
+        .context("工作中继必须包含协议和主机")?;
+    let default_port = match scheme {
+        "kcp" => DEFAULT_KCP_RELAY_PORT,
+        "wss" | "tls" | "ws" | "quic" => DEFAULT_RELAY_PORT,
+        _ => bail!("工作中继支持 wss、tls、ws、quic 和 kcp"),
     };
-    ensure!(
-        !address.is_empty()
-            && !address.contains(['/', '?', '#', '@'])
-            && uri.host().is_some_and(|host| !host.is_empty()),
-        "入口只能设置协议、主机及端口"
-    );
-    Ok(uri)
+    let authority = server_authority(address, default_port).context("工作中继地址无效")?;
+    Ok(format!("{scheme}://{authority}"))
 }
 
 /// 同一底层传输的角色使用独立监听，外部 Web 代理可按固定路径分流。
@@ -175,7 +175,7 @@ pub fn ensure_separate_endpoints(first: &str, second: &str) -> Result<()> {
     );
     ensure!(
         !same_host
-            || first.port_u16().unwrap_or(443) != second.port_u16().unwrap_or(443)
+            || first.port_u16() != second.port_u16()
             || is_udp(&first) != is_udp(&second)
             || shared_web,
         "角色需要独立端口或按路径分流的双向 TLS Web 入口"

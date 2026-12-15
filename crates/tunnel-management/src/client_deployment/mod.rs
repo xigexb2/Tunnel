@@ -28,6 +28,7 @@ use input::{Artifact, Draft, Proxy, Transport};
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
+use tunnel_protocol::{DEFAULT_CONTROL_PORT, DEFAULT_WEB_PORT};
 use tunnel_session::State;
 use tunnel_storage::{ClientType, DeviceKeyCipher};
 use uuid::Uuid;
@@ -219,10 +220,17 @@ async fn export(
                 host.to_string()
             };
             let web_port = input.web_port.unwrap_or(endpoints.web);
-            let control =
-                serde_json::to_string(&format!("tls://{authority}:{port}")).map_err(failure)?;
-            let web = serde_json::to_string(&format!("https://{authority}:{web_port}"))
-                .map_err(failure)?;
+            // 按最终对外端口判断，保留端口映射和用户填写的自定义端口。
+            let endpoint = |scheme: &str, port: u16, default: u16| {
+                let value = if port == default {
+                    format!("{scheme}://{authority}")
+                } else {
+                    format!("{scheme}://{authority}:{port}")
+                };
+                serde_json::to_string(&value).map_err(failure)
+            };
+            let control = endpoint("tls", port, DEFAULT_CONTROL_PORT)?;
+            let web = endpoint("https", web_port, DEFAULT_WEB_PORT)?;
             let encoded_key = serde_json::to_string(key.as_str()).map_err(failure)?;
             let mut files = Files::new(
                 "client.yml",
