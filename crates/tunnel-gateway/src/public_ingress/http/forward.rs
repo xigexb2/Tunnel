@@ -115,7 +115,7 @@ where
         Err(status) => return Ok(error_response(status)),
     };
     let upgrade = response.status() == StatusCode::SWITCHING_PROTOCOLS;
-    if upgrade {
+    let pending_upgrade = if upgrade {
         let (frontend, expected) = frontend_upgrade.context("请求未授权连接升级")?;
         ensure!(
             session.was_upgraded() && headers::is_websocket(response.headers())?,
@@ -126,6 +126,18 @@ where
             accept.next().is_some_and(|value| value == &expected) && accept.next().is_none(),
             "目标未确认 WebSocket 握手"
         );
+        Some(frontend)
+    } else {
+        None
+    };
+    // 先验证原始握手，再完成全部响应头处理，避免失败的响应提前接管连接。
+    rules::response(response.headers_mut(), config)?;
+    headers::prepare_response(response.headers_mut(), upgrade, response_headers)?;
+    config
+        .registered_hook_headers
+        .apply_response(response.headers_mut())?;
+    hook_headers.apply_response(response.headers_mut())?;
+    if let Some(frontend) = pending_upgrade {
         *switched
             .context("当前协议未启用 WebSocket 升级")?
             .lock()
@@ -141,12 +153,6 @@ where
         *response.body_mut() = response_body(session, task, revoked, read);
         response.extensions_mut().insert(access);
     }
-    rules::response(response.headers_mut(), config)?;
-    headers::prepare_response(response.headers_mut(), upgrade, response_headers)?;
-    config
-        .registered_hook_headers
-        .apply_response(response.headers_mut())?;
-    hook_headers.apply_response(response.headers_mut())?;
     Ok(response)
 }
 
