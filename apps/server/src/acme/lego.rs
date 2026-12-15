@@ -193,6 +193,7 @@ impl Lego {
         drop(credentials);
 
         // 调用方取消时先停止并回收子进程，再释放目录锁和清理产物。
+        let account_server = directory.clone();
         let (active, mut canceled) = oneshot::channel::<()>();
         let result = tokio::spawn(async move {
             // 持有注册和临时目录直到进程退出或已被回收。
@@ -210,8 +211,15 @@ impl Lego {
                 let _ = child.kill().await;
             }
             // 子进程已经退出，仍要读完管道尾部的清理结果。异常关闭不能证明记录已删除。
-            let drained = matches!(timeout(Duration::from_secs(2), &mut reader).await,Ok(Ok(())));
-            if !drained { reader.abort(); }
+            let outcome = match timeout(Duration::from_secs(2), &mut reader).await {
+                Ok(result) => result.ok(),
+                Err(_) => {
+                    reader.abort();
+                    let _ = reader.await;
+                    None
+                }
+            };
+            let drained = outcome.is_some();
             let normal_exit = status.as_ref().is_ok_and(|s| s.code().is_some());
             {
                 let mut log = diagnostics.lock().unwrap_or_else(|p|p.into_inner());
@@ -226,7 +234,14 @@ impl Lego {
                     log.stage = "download".into();
                 }
             }
-            if !status?.success() {
+            let status = status?;
+            if status.code() == Some(1)
+                && outcome.is_some_and(|read| read.account_absent)
+                && workspace.isolate_unregistered(&account_server, &account_id).await.is_err()
+            {
+                tracing::warn!("无法隔离未完成注册的 ACME 账户，已保留原有数据");
+            }
+            if !status.success() {
                 return Err(IssueError::Provider);
             }
             workspace.read_certificate(private_key_pem).await

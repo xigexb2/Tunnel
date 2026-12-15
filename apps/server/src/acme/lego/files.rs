@@ -69,6 +69,66 @@ impl Workspace {
         &self.path
     }
 
+    /// lego 在读取机构目录之前就保存空注册信息。若机构明确否认此账户，
+    /// 在订单锁内整体隔离未注册目录，避免下一次注册覆盖原有私钥。
+    pub(super) async fn isolate_unregistered(
+        &self,
+        server: &str,
+        account_id: &str,
+    ) -> io::Result<()> {
+        let authority = server
+            .parse::<hyper::Uri>()
+            .ok()
+            .and_then(|uri| {
+                uri.authority()
+                    .map(|value| value.as_str().replace(':', "_"))
+            })
+            .ok_or(ErrorKind::InvalidInput)?;
+        if account_id.len() != 64
+            || !account_id.bytes().all(|v| v.is_ascii_hexdigit())
+            || !matches!(
+                Path::new(&authority).components().next(),
+                Some(std::path::Component::Normal(_))
+            )
+            || authority.contains(['/', '\\'])
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let mut path = self.path.clone();
+        for component in ["accounts", &authority, account_id] {
+            path.push(component);
+            let metadata = tokio::fs::symlink_metadata(&path).await?;
+            if !metadata.is_dir() || redirected(&metadata) {
+                return Err(ErrorKind::InvalidData.into());
+            }
+        }
+        let metadata = path.join("account.json");
+        let info = tokio::fs::symlink_metadata(&metadata).await?;
+        if redirected(&info) || !info.is_file() || info.len() > 16 * 1024 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let mut json = Vec::new();
+        tokio::fs::File::open(metadata)
+            .await?
+            .take(16 * 1024 + 1)
+            .read_to_end(&mut json)
+            .await?;
+        let record: serde_json::Value =
+            serde_json::from_slice(&json).map_err(|_| ErrorKind::InvalidData)?;
+        if record.get("id").and_then(|item| item.as_str()) != Some(account_id)
+            || record.get("server").and_then(|item| item.as_str()) != Some(server)
+            || !record
+                .get("registration")
+                .is_some_and(serde_json::Value::is_null)
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let isolated = self
+            .path
+            .join(format!("unregistered-{}", uuid::Uuid::new_v4()));
+        tokio::fs::rename(path, isolated).await
+    }
+
     /// 按各自大小上限读取签发后的证书链和对应私钥
     pub(super) async fn read_certificate(
         &self,

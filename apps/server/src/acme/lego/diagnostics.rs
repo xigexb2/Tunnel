@@ -17,12 +17,18 @@ const MAX_LINE: usize = 16 * 1024;
 /// 一个订单最多包含主域名和 99 个附加域名。
 const MAX_CHALLENGES: usize = 100;
 
+/// 仅标记权威机构明确拒绝恢复的账户，不将原始错误带出读取任务。
+#[derive(Default)]
+pub(super) struct Outcome {
+    pub(super) account_absent: bool,
+}
+
 /// lego v5.8.2 的结构化事件位于标准输出，同时持续排空标准错误。
 pub(super) async fn read(
     stdout: ChildStdout,
     stderr: ChildStderr,
     diagnostics: Arc<Mutex<DomainAcmeLog>>,
-) {
+) -> Outcome {
     let mut stdout = Lines::new(stdout);
     let mut stderr = Lines::new(stderr);
     let mut progress = Progress::default();
@@ -47,6 +53,13 @@ pub(super) async fn read(
             || (log.cleanup == "pending" && progress.attempts.is_empty()))
     {
         log.cleanup = "unconfirmed".into();
+    }
+    Outcome {
+        account_absent: progress.account_absent
+            && !stdout.incomplete
+            && !stderr.incomplete
+            && !progress.incomplete
+            && progress.attempts.is_empty(),
     }
 }
 
@@ -112,11 +125,26 @@ struct Event {
     error: String,
 }
 
+impl Event {
+    /// 按 lego 的问题详情字段读取 ACME 错误类型，忽略可包含任意文字的错误描述。
+    fn account_absent(&self) -> bool {
+        let mut fields = self.error.splitn(5, " :: ");
+        fields.next().is_some_and(|head| {
+            head.starts_with("registration: resolve account by key:")
+                && head.ends_with("acme: error: 400")
+        }) && fields.next() == Some("POST")
+            && fields.next().is_some_and(|url| !url.is_empty())
+            && fields.next() == Some("urn:ietf:params:acme:error:accountDoesNotExist")
+            && fields.next().is_some()
+    }
+}
+
 #[derive(Default)]
 struct Progress {
     /// 用摘要配对准备和清理，保留通配符与根域的区别，不保留原始域名。
     attempts: HashMap<[u8; 32], bool>,
     incomplete: bool,
+    account_absent: bool,
 }
 
 impl Progress {
@@ -133,6 +161,10 @@ impl Progress {
         if text.starts_with('{') {
             match serde_json::from_str::<Event>(text) {
                 Ok(event) => {
+                    // 只接受 lego 注册恢复步骤的最终错误。普通网络故障及 DNS 服务商错误不能重置账户。
+                    if event.level == "ERROR" && event.msg == "Error" {
+                        self.account_absent = event.account_absent();
+                    }
                     let error = event
                         .level
                         .eq_ignore_ascii_case("error")
