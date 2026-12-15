@@ -6,6 +6,10 @@ resolver = "3"
 [patch.crates-io]
 h3 = { path = "third_party/h3" }
 
+# 调试构建也优化密码散列，避免校验超过控制台请求时限，保留相同的计算参数。
+[profile.dev.package.argon2]
+opt-level = 3
+
 [profile.release]
 opt-level = "z"
 lto = "fat"
