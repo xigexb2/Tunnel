@@ -70,7 +70,7 @@ impl<'a> IdentityStore<'a> {
     }
 
     fn load_pending(&self, enrollment: Option<&str>) -> Result<Option<Pending>> {
-        let Some(record) = document::read::<Pending>(self.dir, PENDING)? else {
+        let Some(record) = self.checked_pending()? else {
             return Ok(None);
         };
         if let Some(fingerprint) = enrollment {
@@ -80,10 +80,18 @@ impl<'a> IdentityStore<'a> {
             );
         }
         if let Some(bytes) = record.replacement {
-            document::verify_pending(&record.value)?;
             self.commit(PENDING, &bytes)?;
         }
         Ok(Some(record.value))
+    }
+
+    /// 格式封装只标识版本，复用或清理申请前仍需核对签名与原始候选私钥。
+    fn checked_pending(&self) -> Result<Option<document::Loaded<Pending>>> {
+        let record = document::read::<Pending>(self.dir, PENDING)?;
+        if let Some(record) = &record {
+            document::verify_pending(&record.value)?;
+        }
+        Ok(record)
     }
 
     /// 只复用匹配旧证书与申请操作的候选密钥，避免重试变成另一份申请
@@ -140,9 +148,25 @@ impl<'a> IdentityStore<'a> {
     }
 
     pub(super) fn install(&self, identity: &StoredIdentity) -> Result<()> {
+        // 首次从部署文件初始化时，不覆盖同目录尚未完成的其他领证申请。
+        let pending = self.checked_pending()?;
+        let consumed = pending.as_ref().is_some_and(|record| {
+            record.value.key == identity.identity.key
+                && record
+                    .value
+                    .enrollment_key_fingerprint
+                    .as_ref()
+                    .is_none_or(|fingerprint| fingerprint == &identity.device_key_fingerprint)
+        });
+        ensure!(
+            pending.is_none() || consumed || self.dir.join(CURRENT).try_exists()?,
+            "本机已有其他身份申请，请继续原申请或指定独立身份目录"
+        );
         self.replace_current(identity)?;
-        // 当前代次与候选使用同一把密钥时，重试会忽略遗留申请。
-        let _ = fs::remove_file(self.dir.join(PENDING));
+        // 只有本次已提交的候选可以清理。其他申请由下一次轮换按原证书指纹重新判断。
+        if consumed {
+            let _ = fs::remove_file(self.dir.join(PENDING));
+        }
         Ok(())
     }
 
