@@ -1,8 +1,10 @@
 //! 管理各渠道的场景模板，预览使用与投递相同的渲染规则。
 
 use super::*;
-use tunnel_notifications::templates::{self, SCENARIOS, TITLE_BYTES, VARIABLES};
+use tunnel_notifications::templates::{self, CHANNEL_KINDS, SCENARIOS, TITLE_BYTES, VARIABLES};
 use tunnel_storage::notifications::{ChannelTemplate, NotificationChannel, NotificationMessage};
+
+mod example;
 
 type ScenarioPath = Path<(String, String, String)>;
 
@@ -27,6 +29,55 @@ pub(super) struct ResetInput {
     revision: String,
 }
 
+/// 内置模板只读取模板库，预览无需真实渠道、凭据或投递队列。
+pub(super) async fn kinds(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    auth(&state, &headers, Permission::Read).await?;
+    let kinds: Vec<_> = CHANNEL_KINDS
+        .iter()
+        .map(|&kind| {
+            let name = match kind {
+                "email" => "电子邮件",
+                "dingtalk" => "钉钉",
+                "wecom" => "企业微信",
+                "feishu" => "飞书",
+                "webhook" => "Webhook",
+                _ => kind,
+            };
+            json!({"kind":kind, "name":name, "format":templates::body_format(kind)})
+        })
+        .collect();
+    Ok(Json(json!({"kinds": kinds})))
+}
+
+fn check_kind(kind: &str) -> Result<(), ApiError> {
+    if !CHANNEL_KINDS.contains(&kind) {
+        return Err(bad_request("不支持的通知渠道类型"));
+    }
+    Ok(())
+}
+
+pub(super) async fn defaults(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(kind): Path<String>,
+) -> Api {
+    auth(&state, &headers, Permission::Read).await?;
+    check_kind(&kind)?;
+    Ok(catalog(&kind, &[]))
+}
+
+pub(super) async fn preview_default(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path((kind, event, phase)): ScenarioPath,
+    Json(input): Json<PreviewInput>,
+) -> Api {
+    write_guard(&headers)?;
+    auth(&state, &headers, Permission::Read).await?;
+    check_kind(&kind)?;
+    render(&kind, &event, &phase, input, None)
+}
+
 pub(super) async fn list(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
@@ -38,6 +89,10 @@ pub(super) async fn list(
         .notification_templates(&channel)
         .await
         .map_err(store_error)?;
+    Ok(catalog(&channel.kind, &configured))
+}
+
+fn catalog(kind: &str, configured: &[ChannelTemplate]) -> Json<Value> {
     let items: Vec<_> = SCENARIOS
         .iter()
         .flat_map(|(event, _, _)| {
@@ -45,7 +100,7 @@ pub(super) async fn list(
                 let custom = configured
                     .iter()
                     .find(|row| row.event_type == *event && row.phase == *phase);
-                summary(&channel.kind, event, phase, custom)
+                summary(kind, event, phase, custom)
             })
         })
         .collect();
@@ -53,10 +108,10 @@ pub(super) async fn list(
         .iter()
         .map(|(name, label)| json!({ "name": name, "label": label }))
         .collect();
-    Ok(Json(json!({
-        "kind": channel.kind, "format": templates::body_format(&channel.kind), "items": items, "variables": variables,
-        "limits": {"title_bytes": TITLE_BYTES, "body_bytes": templates::body_bytes(&channel.kind)}
-    })))
+    Json(json!({
+        "kind": kind, "format": templates::body_format(kind), "items": items, "variables": variables,
+        "limits": {"title_bytes": TITLE_BYTES, "body_bytes": templates::body_bytes(kind)}
+    }))
 }
 
 pub(super) async fn save(
@@ -67,7 +122,7 @@ pub(super) async fn save(
 ) -> Api {
     write_guard(&headers)?;
     let channel = owned(&state, &headers, &id).await?;
-    let sample = sample(&event, &phase)?;
+    let sample = sample(&event, &phase, Some(&channel.name))?;
     if let Some(revision) = &input.revision {
         validate_id(revision)?;
     }
@@ -95,7 +150,7 @@ pub(super) async fn reset(
 ) -> Api {
     write_guard(&headers)?;
     let channel = owned(&state, &headers, &id).await?;
-    let _ = sample(&event, &phase)?;
+    let _ = sample(&event, &phase, Some(&channel.name))?;
     validate_id(&input.revision)?;
     state
         .db
@@ -113,11 +168,21 @@ pub(super) async fn preview(
 ) -> Api {
     write_guard(&headers)?;
     let channel = owned(&state, &headers, &id).await?;
-    let sample = sample(&event, &phase)?;
-    let (title, body) = templates::render_sample(&channel.kind, &input.title, &input.body, &sample)
-        .map_err(render_error)?;
+    render(&channel.kind, &event, &phase, input, Some(&channel.name))
+}
+
+fn render(
+    kind: &str,
+    event: &str,
+    phase: &str,
+    input: PreviewInput,
+    channel_name: Option<&str>,
+) -> Api {
+    let sample = sample(event, phase, channel_name)?;
+    let (title, body) =
+        templates::render_sample(kind, &input.title, &input.body, &sample).map_err(render_error)?;
     Ok(Json(
-        json!({ "title": title, "body": body, "format": templates::body_format(&channel.kind) }),
+        json!({ "title": title, "body": body, "format": templates::body_format(kind) }),
     ))
 }
 
@@ -144,26 +209,31 @@ fn phases(event_type: &str) -> &'static [&'static str] {
     }
 }
 
-pub(super) fn sample(event_type: &str, phase: &str) -> Result<NotificationMessage, ApiError> {
+pub(super) fn sample(
+    event_type: &str,
+    phase: &str,
+    channel_name: Option<&str>,
+) -> Result<NotificationMessage, ApiError> {
     let title = templates::scenario_title(event_type)
         .filter(|_| phases(event_type).contains(&phase))
         .ok_or_else(|| bad_request("通知场景或阶段无效"))?;
-    let (body, resource, severity) = match phase {
-        "test" => ("示例通知渠道已接通。".into(), "", "info"),
-        "recovery" => (
-            format!("示例资源的「{title}」告警已恢复。"),
-            "示例资源",
-            "warning",
-        ),
-        _ => (
-            format!("示例资源触发「{title}」告警。"),
-            "示例资源",
-            "warning",
-        ),
+    let resource = match event_type {
+        "device_offline" | "certificate_expiry" => "上海分公司客户端",
+        "public_domain_certificate_expiry" => "portal.example.com",
+        "mapping_apply_failed" | "route_quota_threshold" | "native_target_unhealthy" => {
+            "仓库管理系统"
+        }
+        "p2p_fallback" => "分公司文件共享",
+        "job_failed" => "每日数据备份",
+        "database_unavailable" => "业务数据库",
+        "channel_test" => channel_name.unwrap_or("示例通知渠道"),
+        _ => "华东网关",
     };
+    let body = example::description(event_type, phase);
+    let severity = if phase == "test" { "info" } else { "warning" };
     Ok(NotificationMessage {
         title: title.into(),
-        body,
+        body: body.into(),
         resource: resource.into(),
         event_type: event_type.into(),
         severity: severity.into(),
@@ -183,7 +253,7 @@ fn summary(kind: &str, event: &str, phase: &str, custom: Option<&ChannelTemplate
             .map_or_else(|| ("", ""), |(title, body)| (title.as_str(), body.as_str())),
     };
     json!({
-        "event_type": event, "phase": phase, "title": title, "body": body, "customized": custom.is_some(),
+        "event_type": event, "event_name": templates::scenario_title(event), "phase": phase, "title": title, "body": body, "customized": custom.is_some(),
         "built_in": built_in.is_some(), "default_content": default_content, "revision": custom.map(|row| &row.revision)
     })
 }

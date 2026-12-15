@@ -1,0 +1,60 @@
+//! 仅为模板渲染提供示例摘要，使用固定观测值，不读取生产环境或触发告警。
+
+/// 故障与恢复共用一组示例参数，便于比较两条消息。
+pub(super) fn description(event: &str, phase: &str) -> &'static str {
+    let (fault, recovery) = match event {
+        "channel_test" => return "这是一条用于核对通知格式和接收效果的测试消息。",
+        "device_offline" => (
+            "已连续 3 分钟未收到客户端心跳。",
+            "已重新收到客户端心跳，连接正常。",
+        ),
+        "certificate_expiry" => ("客户端证书将在 7 天后到期。", "客户端已使用新证书连接。"),
+        "public_domain_certificate_expiry" => ("域名证书将在 7 天后到期。", "新域名证书已生效。"),
+        "job_failed" => ("最近一次定时备份未完成。", "最近一次定时备份已成功完成。"),
+        "gateway_certificate_expiry" => ("网关证书将在 7 天后到期。", "网关证书已更新。"),
+        "gateway_rotation_failed" => (
+            "网关无法载入新证书，当前证书仍在使用。",
+            "新证书已通过校验并生效。",
+        ),
+        "database_unavailable" => ("网关暂时无法连接数据库。", "数据库连接与读写已恢复。"),
+        "mapping_apply_failed" => ("监听端口已被其他程序占用。", "原生映射已成功绑定监听端口。"),
+        "p2p_fallback" => (
+            "客户端未能建立直连，业务已切换到中继。",
+            "客户端已重新建立直连。",
+        ),
+        "route_quota_threshold" => (
+            "本月已使用 92% 的流量配额。",
+            "配额调整后，当前用量占比为 46%。",
+        ),
+        "native_target_unhealthy" => (
+            "内网服务连续 3 次健康检查超时。",
+            "内网服务已连续通过健康检查。",
+        ),
+        "flow_collection_delayed" => ("流量统计已积压 5 分钟。", "流量统计队列已处理完毕。"),
+        "gateway_access_failure_rate" => (
+            "近 5 分钟工作连接失败率为 12%。",
+            "工作连接失败率已降至 1%。",
+        ),
+        "gateway_active_sessions" => ("当前活跃会话数达到 1,200。", "活跃会话数已回落到 600。"),
+        "gateway_traffic_rate" => (
+            "近 5 分钟平均中继速率为 920 Mbps。",
+            "平均中继速率已降至 320 Mbps。",
+        ),
+        "gateway_traffic_volume" => (
+            "近 5 分钟中继流量达到 8 GB。",
+            "近 5 分钟中继流量已回落到 2 GB。",
+        ),
+        "gateway_cpu_usage" => (
+            "CPU 使用率持续 5 分钟高于 90%。",
+            "CPU 使用率已回落到 42%。",
+        ),
+        "gateway_memory_usage" => ("内存使用率达到 94%。", "内存使用率已回落到 62%。"),
+        "gateway_disk_usage" => (
+            "数据盘剩余可用空间低于 10%。",
+            "数据盘剩余可用空间已恢复到 35%。",
+        ),
+        "relay_unavailable" => ("当前无法建立工作中继连接。", "工作中继已恢复接入。"),
+        _ => ("检测到运行异常。", "运行状态已恢复。"),
+    };
+    if phase == "recovery" { recovery } else { fault }
+}

@@ -6,7 +6,7 @@ use axum::{
     extract::{FromRequest, Request},
     response::{IntoResponse, Response},
 };
-use tunnel_storage::notifications::{NotificationChannel, NotificationMessage};
+use tunnel_storage::notifications::NotificationChannel;
 use uuid::Uuid;
 
 // 渠道配置最多 8 KiB，额外空间用于名称、类型与版本字段。
@@ -187,16 +187,9 @@ pub(super) async fn test(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    validate_id(&id)?;
     cipher(cipher_extension)?;
-    let message = NotificationMessage {
-        phase: "test".into(),
-        title: "通知渠道测试".into(),
-        body: "xigexb-tunnel 已通过当前渠道发送测试通知。".into(),
-        event_type: "channel_test".into(),
-        severity: "info".into(),
-        resource: String::new(),
-    };
+    let channel = required(&state, &account.username, &id).await?;
+    let message = templates::sample("channel_test", "test", Some(&channel.name))?;
     let operation = state
         .db
         .queue_notification_test(&account.username, &id, &message, tunnel_pki::now())

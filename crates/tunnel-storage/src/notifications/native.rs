@@ -34,6 +34,8 @@ macro_rules! native_rows {
             }
         }
     };
+    // 展示字段由列表查询完成后统一填充，不依赖物理列。
+    (@decode derived $row:ident, $column:expr) => { Ok::<_, sqlx::Error>(None) };
     (@decode text $row:ident, $column:expr) => {
         $crate::notifications::native::text($row, $column)
     };

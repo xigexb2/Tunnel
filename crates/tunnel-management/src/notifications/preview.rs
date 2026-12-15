@@ -43,10 +43,14 @@ pub(super) async fn render(
         .notification_channels(&account.username)
         .await
         .map_err(store_error)?;
-    let mut message = templates::sample(&request.event_type, "fault")?;
+    let mut message = templates::sample(&request.event_type, "fault", None)?;
     message.severity = request.severity;
     if let Some(resource) = request.resource {
-        message.resource = resource;
+        message.resource = state
+            .db
+            .notification_resource_name(&account.username, &request.event_type, &resource)
+            .await
+            .map_err(store_error)?;
     }
     let mut previews = Vec::with_capacity(ids.len());
     for channel in channels

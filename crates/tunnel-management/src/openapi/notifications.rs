@@ -93,7 +93,7 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "id":super::uuid_schema(),"rule_id":super::uuid_schema(),"rule_name":{"type":"string"},
-            "event_type":{"type":"string"},"resource":{"type":"string"},
+            "event_type":{"type":"string"},"resource":{"type":"string"},"resource_name":nullable("string"),
             "severity":{"type":"string","enum":["info","warning","critical"]},
             "status":{"type":"string","enum":["firing","resolved"]},
             "title":{"type":"string"},"body":{"type":"string"},
@@ -112,7 +112,7 @@ pub(super) fn register(document: &mut Value) {
             "oldest_active_at":{"type":["integer","null"],"format":"int64"},"owner_limit":int}),
     );
     schemas["NotificationChannelKind"] =
-        json!({"type":"string","enum":["dingtalk","wecom","feishu","webhook","email"]});
+        json!({"type":"string","enum":tunnel_notifications::templates::CHANNEL_KINDS});
     schemas["NotificationChannel"] = object(
         &["id", "name", "kind", "enabled", "revision"],
         json!({
@@ -170,7 +170,7 @@ pub(super) fn register(document: &mut Value) {
     );
     schemas["AlertRuleInput"] = rule_input;
     schemas["AlertRuleUpdate"] = json!({"allOf":[reference("AlertRuleInput"),object(&["revision"],json!({"revision":int}))]});
-    schemas["AlertRule"] = json!({"allOf":[reference("AlertRuleUpdate"),object(&["id"],json!({"id":super::uuid_schema()}))]});
+    schemas["AlertRule"] = json!({"allOf":[reference("AlertRuleUpdate"),object(&["id"],json!({"id":super::uuid_schema(),"resource_name":nullable("string")}))]});
     schemas["AlertRulePolicy"] = json!({"type":"object","properties":{
         "metric":{"type":["object","null"],"required":["trigger","recovery","window_secs","min_samples"],"properties":{
             "trigger":{"type":"integer","minimum":1,"maximum":1000000000},
@@ -198,7 +198,7 @@ pub(super) fn register(document: &mut Value) {
             "suppressed",
         ],
         json!({
-            "id":super::uuid_schema(),"resource":{"type":"string"},"event_type":{"type":"string"},"severity":{"type":"string"},
+            "id":super::uuid_schema(),"resource":{"type":"string"},"resource_name":nullable("string"),"event_type":{"type":"string"},"severity":{"type":"string"},
             "status":{"type":"string"},"changed_at":int,"suppressed":int
         }),
     );

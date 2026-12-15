@@ -11,10 +11,22 @@ mod suppression;
 impl Database {
     /// 读取账号范围的告警状态列表
     pub async fn alert_instances(&self, owner: &str, limit: i64) -> Result<Vec<AlertInstance>> {
-        Ok(native_read!(self, pool, {
+        let mut alerts: Vec<AlertInstance> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(self.sql("SELECT * FROM notification_alerts WHERE owner=? ORDER BY changed_at DESC,id DESC LIMIT ?")))
             .bind(owner).bind(limit.clamp(1,500)).fetch_all(pool).await?
-        }))
+        });
+        let names = self
+            .notification_names(
+                owner,
+                alerts
+                    .iter()
+                    .map(|alert| (alert.event_type.as_str(), alert.resource.as_str())),
+            )
+            .await?;
+        for alert in &mut alerts {
+            alert.resource_name = Some(names.get(&alert.event_type, &alert.resource));
+        }
+        Ok(alerts)
     }
 
     /// 按规则评估一次告警观测，状态与对应通知在事务中推进
@@ -239,7 +251,8 @@ impl Database {
             phase: source.into(),
             title: observation.title.clone(),
             body: observation.body.clone(),
-            resource: observation.resource.clone(),
+            // 发送和重试共用入队时的名称快照，主键仍用于状态推进及规则去重。
+            resource: self.notification_name_tx(tx, observation).await?,
             event_type: observation.event_type.clone(),
             severity: rule.severity.clone(),
         };

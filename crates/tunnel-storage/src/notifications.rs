@@ -13,6 +13,7 @@ mod health;
 mod job_events;
 pub(crate) mod native;
 mod observation;
+mod resource_names;
 pub use observation::QuotaObservation;
 mod policy;
 mod queue;
@@ -107,6 +108,8 @@ pub struct AlertRule {
     pub event_type: String,
     pub severity: String,
     pub resource: Option<String>,
+    /// 仅用于展示，规则匹配仍使用原始资源键。
+    pub resource_name: Option<String>,
     pub channel_ids: Vec<String>,
     pub enabled: i64,
     pub fire_after_secs: i64,
@@ -144,6 +147,7 @@ pub struct AlertInstance {
     pub owner: String,
     pub rule_id: String,
     pub resource: String,
+    pub resource_name: Option<String>,
     pub event_type: String,
     pub severity: String,
     pub status: String,
@@ -158,6 +162,7 @@ native_rows!(AlertInstance {
     owner: text,
     rule_id: text,
     resource: text,
+    resource_name: derived,
     event_type: text,
     severity: text,
     status: text,

@@ -43,6 +43,7 @@ impl TryFrom<AlertRuleRow> for AlertRule {
             event_type: row.event_type,
             severity: row.severity,
             resource: row.resource,
+            resource_name: None,
             channel_ids: Vec::new(),
             enabled: row.enabled,
             fire_after_secs: row.fire_after_secs,

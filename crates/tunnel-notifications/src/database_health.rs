@@ -197,7 +197,7 @@ async fn direct(worker: &NotificationWorker, target: &Target, active: bool, id: 
         id,
         title,
         body: "本通知由服务端健康监视器尽力发送，无持久化投递记录。",
-        resource: "database",
+        resource: "服务端数据库",
         event_type: KIND,
         severity: &target.rule.severity,
     };

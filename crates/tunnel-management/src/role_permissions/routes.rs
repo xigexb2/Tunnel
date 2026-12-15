@@ -232,6 +232,12 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         {
             Any(&["page.notifications"])
         }
+        "notification-templates" | "notification-templates/{kind}" if read => {
+            Any(&["page.notifications"])
+        }
+        "notification-templates/{kind}/{event_type}/{phase}/preview" if *method == Method::POST => {
+            Any(&["page.notifications"])
+        }
         "notification-channels/{id}/templates"
         | "notification-channels/{id}/templates/{event_type}/{phase}"
         | "notification-channels/{id}/templates/{event_type}/{phase}/preview" => {

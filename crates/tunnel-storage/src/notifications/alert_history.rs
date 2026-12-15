@@ -36,6 +36,7 @@ pub struct AlertHistoryEvent {
     pub rule_name: String,
     pub event_type: String,
     pub resource: String,
+    pub resource_name: Option<String>,
     pub severity: String,
     pub status: String,
     pub title: String,
@@ -51,6 +52,7 @@ native_rows!(AlertHistoryEvent {
     rule_name: text,
     event_type: text,
     resource: text,
+    resource_name: derived,
     severity: text,
     status: text,
     title: text,
@@ -103,7 +105,7 @@ impl Database {
         if offset >= total {
             return Ok((total, Vec::new()));
         }
-        let events = native_read!(self, pool, {
+        let mut events: Vec<AlertHistoryEvent> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*self.adapt_sql(&rows)))
                 .bind(owner)
                 .bind(filter.since)
@@ -130,6 +132,17 @@ impl Database {
                 .fetch_all(pool)
                 .await?
         });
+        let names = self
+            .notification_names(
+                owner,
+                events
+                    .iter()
+                    .map(|event| (event.event_type.as_str(), event.resource.as_str())),
+            )
+            .await?;
+        for event in &mut events {
+            event.resource_name = Some(names.get(&event.event_type, &event.resource));
+        }
         Ok((total, events))
     }
 

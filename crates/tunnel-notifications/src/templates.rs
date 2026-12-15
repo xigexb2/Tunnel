@@ -13,15 +13,17 @@ use tunnel_storage::notifications::{ChannelTemplate, NotificationMessage};
 
 /// 单行标题的 UTF-8 字节上限
 pub const TITLE_BYTES: usize = 192;
+/// 预览内置模板时不读取渠道记录或凭据。
+pub const CHANNEL_KINDS: &[&str] = &["email", "dingtalk", "wecom", "feishu", "webhook"];
 /// 管理端公开的允许变量及其说明，业务正文变量只用于正文
 pub const VARIABLES: &[(&str, &str)] = &[
     ("title", "场景标题"),
     ("body", "事件摘要（仅正文）"),
-    ("resource", "资源标识"),
+    ("resource", "资源或渠道名称"),
     ("event_type", "场景类型"),
     ("severity", "告警级别"),
     ("severity_label", "告警级别中文名称"),
-    ("delivery_id", "投递标识"),
+    ("severity_icon", "告警级别色标"),
 ];
 
 /// 返回渠道要求的模板正文格式
@@ -42,7 +44,7 @@ pub fn body_bytes(kind: &str) -> usize {
     }
 }
 
-/// 用固定投递标识和给定场景数据执行真实渲染，供预览和保存校验使用
+/// 用给定场景数据执行真实渲染，预览和保存校验不生成投递标识。
 pub fn render_sample(
     kind: &str,
     title: &str,
@@ -67,7 +69,7 @@ pub fn render_sample(
         title,
         body,
         &Notice {
-            id: "00000000-0000-4000-8000-000000000000",
+            id: "",
             title: &message.title,
             body: &message.body,
             resource: &message.resource,
@@ -94,7 +96,6 @@ pub(super) fn render_notice(
         "email" => "<pre>{{body}}</pre>",
         "webhook" => {
             r#"{
-            "delivery_id":"{{delivery_id}}",
             "title":"{{title}}",
             "body":"{{body}}",
             "resource":"{{resource}}",
@@ -224,7 +225,11 @@ fn interpolate(
                 "info" => "信息",
                 value => value,
             },
-            "delivery_id" => notice.id,
+            "severity_icon" => match notice.severity {
+                "critical" => "🔴",
+                "warning" => "🟠",
+                _ => "🔵",
+            },
             "body" => bail!("模板标题不能使用正文变量"),
             _ => bail!("模板含未知变量"),
         };

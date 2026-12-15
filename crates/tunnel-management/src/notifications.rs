@@ -38,6 +38,15 @@ pub(super) fn router() -> Router<Arc<State>> {
             "/api/v1/notification-channels/{id}/test",
             post(channels::test),
         )
+        .route("/api/v1/notification-templates", get(templates::kinds))
+        .route(
+            "/api/v1/notification-templates/{kind}",
+            get(templates::defaults),
+        )
+        .route(
+            "/api/v1/notification-templates/{kind}/{event_type}/{phase}/preview",
+            post(templates::preview_default),
+        )
         .route(
             "/api/v1/notification-channels/{id}/templates",
             get(templates::list),

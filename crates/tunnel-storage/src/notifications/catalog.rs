@@ -25,7 +25,9 @@ impl Database {
             .fetch_all(pool)
             .await?
             });
-        load_alert_rules(rows)
+        let mut rules = load_alert_rules(rows)?;
+        self.fill_rule_names(owner, &mut rules).await?;
+        Ok(rules)
     }
 
     /// 按账号与编号读取单条告警规则
@@ -44,7 +46,9 @@ impl Database {
             .fetch_all(pool)
             .await?
             });
-        Ok(load_alert_rules(rows)?.pop())
+        let mut rules = load_alert_rules(rows)?;
+        self.fill_rule_names(owner, &mut rules).await?;
+        Ok(rules.pop())
     }
 
     /// 校验规则和渠道归属后持久登记

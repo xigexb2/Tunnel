@@ -51,7 +51,14 @@ pub(super) async fn create(
     let account = auth(&state, &headers, Permission::Configure).await?;
     let _guard = state.mapping_gate.read().await;
     validate_change(&state, &account, &change).await?;
-    let rule = updated(account.username, Uuid::new_v4().to_string(), 1, change);
+    let rule = updated(
+        &state,
+        account.username,
+        Uuid::new_v4().to_string(),
+        1,
+        change,
+    )
+    .await?;
     state
         .db
         .create_alert_rule(&rule)
@@ -77,7 +84,7 @@ pub(super) async fn update(
     let revision = change
         .revision
         .ok_or_else(|| bad_request("需提供规则版本"))?;
-    let mut rule = updated(account.username, id, revision, change);
+    let mut rule = updated(&state, account.username, id, revision, change).await?;
     if !state
         .db
         .update_alert_rule(&rule)
@@ -270,8 +277,24 @@ pub(super) async fn validate_scope(
     Ok(())
 }
 
-fn updated(owner: String, id: String, revision: i64, change: Change) -> AlertRule {
-    AlertRule {
+async fn updated(
+    state: &State,
+    owner: String,
+    id: String,
+    revision: i64,
+    change: Change,
+) -> Result<AlertRule, ApiError> {
+    let resource_name = match change.resource.as_deref() {
+        Some(resource) => Some(
+            state
+                .db
+                .notification_resource_name(&owner, &change.event_type, resource)
+                .await
+                .map_err(store_error)?,
+        ),
+        None => None,
+    };
+    Ok(AlertRule {
         owner,
         id,
         revision,
@@ -279,19 +302,20 @@ fn updated(owner: String, id: String, revision: i64, change: Change) -> AlertRul
         event_type: change.event_type,
         severity: change.severity,
         resource: change.resource,
+        resource_name,
         channel_ids: change.channel_ids,
         enabled: i64::from(change.enabled),
         fire_after_secs: change.fire_after_secs,
         recover_after_secs: change.recover_after_secs,
         mute_until: change.mute_until,
         policy: change.policy.unwrap_or_default(),
-    }
+    })
 }
 
 fn summary(rule: &AlertRule) -> Value {
     json!({
         "id": rule.id, "name": rule.name, "event_type": rule.event_type, "severity": rule.severity,
-        "resource": rule.resource, "channel_ids": rule.channel_ids, "enabled": rule.enabled == 1,
+        "resource": rule.resource, "resource_name":rule.resource_name, "channel_ids": rule.channel_ids, "enabled": rule.enabled == 1,
         "fire_after_secs": rule.fire_after_secs, "recover_after_secs": rule.recover_after_secs,
         "mute_until": rule.mute_until, "revision": rule.revision, "policy": &rule.policy,
     })

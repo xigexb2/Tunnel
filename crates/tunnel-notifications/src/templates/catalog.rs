@@ -47,12 +47,12 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
     ),
     (
         "route_quota_threshold",
-        "映射硬配额阈值",
+        "映射用量已达阈值",
         "查看映射用量与配置的限额。",
     ),
     (
         "native_target_unhealthy",
-        "原生映射目标健康异常",
+        "原生映射目标不可用",
         "检查内网目标与健康检查结果。",
     ),
     (
@@ -62,7 +62,7 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
     ),
     (
         "gateway_access_failure_rate",
-        "业务工作连接失败率告警",
+        "工作连接失败率过高",
         "检查网关日志和目标连通性。",
     ),
     (
@@ -111,32 +111,75 @@ pub fn scenario_title(event_type: &str) -> Option<&'static str> {
         .map(|(_, title, _)| *title)
 }
 
-/// 为支持的渠道、事件和阶段返回内置标题及正文模板
+/// 恢复通知直接说明恢复后的状态，避免手机横幅仍然显示故障描述。
+fn recovered(event: &str) -> &'static str {
+    match event {
+        "device_offline" => "客户端已重新上线",
+        "certificate_expiry" => "客户端证书有效期已恢复",
+        "public_domain_certificate_expiry" => "域名证书有效期已恢复",
+        "job_failed" => "定时任务已恢复",
+        "gateway_certificate_expiry" => "网关证书有效期已恢复",
+        "gateway_rotation_failed" => "网关证书轮换已恢复",
+        "database_unavailable" => "数据库连接已恢复",
+        "mapping_apply_failed" => "映射监听已恢复",
+        "p2p_fallback" => "XTCP 直连已恢复",
+        "route_quota_threshold" => "映射用量已回到阈值内",
+        "native_target_unhealthy" => "映射目标已恢复健康",
+        "flow_collection_delayed" => "流量统计已恢复",
+        "gateway_access_failure_rate" => "工作连接失败率已回落",
+        "gateway_active_sessions" => "活跃会话数已恢复正常",
+        "gateway_traffic_rate" => "中继速率已恢复正常",
+        "gateway_traffic_volume" => "中继流量已恢复正常",
+        "gateway_cpu_usage" => "CPU 使用率已恢复正常",
+        "gateway_memory_usage" => "内存使用率已恢复正常",
+        "gateway_disk_usage" => "数据盘使用率已恢复正常",
+        "relay_unavailable" => "工作中继已恢复",
+        _ => "运行状态已恢复",
+    }
+}
+
+/// 为不同渠道生成适配其原生能力的默认模板，内容始终可在编辑器中修改。
 pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(String, String)> {
     let (_, title, action) = SCENARIOS
         .iter()
         .find(|(event, _, _)| *event == event_type)?;
-    let (headline, instruction) = match (event_type, phase) {
-        ("channel_test", "test") => (title.to_string(), "可在通知渠道中核对本次投递记录。"),
+    let (headline, instruction, label, icon, color) = match (event_type, phase) {
+        ("channel_test", "test") => ("通知渠道测试", "", "测试", "🔵", "comment"),
         ("channel_test", _) => return None,
-        (_, "fault") => (format!("告警 · {title}"), *action),
-        (_, "recovery") => (format!("恢复 · {title}"), "请核对资源的当前运行状态。"),
+        (_, "fault") => (
+            *title,
+            *action,
+            "{{severity_label}}",
+            "{{severity_icon}}",
+            "warning",
+        ),
+        (_, "recovery") => (recovered(event_type), "", "已恢复", "🟢", "info"),
         _ => return None,
     };
+    let subject = format!("{headline} · {{{{resource}}}}");
+    let action = if instruction.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n> **处理建议**  {instruction}")
+    };
     Some(match kind {
-        "dingtalk" | "wecom" | "feishu" => (
-            format!("Tunnel · {headline}"),
-            markdown(kind, &headline, instruction, phase),
+        // 钉钉标题用于推送横幅，群内消息必须在正文提供独立标题。
+        "dingtalk" => (
+            subject,
+            format!("### {icon} {headline}\n\n**{{{{resource}}}}**\n\n{{{{body}}}}{action}"),
         ),
-        "email" => (
-            format!("[Tunnel] {headline}"),
-            html(title, instruction, phase),
+        // 企业微信只使用客户端原生的固定色值，业务变量不能改变标签。
+        "wecom" => (
+            subject,
+            format!("<font color=\"{color}\">{label}</font>　{{{{body}}}}{action}"),
         ),
+        // 飞书将阶段色绘制在交互卡片标题，正文只保留摘要与处置动作。
+        "feishu" => (subject, format!("{{{{body}}}}{action}")),
+        "email" => (format!("[Tunnel] {subject}"), html(headline, instruction)),
         "webhook" => (
-            format!("Tunnel · {headline}"),
+            subject,
             json!({
-                "delivery_id": "{{delivery_id}}",
-                "title": "{{title}}",
+                "title": headline,
                 "body": "{{body}}",
                 "resource": "{{resource}}",
                 "event_type": "{{event_type}}",
@@ -150,42 +193,14 @@ pub fn built_in_template(kind: &str, event_type: &str, phase: &str) -> Option<(S
     })
 }
 
-fn markdown(kind: &str, headline: &str, instruction: &str, phase: &str) -> String {
-    let heading = if kind == "dingtalk" {
-        format!("## {headline}\n\n")
-    } else {
-        String::new()
-    };
-    let details = if phase == "test" {
-        ""
-    } else {
-        "- **影响资源** {{resource}}\n- **告警级别** {{severity_label}}\n\n"
-    };
-    let instruction_label = instruction_label(phase);
-    format!(
-        "{heading}{{{{body}}}}\n\n{details}> **{instruction_label}** {instruction}\n\n投递编号 · {{{{delivery_id}}}}"
-    )
-}
-
-fn html(title: &str, instruction: &str, phase: &str) -> String {
-    let details = if phase == "test" {
-        ""
-    } else {
-        concat!(
-            "<tr><th>影响资源</th><td>{{resource}}</td></tr>\n",
-            "<tr><th>告警级别</th><td>{{severity_label}}</td></tr>\n",
-        )
-    };
-    let instruction_label = instruction_label(phase);
-    format!(
-        "<h2>{title}</h2>\n<p>{{{{body}}}}</p>\n<table><tbody>\n{details}<tr><th>投递编号</th><td>{{{{delivery_id}}}}</td></tr>\n</tbody></table>\n<h3>{instruction_label}</h3>\n<blockquote>{instruction}</blockquote>"
-    )
-}
-
-fn instruction_label(phase: &str) -> &'static str {
-    match phase {
-        "test" => "核对投递",
-        "recovery" => "恢复说明",
-        _ => "处理建议",
+fn html(headline: &str, instruction: &str) -> String {
+    let mut content = format!(
+        "<h2>{headline}</h2>\n<p><strong>{{{{resource}}}}</strong></p>\n<p>{{{{body}}}}</p>"
+    );
+    if !instruction.is_empty() {
+        content.push_str(&format!(
+            "\n<blockquote><b>处理建议</b><br>{instruction}</blockquote>"
+        ));
     }
+    content
 }
