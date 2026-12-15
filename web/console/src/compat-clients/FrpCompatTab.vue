@@ -13,6 +13,7 @@ import {
   generateFrpCompatTlsCertificate, getFrpCompatSettings, saveFrpCompatSettings, type FrpCompatSettings,
 } from './api'
 import CompatRuntimeStatus from './CompatRuntimeStatus.vue'
+import { useCompatApplication } from './compat-application'
 import CompatTlsCertificateDialog from './CompatTlsCertificateDialog.vue'
 import FrpCredentialReveal from './FrpCredentialReveal.vue'
 import FrpSecretField from './FrpSecretField.vue'
@@ -31,6 +32,7 @@ const loadingGroups = ref(false)
 const saving = ref(false)
 const readingFile = ref(false)
 const conflict = ref(false)
+const applying = useCompatApplication(settings, getFrpCompatSettings, conflict)
 const error = ref('')
 const portsError = ref('')
 const groupsError = ref('')
@@ -47,7 +49,7 @@ const wireOptions = [
 ]
 
 /** 有读写请求或在导入文件时暂停提交，避免遗漏即将读入的材料。 */
-const busy = computed(() => loading.value || saving.value || readingFile.value || generating.value)
+const busy = computed(() => applying.value || loading.value || saving.value || readingFile.value || generating.value)
 const disabled = computed(() => busy.value || conflict.value)
 const editingCertificate = computed(() => credentials.value.tls_cert_pem !== undefined
   || credentials.value.tls_key_pem !== undefined)
@@ -156,7 +158,8 @@ async function save() {
   saving.value = true
   try {
     accept(await saveFrpCompatSettings(input, lifetime.signal))
-    message.success('FRP 设置已保存')
+    if (applying.value) message.info('FRP 设置已保存，正在应用')
+    else message.success('FRP 设置已保存')
   } catch (reason) {
     if (!lifetime.signal.aborted) {
       if (reason instanceof ApiError && reason.status === 409) conflict.value = true

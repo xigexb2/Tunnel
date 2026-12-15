@@ -29,7 +29,8 @@ struct PreparedChange {
     sealed: Vec<u8>,
     view: Value,
     reserved_ports: Vec<u16>,
-    changed: bool,
+    enabled: bool,
+    needs_reload: bool,
 }
 
 /// 数据库中的兼容设置及其进程内变更通知
@@ -247,7 +248,8 @@ impl CompatClients {
                 sealed,
                 view,
                 reserved_ports,
-                changed,
+                enabled,
+                needs_reload,
             } = tokio::task::spawn_blocking(move || {
                 prepare.prepare(settings, protocol, revision, update)
             })
@@ -292,11 +294,14 @@ impl CompatClients {
                 action,
                 "success",
             );
-            // 相同设置沿用已成功应用的监听器。上次应用失败或仍在换代时继续重试。
-            let applied = !changed
+            // 版本落后或监听失败时仍须重新应用，不能只推进运行版本。
+            let applied = !needs_reload
                 && store.0.runtime.send_if_modified(|runtime| {
                     let status = &mut runtime[protocol.runtime_index()];
-                    if status.revision != Some(expected_revision) || status.error.is_some() {
+                    if status.revision != Some(expected_revision)
+                        || status.error.is_some()
+                        || status.running != enabled
+                    {
                         return false;
                     }
                     status.revision = Some(revision);
@@ -322,10 +327,11 @@ impl CompatClients {
         update: impl FnOnce(&mut Settings, u64),
     ) -> Result<PreparedChange, ApiError> {
         // 在相同修订号下比较规范化配置，包含省略后沿用或显式替换的密钥。
-        match protocol {
-            Protocol::Frp => settings.frp.revision = revision,
-            Protocol::Neutrino => settings.neutrino.revision = revision,
-        }
+        let (version, was_enabled) = match protocol {
+            Protocol::Frp => (&mut settings.frp.revision, settings.frp.options.enabled),
+            Protocol::Neutrino => (&mut settings.neutrino.revision, settings.neutrino.enabled),
+        };
+        *version = revision;
         let previous = Zeroizing::new(serde_json::to_vec(&settings).map_err(unavailable)?);
         update(&mut settings, revision);
         settings.frp.validate().map_err(invalid)?;
@@ -337,17 +343,19 @@ impl CompatClients {
             .map_err(invalid)?;
         let reserved_ports =
             (self.0.validate)(&settings.frp, &settings.neutrino).map_err(invalid)?;
-        let view = match protocol {
-            Protocol::Frp => settings.frp.view().map_err(unavailable)?,
-            Protocol::Neutrino => settings.neutrino.view(),
+        let (frp, neutrino) = (&settings.frp, &settings.neutrino);
+        let (view, enabled) = match protocol {
+            Protocol::Frp => (frp.view().map_err(unavailable)?, frp.enabled),
+            Protocol::Neutrino => (neutrino.view(), neutrino.enabled),
         };
         let bytes = Zeroizing::new(serde_json::to_vec(&settings).map_err(unavailable)?);
-        let sealed = self.0.cipher.seal_compat_clients(&bytes).map_err(invalid)?;
         Ok(PreparedChange {
-            sealed,
+            sealed: self.0.cipher.seal_compat_clients(&bytes).map_err(invalid)?,
             view,
             reserved_ports,
-            changed: previous != bytes,
+            enabled,
+            // 入口始终停用时没有监听器或预留端口需要更换。
+            needs_reload: (was_enabled || enabled) && previous != bytes,
         })
     }
 }

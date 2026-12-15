@@ -13,6 +13,7 @@ import {
   type NeutrinoCompatSettings, type NeutrinoCompatUpdate,
 } from './api'
 import CompatRuntimeStatus from './CompatRuntimeStatus.vue'
+import { useCompatApplication } from './compat-application'
 import CompatTlsCertificateDialog from './CompatTlsCertificateDialog.vue'
 import NeutrinoTlsFields from './NeutrinoTlsFields.vue'
 import NeutrinoTruststore from './NeutrinoTruststore.vue'
@@ -32,9 +33,10 @@ const generating = ref(false)
 const generationOpen = ref(false)
 const generationError = ref('')
 const conflict = ref(false)
+const applying = useCompatApplication(settings, getNeutrinoCompatSettings, conflict)
 const error = ref('')
 const feedback = ref('')
-const busy = computed(() => loading.value || checkingRuntime.value || saving.value || generating.value)
+const busy = computed(() => applying.value || loading.value || checkingRuntime.value || saving.value || generating.value)
 const disabled = computed(() => busy.value || conflict.value)
 const clearTls = computed(() => certificate.value === null && privateKey.value === null)
 const tlsChanged = computed(() => certificate.value !== undefined || privateKey.value !== undefined)
