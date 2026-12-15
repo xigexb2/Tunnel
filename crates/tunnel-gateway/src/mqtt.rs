@@ -13,7 +13,7 @@ pub use tunnel_mqtt::{
     PeerTopics as MqttPeerTopics,
 };
 use tunnel_pki as pki;
-use tunnel_protocol::control_auth::EXTENSIONS_TLS_ALPN;
+use tunnel_protocol::control_auth::{EXTENSIONS_TLS_ALPN, RESOURCES_TLS_ALPN};
 use tunnel_session::{
     State,
     mqtt_runtime::{MqttPeerActivity, MqttPeerRegistration, MqttStage},
@@ -162,7 +162,10 @@ async fn serve_peer(
                 activity.advance(MqttStage::ControlHandshake);
                 let started = Instant::now();
                 let (cancel, request) = oneshot::channel();
-                let target_headers = bridge.alpn_protocol.as_deref() == Some(EXTENSIONS_TLS_ALPN);
+                let target_headers = matches!(
+                    bridge.alpn_protocol.as_deref(),
+                    Some(RESOURCES_TLS_ALPN | EXTENSIONS_TLS_ALPN)
+                );
                 let session = connections::mqtt::serve(
                     state.clone(),
                     Box::new(bridge.stream),

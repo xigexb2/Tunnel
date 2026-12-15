@@ -14,6 +14,9 @@ pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/xtcp-retry/1";
 pub const LIVENESS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/liveness/1";
 /// 在兼容代次内协商访问者监听和业务请求头扩展。
 pub const EXTENSIONS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/extensions/1";
+/// 在同一代次内继承扩展能力，仅双方明确协商后才允许主动上报设备资源。
+pub const RESOURCES_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/resources/1";
+pub const RESOURCES_HEADER: &str = "x-xigexb-device-resources";
 /// 为单次直连控制信令协商链路限速及确认能力。
 pub const P2P_LINK_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/p2p-link/1";
 pub const HEARTBEAT_HEADER: &str = "x-xigexb-control-heartbeat-secs";

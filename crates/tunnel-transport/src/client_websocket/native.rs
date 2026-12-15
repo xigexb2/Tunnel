@@ -63,6 +63,7 @@ pub(super) async fn connect(
             protocols.splice(
                 ..0,
                 [
+                    control_auth::RESOURCES_TLS_ALPN.to_vec(),
                     control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
                     control_auth::LIVENESS_TLS_ALPN.to_vec(),
                 ],
@@ -73,14 +74,17 @@ pub(super) async fn connect(
             .connect(name, carrier)
             .await?;
         let alpn = tls.get_ref().1.alpn_protocol();
-        let liveness = matches!(
-            alpn,
-            Some(control_auth::EXTENSIONS_TLS_ALPN | control_auth::LIVENESS_TLS_ALPN)
-        );
+        let resources = alpn == Some(control_auth::RESOURCES_TLS_ALPN);
+        let liveness = resources
+            || matches!(
+                alpn,
+                Some(control_auth::EXTENSIONS_TLS_ALPN | control_auth::LIVENESS_TLS_ALPN)
+            );
         if !liveness {
             capabilities.heartbeat_secs = None;
         }
         let policy_capable = [
+            control_auth::RESOURCES_TLS_ALPN,
             control_auth::EXTENSIONS_TLS_ALPN,
             control_auth::LIVENESS_TLS_ALPN,
             control_auth::P2P_LINK_TLS_ALPN,
@@ -101,6 +105,7 @@ pub(super) async fn connect(
         negotiate(
             Some(connector),
             Socket::native(Box::new(tls))
+                .with_device_resources(resources)
                 .with_protocol(tunnel_protocol::binary::envelope::Protocol::Control),
             capabilities,
             liveness,

@@ -64,7 +64,10 @@ pub(super) async fn accept(
     })
     .await??;
     let alpn = tls.get_ref().1.alpn_protocol();
-    let control_extensions = alpn == Some(control_auth::EXTENSIONS_TLS_ALPN);
+    let control_extensions = matches!(
+        alpn,
+        Some(control_auth::RESOURCES_TLS_ALPN | control_auth::EXTENSIONS_TLS_ALPN)
+    );
     let control_liveness = control_extensions || alpn == Some(control_auth::LIVENESS_TLS_ALPN);
     let p2p_link_bandwidth = alpn == Some(control_auth::P2P_LINK_TLS_ALPN);
     let xtcp_retry =

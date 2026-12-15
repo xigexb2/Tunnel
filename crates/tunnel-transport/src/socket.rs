@@ -45,6 +45,7 @@ pub struct Socket {
     relay_compression: bool,
     work_counter: Option<WorkCounter>,
     control_heartbeat_secs: Option<u16>,
+    device_resources: bool,
     p2p_traffic_checkpoint: bool,
     pub(super) half_close_idle: Option<Duration>,
 }
@@ -73,6 +74,7 @@ impl Socket {
             relay_compression: false,
             work_counter: None,
             control_heartbeat_secs: None,
+            device_resources: false,
             p2p_traffic_checkpoint: false,
             half_close_idle: None,
         }
@@ -98,6 +100,17 @@ impl Socket {
     /// 网关认证握手确认的主动心跳间隔，单位为秒，未协商时返回 `None`
     pub fn control_heartbeat_secs(&self) -> Option<u16> {
         self.control_heartbeat_secs
+    }
+
+    /// 仅记录当前已认证控制连接上的协商结果，重连后重新协商。
+    pub fn with_device_resources(mut self, enabled: bool) -> Self {
+        self.device_resources = enabled;
+        self
+    }
+
+    /// 网关是否明确支持设备资源上报。
+    pub fn device_resources(&self) -> bool {
+        self.device_resources
     }
 
     pub(crate) fn with_p2p_traffic_checkpoint(mut self, enabled: bool) -> Self {

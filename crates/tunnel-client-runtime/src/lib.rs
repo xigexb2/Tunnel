@@ -81,6 +81,8 @@ async fn control(
     let target_trust = id.trust.clone();
     let mut last_runtime = None;
     let mut last_visitor_applied = true;
+    // 旧网关会拒绝未知消息。未确认能力时连采样任务也不启动。
+    let report_resources = socket.device_resources();
     let resources = device_resources::reports();
     tokio::pin!(resources);
     loop {
@@ -126,7 +128,7 @@ async fn control(
                 wire::send(&mut socket, &Request::DeviceRuntimeApplied { session, revision, applied }).await?;
                 continue;
             }
-            Some(report) = resources.next() => {
+            Some(report) = resources.next(), if report_resources => {
                 wire::send(&mut socket, &Request::DeviceResources { report }).await?;
                 continue;
             }

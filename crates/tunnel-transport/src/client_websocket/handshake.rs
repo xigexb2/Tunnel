@@ -72,6 +72,10 @@ pub(super) async fn upgrade_with_capabilities(
             request
                 .headers_mut()
                 .insert(control_auth::HEARTBEAT_HEADER, HeaderValue::from(interval));
+            request.headers_mut().insert(
+                control_auth::RESOURCES_HEADER,
+                HeaderValue::from_static("1"),
+            );
         }
         request.headers_mut().insert(
             tunnel_protocol::ROTATION_HEADER,
@@ -247,7 +251,16 @@ pub(super) async fn upgrade_with_capabilities(
     } else {
         None
     };
+    let mut resources = response
+        .headers()
+        .get_all(control_auth::RESOURCES_HEADER)
+        .iter();
+    let confirmed = uri.path() == CONTROL
+        && caps.control_heartbeat.is_some()
+        && resources.next().is_some_and(|value| value == "1")
+        && resources.next().is_none();
     let socket = Socket::websocket(ws)
+        .with_device_resources(confirmed)
         .with_protocol(crate::protocol_for_path(uri.path()))
         .with_relay_compression(caps.relay_features.compression)
         .with_p2p_traffic_checkpoint(

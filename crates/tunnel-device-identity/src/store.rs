@@ -2,7 +2,7 @@
 
 use super::{Pending, StoredIdentity};
 use anyhow::{Context, Result, ensure};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{ErrorKind, Read},
@@ -14,6 +14,8 @@ use uuid::Uuid;
 const CURRENT: &str = "current.json";
 const PENDING: &str = "pending.json";
 const MAX_DOCUMENT: u64 = 128 * 1024;
+
+mod document;
 
 /// 绑定身份目录与独占文件锁，释放实例时由操作系统归还锁
 pub(super) struct IdentityStore<'a> {
@@ -48,13 +50,46 @@ impl<'a> IdentityStore<'a> {
     }
 
     pub(super) fn current(dir: &Path) -> Result<Option<StoredIdentity>> {
-        read_json(&dir.join(CURRENT)).context("读取已提交设备身份")
+        Ok(document::read(dir, CURRENT)
+            .context("读取已提交设备身份")?
+            .map(|record| record.value))
+    }
+
+    /// 启动时先由调用方验证完整身份，验证失败时不改动原卷。
+    pub(super) fn load_current(&self) -> Result<Option<document::Loaded<StoredIdentity>>> {
+        document::read(self.dir, CURRENT).context("读取已提交设备身份")
+    }
+
+    /// 先处理候选文件，最后提交主身份。中断重启时两种文件各自独立识别。
+    pub(super) fn upgrade(&self, replacement: Option<Vec<u8>>) -> Result<()> {
+        if let Some(bytes) = replacement {
+            self.load_pending(None)?;
+            self.commit(CURRENT, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn load_pending(&self, enrollment: Option<&str>) -> Result<Option<Pending>> {
+        let Some(record) = document::read::<Pending>(self.dir, PENDING)? else {
+            return Ok(None);
+        };
+        if let Some(fingerprint) = enrollment {
+            ensure!(
+                record.value.enrollment_key_fingerprint.as_deref() == Some(fingerprint),
+                "本机已有其他身份申请，请使用原客户端 key 或独立身份目录"
+            );
+        }
+        if let Some(bytes) = record.replacement {
+            document::verify_pending(&record.value)?;
+            self.commit(PENDING, &bytes)?;
+        }
+        Ok(Some(record.value))
     }
 
     /// 只复用匹配旧证书与申请操作的候选密钥，避免重试变成另一份申请
     pub(super) fn pending(&self, old: &Identity, operation_id: Option<Uuid>) -> Result<Pending> {
         let previous = Some(pki::fingerprint(old.chain.as_bytes()));
-        if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))?
+        if let Some(saved) = self.load_pending(None)?
             && old.key != saved.key
             && saved.previous == previous
             && saved.operation_id.is_none_or(|id| Some(id) == operation_id)
@@ -78,11 +113,7 @@ impl<'a> IdentityStore<'a> {
         fingerprint: &str,
         previous_key: Option<&str>,
     ) -> Result<Pending> {
-        if let Some(saved) = read_json::<Pending>(&self.dir.join(PENDING))? {
-            ensure!(
-                saved.enrollment_key_fingerprint.as_deref() == Some(fingerprint),
-                "本机已有其他身份申请，请使用原客户端 key 或独立身份目录"
-            );
+        if let Some(saved) = self.load_pending(Some(fingerprint))? {
             return Ok(saved);
         }
         // 已落盘的私钥可直接证明持有原申请，只有新密钥才需要写入待确认文件。
@@ -121,6 +152,10 @@ impl<'a> IdentityStore<'a> {
     }
 
     fn write(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        self.commit(name, &document::encode(name, value)?)
+    }
+
+    fn commit(&self, name: &str, bytes: &[u8]) -> Result<()> {
         // 进程被强杀时只留下固定暂存文件，下一任锁持有者可安全清理。
         let staged = self.dir.join(format!(".{name}.tmp"));
         match fs::remove_file(&staged) {
@@ -128,7 +163,7 @@ impl<'a> IdentityStore<'a> {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error).context("清理未提交设备身份文件"),
         }
-        pki::write_new(&staged, &serde_json::to_vec(value)?)?;
+        pki::write_new(&staged, bytes)?;
         fs::rename(&staged, self.dir.join(name)).context("提交设备身份文件")?;
         #[cfg(unix)]
         File::open(self.dir)?
@@ -136,12 +171,6 @@ impl<'a> IdentityStore<'a> {
             .context("同步设备身份目录")?;
         Ok(())
     }
-}
-
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    read_identity_file(path, MAX_DOCUMENT, true)?
-        .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
-        .transpose()
 }
 
 /// 有界读取普通文件，Unix 上要求私钥文件仅对所有者开放

@@ -40,7 +40,8 @@ impl Config {
         check_client_key(&self.client_key)?;
         let fingerprint = pki::fingerprint(self.client_key.as_bytes());
         let store = IdentityStore::lock(&self.directory)?;
-        if let Some(stored) = IdentityStore::current(&self.directory)? {
+        if let Some(record) = store.load_current()? {
+            let stored = record.value;
             verify_key(&stored, &fingerprint)?;
             if let IdentitySource::EnrollmentRoot(root) = &self.source
                 && stored.identity.expires_at <= pki::now()
@@ -50,7 +51,9 @@ impl Config {
                     .enroll_with_root(&store, root, fingerprint, Some(&stored.identity.key))
                     .await;
             }
-            return self.activate(stored);
+            let active = self.activate(stored)?;
+            store.upgrade(record.replacement)?;
+            return Ok(active);
         }
         if let IdentitySource::EnrollmentRoot(root) = &self.source {
             return self.enroll_with_root(&store, root, fingerprint, None).await;
@@ -138,8 +141,10 @@ impl Config {
     /// 使用证书和私钥完成离线初始化，认证由 MQTT 通道内的双向 TLS 完成。
     pub fn ensure_mqtt_identity(&self) -> Result<ActiveIdentity> {
         let store = IdentityStore::lock(&self.directory)?;
-        if let Some(stored) = IdentityStore::current(&self.directory)? {
-            return self.activate_mqtt(stored);
+        if let Some(record) = store.load_current()? {
+            let active = self.activate_mqtt(record.value)?;
+            store.upgrade(record.replacement)?;
+            return Ok(active);
         }
         let (identity, tunnel_ca) = self.deployment_files()?.load()?;
         self.install(

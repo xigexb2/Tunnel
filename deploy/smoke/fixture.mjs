@@ -59,7 +59,9 @@ function writeConfig(file, rows) {
 }
 
 function readIdentity(client) {
-  return JSON.parse(readFileSync(join(client.identity, 'current.json'), 'utf8'))
+  const identity = JSON.parse(readFileSync(join(client.identity, 'current.json'), 'utf8'))
+  assert.equal(identity.format, 'xigexb-tunnel.client.current/1')
+  return identity.data
 }
 
 function certificateFingerprint(chain) {

@@ -166,6 +166,12 @@ pub(super) async fn negotiate(
             );
         if request_path == CONTROL {
             capabilities.heartbeat_secs = heartbeat_interval(req.headers(), &mut res)?;
+            if has_flag(req.headers(), control_auth::RESOURCES_HEADER) {
+                res.headers_mut().insert(
+                    control_auth::RESOURCES_HEADER,
+                    HeaderValue::from_static("1"),
+                );
+            }
             capabilities.xtcp_retry = has_flag(
                 req.headers(),
                 tunnel_protocol::managed_visitors::XTCP_RETRY_HEADER,
