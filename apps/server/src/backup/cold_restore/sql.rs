@@ -13,9 +13,25 @@ const PG_MARKER: &[u8] = b"COPY public.tunnel_schema (id, signature, ready) FROM
 
 /// 归档中必须有一个本版的就绪登记。原生导入在复核和封存前不发布该登记。
 pub(super) fn prepare(source: &Path, destination: &Path, backend: Backend) -> Result<()> {
-    let mut reader = BufReader::new(File::open(source)?);
     tunnel_pki::write_new(destination, &[]).context("创建冷恢复导入 SQL")?;
     let mut writer = BufWriter::new(File::options().write(true).open(destination)?);
+    scan(source, backend, &mut writer)?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
+}
+
+/// 覆盖恢复与回滚保留原始 SQL，仅核对唯一的当前版本就绪登记。
+pub(in crate::backup) fn validate(source: &Path, backend: Backend) -> Result<()> {
+    scan(source, backend, &mut std::io::sink())
+}
+
+fn scan(source: &Path, backend: Backend, writer: &mut impl Write) -> Result<()> {
+    ensure!(
+        std::fs::symlink_metadata(source)?.is_file(),
+        "备份 SQL 不是普通文件"
+    );
+    let mut reader = BufReader::new(File::open(source)?);
     let signature = cold_restore_signature();
     let expected = match backend {
         Backend::Sqlite => format!("INSERT INTO tunnel_schema VALUES(1,'{signature}',1);"),
@@ -36,8 +52,6 @@ pub(super) fn prepare(source: &Path, destination: &Path, backend: Backend) -> Re
         writer.write_all(&line)?;
     }
     ensure!(found, "备份缺少本版数据库格式登记");
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
     Ok(())
 }
 

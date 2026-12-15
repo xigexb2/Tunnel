@@ -1,6 +1,6 @@
 //! 从可信 S3 归档离线导入同引擎空库，导入完成后保留受控恢复围栏。
 
-mod sql;
+pub(super) mod sql;
 
 use super::{archive, catalog::Catalog, database, s3};
 use crate::{DatabaseArgs, Driver};

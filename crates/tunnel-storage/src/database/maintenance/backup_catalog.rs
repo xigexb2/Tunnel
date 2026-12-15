@@ -1,12 +1,26 @@
 //! 在持有数据库维护锁时访问备份索引，期间不重新打开业务连接池。
 
-use super::{MaintenanceConnection, MaintenanceGuard, format};
+use super::{MaintenanceConnection, MaintenanceGuard, format, recovery};
 use crate::Backend;
 use anyhow::{Context, Result, ensure};
 
 const NAMESPACE: &[u8] = b"backup";
 const KEY: &[u8] = b"catalog";
 const MAX_SIZE: usize = 16 * 1024 * 1024;
+
+/// 仅在读写备份目录时校验完整结构，允许先用同版快照回滚中断的 MySQL 导入。
+async fn require_ready(connection: &mut MaintenanceConnection) -> Result<()> {
+    let backend = match connection {
+        MaintenanceConnection::Sqlite(_) => Backend::Sqlite,
+        MaintenanceConnection::Postgres(_) => Backend::Postgres,
+        MaintenanceConnection::Mysql(_) => Backend::Mysql,
+    };
+    ensure!(
+        format::inspect(connection, backend).await? == Some(true),
+        "备份目录要求已完成初始化的当前数据库"
+    );
+    recovery::ensure_inactive(connection).await
+}
 
 impl MaintenanceGuard {
     /// 读取当前数据库备份索引。SQLite 只在本次调用内打开专用连接。
@@ -17,7 +31,7 @@ impl MaintenanceGuard {
             .as_mut()
             .or(sqlite.as_mut())
             .context("缺少维护连接")?;
-        format::require_current(connection).await?;
+        require_ready(connection).await?;
         match connection {
             MaintenanceConnection::Sqlite(connection) => Ok(sqlx::query_scalar(
                 "SELECT state_value FROM runtime_state WHERE namespace=? AND state_key=?",
@@ -52,7 +66,7 @@ impl MaintenanceGuard {
             .as_mut()
             .or(sqlite.as_mut())
             .context("缺少维护连接")?;
-        format::require_current(connection).await?;
+        require_ready(connection).await?;
         macro_rules! write_catalog {
             ($connection:expr, $values:literal) => {
                 sqlx::query(concat!(

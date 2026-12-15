@@ -3,6 +3,7 @@
 use super::{
     Backup, JOURNAL, Record, Status, archive,
     catalog::{Catalog, Restore},
+    cold_restore::sql,
     database, s3,
 };
 use crate::{
@@ -81,7 +82,8 @@ impl Backup {
     async fn run_restore(&self, id: Uuid, database: &mut MaintenanceGuard) -> Result<()> {
         let stage = self.stage(id);
         let target = self.target()?;
-        if let Some(journal) = self.read_journal()? {
+        let journal = self.read_journal()?;
+        if let Some(journal) = &journal {
             ensure!(
                 journal.id == id && journal.target == target,
                 "未完成恢复对应另一数据库"
@@ -89,10 +91,24 @@ impl Backup {
             match journal.phase {
                 Phase::Finished => return self.clear_restore(&stage),
                 Phase::Applying => return self.rollback(id, &stage, &target, database).await,
-                Phase::Prepared => self.clear_restore(&stage)?,
+                Phase::Prepared => {}
             }
         }
-        let mut prior = Catalog::load_locked(database).await?;
+        let mut prior = Catalog::load_locked(database)
+            .await
+            .context("无法核对恢复前的数据库。如果原版本仍有恢复任务，请先使用原版本完成恢复")?;
+        let requested = prior
+            .restore
+            .as_ref()
+            .is_some_and(|task| task.id == id && task.status == Status::Running);
+        if journal.is_some() {
+            // 写回失败状态后也可能中断。只清理已结束任务的暂存文件，禁止再次覆盖。
+            if !requested {
+                return self.clear_restore(&stage);
+            }
+            self.clear_stage(&stage)?;
+        }
+        ensure!(requested, "数据库中没有对应的待执行恢复任务");
         let record = prior.record_mut(id)?.clone();
         ensure!(record.status == Status::Completed, "只能恢复已完成的备份");
         self.mark(id, &target, Phase::Prepared)?;
@@ -134,12 +150,15 @@ impl Backup {
         let digest = record.sha256.clone().context("备份归档缺少摘要")?;
         let size = record.size;
         let engine = self.engine();
+        let backend = self.restore_backend();
         let extraction = stage.to_owned();
         tokio::task::spawn_blocking(move || {
-            archive::extract(&archive_path, &extraction, engine, size, &digest)
+            archive::extract(&archive_path, &extraction, engine, size, &digest)?;
+            sql::validate(&extraction.join(archive::DATABASE), backend)
         })
         .await??;
         database::dump(&self.args, &stage.join("rollback.sql")).await?;
+        self.validate_rollback(stage).await?;
         // 回滚 SQL 和阶段记录均落盘后，才允许写入目标数据库。
         sync_directory(stage)?;
         self.mark(record.id, target, Phase::Applying)?;
@@ -162,6 +181,7 @@ impl Backup {
         database: &mut MaintenanceGuard,
     ) -> Result<()> {
         ensure_private_directory(stage)?;
+        self.validate_rollback(stage).await?;
         database::restore(&self.args, &stage.join("rollback.sql"))
             .await
             .context("恢复原数据库失败，继续保留回滚点")?;
@@ -170,6 +190,23 @@ impl Backup {
         database.set_backup_catalog(&prior.encode()?).await?;
         self.mark(id, target, Phase::Finished)?;
         self.clear_restore(stage)
+    }
+
+    fn restore_backend(&self) -> Backend {
+        match self.args.database {
+            Driver::Sqlite => Backend::Sqlite,
+            Driver::Mysql => Backend::Mysql,
+            Driver::Postgres => Backend::Postgres,
+        }
+    }
+
+    /// 覆盖前确认回滚点可用。进程重启后再次检查，避免将旧版回滚点写入新库。
+    async fn validate_rollback(&self, stage: &Path) -> Result<()> {
+        let path = stage.join("rollback.sql");
+        let backend = self.restore_backend();
+        tokio::task::spawn_blocking(move || sql::validate(&path, backend))
+            .await?
+            .context("回滚点与当前数据库格式不匹配或已损坏。旧版本中断的恢复须使用原版本完成")
     }
 
     fn target(&self) -> Result<String> {
@@ -230,12 +267,17 @@ impl Backup {
     }
 
     fn clear_restore(&self, stage: &Path) -> Result<()> {
+        self.clear_stage(stage)?;
+        self.remove_plain_sql(&self.root.join(JOURNAL))
+    }
+
+    fn clear_stage(&self, stage: &Path) -> Result<()> {
         if exists(stage)? {
             ensure_private_directory(stage)?;
             fs::remove_dir_all(stage)?;
             sync_directory(&self.root)?;
         }
-        self.remove_plain_sql(&self.root.join(JOURNAL))
+        Ok(())
     }
 
     pub(super) fn remove_plain_sql(&self, path: &Path) -> Result<()> {

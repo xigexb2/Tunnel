@@ -3,7 +3,9 @@
 use super::{
     catalog::{Catalog, table_definition},
     connection::{MaintenanceConnection, MaintenanceSession, RuntimeConnection},
-    definition, indexes, runtime_state,
+    definition, indexes,
+    maintenance::recovery,
+    runtime_state,
 };
 use crate::Backend;
 use anyhow::{Context, Result, ensure};
@@ -63,6 +65,17 @@ pub(super) async fn startup(
         return Ok(State::Initializing);
     };
     if super::upgrade::supported(backend, &signature, ready) {
+        // 仅原版完整库可用原程序完成受控恢复，MySQL 升级中间态只能由当前版本续做。
+        if ready == 1 {
+            catalog.validate(recovery::SCHEMA, true)?;
+            ensure!(
+                session
+                    .fetch_optional(recovery::BLOCKING_SLOT_SQL, &[])
+                    .await?
+                    .is_none(),
+                "v0.0.3 数据库尚未完成受控恢复，请先使用原版 v0.0.3 程序完成受控恢复，再启动当前版本升级"
+            );
+        }
         return Ok(State::Upgrade);
     }
     let ready = check(&signature, ready)?;
