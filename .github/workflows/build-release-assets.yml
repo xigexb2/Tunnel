@@ -74,9 +74,9 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.release_target }}" = "aarch64-unknown-linux-musl" ]; then
-            cargo zigbuild --profile container --locked --target "${{ matrix.release_target }}" -p server -p client
+            cargo zigbuild --release --locked --target "${{ matrix.release_target }}" -p server -p client
           else
-            cargo build --profile container --locked --target "${{ matrix.release_target }}" -p server -p client
+            cargo build --release --locked --target "${{ matrix.release_target }}" -p server -p client
           fi
 
       - name: 打包发布制品
