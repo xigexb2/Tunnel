@@ -99,8 +99,7 @@ async fn accept_applications(
                         policy,
                         Some(&link),
                     ).await?;
-                    let _ = timeout(OPEN_BUDGET, acknowledged).await??;
-                    Ok(())
+                    traffic::confirm_delivery(acknowledged).await
                 });
             }
         }

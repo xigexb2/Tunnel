@@ -147,8 +147,7 @@ impl Application {
                 ),
             )
             .await?;
-            let _ = timeout(OPEN_BUDGET, &mut self.acknowledged).await??;
-            Ok(())
+            traffic::confirm_delivery(&mut self.acknowledged).await
         }
         .await;
         self.link.activity.touch();

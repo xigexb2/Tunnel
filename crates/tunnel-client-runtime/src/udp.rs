@@ -124,6 +124,21 @@ struct Peer {
     queue: mpsc::Sender<Vec<u8>>,
 }
 
+/// 监听仍绑定原端口时，先结束旧路由下的会话，再允许新数据报使用最新配置。
+async fn apply_route(
+    route: &mut watch::Receiver<Arc<VisitRoute>>,
+    applied: &mut Arc<VisitRoute>,
+    peers: &mut HashMap<SocketAddr, Peer>,
+    tasks: &mut JoinSet<SocketAddr>,
+) {
+    let latest = route.borrow_and_update().clone();
+    if !applied.same_scope(&latest) {
+        peers.clear();
+        tasks.shutdown().await;
+    }
+    *applied = latest;
+}
+
 pub(super) async fn visit(
     listener: UdpSocket,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
@@ -149,12 +164,7 @@ pub(super) async fn visit(
                     tasks.shutdown().await;
                     return Ok(());
                 }
-                let latest = route.borrow_and_update().clone();
-                if !applied.same_scope(&latest) {
-                    peers.clear();
-                    tasks.shutdown().await;
-                }
-                applied = latest;
+                apply_route(&mut route, &mut applied, &mut peers, &mut tasks).await;
             }
             Some(finished) = tasks.join_next_with_id() => match finished {
                 Ok((id, peer)) => {
@@ -177,6 +187,15 @@ pub(super) async fn visit(
                 if len > MAX_UDP {
                     continue;
                 }
+                // 检查变更后到实际收到报文之间，控制任务可能刚好更新了路由。
+                match route.has_changed() {
+                    Ok(true) => apply_route(&mut route, &mut applied, &mut peers, &mut tasks).await,
+                    Ok(false) => {}
+                    Err(_) => {
+                        tasks.shutdown().await;
+                        return Ok(());
+                    }
+                }
                 if let Some(slot) = peers.get(&peer) {
                     // 队列满时丢弃此数据报，避免一个来源阻塞其它来源。
                     match slot.queue.try_reserve() {
@@ -195,7 +214,7 @@ pub(super) async fn visit(
                 let first = Frame::Datagram(&buffer[..len]).encode();
                 let (queue, recv) = mpsc::channel(QUEUE_DEPTH);
                 let (route, identity, listener) =
-                    (route.borrow().clone(), identity.clone(), listener.clone());
+                    (applied.clone(), identity.clone(), listener.clone());
                 let task = tasks.spawn(async move {
                     if let Err(error) = forward(&identity, &route, &listener, peer, first, recv).await {
                         tracing::debug!(%error, "UDP 访问已结束");

@@ -18,6 +18,17 @@ use tunnel_transport::{self as wire, Socket};
 
 const CLOCK_CHECK: Duration = Duration::from_millis(250);
 
+/// 只有对端确认全部数据和 FIN 才算完整发送。对端提前停止读取时也会唤醒等待者。
+pub(super) async fn confirm_delivery(
+    stopped: impl Future<Output = Result<Option<quinn::VarInt>, quinn::StoppedError>>,
+) -> Result<()> {
+    let stop_code = timeout(Duration::from_secs(2), stopped)
+        .await
+        .context("等待 XTCP 发送确认超时")??;
+    ensure!(stop_code.is_none(), "XTCP 对端提前停止接收数据");
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Counts {
     pub(super) up: AtomicU64,

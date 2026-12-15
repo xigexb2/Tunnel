@@ -348,9 +348,7 @@ impl Direct {
                     } else {
                         bandwidth::bridge(&mut tcp, &mut stream, bandwidth, link.as_ref()).await?;
                     }
-                    // 等待对端确认本方向的 FIN，避免关闭端点时丢弃尚在途的数据。
-                    let _ = timeout(Duration::from_secs(2), stopped).await?;
-                    Ok(())
+                    traffic::confirm_delivery(stopped).await
                 } => result,
             }
         }
