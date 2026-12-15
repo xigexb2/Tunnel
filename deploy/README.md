@@ -70,17 +70,17 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 ### HTTPS 管理入口
 
-在同一台 Linux 主机上运行 Tunnel 和 Nginx。配置管理台域名和站点证书，监听 `443/TCP`，需要 HTTP/3 时再启用 `443/UDP`。运行目录准备就绪后，Tunnel 启动时自动创建 `/run/xigexb-tunnel/admin.sock`，Nginx 使用示例中的 `tunnel_admin` 上游接入。上游 `Host` 使用站点域名，`X-Forwarded-Proto` 设为 `https`，`X-Real-IP` 由 Nginx 用 `$remote_addr` 覆盖。通过此 HTTPS 入口登录时，Tunnel 自动设置安全 Cookie。 [Nginx 配置](nginx-console.conf)
+在同一台 Linux 主机上运行 Tunnel 和 Nginx。配置管理台域名和站点证书，监听 `443/TCP`，需要 HTTP/3 时再启用 `443/UDP`。Tunnel 通过 `9650/TCP` 提供管理台和管理 API，Nginx 使用示例中的 `tunnel_admin` 上游以 HTTP 回源。上游 `Host` 使用站点域名。通过此 HTTPS 入口登录时，公网 TLS 由 Nginx 终止，会话仍按 Tunnel 的 TCP 管理入口处理。 [Nginx 配置](nginx-console.conf)
 
-使用 TCP 回源时，将 `tunnel_admin` 中的后端地址设为 Tunnel 的 `9650/TCP`。Tunnel 以实际 TCP 对端作为客户端 IP，使用明文 HTTP 的会话 Cookie 策略。使用上面的管理套接字配置可保留浏览器来源地址，并让 Tunnel 生成带 `Secure` 属性的 Cookie。
+Tunnel 以实际 TCP 对端作为管理请求来源，使用 TCP 管理会话策略。
 
-为原生部署创建 `/run/xigexb-tunnel`，属主为 Tunnel 服务用户，属组为 Nginx 工作进程可访问的专用共享组。目录权限使用 `2750`，使 Tunnel 创建的 `0660` 套接字继承目录组。使用 Compose 时，在部署目录创建同样权限的 `run/`，属主为容器使用的 UID `10001`。在 Tunnel 容器挂载 `./run:/run/xigexb-tunnel`，在同机 Nginx 容器将同一宿主目录只读挂载到 `/run/xigexb-tunnel`。核对 Nginx 工作进程的有效组或附加组包含套接字所属组。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
+原生部署和 Compose 部署均无需创建或挂载 Unix 运行目录。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
 管理浏览器直连 `9650/TCP` 时使用 HTTP。公网 HTTPS 由 Nginx 使用站点证书终止，例如 Let’s Encrypt 签发的证书。通过防火墙将管理 TCP 访问限定到本机、反代或受信管理网络，同时为设备开放所需的 UDP 端口。
 
 设备领证使用网关的 PQC HTTP/3。将 `web_endpoint` 设为 `https://网关域名`，并让客户端能访问对应 UDP 端口。省略端口时使用 `9650/UDP`。服务端的 `admin` 设置同时决定管理 TCP 和领证 UDP 的监听地址及端口，自定义时在客户端填写实际可达的 UDP 端口。客户端先验证服务端证书。首次根证书领证还需要登记密钥和 CSR 持钥证明。后续使用设备身份领取传输口令及适用的 Tunnel CA 证书。
 
-业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到管理套接字。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
+业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到 Tunnel 的 `9650/TCP`。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
 在「穿透映射 → 路由穿透」从端口池选择已授权的业务端口，无需修改服务启动命令。HTTPS 透传、TCPMUX、WS、WSS 和 Web 反向代理可以共用 TCP 入口。启用首条路由时网关绑定端口，停用或删除最后一条时释放。桥接网络下要预先发布所选端口。 [端口复用示例](../docs/zh-cn/examples.md#在同一端口接入多种协议) · [TCPMUX 示例](../docs/zh-cn/examples.md#用-tcpmux-共享-tcp-入口)
 

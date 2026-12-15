@@ -16,7 +16,7 @@ Test the target from the provider host, then check that the mapping is enabled a
 
 ## Why was a mapping denied or a plugin update left pending?
 
-If server hooks are configured, check registration or access decisions in the gateway's operation history. An explicit denial from the Access hook returns 403 on a public HTTP route. Hook timeouts, unreachable loopback services, exhausted concurrency limits, and invalid responses return 503. For managed client plugins, compare the desired and applied revisions in device details, then check client logs, the loopback listener, and the mapping target. For a virtual network, also check TUN permissions, the STCP grant, and routing. [Hook source](../../crates/tunnel-gateway/src/server_hooks.rs) · [Virtual network example](examples.md#connect-two-devices-over-a-virtual-network)
+If server hooks are configured, check registration or access decisions in the gateway's operation history. An explicit denial from the Access hook returns 403 on a public HTTP route. Hook timeouts, unreachable loopback services, exhausted concurrency limits, and invalid responses return 503. For managed client plugins, compare the desired and applied revisions in device details, then check client logs, the configured listener address, and the mapping target. The address must be bindable in the client's network namespace. With Compose bridge networking, `127.0.0.1` refers only to the container. With `network_mode: host`, it refers to the host network namespace. For a virtual network, also check TUN permissions, the STCP grant, and routing. [Hook source](../../crates/tunnel-gateway/src/server_hooks.rs) · [Virtual network example](examples.md#connect-two-devices-over-a-virtual-network)
 
 ## How do I back up and restore a deployment?
 

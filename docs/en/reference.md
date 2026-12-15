@@ -78,7 +78,7 @@ To create a visitor tunnel, select source client A and its listen address and po
 
 On macOS, new TCP listeners for visitors, FRP and Neutrino reject ports held by an overlapping wildcard or specific address. If the operating system still holds the port in `TIME_WAIT`, retry after it is released.
 
-Nginx terminates public HTTPS. When proxying through `/run/xigexb-tunnel/admin.sock` on the same host, Nginx overwrites `X-Real-IP` with `$remote_addr`. Tunnel validates that header and uses `X-Forwarded-Proto: https` to set the `Secure` attribute on session cookies. With HTTP proxying to `9650/TCP`, Tunnel uses the actual TCP peer as the source and applies the cleartext HTTP cookie policy. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
+Nginx terminates public HTTPS and proxies HTTP to the server's `9650/TCP` listener. Tunnel uses the actual TCP peer as the source and applies the TCP management session policy. No Unix socket or runtime-directory mount is required. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Compatibility clients
 
