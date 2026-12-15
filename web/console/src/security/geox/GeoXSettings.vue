@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref } from 'vue'
 import { message, Switch } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import { proxyOptions, type DownloadProxy } from '../../settings/proxies/api'
@@ -13,6 +13,9 @@ const loading = ref(false)
 const saving = ref(false)
 const starting = ref(false)
 const error = ref('')
+const saveError = ref('')
+const submitted = ref(false)
+const invalid = computed(() => submitted.value && draft.value ? validation(draft.value) : undefined)
 const proxyError = ref('')
 const lifetime = new AbortController()
 let polling: ReturnType<typeof setTimeout> | undefined
@@ -93,39 +96,59 @@ async function loadProxyChoices() {
 }
 
 function validation(settings: GeoSettings) {
-  if (!Number.isInteger(settings.update_interval_minutes) || settings.update_interval_minutes < 30) {
-    return '请输入不少于 30 分钟的整数更新间隔。'
+  if (settings.enabled && settings.auto_update && !validInterval(settings.update_interval_minutes)) {
+    return { id: 'geox-interval', message: '更新间隔须为 30 至 4294967295 分钟的整数。' }
   }
   for (const file of geoFiles) {
+    const source = settings.urls[file.key].trim()
     try {
-      const url = new URL(settings.urls[file.key])
-      if (url.protocol === 'https:' && !url.username && !url.password && !url.hash) continue
+      const url = new URL(source)
+      if (url.protocol === 'https:' && !url.username && !url.password && !source.includes('#')) continue
     } catch {
       // 使用字段名反馈地址格式错误。
     }
-    return '请输入有效的 ' + file.name + ' HTTPS 下载地址。'
+    return { id: 'geox-url-' + file.key, message: '请输入有效的 ' + file.name + ' HTTPS 下载地址，不能包含用户名、密码或片段。' }
   }
+}
+
+function validInterval(minutes: number) {
+  return Number.isInteger(minutes) && minutes >= 30 && minutes <= 0xffff_ffff
+}
+
+function fieldFeedback(id: string) {
+  return invalid.value?.id === id ? { validateStatus: 'error', help: invalid.value.message } as const : {}
 }
 
 async function save() {
   if (!props.canManage || !draft.value || busy.value || !dirty.value) return
-  const settings = copy(draft.value)
-  settings.proxy_id ||= null
-  for (const file of geoFiles) settings.urls[file.key] = settings.urls[file.key].trim()
-  const feedback = validation(settings)
-  if (feedback) {
-    error.value = feedback
+  error.value = ''
+  saveError.value = ''
+  submitted.value = true
+  // 手机端保存按钮与输入框可能相隔多屏，定位到当前首个可修正字段。
+  const issue = invalid.value
+  if (issue) {
+    await nextTick()
+    const field = document.getElementById(issue.id)
+    field?.focus({ preventScroll: true })
+    field?.scrollIntoView({ block: 'center' })
     return
   }
+  const settings = copy(draft.value)
+  // 清空间隔后关闭自动更新时，保留上次有效间隔，避免提交已禁用的空值。
+  if (!validInterval(settings.update_interval_minutes) && response.value) {
+    settings.update_interval_minutes = response.value.settings.update_interval_minutes
+  }
+  settings.proxy_id ||= null
+  for (const file of geoFiles) settings.urls[file.key] = settings.urls[file.key].trim()
   saving.value = true
-  error.value = ''
   // 写入前废弃正在处理的旧快照，避免它覆盖保存后的设置。
   stopPolling()
   try {
     accept(await saveGeoSettings(settings, lifetime.signal), true)
+    submitted.value = false
     message.success('GeoX 设置已保存')
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof ApiError ? reason.message : '无法保存 GeoX 设置，请重试。'
+    if (!lifetime.signal.aborted) saveError.value = reason instanceof ApiError ? reason.message : '无法保存 GeoX 设置，请重试。'
     resumePolling(4000)
   } finally {
     saving.value = false
@@ -176,7 +199,7 @@ onScopeDispose(() => {
       </div>
       <a-alert v-if="response.status.error" type="warning" show-icon :message="response.status.error" />
 
-      <a-form :model="draft" layout="vertical" @finish="save">
+      <a-form :model="draft" layout="vertical" novalidate @finish="save">
         <fieldset class="geo-fieldset" :disabled="!canManage || busy">
           <legend>更新设置</legend>
           <div class="schedule-grid">
@@ -186,7 +209,8 @@ onScopeDispose(() => {
             <a-form-item label="自动更新" html-for="geox-auto">
               <Switch id="geox-auto" v-model:checked="draft.auto_update" :disabled="!canManage || busy || !draft.enabled" />
             </a-form-item>
-            <a-form-item label="更新间隔" html-for="geox-interval" extra="最短 30 分钟，默认 24 小时。" required>
+            <a-form-item label="更新间隔" html-for="geox-interval" extra="最短 30 分钟，默认 24 小时。" required
+              v-bind="fieldFeedback('geox-interval')">
               <a-input-number id="geox-interval" v-model:value="draft.update_interval_minutes" :min="30" :precision="0"
                 :disabled="!canManage || busy || !draft.enabled || !draft.auto_update" addon-after="分钟" />
             </a-form-item>
@@ -204,7 +228,8 @@ onScopeDispose(() => {
         <fieldset class="geo-fieldset" :disabled="!canManage || busy">
           <legend>数据下载地址</legend>
           <div v-for="file in geoFiles" :key="file.key" class="source-row">
-            <a-form-item :label="file.name + ' · ' + file.filename" :html-for="'geox-url-' + file.key" :extra="file.purpose" required>
+            <a-form-item :label="file.name + ' · ' + file.filename" :html-for="'geox-url-' + file.key" :extra="file.purpose" required
+              v-bind="fieldFeedback('geox-url-' + file.key)">
               <a-input :id="'geox-url-' + file.key" v-model:value="draft.urls[file.key]" type="url" :maxlength="2048"
                 :disabled="!canManage || busy" autocomplete="off" />
             </a-form-item>
@@ -213,6 +238,7 @@ onScopeDispose(() => {
           </div>
         </fieldset>
 
+        <a-alert v-if="saveError && dirty" type="error" show-icon :message="saveError" />
         <div v-if="canManage" class="form-actions">
           <a-button :disabled="busy" @click="resetUrls">恢复全部默认地址</a-button>
           <a-button type="primary" html-type="submit" :loading="saving" :disabled="busy || !dirty">保存设置</a-button>

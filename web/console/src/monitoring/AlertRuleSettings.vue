@@ -4,6 +4,8 @@ import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import { api, type Client, type Mapping } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
+import HistoryRecords from '../history/HistoryRecords.vue'
+import RuleCard from '../notifications/RuleCard.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import RuleEditor from '../notifications/RuleEditor.vue'
 import { eventLabels, type Channel, type EventKind, type Rule } from '../notifications/api'
@@ -109,27 +111,34 @@ onUnmounted(() => lifetime.abort())
           <label>事件 <a-select v-model:value="event" :options="eventOptions" allow-clear placeholder="全部事件" /></label>
           <label>状态 <a-select v-model:value="status" :options="statuses" allow-clear placeholder="全部状态" /></label>
         </div>
-        <business-table :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="没有符合筛选条件的规则" :first-row="((page) - 1) * (pageSize)">
-          <vxe-column field="name" title="名称" min-width="138" class-name="wrap-table-cell" />
-          <vxe-column title="事件" min-width="145" class-name="wrap-table-cell">
-            <template #default="{ row }">{{ eventLabel(row.event_type) }}</template>
-          </vxe-column>
-          <vxe-column title="范围" min-width="118" class-name="wrap-table-cell">
-            <template #default="{ row }">{{ scopeName(row) }}</template>
-          </vxe-column>
-          <vxe-column title="阈值" min-width="172" class-name="wrap-table-cell">
-            <template #default="{ row }">{{ threshold(row) }}</template>
-          </vxe-column>
-          <vxe-column title="状态" width="90">
-            <template #default="{ row }"><a-tag :color="row.enabled ? 'success' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
-          </vxe-column>
-          <vxe-column title="操作" width="126" fixed="right">
-            <template #default="{ row }">
-              <a-button type="link" @click="draft = row">编辑</a-button>
-              <a-button type="link" danger @click="removal = row">删除</a-button>
-            </template>
-          </vxe-column>
-        </business-table>
+        <HistoryRecords :items="visibleRows" :row-key="row => row.id" :loading="busy" empty="没有符合筛选条件的规则" :table-min-width="882">
+          <template #table>
+            <business-table :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="没有符合筛选条件的规则" :first-row="((page) - 1) * (pageSize)">
+              <vxe-column field="name" title="名称" min-width="138" class-name="wrap-table-cell" />
+              <vxe-column title="事件" min-width="145" class-name="wrap-table-cell">
+                <template #default="{ row }">{{ eventLabel(row.event_type) }}</template>
+              </vxe-column>
+              <vxe-column title="范围" min-width="118" class-name="wrap-table-cell">
+                <template #default="{ row }">{{ scopeName(row) }}</template>
+              </vxe-column>
+              <vxe-column title="阈值" min-width="172" class-name="wrap-table-cell">
+                <template #default="{ row }">{{ threshold(row) }}</template>
+              </vxe-column>
+              <vxe-column title="状态" width="90">
+                <template #default="{ row }"><a-tag :color="row.enabled ? 'success' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template>
+              </vxe-column>
+              <vxe-column title="操作" width="126" fixed="right">
+                <template #default="{ row }">
+                  <a-button type="link" @click="draft = row">编辑</a-button>
+                  <a-button type="link" danger @click="removal = row">删除</a-button>
+                </template>
+              </vxe-column>
+            </business-table>
+          </template>
+          <template #record="{ row }">
+            <RuleCard :rule="row" :resource="scopeName(row)" can-configure @edit="draft = row" @remove="removal = row" />
+          </template>
+        </HistoryRecords>
         <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="busy" @change="setPage" />
       </a-tab-pane>
     </a-tabs>

@@ -36,6 +36,10 @@ const emit = defineEmits<{
 }>()
 const state = useConsole()
 const tab = ref(props.detailsTab)
+// 权限变化时销毁旧编辑器及其弹窗，重新按当前权限获取可见配置。
+const canConfigure = computed(() => state.can('mappings.configure'))
+const canConfigureVisitors = computed(() => state.can('mappings.configureVisitors'))
+const editorKey = computed(() => `${props.mapping.path}:${canConfigure.value}`)
 const serverDirect = computed(() => props.mapping.provider === SERVER_PROVIDER)
 const providerLabel = computed(() => serverDirect.value ? SERVER_PROVIDER_LABEL : props.devices.find(device => device.id === props.mapping.provider)?.label ?? props.mapping.provider)
 const traffic = computed(() => {
@@ -94,16 +98,15 @@ const traffic = computed(() => {
         </a-descriptions>
       </a-tab-pane>
       <a-tab-pane v-if="mapping.port == null && state.can('page.mappings')" key="access" tab="访问授权">
-        <MappingVisitorAccess :key="mapping.path" :mapping="mapping" :can-configure="state.can('mappings.configureVisitors')"
+        <MappingVisitorAccess :key="editorKey + ':' + canConfigureVisitors" :mapping="mapping" :can-configure="canConfigureVisitors"
           :devices="devices" :mappings="state.mappings" @history="emit('history', $event)" />
       </a-tab-pane>
       <a-tab-pane v-if="mapping.port != null" key="backends" tab="健康检查与负载">
-        <NativeRouteBackends :key="mapping.path" :mapping="mapping" :devices="devices"
-          :can-configure="state.can('mappings.configure')" />
+        <NativeRouteBackends :key="editorKey" :mapping="mapping" :devices="devices" :can-configure="canConfigure" />
       </a-tab-pane>
       <a-tab-pane key="traffic" tab="限速与配额">
-        <MappingBandwidth :key="mapping.path" :mapping="mapping" :can-configure="state.can('mappings.configure')" />
-        <MappingQuota :key="mapping.path" :mapping="mapping" :can-configure="state.can('mappings.configure')" />
+        <MappingBandwidth :key="editorKey + ':bandwidth'" :mapping="mapping" :can-configure="canConfigure" />
+        <MappingQuota :key="editorKey + ':quota'" :mapping="mapping" :can-configure="canConfigure" />
       </a-tab-pane>
       <a-tab-pane v-if="state.can('page.configurationHistory')" key="changes" tab="配置记录">
         <ConfigurationHistory :locked-filters="{ kind: 'mapping', resource: mapping.path }" />

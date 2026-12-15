@@ -283,7 +283,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       :busy="busy" @close="dialog = null">
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
-        <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" maxlength="120" /></a-form-item>
+        <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" :maxlength="120" /></a-form-item>
 
         <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path" required
           extra="每一段可用英文字母、数字、短横线和下划线。">
@@ -343,7 +343,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           <a-select id="new-client-type" aria-label="客户端类型" v-model:value="newDevice.client_type" :options="typeOptions" />
         </a-form-item>
         <a-form-item label="客户端名称" html-for="new-client-label" required>
-          <a-input id="new-client-label" v-model:value="newDevice.label" maxlength="120" />
+          <a-input id="new-client-label" v-model:value="newDevice.label" :maxlength="120" />
         </a-form-item>
         <ClientAccessFields v-if="newDevice.client_type === 'native'" v-model="newDevice.access" :disabled="busy" />
       </a-form>

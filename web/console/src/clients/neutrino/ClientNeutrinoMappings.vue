@@ -5,7 +5,7 @@
   since: 0.0.2
 -->
 <script setup lang="ts">
-import { onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { Popconfirm as APopconfirm } from 'ant-design-vue'
 import { ApiError, api } from '../../api'
 import { useConsole } from '../../store'
@@ -14,6 +14,13 @@ import NeutrinoMappings from '../../compat-clients/NeutrinoMappings.vue'
 
 const props = defineProps<{ clientId: string; legacy: boolean }>()
 const state = useConsole()
+// 编辑入口权限变化后重建表单，撤销仍打开的新增、编辑或删除确认框。
+const mappingAccess = computed(() => ({
+  canCreate: state.can('mappings.create'),
+  canEdit: state.can('mappings.edit'),
+  canDelete: state.can('mappings.delete'),
+}))
+const editorKey = computed(() => Object.values(mappingAccess.value).join(':'))
 const error = ref('')
 const busy = ref(false)
 const data = ref<Snapshot>()
@@ -78,8 +85,8 @@ onScopeDispose(() => current?.abort())
       <template #action><a-button size="small" :disabled="busy" @click="request()">刷新</a-button></template>
     </a-alert>
     <a-spin :spinning="busy">
-      <NeutrinoMappings v-if="data" :provider-id="clientId" :mappings="data.mappings" :disabled="busy" :save="save" :save-error="error"
-        :can-create="state.can('mappings.create')" :can-edit="state.can('mappings.edit')" :can-delete="state.can('mappings.delete')"
+      <NeutrinoMappings v-if="data" :key="editorKey" v-bind="mappingAccess" :provider-id="clientId"
+        :mappings="data.mappings" :disabled="busy" :save="save" :save-error="error"
       />
     </a-spin>
     <a-alert v-if="legacy && data?.legacy_count" type="info" show-icon :message="`已关联 ${data.legacy_count} 条旧版中微子凭据`">

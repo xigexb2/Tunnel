@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { ApiError, api, type Mapping } from '../api'
 import {
@@ -29,6 +29,8 @@ const expectedRevision = ref<string>()
 const probe = reactive<SecurityProbe>({ ip: '', protocol: 'tcp', localPort: undefined })
 const protocolOptions = securityProtocols.map(value => ({ value, label: value.toUpperCase() }))
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
+// 预览结果只适用于上次提交的来源、协议和端口。
+watch(probe, () => { decision.value = undefined })
 const binding = reactive({ path: '', group: '', previousGroup: '' })
 const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, default_action: 'deny', rules: [] })
 const presets = [
@@ -302,14 +304,14 @@ function refreshAfterAction() {
       </a-form>
       <a-form v-else-if="dialog === 'preview'" :model="probe" layout="vertical" @finish="submit">
         <a-form-item label="来源 IP" html-for="security-preview-source" required>
-          <a-input id="security-preview-source" v-model:value="probe.ip" placeholder="例如 192.0.2.10" :disabled="busy" @update:value="decision = undefined" />
+          <a-input id="security-preview-source" v-model:value="probe.ip" placeholder="例如 192.0.2.10" :disabled="busy" />
         </a-form-item>
         <a-form-item label="业务协议" html-for="security-preview-protocol" required>
-          <a-select id="security-preview-protocol" v-model:value="probe.protocol" :options="protocolOptions" :disabled="busy" @update:value="decision = undefined" />
+          <a-select id="security-preview-protocol" v-model:value="probe.protocol" :options="protocolOptions" :disabled="busy" />
         </a-form-item>
         <a-form-item label="网关入口的本地端口" extra="填写网关实际收到连接的端口。留空时，仅按协议和来源判断，不匹配端口限定规则。">
           <a-input-number v-model:value="probe.localPort" aria-label="要预览的网关入口端口"
-            :min="1" :max="65535" :precision="0" :disabled="busy" @update:value="decision = undefined" />
+            :min="1" :max="65535" :precision="0" :disabled="busy" />
         </a-form-item>
         <p v-if="decision" role="status">
           <a-tag :color="decision.action === 'allow' ? 'green' : 'red'">{{ actionLabel(decision.action) }}</a-tag>

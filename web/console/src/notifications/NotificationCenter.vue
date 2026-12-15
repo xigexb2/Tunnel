@@ -5,6 +5,8 @@ import { Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import type { Client, Mapping } from '../api'
 import ConsoleIcon from '../layout/ConsoleIcon.vue'
 import ListPagination from '../lists/ListPagination.vue'
+import HistoryRecords from '../history/HistoryRecords.vue'
+import RuleCard from './RuleCard.vue'
 import RecordTime from '../lists/RecordTime.vue'
 import ChannelDetailsDialog from './ChannelDetailsDialog.vue'
 import ChannelEditor from './ChannelEditor.vue'
@@ -71,18 +73,34 @@ function retryDelivery(delivery: Delivery) {
           <a-select v-model:value="channelEnabled" :options="enabledOptions" placeholder="渠道状态" aria-label="渠道状态" allow-clear />
         </div>
         <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!enabled" @click="channelDialog = null">新建渠道</a-button></div>
-        <business-table :data="channelPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无通知渠道" :first-row="((channelPage.page) - 1) * (channelPage.pageSize)">
-          <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
-          <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ notificationChannelLabel(row.kind) }}</template></vxe-column>
-          <vxe-column title="状态" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-          <vxe-column title="操作" :width="canConfigure ? 144 : 84" fixed="right">
-            <template #default="{ row }">
-              <a-button type="link" @click="channelDetails = row">详情</a-button>
-              <a-button v-if="canConfigure" type="link" :aria-label="`测试渠道 ${row.name}`"
+        <HistoryRecords :items="channelPage.visibleRows" :row-key="row => row.id" :loading="!ready && loading" empty="暂无通知渠道" :table-min-width="600">
+          <template #table>
+            <business-table :data="channelPage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无通知渠道" :first-row="((channelPage.page) - 1) * (channelPage.pageSize)">
+              <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
+              <vxe-column title="类型" min-width="120"><template #default="{ row }">{{ notificationChannelLabel(row.kind) }}</template></vxe-column>
+              <vxe-column title="状态" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
+              <vxe-column title="操作" :width="canConfigure ? 144 : 84" fixed="right">
+                <template #default="{ row }">
+                  <a-button type="link" @click="channelDetails = row">详情</a-button>
+                  <a-button v-if="canConfigure" type="link" :aria-label="`测试渠道 ${row.name}`"
+                    :loading="actionKey === row.id" :disabled="!enabled || !row.enabled || Boolean(actionKey)" @click="submit(row.id, false)">测试</a-button>
+                </template>
+              </vxe-column>
+            </business-table>
+          </template>
+          <template #record="{ row }">
+            <div class="history-record-header">
+              <strong class="channel-title">{{ row.name }}</strong>
+              <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
+            </div>
+            <div class="channel-actions">
+              <span>{{ notificationChannelLabel(row.kind) }}</span>
+              <a-button type="link" size="small" :aria-label="'渠道详情 ' + row.name" @click="channelDetails = row">详情</a-button>
+              <a-button v-if="canConfigure" type="link" size="small" :aria-label="'测试渠道 ' + row.name"
                 :loading="actionKey === row.id" :disabled="!enabled || !row.enabled || Boolean(actionKey)" @click="submit(row.id, false)">测试</a-button>
-            </template>
-          </vxe-column>
-        </business-table>
+            </div>
+          </template>
+        </HistoryRecords>
         <ListPagination :page="channelPage.page" :page-size="channelPage.pageSize" :total="channelPage.total" @change="channelPage.setPage" />
       </a-tab-pane>
       <a-tab-pane key="rules" tab="告警规则">
@@ -92,25 +110,33 @@ function retryDelivery(delivery: Delivery) {
           <a-select v-model:value="ruleEnabled" :options="enabledOptions" placeholder="规则状态" aria-label="规则状态" allow-clear />
         </div>
         <div v-if="canConfigure" class="actions"><a-button type="primary" :disabled="!ready" @click="ruleDialog = null">新建规则</a-button></div>
-        <business-table :data="rulePage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警规则" :first-row="((rulePage.page) - 1) * (rulePage.pageSize)">
-          <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
-          <vxe-column title="事件" min-width="136" class-name="wrap-table-cell">
-            <template #default="{ row }">
-              {{ notificationEventLabel(row.event_type) }}
-              <span v-if="row.event_type === domainCertificateEvent"> · 提前 {{ row.policy?.certificate_expiry_days ?? defaultExpiryDays }} 天</span>
-            </template>
-          </vxe-column>
-          <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
-          <vxe-column title="渠道数" width="78"><template #default="{ row }">{{ row.channel_ids.length }}</template></vxe-column>
-          <vxe-column title="状态" min-width="95"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-          <vxe-column title="静默至" min-width="130"><template #default="{ row }">{{ row.mute_until * 1000 > Date.now() ? when(row.mute_until) : '—' }}</template></vxe-column>
-          <vxe-column v-if="canConfigure" title="操作" width="138" fixed="right">
-            <template #default="{ row }">
-              <a-button type="link" @click="ruleDialog = row">编辑</a-button>
-              <a-button type="link" danger @click="confirmRuleRemoval(row)">删除</a-button>
-            </template>
-          </vxe-column>
-        </business-table>
+        <HistoryRecords :items="rulePage.visibleRows" :row-key="row => row.id" :loading="!ready && loading" empty="暂无告警规则" :table-min-width="970">
+          <template #table>
+            <business-table :data="rulePage.visibleRows" :loading="!ready && loading" :row-config="{ keyField: 'id' }" empty-text="暂无告警规则" :first-row="((rulePage.page) - 1) * (rulePage.pageSize)">
+              <vxe-column field="name" title="名称" min-width="135" class-name="wrap-table-cell" />
+              <vxe-column title="事件" min-width="136" class-name="wrap-table-cell">
+                <template #default="{ row }">
+                  {{ notificationEventLabel(row.event_type) }}
+                  <span v-if="row.event_type === domainCertificateEvent"> · 提前 {{ row.policy?.certificate_expiry_days ?? defaultExpiryDays }} 天</span>
+                </template>
+              </vxe-column>
+              <vxe-column title="资源" min-width="140" class-name="wrap-table-cell"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
+              <vxe-column title="渠道数" width="78"><template #default="{ row }">{{ row.channel_ids.length }}</template></vxe-column>
+              <vxe-column title="状态" min-width="95"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
+              <vxe-column title="静默至" min-width="130"><template #default="{ row }">{{ row.mute_until * 1000 > Date.now() ? when(row.mute_until) : '—' }}</template></vxe-column>
+              <vxe-column v-if="canConfigure" title="操作" width="138" fixed="right">
+                <template #default="{ row }">
+                  <a-button type="link" @click="ruleDialog = row">编辑</a-button>
+                  <a-button type="link" danger @click="confirmRuleRemoval(row)">删除</a-button>
+                </template>
+              </vxe-column>
+            </business-table>
+          </template>
+          <template #record="{ row }">
+            <RuleCard :rule="row" :resource="resourceLabel(row)" :can-configure="canConfigure"
+              @edit="ruleDialog = row" @remove="confirmRuleRemoval(row)" />
+          </template>
+        </HistoryRecords>
         <ListPagination :page="rulePage.page" :page-size="rulePage.pageSize" :total="rulePage.total" @change="rulePage.setPage" />
       </a-tab-pane>
       <a-tab-pane key="alerts" tab="告警实例">
@@ -205,6 +231,10 @@ function retryDelivery(delivery: Delivery) {
 
 <style scoped>
 .notification-toolbar { display: flex; justify-content: flex-end; }
+.channel-title { min-inline-size: 0; flex: 1 1 130px; overflow-wrap: anywhere; }
+.channel-actions { display: flex; align-items: center; gap: 12px; margin-block-start: 6px; color: var(--console-muted); }
+.channel-actions span { margin-inline-end: auto; }
+.channel-actions .ant-btn { block-size: 36px; min-inline-size: 48px; }
 .record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-block-start: 4px; color: var(--console-muted); font-size: 12px; }
 .notification-panel :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-inline-start: clamp(12px, 4vw, 26px); }
 .notification-panel > .ant-alert { margin-top: 12px; }
