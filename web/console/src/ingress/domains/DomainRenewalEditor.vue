@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
-import { dnsProviders, type DnsCredentials, type DnsProvider, type RenewalPolicy, type RenewalPolicyInput } from './certificate-renewal-api'
+import { dnsProviders, type DnsCredentials, type RenewalPolicy, type RenewalPolicyInput } from './certificate-renewal-api'
 
 const props = defineProps<{ policy?: RenewalPolicy; available: boolean; busy: boolean }>()
 const emit = defineEmits<{ save: [input: RenewalPolicyInput & { credentials?: DnsCredentials }]; dirty: [value: boolean]; cancel: [] }>()
