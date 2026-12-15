@@ -43,10 +43,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 在离线目录生成 ML-DSA-87 根证书和私钥
-    InitPkiRoot {
-        #[arg(long)]
-        output: PathBuf,
+    /// 一键生成根 CA，已有 root.pem 或 root.key 时拒绝覆盖
+    InitCa {
+        #[arg(
+            long,
+            env = "TUNNEL_CERT_PATH",
+            default_value = "cert",
+            value_name = "DIR"
+        )]
+        tunnel_cert_path: PathBuf,
     },
     /// 使用部署方已有的离线根 CA 签发在线中间 CA
     InitPki {
@@ -168,9 +173,14 @@ fn export_openapi() -> Result<()> {
 async fn execute(command: Command) -> Result<()> {
     match command {
         Command::ExportOpenapi => export_openapi(),
-        Command::InitPkiRoot { output } => {
+        Command::InitCa {
+            tunnel_cert_path: output,
+        } => {
             let fingerprint = pki::generate_root(&output)?;
-            println!("离线根 CA 指纹 [{fingerprint}]");
+            println!(
+                "根 CA 已生成于 {}，指纹 [{fingerprint}]。仅分发 root.pem，请妥善保管 root.key。",
+                output.display()
+            );
             Ok(())
         }
         Command::InitPki { pki, offline_root } => {

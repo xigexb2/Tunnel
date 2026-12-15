@@ -1,6 +1,6 @@
 //! 根 CA 文件用于首次签发和同根轮换，私钥只在生成 Tunnel CA 时读取。
 
-use super::{TrustStageResult, ca, parse, pem_cert, write_material, write_stage};
+use super::{TrustStageResult, ca, parse, pem_cert, write_stage};
 use crate::{fingerprint, issuer_params, named_ca, now, pqc, pqc_certificates};
 use anyhow::{Context, Result, ensure};
 use rcgen::{BasicConstraints, IsCa, KeyUsagePurpose, PublicKeyData};
@@ -122,21 +122,49 @@ fn root_certificate(pem: &str) -> Result<CertificateDer<'static>> {
 
 /// 离线生成根证书和 PKCS #8 私钥，并返回根证书指纹。
 pub fn generate_root(output: &Path) -> Result<String> {
+    ensure!(!output.as_os_str().is_empty(), "证书目录不能为空");
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(output)
+        .with_context(|| format!("创建根 CA 目录 {}", output.display()))?;
+    for name in ["root.key", "root.pem"] {
+        match output.join(name).symlink_metadata() {
+            Ok(_) => anyhow::bail!("证书目录已有 {name}，拒绝覆盖"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("检查根 CA 目录"),
+        }
+    }
     let key_pair = pqc::CertificateKey::new(None)?;
-    let mut params = named_ca("Tunnel Root CA", 3650, &key_pair);
+    let mut params = named_ca("Tunnel Root CA", 36_500, &key_pair);
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.serial_number = Some(rcgen::SerialNumber::from_slice(&rand::random::<[u8; 16]>()));
     let certificate = params.self_signed(&key_pair)?;
     let pem = certificate.pem();
     let private_key = Zeroizing::new(key_pair.serialize_pem()?);
-    write_material(
-        output,
-        &[
-            ("root.pem", pem.as_bytes()),
-            ("root.key", private_key.as_bytes()),
-        ],
-    )?;
+    // 挂载点不能整体重命名。同目录暂存后以硬链接独占发布，两个并发命令只能有一个取得私钥文件名。
+    let staging = output.join(format!(".init-{}", crate::random_secret()));
+    fs::create_dir(&staging).context("创建根 CA 暂存目录")?;
+    let result = (|| -> Result<()> {
+        crate::write_new(&staging.join("root.key"), private_key.as_bytes())?;
+        crate::write_new(&staging.join("root.pem"), pem.as_bytes())?;
+        let key = output.join("root.key");
+        fs::hard_link(staging.join("root.key"), &key)
+            .context("发布 root.key 失败，请确认文件不存在且目录支持硬链接")?;
+        if let Err(error) = fs::hard_link(staging.join("root.pem"), output.join("root.pem")) {
+            fs::remove_file(key).context("撤销本次生成的 root.key")?;
+            return Err(error).context("发布 root.pem 失败");
+        }
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&staging);
+    result?;
+    cleanup.context("清理根 CA 暂存目录")?;
+    #[cfg(unix)]
+    File::open(output)?.sync_all()?;
     Ok(fingerprint(certificate.der().as_ref()))
 }
 

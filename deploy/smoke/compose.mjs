@@ -58,11 +58,11 @@ function configure(label, server, client) {
   const project = `${basename(work)}-${label}`.toLowerCase()
   const pki = fixtureDirectory(join(directory, 'pki'))
   const state = fixtureDirectory(join(directory, 'server-data'))
-  const backups = fixtureDirectory(join(directory, 'backups'))
   const identity = fixtureDirectory(join(directory, 'client-data'))
   const fixturePath = `${directory}:${directory}`
+  // 用待验镜像生成两套独立的测试材料，上一版无需实现新命令。
   const signer = args => docker(['run', '--rm', '--network', 'none', '--pull', 'never',
-    '--user', '0:0', '-v', fixturePath, server.tag, ...args])
+    '--user', '0:0', '-v', fixturePath, images[0].tag, ...args])
   const authorities = createAuthorities(pki, signer)
   chownSync(authorities.certPath, 10001, 10001)
   for (const name of ['root.pem', 'issuer.pem', 'issuer.key']) {
@@ -90,8 +90,8 @@ function configure(label, server, client) {
     volumes: [`${file}:/app/app.yml:ro`, `${path}:${path}:rw`, `${target}:ro`],
   })
   const serverService = settings(server, serverFile, state, `${authorities.certPath}:/app/cert`)
-  serverService.volumes.push(`${backups}:${backups}:rw`, `${join(directory, 'server-logs')}:${join(directory, 'server-logs')}:rw`)
-  serverService.environment = { TUNNEL_INIT_ADMIN_PASSWORD: null, TUNNEL_BACKUP_DIR: backups }
+  serverService.volumes.push(`${join(directory, 'server-logs')}:${join(directory, 'server-logs')}:rw`)
+  serverService.environment = { TUNNEL_INIT_ADMIN_PASSWORD: null }
   const clientService = settings(client, clientFile, identity, `${authorities.root}:/app/cert/root.pem`)
   const clientLog = fixtureDirectory(join(directory, 'client-logs'))
   clientService.volumes.push(`${clientLog}:${clientLog}:rw`)

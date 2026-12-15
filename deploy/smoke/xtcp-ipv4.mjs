@@ -94,7 +94,7 @@ try {
   const [web, control, relay, visitor, kcp, discard] = ports(gateway, 6, host)
   const session = admin(`http://${host}:${web}`)
   const address = port => `${host}:${port}`
-  gateway.run(gateway.path('server'), 'init-pki-root', '--output', gateway.path('offline'))
+  gateway.run(gateway.path('server'), 'init-ca', '--tunnel-cert-path', gateway.path('offline'))
   gateway.run(gateway.path('server'), 'init-pki', '--pki', gateway.path('pki'), '--offline-root', gateway.path('offline'))
   const root = gateway.run('cat', gateway.path('pki') + '/root.pem')
 

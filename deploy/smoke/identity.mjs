@@ -26,7 +26,7 @@ export function createAuthorities(work, pqcServer) {
   const certPath = join(work, 'cert')
   const run = typeof pqcServer === 'function' ? pqcServer : args =>
     execFileSync(pqcServer, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-  run(['init-pki-root', '--output', offline])
+  run(['init-ca', '--tunnel-cert-path', offline])
   run(['init-pki', '--pki', certPath, '--offline-root', offline])
   ssl([...req, '-x509', '-days', '3650', '-subj', '/CN=Web smoke root', '-addext',
     'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
