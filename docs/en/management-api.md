@@ -36,6 +36,37 @@ Use `GET /api/v1/public-routes/ports` for the account's available shared ports a
 
 [Web Reverse Proxy](reference.md#web-reverse-proxy) uses `config.kind: "http"`. Set the upstream protocols in `target` and `backends[].target`. Select [Server direct](reference.md#server-direct) with `config.provider: "server"`. Regular users with resource configuration permissions can manage authorized routes. Administrators register domains and upload certificates. The browser [converts Nginx and Pingora YAML files](examples.md#import-and-export-web-routes) locally and submits structured configuration when saving.
 
+## Target health checks and alert rules
+
+This example shows the value of the `health_check` field. See [Target health checks](reference.md#target-health-checks) for other modes and limits.
+
+```json
+{
+  "kind": "https",
+  "interval_seconds": 10,
+  "timeout_seconds": 3,
+  "failure_threshold": 3,
+  "recovery_threshold": 2,
+  "max_latency_ms": 800,
+  "path": "/health",
+  "expected_statuses": [200],
+  "body_contains": "service=ready",
+  "body_not_contains": "maintenance"
+}
+```
+
+This example uses the default GET method. A 200 response must still meet the [body and latency requirements](operations.md#detect-application-failures-with-http-200). Remove both body conditions when switching to `"method": "HEAD"`.
+
+| Update endpoint | Check field and other inputs | When the field is omitted |
+| --- | --- | --- |
+| `PUT /api/v1/native-route-backends/{path}` | `health_check` alongside `backends` | Preserve the existing check |
+| `PUT /api/v1/public-routes/{id}` | `config.health_check` in the full configuration, plus `revision` | Remove the check |
+| `PUT /api/v1/route-ingresses/{id}/paths/{path_id}` | `health_check` alongside path settings and `revision` | Preserve the existing check |
+
+Explicit `null` removes the check on all three endpoints. Include all additional native backends you want to retain. An empty array removes them. Read-only responses hide the check path, headers, body conditions, certificate verification name, and UDP payloads.
+
+Create an [alert rule](operations.md#configure-alerts) with `POST /api/v1/alert-rules`. For `event_type` set to `native_target_unhealthy`, use the native mapping’s `path` as `resource`. For `public_target_unhealthy`, use the business route ID or the route ID of the WebSocket conversion path. Omit `resource` to match all resources of that type in the current account. Set additional delays in `fire_after_secs` and `recover_after_secs`. Query `GET /api/v1/alerts` for alert instances and `GET /api/v1/notification-deliveries` for delivery records.
+
 ## Two-factor authentication {#two-factor-authentication}
 
 Account two-factor authentication uses RFC 6238 TOTP. Codes use six ASCII digits and change every 30 seconds. Once enabled, the server verifies the password first, then checks an authenticator code or a single-use recovery code. It creates a session after verifying both factors.
@@ -54,6 +85,37 @@ Account two-factor authentication uses RFC 6238 TOTP. Codes use six ASCII digits
 The standard management API error body has `code`, `trace_id`, `error`, and `field_errors`. Handle failures using the HTTP status and `code`. Keep the `trace_id` when diagnosing an error. Check the running build's contract and permission configuration for each endpoint's request fields, response statuses, and permissions.
 
 Query runtime status with `GET /api/v1/status`. Subscribe to console snapshots with `GET /api/v1/events`, which responds with `text/event-stream`. Handle `reset` and `snapshot_limit` as described in the contract. The latter tells the client to use regular queries. [Permission implementation](../../crates/tunnel-management/src/role_permissions/) · [API contract source](../../crates/tunnel-management/src/openapi.rs)
+
+## Client resource snapshots
+
+These endpoints return the latest sample for each client visible to the current account. The `resources` field is null or absent when a client is offline, has not reported, or last reported more than 45 seconds ago. Unavailable individual measurements are null.
+
+| Endpoint | Snapshot location |
+| --- | --- |
+| `GET /api/v1/clients` | `items[].resources` |
+| `GET /api/v1/clients/options` | `[].resources` |
+| `GET /api/v1/events` | `clients[].resources` in the SSE snapshot |
+
+In this example `resources` object, CPU usage is relative to the container’s 0.5-core limit. Memory usage reflects the visible host. Memory and disk utilization are 50% and 25%, respectively.
+
+```json
+{
+  "received_at_ms": 1797292800000,
+  "deployment": "container",
+  "cpu_scope": "cgroup",
+  "memory_scope": "host",
+  "cpu_percent": 87.0,
+  "cpu_cores": 0.5,
+  "memory_used_bytes": 4294967296,
+  "memory_total_bytes": 8589934592,
+  "disk_used_bytes": 10737418240,
+  "disk_total_bytes": 42949672960
+}
+```
+
+- `received_at_ms` is the server’s Unix timestamp in milliseconds at receipt. Values for `deployment` are `native`, `container`, or `unknown`. Each of `cpu_scope` and `memory_scope` is `host`, `cgroup`, or `unknown`.
+- `cpu_percent` ranges from 0 to 100. Fractional `cpu_cores` values are valid, above 0 and up to 65536. Memory and disk usage each have paired used and total values in integer bytes or two nulls. The total must be positive and at least as large as the used value. Disk usage covers the filesystem containing the client’s working directory.
+- For [client resource alerts](operations.md#configure-client-resource-alerts), use `client_cpu_usage`, `client_memory_usage`, or `client_disk_usage` as `event_type`. Use a client ID as `resource` or omit it for all clients in the account. Under `policy.metric`, set `trigger` and `recovery` as percentages, `window_secs` as the observation window in seconds, and `min_samples` as the minimum valid sample count.
 
 ## Client registration and deployment
 

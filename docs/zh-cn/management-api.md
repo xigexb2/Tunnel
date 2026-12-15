@@ -36,6 +36,37 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 [Web 反向代理](reference.md#web-反向代理)使用 `config.kind: "http"`，通过 `target` 和 `backends[].target` 指定回源协议。设置 `config.provider: "server"` 选择[服务器直连](reference.md#服务器直连)。有资源配置权限的普通账号可以管理已授权的路由。域名登记与证书上传由管理员完成。[Nginx 与 Pingora YAML 转换](examples.md#导入和导出-web-路由)在浏览器中执行，保存路由时提交结构化配置。
 
+## 目标健康检查和告警规则
+
+以下是 `health_check` 字段的示例值。其他协议和字段限制见[目标健康检查](reference.md#目标健康检查)。
+
+```json
+{
+  "kind": "https",
+  "interval_seconds": 10,
+  "timeout_seconds": 3,
+  "failure_threshold": 3,
+  "recovery_threshold": 2,
+  "max_latency_ms": 800,
+  "path": "/health",
+  "expected_statuses": [200],
+  "body_contains": "service=ready",
+  "body_not_contains": "maintenance"
+}
+```
+
+此例沿用默认的 GET。即使收到 200，仍须满足[响应正文与探测耗时要求](operations.md#识别-http-200-时的业务异常)。改用 `"method": "HEAD"` 时移除两项正文条件。
+
+| 更新接口 | 检查字段 | 省略字段时 |
+| --- | --- | --- |
+| `PUT /api/v1/native-route-backends/{path}` | `health_check`，同时提交 `backends` | 保留现有检查 |
+| `PUT /api/v1/public-routes/{id}` | `config.health_check`，提交完整配置和 `revision` | 移除检查 |
+| `PUT /api/v1/route-ingresses/{id}/paths/{path_id}` | `health_check`，提交路径配置和 `revision` | 保留现有检查 |
+
+以上接口显式传 `null` 均可移除检查。更新原生映射时保留所需的全部后端，空数组会清空附加后端。 缺少配置编辑权限时，查询结果会隐藏检查路径、请求头、正文条件、证书校验名和 UDP 报文。
+
+通过 `POST /api/v1/alert-rules` 创建[告警规则](operations.md#设置告警规则)。`event_type` 为 `native_target_unhealthy` 时，`resource` 填原生映射的 `path`。为 `public_target_unhealthy` 时填业务路由 ID，WebSocket 转换路径填该路径对应的路由 ID。省略 `resource` 时匹配当前账号下该类资源。用 `fire_after_secs`、`recover_after_secs` 设置额外等待时间。`GET /api/v1/alerts` 查看告警实例，`GET /api/v1/notification-deliveries` 查看投递记录。
+
 ## 双因素认证 {#two-factor-authentication}
 
 账号双因素认证采用 RFC 6238 TOTP。动态码为 6 位 ASCII 数字，每 30 秒更新。启用后，服务端先验证密码，再验证动态码或一次性恢复码。两项均通过后服务端创建会话。
@@ -54,6 +85,37 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 管理 API 的统一错误体包含 `code`、`trace_id`、`error` 和 `field_errors`。使用 HTTP 状态码和 `code` 处理错误，排查时保留 `trace_id`。各端点的请求字段、返回状态和操作权限以运行版本的契约及权限配置为准。
 
 运行状态可通过 `GET /api/v1/status` 查询。管理台快照可从 `GET /api/v1/events` 订阅，响应为 `text/event-stream`。使用该流时按契约处理 `reset` 和 `snapshot_limit`，后者提示回到普通查询接口。 [权限实现](../../crates/tunnel-management/src/role_permissions/) · [接口生成源码](../../crates/tunnel-management/src/openapi.rs)
+
+## 客户端资源快照
+
+以下接口只返回当前账号可见客户端的最新样本。客户端离线、尚未上报或距离最近一次有效上报超过 45 秒时，`resources` 为 `null` 或省略。单项指标无法获取时该值为 `null`。
+
+| 接口 | 快照位置 |
+| --- | --- |
+| `GET /api/v1/clients` | `items[].resources` |
+| `GET /api/v1/clients/options` | `[].resources` |
+| `GET /api/v1/events` | SSE 快照内的 `clients[].resources` |
+
+下例为 `resources` 对象。CPU 按容器的 0.5 核配额统计，内存按可见主机统计，内存和磁盘使用率分别为 50% 和 25%。
+
+```json
+{
+  "received_at_ms": 1797292800000,
+  "deployment": "container",
+  "cpu_scope": "cgroup",
+  "memory_scope": "host",
+  "cpu_percent": 87.0,
+  "cpu_cores": 0.5,
+  "memory_used_bytes": 4294967296,
+  "memory_total_bytes": 8589934592,
+  "disk_used_bytes": 10737418240,
+  "disk_total_bytes": 42949672960
+}
+```
+
+- `received_at_ms` 是服务端接收时的 Unix 毫秒时间戳。`deployment` 取 `native`、`container` 或 `unknown`。`cpu_scope` 和 `memory_scope` 分别取 `host`、`cgroup` 或 `unknown`。
+- `cpu_percent` 为 0–100 的百分数。`cpu_cores` 可为小数，须大于 0 且不超过 65536。内存与磁盘的已用量、总量分别成对返回或同时为空。容量为整数字节，总量大于 0，已用量不超过总量。磁盘对应客户端当前工作目录所在的文件系统。
+- 创建[客户端资源告警](operations.md#设置客户端资源告警)时，`event_type` 使用 `client_cpu_usage`、`client_memory_usage` 或 `client_disk_usage`。`resource` 为客户端 ID，省略时覆盖当前账号全部客户端。`policy.metric` 下的 `trigger`、`recovery`、`window_secs`、`min_samples` 分别指定触发百分比、恢复百分比、窗口秒数和最少有效样本数。
 
 ## 客户端登记与部署
 

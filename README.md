@@ -65,7 +65,8 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 - 使用设备证书与通信口令认证，在管理台集中配置设备、映射和账号权限。
 - 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。
 - 通过受控 MQTT Broker 承载客户端控制和工作流。 [MQTT 接入](https://tunnel-projects.xigexb.top/docs/examples.html#native-mqtt)
-- 通过管理台查看设备状态、流量和日志，配置告警与 Prometheus 指标。 [功能说明](docs/zh-cn/features.md)
+- 原生客户端每 15 秒上报 CPU、内存和工作目录所在文件系统的使用情况。可[查看系统资源并按客户端设置告警](docs/zh-cn/operations.md#客户端资源监控和告警)。
+- 在管理台查看设备状态、流量和日志，配置 Prometheus 指标。按映射设置[目标健康检查和告警](docs/zh-cn/operations.md#目标健康检查和告警)，发现 TCP 连接失败、UDP 无回包、HTTP 502/503 等异常。
 - 单网关可在控制台配置手动和定时备份，将数据库归档保存在 S3 兼容对象存储，并按备份时点完整恢复数据库。 [运行与恢复](docs/zh-cn/operations.md#备份与恢复)
 
 [仓库内文档](docs/zh-cn/README.md) · [配置参考](docs/zh-cn/reference.md) · [管理 API](docs/zh-cn/management-api.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

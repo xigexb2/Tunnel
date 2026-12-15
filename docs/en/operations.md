@@ -2,6 +2,61 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/operations.md)
 
+## Client resource monitoring and alerts
+
+Open **Clients → List** and check the CPU, memory, and disk percentages under **Resource usage**. Select the client name, then **Runtime status → System resources** to see the report time, deployment type, CPU core count, and used and total memory and disk capacity. Native Linux, Windows, and macOS clients sample automatically without elevated privileges. Missing, offline, or expired readings appear as unknown. [Report protocol and freshness](reference.md#client-resource-reports)
+
+- Linux containers read CPU and memory limits separately from cgroup v1 or v2. Each available limit determines the corresponding usage percentage. Unlimited or unreadable limits fall back to visible host values. Check each scope before comparing clients. A container limited to 0.5 CPU cores with no memory limit shows CPU usage relative to that half core and memory usage for the visible host.
+- Disk usage covers the filesystem containing the client’s working directory. Monitor data volumes separately if they use a different filesystem.
+
+### Configure client resource alerts
+
+1. Regular users with alert configuration permissions can create rules under **Notifications → Notification Channels → Alert Rules**. Select **Client CPU usage**, **Client memory usage**, or **Client disk usage**. Choose one client or leave the scope blank to evaluate each client in the current account separately.
+2. Under **Trigger and Recovery**, set the trigger threshold (1%–100%), recovery threshold (at least 0% and below the trigger), observation window (15–300 seconds), and minimum valid sample count. All four values are integers, defaulting to 85%, 75%, 60 seconds, and 0 samples respectively. Set the minimum to 0 to require at least one sample, or use 1 through the window length in seconds divided by 15 and rounded down. Choose delivery channels for notifications or leave them empty to record events only.
+3. Each client’s arithmetic mean uses the most recent continuous series of valid samples for that metric and scope within the window. A missing measurement, a gap over 45 seconds, or a change of scope starts a new series. A mean at or above the trigger threshold meets the fault condition. A mean at or below the recovery threshold meets the recovery condition. The configured trigger and recovery durations still apply. Evaluation pauses when the client is offline, the latest reading is missing or stale, or there are too few samples. Missing values never count as zero. Reading the same report again does not add samples.
+
+For example, set CPU trigger and recovery thresholds to 85% and 75%, with a 60-second window and a minimum of 3 samples. Readings of 82%, 88%, and 91% average 87%, meeting the trigger condition. A subsequent disconnect does not automatically clear the alert. The client must build a fresh sample window after reconnecting. [API fields and event names](management-api.md#client-resource-snapshots)
+
+## Target health checks and alerts
+
+The gateway checks each primary and additional target on the schedule configured for its mapping or route. Probes use the selected client or a direct connection from the gateway even when there is no application traffic. Routes sharing a public port have independent checks. These probes cover the path to the target. Verify public DNS, entry certificates, and external reachability from a visitor’s network separately.
+
+### Schedule checks
+
+Under **Mappings**, choose the service to check. Checks work with a single target as well as a pool.
+
+| Service | Where to configure checks |
+| --- | --- |
+| Native TCP/UDP | Native Tunnels → Details → Health Checks and Load Balancing → Configure Health Checks and Load Balancing |
+| Web Reverse Proxy, HTTPS passthrough, TCPMUX | Route Tunnels → Business Routes → New or Edit Route → Health Check |
+| WebSocket to TCP/UDP | Route Tunnels → WebSocket to TCP/UDP → Details → URL Paths → New or Edit Path → Health Check |
+
+Choose one of the [seven checks](reference.md#target-health-checks) for the **actual target protocol**. For example, choose HTTP for a UDP listener forwarding to HTTP. Choose UDP for WebSocket forwarding to UDP. If one path has both TCP and UDP targets, separate them by protocol before enabling checks.
+
+1. New configurations start with checks off. The form suggests a 10-second interval, a 3-second timeout, and a threshold of 3 consecutive failures. Expand **Advanced conditions** (高级条件) to set the recovery threshold and latency limit.
+2. Choose TCP to check whether connections succeed. For UDP, send a safe request that elicits a reply. A reply is required, so this check is unsuitable for receive-only services.
+3. To check a web service, select HTTP or HTTPS and enter a read-only origin path such as `/health`. Leave the status list blank to accept 200–399. Both 502 and 503 count as failures. Enter `200, 204` to accept only those codes. A successful TCP connection alone cannot verify an HTTP status.
+4. Save and enable the service. Check the last probe time, latency, consecutive failure and success counts, reason, and HTTP status for each target. Load balancing skips unhealthy targets for new traffic. Probes continue. The target becomes eligible again once it reaches the consecutive success threshold. The default recovery threshold is 1.
+
+**Standalone WebSocket to TCP/UDP broadcast paths use checks only for monitoring and alerts.** The gateway continues to broadcast to all configured targets regardless of their health status.
+
+### Detect application failures with HTTP 200
+
+Suppose the origin’s `/health` always returns HTTP 200, includes `service=ready` only when the service and its dependencies are available, and adds `maintenance` during maintenance. Choose HTTPS and accept only `200`. Expand **Advanced conditions**, select GET, require `service=ready`, and exclude `maintenance`. A missing readiness marker or a maintenance response now counts as a failure. HEAD only checks the headers and status.
+
+If a check must finish within 800 milliseconds, set a 3-second timeout and an 800-millisecond latency limit. A 900-millisecond probe, including connection setup, then fails even with a 200 status and the expected body. [Body check limits](reference.md#http-and-https-body-checks) · [Example configuration](management-api.md#target-health-checks-and-alert-rules)
+
+### Configure alerts
+
+1. Under **Notifications → Notification Channels**, create and enable a DingTalk, WeCom, Lark, webhook, or SMTP channel. Open **Alert Rules** and select **New Rule**.
+2. Choose **Native mapping target unhealthy** (原生映射目标健康异常) for native ports or **Business route target unhealthy** (业务路由目标健康异常) for business routes and WebSocket conversion paths. Select one resource or leave the scope blank to cover all resources of that type in the current account. You can create rules before enabling probes.
+3. Select the severity, enable the rule, and choose 1–8 delivery channels. Preview the message if needed. Under **Trigger and Recovery**, set each duration to 0–86400 seconds. Configure temporary muting, daily quiet hours, repeat suppression, and merging of short-lived alerts as needed.
+4. Save the rule. Check **Alert Instances** for fault and resolution details and **Delivery Records** for each channel’s result. Muted events are still recorded.
+
+The trigger timer starts when **any target reaches its consecutive failure threshold**. The recovery timer starts when all targets are healthy. Set either timer to 0 for no additional delay. The alert service reads probe results in batches every 5 seconds. Queueing and channel delivery add latency. Disabling or deleting the service or turning checks off also resolves existing alerts, with the reason included.
+
+For example, check `/health` every 10 seconds with a failure threshold of 3, a recovery threshold of 2, a trigger duration of 0 seconds, and a recovery duration of 30 seconds. Responses of 502, 503, and 503 mark the target unhealthy on the third check. The rule fires when it observes the failure, even if other backends can still serve requests. The target remains unhealthy after the first success and can receive traffic after the second consecutive success. Another failure during recovery resets the success count. All targets must remain healthy for 30 seconds before a recovery notification is due. [Management API](management-api.md#target-health-checks-and-alert-rules)
+
 ## Notification templates
 
 Open **Notifications → Notification Templates** to browse DingTalk, WeCom, Feishu, Webhook and SMTP email templates before adding a channel. Select an event and preview an alert, recovery or channel test. Previews use sample data and do not send messages.

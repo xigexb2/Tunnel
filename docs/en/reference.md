@@ -135,6 +135,43 @@ At startup, the server checks the port bindings and matching keys of saved route
 
 Tunnel binds the port when the first route is enabled and releases it when the last route is disabled or deleted. The listener stays active while a provider is offline. After a restart, the server restores listeners for enabled routes. Native TCP mappings require exclusive use of their TCP port. UDP uses a separate allocation on the same number. Native UDP mappings and HTTP/3 cannot share a UDP port.
 
+### Target health checks
+
+Set `health_check` per mapping, business route, or conversion path. Each member is checked at its configured address and port. The provider’s `online` flag describes its control connection. Check `health` for the target’s availability. [Console setup and alert example](operations.md#target-health-checks-and-alerts)
+
+| `kind` | Success condition |
+| --- | --- |
+| `tcp` | Establish a TCP connection to the target before timeout. |
+| `udp` | Send one datagram and verify the first reply from the same target. |
+| `tls` | Complete the TLS handshake and verify the certificate. Useful for HTTPS passthrough. |
+| `http` | Send GET or HEAD and verify the status and any configured body conditions. A Web Reverse Proxy upstream with an HTTPS or WSS URL retains its TLS settings. |
+| `https` | Verify TLS, then apply the HTTP status and optional body checks. |
+| `ws` | Receive HTTP 101 over a plain connection and validate the WebSocket upgrade headers and handshake response. |
+| `wss` | Verify TLS and then validate the WebSocket upgrade. |
+
+- Set integer values for `interval_seconds` (1–3600), `timeout_seconds` (1–30, up to the interval), and `failure_threshold` (1–20 consecutive failures).
+- All seven modes support `recovery_threshold` (1–20 consecutive successes, default 1) and optional `max_latency_ms` (1 to `timeout_seconds × 1000` milliseconds). Both take integers. Latency covers the entire probe, including connection setup. A probe exceeding the latency limit counts as a failure even if it finishes before the timeout.
+- UDP targets require `udp` and other targets cannot use it. Each of `udp_payload_hex` and `udp_expect_hex` takes an even number of hex digits up to 1024 decoded bytes. An empty payload sends a zero-length datagram. An empty expectation accepts any reply. Otherwise the entire reply must match. No reply leads to a timeout.
+- For HTTP, HTTPS, WS, and WSS, `path` defaults to `/` and accepts up to 512 bytes. It points directly at the origin and bypasses route prefix replacement. Optional `headers` allow up to 24 names and values totaling 8192 bytes. WS/WSS checks only verify the upgrade handshake and do not exchange application messages.
+- Only HTTP and HTTPS accept `expected_statuses`. An empty list accepts 200–399. A custom list allows up to 32 distinct codes from 100 to 599. For TLS, HTTPS, and WSS, set `server_name` to a DNS name to override SNI and certificate verification without changing the destination address.
+
+#### HTTP and HTTPS body checks
+
+`method` defaults to `GET`. Choose `HEAD` to check headers and status only. Body conditions are unavailable with `HEAD`. With `GET`, configure either or both of these conditions. The status and all configured conditions must pass.
+
+| Field | Requirement |
+| --- | --- |
+| `body_contains` | The body must contain the specified text. The required text itself cannot contain the forbidden text. |
+| `body_not_contains` | The body must exclude the specified text. |
+
+Each value must occupy 1–256 UTF-8 bytes and cannot consist entirely of whitespace. When a body condition is present, the gateway sends `Accept-Encoding: identity` and rejects a custom `Accept-Encoding` in `headers`. It examines at most the first 64 KiB of the body. If a longer response leaves the result undecided, the check fails with `body_too_large`. Prefer a health endpoint with a short text response. [Detect application failures with HTTP 200](operations.md#detect-application-failures-with-http-200)
+
+#### Success and recovery
+
+The initial status is `pending`. Failures below the threshold give `degraded`, and one success restores `healthy`. Once consecutive failures reach `failure_threshold`, the target becomes `unhealthy`. Only then must consecutive successes reach `recovery_threshold`. While recovering, the status remains `unhealthy` with reason `recovering`. Another failure resets the success count and keeps the target unhealthy.
+
+Each member snapshot shows the latest check time (`checked_at_ms`), duration (`latency_ms`), and consecutive failure and success counts (`consecutive_failures` and `consecutive_successes`). Use `http_status` with `reason` to distinguish unexpected statuses, excess latency (`response_too_slow`), missing required text (`body_mismatch`), and forbidden text (`body_forbidden`).
+
 ### Management access limits
 
 By default, the management listener bans a client IP for 30 days on its eleventh consecutive failed password verification and keeps up to 10,000 active bans. These limits can be changed under **Security → Security Management**. Bans are saved in the database and survive a restart. When the list fills up, the listener evicts the oldest ban. It blocks requests from banned addresses before routing console pages, static assets, or management API calls. Active event streams end on their next update. Direct requests receive an empty HTTP 444 response and the HTTP/1.x connection closes. The Nginx deployment example closes the client connection immediately when the upstream returns 444.
@@ -171,6 +208,14 @@ Control, work relay, and visitor sessions use separate v1 protocols and MessageP
 | End marker | 2 | `C3 D7` |
 
 Structured frames have 16 bytes of fixed overhead and a maximum total length of 71,680 bytes. Command numbers stay stable within a protocol generation. Application streams and datagrams use business data frames. CRC32 detects frame corruption. TLS provides authentication and tamper protection. [Command definitions](../../crates/tunnel-protocol/src/binary/message.rs)
+
+### Client resource reports
+
+Once the authenticated control connection is ready, the native client sends `Request::DeviceResources { report }` to the gateway. This one-way message uses fixed command byte `0x27` and operation name `device_resources`. It requires no reply and uses the current MessagePack v1 framing, handshake generation, and control port. Native clients connecting over MQTT use the same message. FRP and Neutrino clients do not send it. [Report fields and validation](../../crates/tunnel-protocol/src/device_resources/mod.rs)
+
+- Sampling starts automatically when the control connection is ready. The first CPU percentage needs a short measurement interval. Reports then arrive every 15 seconds. No extra listener or mount is required.
+- The gateway identifies the client from its control connection. Reports omit device IDs, hostnames, and paths. The gateway accepts valid samples from the current connection generation at least 10 seconds apart. Stale generations, excessive reports, and invalid values are discarded without refreshing the last valid sample time.
+- The gateway timestamps samples on receipt and keeps up to 120 consecutive samples per client in memory. A gap longer than 45 seconds starts a new series. The latest sample expires after more than 45 seconds. Disconnects and control session replacement clear the samples. Raw samples are never written to the database. The management API returns the [latest resource snapshot](management-api.md#client-resource-snapshots), and [alert rules](operations.md#client-resource-monitoring-and-alerts) use actual samples within the observation window.
 
 ## Client configuration
 

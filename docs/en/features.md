@@ -22,13 +22,16 @@ Work relays default to TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, and 
 - Native connections authenticate with client certificates and a transport token. Download each client's certificate ZIP after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
 - With [Server direct](reference.md#server-direct), the gateway connects to reachable targets without a registered client. Regular users need the corresponding configuration permissions and resource grants.
 - Mappings that use a client take effect after that client acknowledges them. View the active revision, listener status, and revision history in the mapping details.
-- Configure multiple backends for native-port mappings or public routes. Native TCP mappings and public routes support health checks. Use mapping-wide and per-connection limits to control bandwidth.
+- Set up [periodic health checks and alerts](operations.md#target-health-checks-and-alerts) for native TCP/UDP mappings, business routes, and WebSocket to TCP/UDP paths. Choose TCP, UDP, TLS, HTTP, HTTPS, WS, or WSS and view the results for each target.
+- Configure multiple backends for native-port mappings or public routes. Use mapping-wide and per-connection limits to control bandwidth.
 
 ## Managed extensions and virtual networking
 
 From **Clients → List** (客户端 → 列表), open a client's details and select **Plugins and Virtual Networking** (插件与虚拟网络) to apply its configuration. A plugin listens on a nonzero loopback port, and the mapping targets that address on the provider. Built-in types cover static files, Unix domain sockets, HTTP and SOCKS5 proxies with target allowlists, HTTP and HTTPS reverse proxying, and TLS-to-raw TCP. Files live under `plugin-assets/files`, credentials and TLS material under `plugin-assets/secrets`, and Unix sockets under `plugin-assets/sockets`. Plugin TLS termination uses the same TLS configuration. On Linux and macOS, virtual networking connects two devices' TUN interfaces over STCP and installs a host route to the specified peer. [Examples](examples.md)
 
 ## Monitoring
+
+Under **Clients → List**, check CPU, memory, and disk usage for each native client. Select a name to see the report time, CPU core count, and capacities. For containers, CPU and memory each indicate whether the reading uses a container limit or the visible host. [Configure per-client resource alerts](operations.md#client-resource-monitoring-and-alerts).
 
 Under **Tunnel Mappings → Active Links**, filter current connections by type, mapping path, or address. Inspect the source, devices, transport, duration, and traffic in both directions. With the relevant mapping permission, you can disconnect one link, apply extra inbound or outbound rate limits, or restore the default. Mapping and device limits still apply. An XTCP direct link represents the QUIC connection between two devices.
 

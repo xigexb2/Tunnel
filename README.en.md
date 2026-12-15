@@ -65,7 +65,8 @@ Keep `./data:/app/data` mounted on the server to preserve SQLite data across con
 - Authenticate devices with certificates and transport tokens. Manage devices, mappings, and account permissions in the web console.
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.
 - Carry client control and work streams over a managed MQTT broker. [MQTT access](https://tunnel-projects.xigexb.top/en/docs/examples.html#native-mqtt)
-- View device status, traffic, and logs in the console. Configure alerts and Prometheus metrics. [Features](docs/en/features.md)
+- Native clients report CPU, memory, and usage of the filesystem containing the working directory every 15 seconds. [View resources and configure per-client alerts](docs/en/operations.md#client-resource-monitoring-and-alerts).
+- View device status, traffic, and logs in the console and configure Prometheus metrics. Set up [target health checks and alerts](docs/en/operations.md#target-health-checks-and-alerts) per mapping to detect failed TCP connections, missing UDP replies, and HTTP 502/503 responses.
 - On a single gateway, create manual or scheduled database archives in S3-compatible object storage and restore the complete database to a backup point. [Operations and recovery](docs/en/operations.md#backup-and-restore)
 
 [Repository documentation](docs/en/README.md) · [Configuration reference](docs/en/reference.md) · [Management API](docs/en/management-api.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)
