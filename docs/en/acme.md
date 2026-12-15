@@ -1,0 +1,114 @@
+# ACME issuers and advanced options
+
+[Documentation](README.md) · [简体中文](../zh-cn/acme.md) · [Issue and download business certificates](examples.md#deploy-business-certificates)
+
+These settings apply to public HTTPS, WSS, and HTTP/3 business certificates. The default issuer is Let’s Encrypt and the default key is ECDSA P-256. Control connections and traffic forwarding between the managed server and native clients still require PQC.
+
+## Issuers
+
+Administrators select the default issuer under **Resources → Domains and Certificates → Global Issuance Settings**. For a specific domain, open **Manage Certificate → Automatic Issuance and Renewal → Configure Issuance** or **Edit Renewal Configuration**. Under **Issuer**, choose **Inherit global settings** or **Configure separately**. An inherited policy uses the global issuer and external account binding (EAB) in effect when the request runs. An override uses the domain’s own issuer and EAB.
+
+| `issuer` | Default ACME v2 directory | EAB |
+| --- | --- | --- |
+| `letsencrypt` | `https://acme-v02.api.letsencrypt.org/directory` | Unsupported |
+| `letsencrypt_staging` | `https://acme-staging-v02.api.letsencrypt.org/directory` | Unsupported |
+| `actalis` | `https://acme-api.actalis.com/acme/directory` | Required |
+| `digicert` | `https://acme.digicert.com/v2/acme/directory` | Required |
+| `globalsign` | `https://emea.acme.atlas.globalsign.com/directory` | Required |
+| `google` | `https://dv.acme-v02.api.pki.goog/directory` | Required |
+| `sectigo` | `https://acme.sectigo.com/v2/DV` | Required |
+| `sslcom` | `https://acme.ssl.com/sslcom-dv-rsa` | Required |
+| `zerossl` | `https://acme.zerossl.com/v2/DV90` | Optional, see email disclosure below |
+| `litessl` | `https://acme.litessl.com/acme/v2/directory` | Required |
+| `custom` | Required HTTPS directory | Depends on issuer |
+
+- Leave `directory_url` empty for the listed default. DigiCert, GlobalSign, Sectigo, and SSL.com allow account or tenant directories under their respective domains over HTTPS port 443. Other presets use fixed directories. For `custom`, specify a trusted HTTPS directory URL. Custom directories may use another port. URLs are limited to 2048 bytes and cannot include credentials, a query string, or a fragment. Custom directories cannot point to `acme.zerossl.com`. Choose the ZeroSSL preset to use that service.
+- Set `order_timeout_seconds` to 30–420 seconds (default 420). Normal browsers do not trust staging certificates. Isolate test deployments. Instances started with `--acme-staging` do not place production orders.
+- A manual EAB consists of an issuer-provided `kid` (1–256 characters) and `hmac` (1–1024 Base64URL characters). Changing the issuer or directory clears the old EAB. **When ZeroSSL is selected without a manual EAB, initial registration sends the ACME contact email to ZeroSSL to obtain one.** Check permissions, quotas, and terms before using a paid or tenant-specific directory.
+
+## Multi-domain certificates
+
+Use `options.additional_domains` on the primary domain’s policy to include up to 99 distinct additional names, for a maximum of 100 names per certificate. All domains must already be registered to the same account. A wildcard anywhere in the group requires DNS-01 for the entire group. DNS credentials must cover all validation records. With HTTP-01, each name must be reachable on public port 80.
+
+For example, with `example.com` as the primary domain, use `"additional_domains": ["www.example.com", "*.apps.example.com"]` to request a single certificate. Successful issuance publishes the same certificate and key to all group members together. Manage the group on the primary domain and avoid overlapping policies.
+
+## Key sources and algorithms
+
+| `key_source` | Behavior |
+| --- | --- |
+| `random` | Default. Generate a new private key on each issuance. |
+| `reuse` | Reuse the current domain certificate’s key. Requires an existing current certificate. |
+| `custom` | Supply an unencrypted PEM private key of up to 16 KiB. |
+
+| `key_algorithm` | Site key |
+| --- | --- |
+| `EC256` | ECDSA P-256, default |
+| `EC384` | ECDSA P-384 |
+| `RSA2048` | 2048-bit RSA |
+| `RSA3072` | 3072-bit RSA |
+| `RSA4096` | 4096-bit RSA |
+| `RSA8192` | 8192-bit RSA |
+
+The six key types apply to automatic issuance and manual uploads. For reused or custom keys, the chosen algorithm and curve or bit length must match the actual key. Accepted unencrypted formats are PKCS#8, EC SEC1, and RSA PKCS#1. Issuers and account products can restrict algorithms and key lengths, especially large RSA keys. Verify support with the selected issuer.
+
+## Advanced options
+
+| Console field | Field in `options` and behavior |
+| --- | --- |
+| Certificate validity | `validity_hours`, 1–8760 hours. Omit to use the issuer’s default. Check the issued certificate for the actual validity period. |
+| Preferred chain | `preferred_chain`, up to 128 printable ASCII characters with internal spaces allowed. Applies only when the issuer offers the requested alternate chain. |
+| ACME profile | `profile`, an issuer-supported name of 1–64 letters, digits, underscores, dots, or hyphens. |
+| Omit common name | `omit_common_name` defaults to `true`. The request omits the CN and still includes the domain in the SAN. |
+| Disable renewal suggestions | `disable_ari` defaults to `true`. Set it to `false` to request [RFC 9773 renewal information](https://www.rfc-editor.org/rfc/rfc9773.html). A suggestion can move the local renewal date earlier. If it is unavailable, the local schedule still applies. |
+
+Issuers may ignore or reject unsupported validity or profile requests. Leave them unset until you confirm support. The [renewal lead time and expiry warning](examples.md#issue-and-renew) are configured separately.
+
+### DNS-01 only
+
+Omit these settings with HTTP-01. See [deployment instructions](../../deploy/README.en.md#automatic-business-certificates) for public validation. Wildcards require DNS-01. [17 DNS providers and credentials](reference.md#acme-validation-and-credentials)
+
+| Console field | Field in `options` and behavior |
+| --- | --- |
+| DNS resolvers | `dns_resolvers`, up to four unicast IPv4 addresses with optional ports, such as `1.1.1.1:53`. |
+| Wait time | `dns_wait_seconds`, 1–300 seconds. A fixed wait skips all TXT propagation checks. Waiting too little can cause validation failure. |
+| Timeout | `dns_timeout_seconds`, 1–300 seconds for authoritative DNS queries only. |
+| TTL | `dns_ttl_seconds`, 1–86400 seconds for challenge TXT records. Cloudflare requires at least 120 seconds, GoDaddy v3 requires 600, and Porkbun, Linode, and Gandi require 300. Other provider and plan limits can apply. |
+| Disable CNAME | `disable_cname` defaults to `false`. Enabling it stops following challenge CNAME records. Keep the default for delegated validation. |
+
+## Issuance logs and TXT cleanup
+
+Open **Resources → Domains and Certificates → Manage Certificate** (or **View Certificate**) **→ Issuance Logs**. Filter by result, show only TXT cleanup problems, or expand a record. Refresh manually or wait for the 5-second refresh while a job runs. The last 50 attempts per primary domain appear newest first. Other active members of the same account’s certificate group can view the primary domain’s logs. Deleting the primary domain removes its logs.
+
+Check issuance and TXT cleanup separately. An issued certificate (`issued`) remains usable even if cleanup shows a warning. Other results include `running`, `failed`, `superseded` by another task or configuration, and `interrupted`. An unfinished attempt older than 10 minutes appears interrupted. Review the stage, reason, actual issuer, and next attempt time before retrying.
+
+| `cleanup` | Action |
+| --- | --- |
+| `not_needed` | HTTP-01 or no DNS challenge record was created. No cleanup needed. |
+| `pending` | Cleanup is in progress. Refresh later. |
+| `completed` | The lego cleanup process finished normally. DNS caches may still contain old values. |
+| `failed`, `unconfirmed` | Cleanup failed or its outcome is unknown. Check the DNS provider. |
+
+For DNS-01, lego attempts TXT cleanup both after normal completion and after failed validation. Forced termination can leave records behind. Compare the issuance time and domain against the DNS provider’s change history, including any CNAME delegation for `_acme-challenge`. Once the relevant orders have stopped, remove only TXT values confirmed to belong to this attempt. Other orders may share the same name. Keep unrelated values intact and ask the DNS administrator to verify ownership if uncertain.
+
+## Management API example
+
+Administrators read the global `authority`, `revision`, and `eab_configured` with `GET /api/v1/acme-settings`. Send the current `revision` and `authority` in a PUT to the same endpoint. For the same issuer and directory, omit the top-level `eab` to retain it or send `null` to remove it. Issuers requiring EAB must have a valid binding.
+
+Add the following fields to the [domain renewal request](management-api.md#business-certificates-and-renewal) to select Let’s Encrypt staging and ECDSA P-384 for one domain. This leaves other domains unchanged. Set `options.authority` to `null` to inherit the global settings.
+
+```json
+{
+  "options": {
+    "authority": {
+      "issuer": "letsencrypt_staging",
+      "order_timeout_seconds": 420
+    },
+    "key_source": "random",
+    "key_algorithm": "EC384",
+    "omit_common_name": true,
+    "disable_ari": true
+  }
+}
+```
+
+Omitting `options` during initial setup uses the defaults. Omitting the entire `options` object on an update retains the existing settings. A domain’s top-level `eab` applies only to an issuer override. The top-level `custom_private_key_pem` applies only to a custom private key. Management responses use `eab_configured` and `custom_key_configured` to indicate stored material and omit secret values.

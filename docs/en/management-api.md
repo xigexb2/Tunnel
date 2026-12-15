@@ -36,6 +36,41 @@ Use `GET /api/v1/public-routes/ports` for the account's available shared ports a
 
 [Web Reverse Proxy](reference.md#web-reverse-proxy) uses `config.kind: "http"`. Set the upstream protocols in `target` and `backends[].target`. Select [Server direct](reference.md#server-direct) with `config.provider: "server"`. Regular users with resource configuration permissions can manage authorized routes. Administrators register domains and upload certificates. The browser [converts Nginx and Pingora YAML files](examples.md#import-and-export-web-routes) locally and submits structured configuration when saving.
 
+## Business certificates and renewal
+
+Administrators can upload certificates, configure issuance, and download certificate material for registered domains. All paths below use the `/api/v1` prefix.
+
+| Method and path | Purpose |
+| --- | --- |
+| `PUT /public-domains/{host}/certificate` | Submit the [complete PEM chain](examples.md#upload-and-download) as `certificate_pem` and matching unencrypted key as `private_key_pem`. Public endpoints accept ECDSA P-256, P-384, or RSA only. |
+| `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. DNS credentials remain hidden. |
+| `GET /public-domains/{host}/renewal/logs` | Requires renewal policy read access. The `items` include Unix timestamps in seconds, actual issuer, provider, domain count, algorithm, stage, issuance and [cleanup results](acme.md#issuance-logs-and-txt-cleanup), reason, and next attempt. Logs omit raw lego output, credentials, commands, and challenge tokens. |
+| `PUT /public-domains/{host}/renewal` | Use `revision: 0` for initial setup and the current revision for updates. |
+| `POST /public-domains/{host}/renewal/run` | Submit the current `revision` to schedule issuance for an enabled policy. An active request or the 5-minute cooldown may return 429. |
+| `DELETE /public-domains/{host}/renewal?revision={revision}` | Delete the policy and stored DNS credentials. |
+| `GET /public-domains/{host}/certificate/history` | List up to 5 historical entries, newest first, excluding the current certificate. |
+| `POST /public-domain-certificates/fullchain` | Submit `host` and the certificate `fingerprint` to download `fullchain.pem`. |
+| `POST /public-domain-certificates/private-key` | Use the encrypted challenge flow to submit `host`, `fingerprint`, and the administrator’s current `password` or two-factor `code`. The download is `privkey.key`. |
+
+Both download endpoints select the current certificate by default. To select a historical entry, include `historical: true` and its fingerprint. These endpoints only expose business certificates. Tunnel root CA and device identity material remain separate. If a changed certificate causes a fingerprint conflict, refresh the metadata and verify the selection before downloading.
+
+Manage the global issuer with `GET /api/v1/acme-settings` and `PUT /api/v1/acme-settings`. A domain’s `options` can specify the key source, algorithm, DNS settings, and an issuer override. [Advanced options and EAB rules](acme.md#management-api-example)
+
+For initial HTTP-01 issuance, send the following to `PUT /api/v1/public-domains/app.example.com/renewal`. Replace the example host and contact email.
+
+```json
+{
+  "provider": "http01",
+  "email": "ops@example.com",
+  "credentials": {},
+  "enabled": true,
+  "renew_before_days": 10,
+  "revision": 0
+}
+```
+
+For DNS-01, supply the [provider credentials](reference.md#acme-validation-and-credentials) when first saving or changing providers. Omit the whole `credentials` object to retain the existing values for the same provider. Set the renewal lead time with `renew_before_days` (1–60 days, default 10). The separate `public_domain_certificate_expiry` alert uses `policy.certificate_expiry_days` (1–90 days, default 14). [Console instructions](examples.md#deploy-business-certificates)
+
 ## Target health checks and alert rules
 
 This example shows the value of the `health_check` field. See [Target health checks](reference.md#target-health-checks) for other modes and limits.

@@ -39,6 +39,8 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-87 certifica
 
 ## Quick start
 
+**Existing official `v0.0.3` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v003).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
+
 The server defaults to SQLite and creates `data/state.db` on first startup. [PostgreSQL and MySQL](deploy/README.en.md#optional-databases) are also available. Use matching server and client builds.
 
 1. Set the gateway address and initial administrator password. Check that `xigexb/xigexb-tunnels:latest` or your server binary supports `init-ca`. On first installation, follow the [Compose guide](deploy/README.en.md#server) and run `docker compose run --rm init-ca`, or run `./server init-ca` for a native deployment. Start the server to issue the Tunnel CA. [Generate a root CA](docs/en/setup.md#generate-a-root-ca) · [Build from source](docs/en/build.md)
@@ -55,12 +57,15 @@ Keep `./data:/app/data` mounted on the server to preserve SQLite data across con
 | --- | --- |
 | Reach a private SSH server or forward a UDP service | TCP / UDP port mapping |
 | Reach an internal web application through your own domain | [Web Reverse Proxy](docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy) supports HTTP, HTTPS, WS, and WSS upstreams and optional HTTP/3 at the gateway. |
+| Enable HTTPS, WSS, and HTTP/3 for public domains | [Upload business certificates](docs/en/examples.md#deploy-business-certificates) or [configure ACME issuers, keys, and validation](docs/en/acme.md). Let’s Encrypt is the default for automated issuance and renewal via DNS-01 or HTTP-01. |
 | Reuse an existing reverse proxy configuration | [Import and export Nginx and Pingora YAML routes](docs/en/examples.md#import-and-export-web-routes) in the console. |
 | Give only authorized devices access to a private service | STCP / SUDP, or XTCP for direct connection attempts |
 | Reach several services through one TCP entry point | Select a port from the pool in the console and [share it across Web Reverse Proxy, WS/WSS, HTTPS passthrough, and TCPMUX](docs/en/examples.md#share-one-port-across-protocols) |
 | Forward IP traffic between authorized devices | Virtual networking |
 
 ## Features
+
+Public business endpoints use conventional TLS. Both control connections and traffic forwarding between the managed server and native clients require post-quantum cryptography (PQC).
 
 - Authenticate devices with certificates and transport tokens. Manage devices, mappings, and account permissions in the web console.
 - Use WSS path mappings. The default work relay provides TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, plus KCP on `9654/UDP`.

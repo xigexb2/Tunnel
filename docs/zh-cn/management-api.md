@@ -36,6 +36,41 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 [Web 反向代理](reference.md#web-反向代理)使用 `config.kind: "http"`，通过 `target` 和 `backends[].target` 指定回源协议。设置 `config.provider: "server"` 选择[服务器直连](reference.md#服务器直连)。有资源配置权限的普通账号可以管理已授权的路由。域名登记与证书上传由管理员完成。[Nginx 与 Pingora YAML 转换](examples.md#导入和导出-web-路由)在浏览器中执行，保存路由时提交结构化配置。
 
+## 业务证书与续签
+
+管理员可为已登记的域名上传证书、保存签发策略和下载证书材料。以下接口使用 `/api/v1` 前缀。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `PUT /public-domains/{host}/certificate` | `certificate_pem` 提交[完整 PEM 证书链](examples.md#上传和下载)，`private_key_pem` 提交匹配的未加密私钥。公网业务仅支持 ECDSA P-256、P-384 或 RSA。 |
+| `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，不返回 DNS 凭据。 |
+| `GET /public-domains/{host}/renewal/logs` | 按续签策略的读取权限返回 `items`。包括 Unix 秒时间、实际机构、验证方式、域名数、算法、阶段、签发和[清理结果](acme.md#签发日志和-txt-清理)、原因及下次尝试时间。日志不含原始 lego 输出、凭据、命令行或挑战令牌。 |
+| `PUT /public-domains/{host}/renewal` | 首次保存使用 `revision: 0`，后续修改使用读取到的当前版本。 |
+| `POST /public-domains/{host}/renewal/run` | 提交当前 `revision`，为启用的策略调度一次签发。正在签发或处于 5 分钟冷却期时可能返回 429。 |
+| `DELETE /public-domains/{host}/renewal?revision={revision}` | 删除策略及保存的 DNS 凭据。 |
+| `GET /public-domains/{host}/certificate/history` | 按新到旧列出最多 5 份历史记录，不含当前证书。 |
+| `POST /public-domain-certificates/fullchain` | 提交 `host` 和证书 `fingerprint`，下载 `fullchain.pem`。 |
+| `POST /public-domain-certificates/private-key` | 使用挑战加密提交 `host`、`fingerprint` 和当前管理员的 `password` 或双因素 `code`，下载 `privkey.key`。 |
+
+两种下载默认只查当前证书。下载历史版本时，额外提交 `historical: true` 和对应历史指纹。下载范围仅限业务证书，不含 Tunnel 根 CA 和设备身份材料。证书变更导致指纹冲突时，重新读取元数据，确认所选证书后再下载。
+
+通过 `GET /api/v1/acme-settings` 和 `PUT /api/v1/acme-settings` 管理全局签发机构。域名请求中的 `options` 可设置私钥来源、算法、DNS 参数及机构覆盖。[高级参数与 EAB 规则](acme.md#管理-api-示例)
+
+首次通过 HTTP-01 签发时，向 `PUT /api/v1/public-domains/app.example.com/renewal` 提交以下配置，将域名和联系邮箱替换成自己的值。
+
+```json
+{
+  "provider": "http01",
+  "email": "ops@example.com",
+  "credentials": {},
+  "enabled": true,
+  "renew_before_days": 10,
+  "revision": 0
+}
+```
+
+DNS-01 首次保存或更换服务商时须提供[对应凭据](reference.md#acme-验证方式和凭据)。服务商不变时，省略整个 `credentials` 对象可保留原值。`renew_before_days` 控制提前续签天数（1–60，默认 10）。告警事件 `public_domain_certificate_expiry` 使用 `policy.certificate_expiry_days` 设置提前提醒天数（1–90，默认 14），独立于签发策略。[管理台操作](examples.md#部署业务证书)
+
 ## 目标健康检查和告警规则
 
 以下是 `health_check` 字段的示例值。其他协议和字段限制见[目标健康检查](reference.md#目标健康检查)。

@@ -103,15 +103,38 @@ Save the file as `docker-compose.yml`. The client uses the image’s default sta
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, upload an ML-DSA-87 certificate chain and private key for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
+Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, [configure a business certificate](#deploy-business-certificates) for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
 ## Deploy business certificates
 
-When Tunnel terminates TLS, upload the ML-DSA-87 certificate chain and private key under **Resources → Domains and Certificates**. The key must match the certificate, and the certificate's SAN must contain the domain. Peers need the trusted CA and support for `MLKEM1024` key exchange and the `TLS_AES_256_GCM_SHA384` cipher suite. Upload a replacement chain and key when renewing the certificate. New connections use the replacement.
+For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator registers the domain under **Resources → Domains and Certificates** and opens **Manage Certificate**. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
 
-Tunnel's built-in Let's Encrypt DNS-01 issuance is disabled. For public browser HTTPS, issue and renew the site certificate at Nginx and forward HTTP to the business listener. If the internal service holds the site certificate, select HTTPS passthrough under **Business Routes** to let that service complete the TLS handshake. [Listener reference](reference.md#dynamic-listeners-and-port-sharing)
+### Issue and renew
+
+1. Under **Automatic Issuance and Renewal**, select **Configure Issuance** and enter the ACME contact email. The domain inherits global settings by default, initially Let’s Encrypt with ECDSA P-256. For a domain override, see [ACME issuers and advanced options](acme.md). Choose the validation method for the domain.
+
+   | Method | Requirements |
+   | --- | --- |
+   | DNS-01 | Supports specific domains and wildcards such as `*.example.com`. Choose a [DNS provider](reference.md#acme-validation-and-credentials) and supply credentials that can manage challenge records for the domain. |
+   | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
+
+2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save renewal configuration**. The server schedules issuance automatically for a missing or expired certificate. To schedule a request manually, select **Issue now** or **Reissue now**. Check [issuance logs and TXT cleanup](acme.md#issuance-logs-and-txt-cleanup), then verify the new validity dates. Switching from DNS-01 to HTTP-01 clears the saved DNS credentials.
+3. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
+
+### Upload and download
+
+For a manual upload, supply a complete PEM certificate chain (up to 48 KiB) and its matching unencrypted private key (up to 16 KiB) separately. Public business endpoints accept only [ECDSA P-256, P-384, or RSA](acme.md#key-sources-and-algorithms) site certificates. The SAN must cover the registered domain.
+
+- **CA-issued certificates** must start with the site certificate, followed by its direct issuer and then the remaining intermediates in order. Use `fullchain.pem` when available. A CA-issued leaf alone is rejected. Normally omit the root certificate unless the root issued the leaf directly, in which case include that root.
+- **Self-signed site certificates** may be uploaded alone if the certificate is a non-CA leaf with a valid self-signature. For a private CA or self-signed site, visitors must trust the corresponding root or leaf. Uploading a certificate leaves the system trust store unchanged.
+
+Replace uploaded certificates manually or configure automatic renewal separately.
+
+For a current or historical certificate, select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
+
+If the internal service holds the site certificate, select HTTPS passthrough under **Business Routes** so the service completes the handshake. Frontend Nginx manages the public HTTPS certificate for the web console. Business certificates leave the Tunnel root CA, device identities, and PQC enrollment on `9650/UDP` unchanged. [Listener reference](reference.md#dynamic-listeners-and-port-sharing)
 
 ## Share one port across protocols
 
@@ -129,12 +152,12 @@ Once these routes are enabled, Tunnel uses SNI to pass Git connections through a
 ## Publish an internal application with Web Reverse Proxy
 
 1. In **Resources → Port Resources**, register and enable port `62500` and grant access to the corresponding account or provider if needed. Allow public access to `62500/TCP`.
-2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. Configure an ML-DSA-87 certificate when Tunnel terminates HTTPS.
+2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. [Configure a business certificate](#deploy-business-certificates) when Tunnel terminates HTTPS.
 3. Open **Mappings → Route Tunnels → Business Routes**, select **New Route**, and choose **Web Reverse Proxy**. Select HTTPS/WSS, port `62500`, domain `app.example.com`, and path prefix `/`.
 4. Choose a client that can reach the application, or select [Server direct](reference.md#server-direct) if the gateway can reach it. Set the upstream to `http://127.0.0.1:3000`. Here `127.0.0.1` refers to the host or container making the connection. For an application on another machine, use its reachable address.
 5. Save and enable the route, then open `https://app.example.com:62500/`. You can also route `/chat` on the same port to `wss://chat.example.net`. Use Web Reverse Proxy to preserve the WebSocket protocol. Use **WebSocket to TCP/UDP** only when forwarding message payloads to a TCP or UDP service.
 
-Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. When Tunnel terminates HTTPS or HTTP/3, the caller needs the issued trust root and support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`. Tunnel serves its management Web UI over HTTP on `9650/TCP` and device enrollment over PQC HTTP/3 on `9650/UDP`. [Listener reference](reference.md#server-configuration)
+Multiple web routes can share a port and route by domain and path. HTTP, HTTPS, and standard WebSockets share the TCP listener. To enable HTTP/3, turn on HTTPS first and ensure that `62500/UDP` is available and reachable. For browser access, use a trusted certificate covering the site’s domain. Tunnel serves its management Web UI over HTTP on `9650/TCP` and device enrollment over PQC HTTP/3 on `9650/UDP`. [Listener reference](reference.md#server-configuration)
 
 ## Import and export web routes
 

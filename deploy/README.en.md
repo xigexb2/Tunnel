@@ -10,6 +10,10 @@ SQLite is the default. The server creates `data/state.db` on first startup. Comp
 
 The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain them across container recreation. Place SQLite server file logs outside its data directory. Completed `.tar.gz` archives live in S3-compatible object storage. [Directory settings](../docs/en/reference.md#data-and-log-directories) · [Backup settings](../docs/en/reference.md#backup-and-restore)
 
+## Upgrade from official v0.0.3
+
+Only official `v0.0.3` supports automatic one-way upgrade by replacing images or binaries. Back up and stop the old server first. Preserve the database, volumes, certificates, and identities. Keep launch arguments for the initial startup, especially `--https-proxy` for HTTPS passthrough. Skip `init-ca`. Upgrade and verify the server before replacing clients individually. Replace old public PQC certificates with trusted conventional site certificates. Downgrades are prohibited. Keep older programs away from upgraded databases and volumes. [Steps and limits](../docs/en/setup.md#upgrade-from-official-v003) · [Launch options and port conversion](../docs/en/reference.md#dynamic-listeners-and-port-sharing)
+
 ## Start with Docker Compose
 
 On Linux, copy the [server template](server/docker-compose.yml) and [client template](client/docker-compose.yml) into separate deployment directories.
@@ -62,7 +66,7 @@ FRP and Neutrino Proxy are disabled by default. Enable the protocol and configur
 
 Allow access to the control and business ports in use. With bridge networking, publish those ports. If NAT translates port numbers, set the corresponding `TUNNEL_ADVERTISED_CONTROL_PORT`, `TUNNEL_ADVERTISED_WEB_PORT`, `TUNNEL_ADVERTISED_QUIC_PORT`, and `TUNNEL_ADVERTISED_KCP_PORT` variables in the server service’s Compose `environment` so exported client configurations use the reachable ports. [Server settings](../docs/en/reference.md#server-configuration)
 
-Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Tunnel-controlled TLS 1.3 and QUIC listeners use ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
+Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Native device TLS 1.3 and QUIC listeners use ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
 ### HTTPS management access
 
@@ -85,6 +89,30 @@ If XTCP establishes a direct peer QUIC session, application traffic travels betw
 Register a port from `1–65535` under **Resources → Port Resources** before creating a native TCP or UDP mapping. The port pool accepts Tunnel service port numbers. The gateway reserves them when checking native mappings. TCP and UDP can use the same business port number independently. The gateway starts listening as each enabled mapping takes effect. Port pools and groups start empty.
 
 Configure object storage under **System → System Settings → Backup** to create archives online. On a new host, use `server restore-from-s3` to import an archive into an empty database of the same engine. Back up the root certificate, startup configuration, and external inputs separately. Keep an encrypted copy of the root key offline. For a client, back up its local identity, registration key, and connection settings. [Backup and restore](../docs/en/operations.md#backup-and-restore)
+
+### Automatic business certificates
+
+Public business HTTPS, WSS, and HTTP/3 accept conventional ECDSA P-256, P-384, or RSA site certificates only. Both DNS-01 and HTTP-01 default to Let’s Encrypt ACME and ECDSA P-256. Administrators can [configure a global issuer, domain overrides, and advanced options](../docs/en/acme.md). Control connections and traffic forwarding between the managed server and native clients still require PQC.
+
+Server images built from this source include lego v5.8.2 and set `TUNNEL_ACME_LEGO=/app/lego`. Native deployments leave the issuer disabled by default. Set `TUNNEL_ACME_LEGO` or pass `run --acme-lego` with the path to the matching lego executable. The server account needs permission to run it, write to the system temporary directory, and reach the selected ACME issuer. Use an `.exe` file on Windows.
+
+```sh
+./server --config ./server.yml run --acme-lego /opt/tunnel/lego
+```
+
+- **DNS-01** requires access to the DNS provider API. It supports wildcard names and requires no public port 80 for validation. Supply [provider credentials](../docs/en/reference.md#acme-validation-and-credentials) per domain in the console.
+- **HTTP-01** requires a specific domain and public access to `/.well-known/acme-challenge/` on `80/TCP` during issuance and renewal. Tunnel attempts a temporary listener on `0.0.0.0:80`. If port 80 is busy or the server account cannot bind it, an existing plain HTTP business listener can serve the challenge. A frontend proxy must preserve the original `Host` and complete request path. Use DNS-01 if no suitable listener is available.
+
+If Nginx already serves port 80 for the domain, add the following location to its `server` block. This example assumes Nginx can reach an enabled Tunnel HTTP business listener at `127.0.0.1:62500`. Replace the address as needed. Keep the challenge path free of redirects and away from the management port.
+
+```nginx
+location ^~ /.well-known/acme-challenge/ {
+    proxy_set_header Host $http_host;
+    proxy_pass http://127.0.0.1:62500;
+}
+```
+
+Use `--acme-staging` or `TUNNEL_ACME_STAGING=true` in an isolated test deployment. Normal browsers do not trust staging certificates. These settings apply to [business domain certificates](../docs/en/examples.md#deploy-business-certificates). Configure HTTPS for the management site and PQC device credentials separately.
 
 ### Client
 
@@ -119,7 +147,7 @@ For direct enrollment, place only the public root certificate at `./cert/root.pe
 
 If a dedicated metrics listener is configured, use `/healthz` to confirm the listener is up and `/readyz` to check database reachability. An in-place restore or other offline maintenance can temporarily close the listener. [Monitoring endpoints](../docs/en/reference.md#runtime-status-and-metrics) · [Prometheus and forwarding alerts](monitor/)
 
-If the server reports an unsupported database format, preserve the original database and check the image version. For a rollback, use a recovery point matching the database engine, binaries, and configuration. [Restore workflow](../docs/en/operations.md#backup-and-restore)
+If the server reports an unsupported database format, preserve the original database and check the image version. A backup restore requires a matching database engine and schema and cannot be used for downgrade. [Restore procedure](../docs/en/operations.md#backup-and-restore)
 
 ## Start with Docker
 

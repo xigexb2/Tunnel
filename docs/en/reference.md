@@ -127,13 +127,45 @@ Register, enable, and assign ports under **Resources → Port Resources**. Selec
 | WebSocket to TCP/UDP · WS or WSS | `port` | WebSocket upgrades match the protocol, exact domain, and exact path before falling back to Web Reverse Proxy. |
 | Web Reverse Proxy | `listen_port` | HTTP requests match by domain and path. Tunnel terminates TLS when `web_tls` is enabled. |
 
-On a given port, HTTPS passthrough and TLS termination for HTTPS or WSS must use non-overlapping SNI names. The TLS handshake precedes the HTTP request, so different URL paths cannot distinguish the two modes. Use different domains or ports. When Tunnel terminates TLS, upload each domain’s ML-DSA-87 certificate chain and private key under **Domains and Certificates**. Peers need support for ML-DSA-87, `MLKEM1024`, and `TLS_AES_256_GCM_SHA384`.
+On a given port, HTTPS passthrough and TLS termination for HTTPS or WSS must use non-overlapping SNI names. The TLS handshake precedes the HTTP request, so different URL paths cannot distinguish the two modes. Use different domains or ports. When Tunnel terminates business TLS, [configure a business certificate](examples.md#deploy-business-certificates) for each domain under **Domains and Certificates**.
 
 HTTP and HTTPS reverse proxies can serve the same host and path. An HTTPS route with forced redirects also handles plaintext requests, so it conflicts with an HTTP route with the same matching criteria.
 
-At startup, the server checks the port bindings and matching keys of saved routes. If a route from a fixed listener lacks a port binding or an HTTPS route uses an old matching key, startup fails with an explicit error. The server preserves existing data and does not migrate it automatically.
+During the [one-way upgrade from official v0.0.3](setup.md#upgrade-from-official-v003), HTTP and TCPMUX retain `listen_port`, WS/WSS retain `port`, and HTTPS passthrough uses the port from the old `--https-proxy` address. The gateway rebuilds matching keys for TLS Web and passthrough routes while preserving route IDs, authentication, targets, and security groups. Port grants follow existing ownership. Shared listeners retain access for the original accounts only. TCP and UDP are checked independently. Overlapping domains for TLS termination and passthrough on the same port block the upgrade.
+
+Existing deployments may initially retain `--http-proxy`, `--https-proxy`, `--https-terminate`, `--public-listen-always`, and their YAML or environment equivalents. After upgrade, `native_bind` and enabled routes control dynamic listeners. Existing installations keep the original identities and administrator. The old `--managed-pki-seed`, `TUNNEL_MANAGED_PKI_SEED`, `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and YAML `admin_password` and `admin_password_file` settings do not reinitialize identities or read old password files. Remove old options and initial passwords after verification. Retain database settings, certificates, and volumes.
 
 Tunnel binds the port when the first route is enabled and releases it when the last route is disabled or deleted. The listener stays active while a provider is offline. After a restart, the server restores listeners for enabled routes. Native TCP mappings require exclusive use of their TCP port. UDP uses a separate allocation on the same number. Native UDP mappings and HTTP/3 cannot share a UDP port.
+
+### ACME validation and credentials
+
+Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-256, P-384, and RSA site certificates only. These public endpoints do not use PQC. Both DNS-01 and HTTP-01 default to Let’s Encrypt ACME and ECDSA P-256. Administrators can [select issuers, six key types, and advanced DNS settings](acme.md). For manual uploads, supply the [complete PEM chain and matching private key](examples.md#upload-and-download).
+
+Control connections and traffic forwarding between the managed server and native clients always require PQC, including mutual ML-DSA-87 certificate authentication and `MLKEM1024` key exchange. Changing the public certificate leaves both requirements intact.
+
+Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. Wildcards require DNS-01. The following table lists the DNS-01 `provider` codes and required `credentials` fields for initial setup.
+
+| Provider | `provider` | Required credential fields |
+| --- | --- | --- |
+| Cloudflare | `cloudflare` | `api_token` |
+| Alibaba Cloud DNS | `alidns` | `access_key_id`, `access_key_secret` |
+| Tencent Cloud DNSPod | `tencentcloud` | `secret_id`, `secret_key` |
+| Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
+| Huawei Cloud DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
+| Baidu Cloud DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
+| JD Cloud DNS | `jdcloud` | `access_key_id`, `access_key_secret` |
+| DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
+| Gname | `gname` | `access_key_id`, `access_key_secret` |
+| DigitalOcean | `digitalocean` | `api_token` |
+| GoDaddy v3 | `godaddyv3` | `api_token` |
+| Porkbun | `porkbun` | `access_key_id`, `access_key_secret` |
+| Linode | `linode` | `api_token` |
+| Vultr | `vultr` | `api_token` |
+| Vercel | `vercel` | `api_token` |
+| Netlify | `netlify` | `api_token` |
+| Gandi LiveDNS | `gandiv5` | `api_token` |
+
+Each credential must contain 1–256 visible ASCII characters without spaces. Huawei Cloud’s `region` uses 1–64 lowercase letters, digits, or hyphens, beginning and ending with a letter or digit, for example `cn-north-4`. Send only fields required by the selected provider. Limit permissions to the DNS zones and actions needed for validation. [Issue and download](examples.md#deploy-business-certificates) · [Management API](management-api.md#business-certificates-and-renewal)
 
 ### Target health checks
 
@@ -211,7 +243,7 @@ Structured frames have 16 bytes of fixed overhead and a maximum total length of 
 
 ### Client resource reports
 
-Once the authenticated control connection is ready, the native client sends `Request::DeviceResources { report }` to the gateway. This one-way message uses fixed command byte `0x27` and operation name `device_resources`. It requires no reply and uses the current MessagePack v1 framing, handshake generation, and control port. Native clients connecting over MQTT use the same message. FRP and Neutrino clients do not send it. [Report fields and validation](../../crates/tunnel-protocol/src/device_resources/mod.rs)
+Once both peers confirm resource reporting through ALPN `xigexb-control/msgpack/resources/1` or the WSS header `x-xigexb-device-resources: 1` on an authenticated, ready control connection, the native client sends `Request::DeviceResources { report }` to the gateway. This one-way message uses fixed command byte `0x27` and operation name `device_resources`. It requires no reply and uses the current MessagePack v1 framing, handshake generation, and control port. Native clients connecting over MQTT use the same message. FRP and Neutrino clients do not send it. [Report fields and validation](../../crates/tunnel-protocol/src/device_resources/mod.rs)
 
 - Sampling starts automatically when the control connection is ready. The first CPU percentage needs a short measurement interval. Reports then arrive every 15 seconds. No extra listener or mount is required.
 - The gateway identifies the client from its control connection. Reports omit device IDs, hostnames, and paths. The gateway accepts valid samples from the current connection generation at least 10 seconds apart. Stale generations, excessive reports, and invalid values are discarded without refreshing the last valid sample time.
@@ -297,7 +329,7 @@ A system administrator can open **System → System Settings → Backup**. Full 
 - **Scheduled delays.** If a backup or restore is active at the scheduled time, the backup runs when the gateway becomes idle that same day. A service start or schedule change applies from the next scheduled time. If daylight saving time skips the scheduled time, the backup is due at the first valid time that day. When clocks turn back, the first occurrence of the scheduled time applies.
 - **Archive contents.** Each `.tar.gz` contains `database.sql`, a complete logical dump of the dedicated database, and an integrity manifest. SQLite storage files, logs, and the backup directory are separate from the archive. Restrict read access because the database contains managed certificates and keys. Keep separate backups of startup configuration and explicitly referenced external inputs. Store the root private key offline.
 - **Backup catalog.** The database holds the backup settings and archive catalog. An in-place restore reverts the settings and retains the current archive records. Set `TUNNEL_BACKUP_DIR` to customize the location of temporary job files and restore checkpoints. [Restore from S3 on a new host](operations.md#restore-from-s3-on-a-new-host)
-- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restore requires an archive from the same database engine and with the current schema. It replaces the database and removes application records created after the backup. Use the software version that created an older archive to restore it. When the gateway returns, check the restore result, client connections, and mappings.
+- **Create, download, and restore.** Select **Manual Backup** to submit a job and download the archive when the record completes. The server checks the size and SHA-256 digest of downloads and verifies the archive again before restoration. Select a completed record and review the overwrite scope. Confirm with the administrator's two-factor code, or with the current password if two-factor authentication is off. Restore requires an archive from the same database engine and with the current schema. It replaces the database and removes application records created after the backup. Restoring a backup cannot downgrade the system. Never connect older programs to an upgraded database or volume. When the gateway returns, check the restore result, client connections, and mappings.
 - **Delete an archive.** The gateway sends an S3 single-object delete request to the original bucket before removing the database record. If remote deletion fails, you can retry from that record. [Delete a backup](operations.md#delete-a-backup)
 
 For native installations, make the tools for the selected database engine available on the server process's `PATH`. The repository's server images include SQLite, PostgreSQL, and MariaDB command-line tools. Include tools for your database engine when building a custom image.

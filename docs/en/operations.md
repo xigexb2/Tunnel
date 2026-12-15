@@ -86,6 +86,8 @@ Deploy the ZIP to the original device using its existing access mode. Keep its i
 
 ## Backup and restore
 
+The [upgrade from official v0.0.3](setup.md#upgrade-from-official-v003) runs automatically during normal gateway startup. Backup and restore operations do not trigger upgrades or allow downgrades. Verify the database engine and schema before restoring. Never reconnect older programs to upgraded databases or identity volumes.
+
 A system administrator opens **System → System Settings → Backup** on a single gateway. This feature requires exclusive use of the database. Ordinary backups take a consistent snapshot, compress it, and write it to storage while the gateway continues serving traffic. An in-place restore closes gateway listeners and temporarily interrupts console, device, and application connections. Restore time depends on data size and storage performance. [Maintenance locks and backup jobs](../../apps/server/src/backup/job.rs)
 
 1. In the object storage settings, enter the S3-compatible endpoint, region, bucket, and credentials. Set a prefix if needed, then test the connection. Standard Alibaba Cloud OSS regional endpoints use bucket hostnames automatically. For self-hosted services such as MinIO, select the addressing mode configured on the server. Manual and scheduled backups become available once object storage is configured. Downloads and restores check the archive size and SHA-256. Ensure the credentials associated with retained backup records can still access their objects. [Storage implementation](../../apps/server/src/backup/service.rs) · [Archive checks](../../apps/server/src/backup/archive.rs)

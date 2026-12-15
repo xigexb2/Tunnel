@@ -39,6 +39,8 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 
 ## 快速开始
 
+**已有正式 `v0.0.3` 部署请先看[单向升级说明](docs/zh-cn/setup.md#从正式版-v003-升级)。** 保留原数据库、数据卷、证书和设备身份，先替换服务端镜像或程序并正常启动，再逐台替换客户端。已安装实例跳过首次初始化。升级后禁止降级，旧程序不得回接已升级的库或卷。
+
 服务端默认使用 SQLite，首次启动自动创建 `data/state.db`。也可选择 [PostgreSQL 或 MySQL](deploy/README.md#可选数据库)。请使用同一版本的服务端和客户端。
 
 1. 设置网关地址和管理员初始密码。首次部署时，按 [Compose 指南](deploy/README.md#服务端) 执行 `docker compose run --rm init-ca`，或在原生部署目录执行 `./server init-ca`。随后启动服务端，自动签发 Tunnel CA。[生成根 CA](docs/zh-cn/setup.md#生成根-ca) · [从源码编译](docs/zh-cn/build.md)
@@ -55,12 +57,15 @@ xigexb-tunnel 将内网的 SSH、Web 等服务接入可达的网关，也支持�
 | --- | --- |
 | 访问内网 SSH 或转发 UDP 服务 | TCP / UDP 端口映射 |
 | 通过域名访问内网 Web 应用 | [Web 反向代理](docs/zh-cn/examples.md#用-web-反向代理发布内网应用)支持 HTTP、HTTPS、WS、WSS 回源，入口可开启 HTTP/3 |
+| 为公网业务域名启用 HTTPS、WSS 和 HTTP/3 | [上传业务证书](docs/zh-cn/examples.md#部署业务证书)或配置 [ACME 签发机构、私钥和验证选项](docs/zh-cn/acme.md)。默认通过 Let’s Encrypt 自动签发和续签，支持 DNS-01 和 HTTP-01 |
 | 复用已有 Web 反代配置 | 在管理台[导入或导出 Nginx 和 Pingora YAML 路由](docs/zh-cn/examples.md#导入和导出-web-路由) |
 | 仅向授权设备开放内网服务 | STCP / SUDP，或使用 XTCP 尝试直连 |
 | 通过同一 TCP 入口访问多个服务 | 在管理台选择端口池中的端口，让 Web 反向代理、WS/WSS、HTTPS 透传和 TCPMUX [共享监听](docs/zh-cn/examples.md#在同一端口接入多种协议) |
 | 在授权设备之间转发 IP 流量 | 虚拟网络 |
 
 ## 功能
+
+公网业务入口使用常规 TLS。受控服务端与原生客户端之间的控制和业务转发链路均强制使用后量子密码（PQC）。
 
 - 使用设备证书与通信口令认证，在管理台集中配置设备、映射和账号权限。
 - 支持 WSS 路径映射。默认工作中继在 `9652` 提供 TCP/TLS、QUIC、WS 内层 TLS 和 WSS，在 `9654/UDP` 提供 KCP。

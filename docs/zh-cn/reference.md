@@ -127,13 +127,45 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | WebSocket 转 TCP/UDP · WS 或 WSS | `port` | WebSocket 升级请求优先匹配协议、精确域名和精确路径，再查找 Web 反向代理路由。 |
 | Web 反向代理 | `listen_port` | 按域名和路径转发 HTTP 请求。开启 `web_tls` 时由 Tunnel 终止 TLS。 |
 
-同一端口上，HTTPS 透传与 Tunnel 终止 TLS 的 HTTPS 或 WSS 路由不能匹配同一个 SNI。TLS 握手早于 HTTP 请求，换 URL 路径无法区分这两种处理方式。请使用不同域名或端口。由 Tunnel 终止 TLS 时，在「域名与证书」上传对应域名的 ML-DSA-87 证书链和私钥，对端须支持 ML-DSA-87、`MLKEM1024` 和 `TLS_AES_256_GCM_SHA384`。
+同一端口上，HTTPS 透传与 Tunnel 终止 TLS 的 HTTPS 或 WSS 路由不能匹配同一个 SNI。TLS 握手早于 HTTP 请求，换 URL 路径无法区分这两种处理方式。请使用不同域名或端口。由 Tunnel 终止业务 TLS 时，在「域名与证书」为各域名[配置业务证书](examples.md#部署业务证书)。
 
 同域同路径可以分别配置 HTTP 与 HTTPS 反向代理。启用强制跳转时，HTTPS 路由也要处理明文请求，因此不能同时配置匹配条件相同的 HTTP 路由。
 
-启动时会核对已保存路由的端口关联和匹配键。旧的固定入口路由缺少端口关联，或已保存的 HTTPS 路由使用旧匹配键时，服务端会报错并保留原数据，不会自动迁移。
+[正式版 v0.0.3 单向升级](setup.md#从正式版-v003-升级)时，HTTP 和 TCPMUX 沿用 `listen_port`，WS/WSS 沿用 `port`，HTTPS 透传从旧 `--https-proxy` 读取端口。网关重建 TLS Web 和透传路由的匹配键，保留路由 ID、认证、目标和安全组。按原业务归属补充端口授权，多账号共享入口仅为原账号补充授权。TCP 和 UDP 分开校验。同端口 TLS 终止与透传的域名范围冲突时拒绝升级。
+
+原部署暂可保留 `--http-proxy`、`--https-proxy`、`--https-terminate`、`--public-listen-always` 及对应 YAML 或环境变量。升级后改由 `native_bind` 和已启用的路由动态监听。已安装库保留原身份和管理员，旧 `--managed-pki-seed`、`TUNNEL_MANAGED_PKI_SEED`、`--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 和 YAML 中的 `admin_password`、`admin_password_file` 不会重新初始化身份或读取旧密码文件。验收后移除旧参数和首次初始化密码，保留数据库配置、证书和数据卷。
 
 启用首条路由时，网关绑定端口。禁用或删除最后一条路由后，网关释放该端口。提供端离线期间保留监听，服务端重启后按已启用的路由恢复。原生 TCP 映射独占其 TCP 端口。同号 UDP 独立分配，原生 UDP 映射和 HTTP/3 不能同时占用同一个 UDP 端口。
+
+### ACME 验证方式和凭据
+
+由 Tunnel 终止的公网业务 HTTPS、WSS 和 HTTP/3 仅使用常规 ECDSA P-256、P-384 或 RSA 站点证书，不使用 PQC。DNS-01 和 HTTP-01 默认通过 Let’s Encrypt ACME 签发 ECDSA P-256 证书。管理员可配置[签发机构、六档密钥算法和 DNS 高级参数](acme.md)。手动上传请准备[完整 PEM 证书链和对应私钥](examples.md#上传和下载)。
+
+受控服务端与原生客户端之间的控制和业务转发链路始终强制使用 PQC，包括 ML-DSA-87 双向证书认证与 `MLKEM1024` 密钥交换。公网证书的更换不会改变这两类链路的认证要求。
+
+HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公网 `80/TCP` 可访问验证路径。通配域名必须用 DNS-01。DNS-01 的 `provider` 及初次保存所需的 `credentials` 字段如下。
+
+| 服务商 | `provider` | 必填凭据字段 |
+| --- | --- | --- |
+| Cloudflare | `cloudflare` | `api_token` |
+| 阿里云 DNS | `alidns` | `access_key_id`, `access_key_secret` |
+| 腾讯云 DNSPod | `tencentcloud` | `secret_id`, `secret_key` |
+| Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
+| 华为云 DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
+| 百度智能云 DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
+| 京东云 DNS | `jdcloud` | `access_key_id`, `access_key_secret` |
+| DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
+| Gname | `gname` | `access_key_id`, `access_key_secret` |
+| DigitalOcean | `digitalocean` | `api_token` |
+| GoDaddy v3 | `godaddyv3` | `api_token` |
+| Porkbun | `porkbun` | `access_key_id`, `access_key_secret` |
+| Linode | `linode` | `api_token` |
+| Vultr | `vultr` | `api_token` |
+| Vercel | `vercel` | `api_token` |
+| Netlify | `netlify` | `api_token` |
+| Gandi LiveDNS | `gandiv5` | `api_token` |
+
+凭据值须为 1–256 个不含空格的可见 ASCII 字符。华为云 `region` 为 1–64 个小写字母、数字或短横线，首尾须是字母或数字，例如 `cn-north-4`。仅填写所选服务商要求的字段。将权限限制在验证所需的 DNS 区域和操作。[签发和下载](examples.md#部署业务证书) · [管理 API](management-api.md#业务证书与续签)
 
 ### 目标健康检查
 
@@ -211,7 +243,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 ### 客户端资源上报
 
-原生客户端通过已认证且就绪的业务控制通道向网关单向发送 `Request::DeviceResources { report }`。固定命令字为 `0x27`，操作名为 `device_resources`，无需响应。沿用当前 MessagePack v1 帧、握手代次和控制端口。原生客户端经 MQTT 接入时也使用这一消息。FRP 和中微子客户端不发送此消息。 [报告字段与校验](../../crates/tunnel-protocol/src/device_resources/mod.rs)
+双方通过 ALPN `xigexb-control/msgpack/resources/1` 或 WSS 头 `x-xigexb-device-resources: 1` 确认能力后，原生客户端通过已认证且就绪的业务控制通道向网关单向发送 `Request::DeviceResources { report }`。固定命令字为 `0x27`，操作名为 `device_resources`，无需响应。沿用当前 MessagePack v1 帧、握手代次和控制端口。原生客户端经 MQTT 接入时也使用这一消息。FRP 和中微子客户端不发送此消息。 [报告字段与校验](../../crates/tunnel-protocol/src/device_resources/mod.rs)
 
 - 控制连接就绪后自动开始采样，首次计算 CPU 使用率需要短暂采样间隔，之后每 15 秒上报一次。无需新增监听或挂载。
 - 网关以当前控制连接识别客户端，报告不携带设备编号、主机名或文件路径。仅当前连接代次的有效报告可更新样本。同一连接的最小接收间隔为 10 秒。旧代次、超频或数值无效的报告会被丢弃，不会刷新上次有效报告的时间。
@@ -297,7 +329,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 - **计划延后**到点时如有备份或恢复任务，计划备份会在当天空闲后执行。服务启动或计划时间变更后从下一个到点时刻开始执行。夏令时跳过计划时刻时，当天延至第一个有效时刻。夏令时回拨时采用首次出现的计划时刻。
 - **归档内容**每份 `.tar.gz` 包含专用数据库完整的逻辑导出 `database.sql` 和完整性清单。SQLite 存储文件、日志和备份目录独立于归档。限制归档读取权限，因为托管证书和密钥包含在数据库中。单独保管启动配置及显式引用的外部材料，将根私钥存入离线环境。
 - **备份索引**备份设置和归档索引保存在数据库。覆盖恢复会还原备份设置，并保留现有归档记录。`TUNNEL_BACKUP_DIR` 可指定任务暂存和恢复检查点目录。 [从 S3 恢复到新主机](operations.md#从-s3-恢复到新主机)
-- **创建、下载与恢复**点击「手动备份」提交任务，记录显示完成后可下载。服务端校验下载归档的大小和 SHA-256 摘要，恢复前再次验证归档。选择已完成的记录，先确认覆盖范围，再输入管理员的双因素动态码。未启用双因素认证的管理员输入当前密码。恢复要求使用同一数据库引擎和当前数据库结构。归档覆盖数据库，删除备份后新增的业务记录。旧格式归档需使用生成它的软件版本恢复。网关重新可用后，在页面检查恢复结果并核对客户端和映射。
+- **创建、下载与恢复**点击「手动备份」提交任务，记录显示完成后可下载。服务端校验下载归档的大小和 SHA-256 摘要，恢复前再次验证归档。选择已完成的记录，先确认覆盖范围，再输入管理员的双因素动态码。未启用双因素认证的管理员输入当前密码。恢复要求使用同一数据库引擎和当前数据库结构。归档覆盖数据库，删除备份后新增的业务记录。备份恢复不支持降级，不得将旧程序连接到已升级的库或卷。网关重新可用后，在页面检查恢复结果并核对客户端和映射。
 - **删除归档**从备份记录中删除归档时，网关先向原桶发出 S3 单对象删除请求，再移除数据库记录。存储删除失败时可按原记录重试。 [删除备份](operations.md#删除备份)
 
 原生部署需在服务端进程的 `PATH` 提供当前数据库引擎的工具。仓库服务端镜像内置 SQLite、PostgreSQL 和 MariaDB 命令行工具。自建镜像时也需为所选引擎提供工具。

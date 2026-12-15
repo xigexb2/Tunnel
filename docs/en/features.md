@@ -18,6 +18,8 @@ Work relays default to TCP/TLS, QUIC, WS with inner TLS, and WSS on `9652`, and 
 
 ## Mappings and access control
 
+Public business HTTPS, WSS, and HTTP/3 use only conventional [ECDSA P-256, P-384, or RSA](acme.md#key-sources-and-algorithms) site certificates. Administrators can [upload a certificate or configure automatic issuance](examples.md#deploy-business-certificates), set renewal and expiry alerts, and download chains and private keys separately for the current certificate and up to five previous versions.
+
 - Assign devices, mappings, and public domains in the console. Control access through account roles and resource ownership.
 - Native connections authenticate with client certificates and a transport token. Download each client's certificate ZIP after adding it in the console. Grant private mapping access per device and use security groups to filter source CIDRs, protocols, and ports.
 - With [Server direct](reference.md#server-direct), the gateway connects to reachable targets without a registered client. Regular users need the corresponding configuration permissions and resource grants.

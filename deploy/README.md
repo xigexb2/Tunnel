@@ -10,6 +10,10 @@
 
 `logs/` 保存可清理的运行日志，可按需挂载 `./logs:/app/logs`。SQLite 服务端的文件日志应位于其数据目录之外。完成的 `.tar.gz` 归档统一保存在 S3 兼容对象存储。 [目录配置](../docs/zh-cn/reference.md#数据和日志目录) · [备份配置](../docs/zh-cn/reference.md#备份与恢复)
 
+## 从正式版 v0.0.3 升级
+
+仅正式 `v0.0.3` 支持替换镜像或程序后自动单向升级。先备份并停旧服务端，保持同一数据库、数据卷、证书和身份材料。首次启动保留原参数，特别是 HTTPS 透传使用的 `--https-proxy`。跳过 `init-ca`，先升级服务端，验收后再逐台升级客户端。原公网 PQC 证书须更换为受信任的常规站点证书。升级后禁止降级，旧程序不得接入已升级的库或卷。[完整步骤和限制](../docs/zh-cn/setup.md#从正式版-v003-升级) · [启动参数与端口转换](../docs/zh-cn/reference.md#动态监听与端口复用)
+
 ## Docker Compose 启动
 
 在 Linux 上为服务端和各客户端分别创建部署目录，复制[服务端模板](server/docker-compose.yml)和[客户端模板](client/docker-compose.yml)。
@@ -62,7 +66,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 放行实际使用的控制端口和业务端口。使用桥接网络时发布对应端口。外部端口经 NAT 转换时，可在服务端 Compose 的 `environment` 中分别设置 `TUNNEL_ADVERTISED_CONTROL_PORT`、`TUNNEL_ADVERTISED_WEB_PORT`、`TUNNEL_ADVERTISED_QUIC_PORT` 和 `TUNNEL_ADVERTISED_KCP_PORT`，使导出的客户端配置使用可达的端口号。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
 
-业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。Tunnel 控制的 TLS 1.3 和 QUIC 入口采用 ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
+业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。原生设备的 TLS 1.3 和 QUIC 入口采用 ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
 
 ### HTTPS 管理入口
 
@@ -85,6 +89,30 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 在「资源 → 端口资源」登记 `1–65535` 范围内的业务端口后，才能创建原生 TCP 或 UDP 映射。TCP 和 UDP 可分别使用同一业务端口号，网关在各映射启用并生效后按需监听。服务端专用监听端口也可登记，配置原生映射时仍按服务端保留端口、宿主机端口占用及操作系统权限校验。端口池和端口组初始为空。
 
 在「系统 → 系统设置 → 备份」配置 OSS 后可在线创建数据库归档。使用 `server restore-from-s3` 将归档导入新主机的同引擎空库。单独备份根证书、启动配置和外部材料，根私钥加密后离线保管。客户端备份保留本机身份、登记密钥和连接配置。 [备份与恢复](../docs/zh-cn/operations.md#备份与恢复)
+
+### 业务证书自动签发
+
+公网业务 HTTPS、WSS 和 HTTP/3 仅使用常规 ECDSA P-256、P-384 或 RSA 站点证书。DNS-01 和 HTTP-01 默认使用 Let’s Encrypt ACME 和 ECDSA P-256。管理员可[配置全局机构、按域名覆盖及高级选项](../docs/zh-cn/acme.md)。受控服务端与原生客户端之间的控制、业务转发仍强制使用 PQC。
+
+当前源码构建的服务端镜像内置 lego v5.8.2，已设置 `TUNNEL_ACME_LEGO=/app/lego`。原生部署默认不启用签发器。使用配套的 lego 可执行文件，通过 `TUNNEL_ACME_LEGO` 或 `run --acme-lego` 指定路径。确保服务端账号可执行该文件、可写系统临时目录并能访问所选 ACME 机构。Windows 需指定 `.exe` 文件。
+
+```sh
+./server --config ./server.yml run --acme-lego /opt/tunnel/lego
+```
+
+- **DNS-01** 需要访问 DNS 服务商 API。可用于通配域名，无需为验证开放公网 80 端口。在管理台按域名填写[服务商凭据](../docs/zh-cn/reference.md#acme-验证方式和凭据)。
+- **HTTP-01** 要求明确的域名，签发和续签时公网 `80/TCP` 必须能访问 `/.well-known/acme-challenge/`。Tunnel 会尝试临时监听 `0.0.0.0:80`。如果该端口已被占用或服务账号无绑定权限，可复用已启用的 Tunnel 明文 HTTP 业务入口。前置反代须将验证路径转发到该入口并保留原始 `Host` 和完整路径。没有可用的入口时，改用 DNS-01。
+
+若 Nginx 已接收该域名的公网 80 端口，可在其 `server` 块加入以下片段。示例假设 Nginx 能通过 `127.0.0.1:62500` 访问已启用的 Tunnel HTTP 业务入口。请替换为实际地址，避免将验证请求重定向或发往管理端口。
+
+```nginx
+location ^~ /.well-known/acme-challenge/ {
+    proxy_set_header Host $http_host;
+    proxy_pass http://127.0.0.1:62500;
+}
+```
+
+可在独立测试部署中使用 `--acme-staging` 或 `TUNNEL_ACME_STAGING=true` 验证流程。测试证书不受普通浏览器信任。上述设置仅用于[业务域名证书](../docs/zh-cn/examples.md#部署业务证书)，管理站点 HTTPS 和设备 PQC 证书分别配置。
 
 ### 客户端
 
@@ -119,7 +147,7 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 配置了独立指标监听时，可在该监听上用 `/healthz` 检查服务状态，用 `/readyz` 检查数据库可达性。覆盖恢复等停机维护可能暂时关闭指标监听。 [监控端点](../docs/zh-cn/reference.md#运行状态与指标) · [Prometheus 和业务回包告警示例](monitor/)
 
-遇到不支持的数据库格式时，请保留原库并检查镜像版本。回退时使用与程序和配置匹配的同引擎恢复点。 [恢复流程](../docs/zh-cn/operations.md#备份与恢复)
+遇到不支持的数据库格式时，请保留原库并检查镜像版本。恢复备份要求数据库引擎和结构匹配，不能用于降级。[恢复流程](../docs/zh-cn/operations.md#备份与恢复)
 
 ## Docker 启动
 
