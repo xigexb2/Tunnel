@@ -31,7 +31,7 @@ use service::{expect_ready, rotate_identity};
 use work::{Endpoint, ProxyTcp, RelayWork, WorkTarget, work};
 
 pub use device_logs::{DeviceLogArchive, DeviceLogCapture};
-pub use mqtt::{MqttBrokerConfig, MqttOptions, MqttPeerTopics};
+pub use mqtt::{MqttBrokerConfig, MqttBrokerSecurity, MqttOptions, MqttPeerTopics};
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
 pub use service::{
     PreparedControl, RetryBackoff, prepare_control, prepare_control_with_mqtt, serve_monitored,

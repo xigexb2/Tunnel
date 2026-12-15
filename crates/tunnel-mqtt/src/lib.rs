@@ -6,17 +6,26 @@ mod rotation;
 mod session;
 mod topics;
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use rustls::{
-    ClientConfig, ServerConfig,
+    ClientConfig, ServerConfig, SignatureScheme,
+    client::ResolvesClientCert,
     pki_types::{CertificateDer, ServerName},
+    sign::CertifiedKey,
 };
 use tokio::{io::DuplexStream, time::timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
-pub use broker::{BrokerConfig, ClientTlsIdentity};
+pub use broker::{BrokerConfig, BrokerSecurity, ClientTlsIdentity};
 pub use topics::PeerTopics;
 use topics::Role;
 
@@ -42,6 +51,32 @@ pub enum AcceptStage {
     SessionTopics,
 }
 
+/// 每次握手单独记录设备证书选择结果，防止服务端未请求客户端证书时退化为单向认证。
+#[derive(Debug)]
+struct DeviceIdentity {
+    resolver: Arc<dyn ResolvesClientCert>,
+    selected: AtomicBool,
+}
+
+impl ResolvesClientCert for DeviceIdentity {
+    fn resolve(&self, roots: &[&[u8]], schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        if !schemes.contains(&SignatureScheme::ML_DSA_87) {
+            return None;
+        }
+        let key = self
+            .resolver
+            .resolve(roots, &[SignatureScheme::ML_DSA_87])?;
+        tunnel_pki::validate_pqc_chain(&key.cert).ok()?;
+        key.key.choose_scheme(&[SignatureScheme::ML_DSA_87])?;
+        self.selected.store(true, Ordering::Release);
+        Some(key)
+    }
+
+    fn has_certs(&self) -> bool {
+        self.resolver.has_certs()
+    }
+}
+
 /// 建立设备侧会话，握手和首次主题切换成功后交付应用流
 pub async fn connect(
     config: &BrokerConfig,
@@ -52,6 +87,15 @@ pub async fn connect(
     let mut tls = (*tls).clone();
     tls.enable_early_data = false;
     tls.resumption = rustls::client::Resumption::disabled();
+    ensure!(
+        tls.client_auth_cert_resolver.has_certs(),
+        "MQTT 隧道要求设备证书"
+    );
+    let identity = Arc::new(DeviceIdentity {
+        resolver: tls.client_auth_cert_resolver,
+        selected: AtomicBool::new(false),
+    });
+    tls.client_auth_cert_resolver = identity.clone();
     let link = raw::Link::open(config, peer, Role::Client, || {}).await?;
     let (stream, link) = link.into_stream();
     let tls = timeout(
@@ -60,6 +104,10 @@ pub async fn connect(
     )
     .await
     .context("MQTT 隧道服务端认证超时")??;
+    ensure!(
+        identity.selected.load(Ordering::Acquire),
+        "MQTT 隧道未完成 ML-DSA-87 设备双向认证"
+    );
     finish(tls.into(), link, peer.clone(), Role::Client).await
 }
 

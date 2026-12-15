@@ -4,7 +4,7 @@ import { ApiError } from '../../api'
 import { useConsole } from '../../store'
 import { defaultAccess, mqttProfiles, type AccessDraft } from './access'
 import MqttRelayEditor from './relay/MqttRelayEditor.vue'
-import type { MqttRelay } from './relay/api'
+import { securityLabel, type MqttRelay } from './relay/api'
 
 const draft = defineModel<AccessDraft>({ required: true })
 defineProps<{ disabled: boolean; mqttOnly?: boolean }>()
@@ -51,6 +51,7 @@ function relayCreated(relay: MqttRelay) {
 }
 
 watch(() => state.account?.username, () => { creating.value = false })
+watch(canCreate, allowed => { if (!allowed) creating.value = false })
 watch([() => draft.value.type, attempt, () => state.account?.username], async ([type], _, onCleanup) => {
   profiles.value = []
   loading.value = type === 'mqtt'
@@ -83,7 +84,7 @@ watch([() => draft.value.type, attempt, () => state.account?.username], async ([
       :extra="!loading && !error && profiles.length === 0 ? '服务端还未配置可用的 MQTT Broker。' : undefined">
       <div class="mqtt-profile-input">
         <a-select id="client-mqtt-profile" :value="draft.profileId" :loading="loading" :disabled="disabled || loading"
-          :options="profiles.map(profile => ({ value: profile.id, label: profile.label }))"
+          :options="profiles.map(profile => ({ value: profile.id, label: profile.label + ' · ' + securityLabel(profile.security) }))"
           placeholder="选择 MQTT 中继" show-search option-filter-prop="label" @update:value="changeProfile" />
         <a-button v-if="canCreate" html-type="button" :disabled="disabled" @click="creating = true">添加 MQTT 中继</a-button>
       </div>

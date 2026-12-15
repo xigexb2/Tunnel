@@ -39,7 +39,9 @@ mod work_mux;
 
 pub use connections::{QuicVisitor, RelayListeners, WebHost};
 pub use device_key::DeviceEnrollment;
-pub use mqtt::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics, run_mqtt};
+pub use mqtt::{
+    MqttBrokerConfig, MqttBrokerSecurity, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics, run_mqtt,
+};
 pub use native::{
     CompatPort, CompatPortError, CompatPortPolicy, NativeConfig, NativeIngress, NativeMetrics,
     PortChange, PortError,
@@ -139,6 +141,7 @@ impl Tls {
             tunnel_protocol::relay_auth::TLS_ALPN.to_vec(),
             b"http/1.1".to_vec(),
         ];
+        // Broker 的安全模式只作用于外层连接，隧道内层始终沿用双向 PQC 认证。
         let mut mqtt = authenticated.clone();
         mqtt.alpn_protocols = vec![
             control_auth::RESOURCES_TLS_ALPN.to_vec(),

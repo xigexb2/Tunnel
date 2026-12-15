@@ -211,9 +211,9 @@ fn describe(id: &str, profile: &Profile) -> Value {
         .collect();
     json!({
         "id": id, "label": profile.label, "host": profile.host, "port": profile.port,
-        "namespace": profile.namespace, "server_name": profile.server_name,
+        "namespace": profile.namespace, "server_name": profile.server_name, "security": profile.security,
         "enabled": profile.enabled, "allow_shared": profile.allow_shared,
-        "has_ca": (profile.enabled && profile.ca_pem.is_some()) || profile.ca_inline.is_some(),
+        "has_ca": profile.ca_pem.is_some() || profile.ca_inline.is_some(),
         "server": { "username": profile.server.username, "has_password": true,
             "has_tls_identity": profile.server.has_tls_identity }, "clients": clients,
         "source": if profile.managed { "managed" } else { "deployment" },

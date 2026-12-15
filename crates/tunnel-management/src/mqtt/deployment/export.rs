@@ -1,9 +1,8 @@
 //! 为已授权客户端生成启动配置和 Broker 主题权限说明。
 
-use super::{MqttDeploymentProfiles, client_id, read_material};
+use super::{MqttBrokerSecurity, MqttDeploymentProfiles, client_id, read_material};
 use anyhow::{Context, Result};
 use data_encoding::BASE64;
-use rustls::RootCertStore;
 use serde_json::json;
 use std::path::Path;
 use tunnel_storage::{ClientMqttAccess, MqttAuthentication};
@@ -34,17 +33,27 @@ impl MqttDeploymentProfiles {
             "password_file": "mqtt-password",
         });
         let mut files = Vec::with_capacity(6);
+        // 原有 PQC 模式省略默认字段，已部署的客户端可继续读取导出配置。
+        if profile.security != MqttBrokerSecurity::Pqc {
+            broker["security"] = json!(profile.security);
+        }
         let ca = match &profile.ca_inline {
-            Some(ca) => Zeroizing::new(ca.to_vec()),
-            None => read_ca(
-                profile
-                    .ca_pem
-                    .as_deref()
-                    .context("MQTT 中继缺少 ML-DSA-87 CA")?,
-            )?,
+            Some(ca) => Some(Zeroizing::new(ca.to_vec())),
+            None => profile
+                .ca_pem
+                .as_deref()
+                .map(|path| read_ca(path, profile.security))
+                .transpose()?,
         };
-        broker["ca_pem"] = json!("mqtt-ca.pem");
-        files.push(("mqtt-ca.pem", ca));
+        if let Some(ca) = ca {
+            broker["ca_pem"] = json!("mqtt-ca.pem");
+            files.push(("mqtt-ca.pem", ca));
+        } else {
+            anyhow::ensure!(
+                profile.security != MqttBrokerSecurity::Pqc,
+                "MQTT 中继缺少 ML-DSA-87 CA"
+            );
+        }
         if let Some(identity) = &credential.tls_identity {
             broker["client_cert_pem"] = json!("mqtt-client.pem");
             broker["client_key_pem"] = json!("mqtt-client.key");
@@ -86,24 +95,31 @@ impl MqttDeploymentProfiles {
     }
 }
 
-pub(super) fn read_ca(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn read_ca(path: &Path, security: MqttBrokerSecurity) -> Result<Zeroizing<Vec<u8>>> {
     let original = read_material(path, MAX_CA_BYTES)?;
     let source = std::str::from_utf8(&original).context("MQTT Broker CA 须为 UTF-8 PEM")?;
-    normalize_pqc_pem(source)
+    normalize_ca(source, security)
 }
 
-pub(super) fn normalize_pqc_pem(source: &str) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn normalize_ca(
+    source: &str,
+    security: MqttBrokerSecurity,
+) -> Result<Zeroizing<Vec<u8>>> {
     anyhow::ensure!(
         !source.is_empty() && source.len() <= MAX_CA_BYTES,
         "MQTT Broker CA 为空或超过大小上限"
     );
-    let certificates = tunnel_pki::pqc_certificates(source)?;
-    let mut roots = RootCertStore::empty();
+    security.validate_ca(source)?;
+    normalize_certificates(source, MAX_CA_BYTES)
+}
+
+/// 只归档重新编码的公开证书，避免混合 PEM 中的私钥或注释进入配置和部署包。
+pub(super) fn normalize_certificates(source: &str, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    anyhow::ensure!(source.len() <= limit, "MQTT 证书超过大小上限");
+    let certificates = tunnel_pki::certificates(source)?;
     let mut pem = Zeroizing::new(Vec::new());
     for certificate in certificates {
-        // 只归档重新编码的公用证书，避免混合 PEM 中的密钥或注释进入部署包。
         let encoded = BASE64.encode(certificate.as_ref());
-        roots.add(certificate).context("MQTT Broker CA 无效")?;
         pem.extend_from_slice(b"-----BEGIN CERTIFICATE-----\n");
         for line in encoded.as_bytes().chunks(64) {
             pem.extend_from_slice(line);
@@ -112,8 +128,8 @@ pub(super) fn normalize_pqc_pem(source: &str) -> Result<Zeroizing<Vec<u8>>> {
         pem.extend_from_slice(b"-----END CERTIFICATE-----\n");
     }
     anyhow::ensure!(
-        !roots.is_empty() && pem.len() <= MAX_CA_BYTES,
-        "MQTT Broker CA 无效或超过大小上限"
+        !pem.is_empty() && pem.len() <= limit,
+        "MQTT 证书无效或超过大小上限"
     );
     Ok(pem)
 }

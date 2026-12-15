@@ -12,12 +12,16 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
 };
 use tokio::sync::Notify;
-use tunnel_gateway::{MqttBrokerConfig, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics};
+use tunnel_gateway::{
+    MqttBrokerConfig, MqttBrokerSecurity, MqttClientTlsIdentity, MqttPeer, MqttPeerTopics,
+};
 use tunnel_storage::{ClientMqttAccess, Database};
 use zeroize::Zeroizing;
 
 use crate::{MqttProfile, MqttProfiles};
 
+#[path = "deployment/credential.rs"]
+mod credential;
 #[path = "deployment/export.rs"]
 mod export;
 pub(crate) use export::DeploymentFiles;
@@ -46,7 +50,9 @@ struct Profile {
     owner: String,
     namespace: String,
     host: String,
-    #[serde(default = "default_port")]
+    #[serde(default)]
+    security: MqttBrokerSecurity,
+    #[serde(default, deserialize_with = "explicit_port")]
     port: u16,
     server_name: String,
     ca_pem: Option<PathBuf>,
@@ -68,6 +74,8 @@ struct Profile {
 struct Credential {
     username: String,
     password_file: Option<PathBuf>,
+    client_cert_pem: Option<PathBuf>,
+    client_key_pem: Option<PathBuf>,
     #[serde(skip)]
     password_inline: Option<Arc<Zeroizing<String>>>,
     #[serde(skip)]
@@ -76,8 +84,8 @@ struct Credential {
     has_tls_identity: bool,
 }
 
-fn default_port() -> u16 {
-    8883
+fn explicit_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    std::num::NonZeroU16::deserialize(deserializer).map(std::num::NonZeroU16::get)
 }
 
 fn default_enabled() -> bool {
@@ -90,18 +98,26 @@ impl MqttDeploymentProfiles {
         let directory = path.parent().context("MQTT 配置缺少父目录")?;
         let mut profiles: BTreeMap<String, Profile> = tunnel_config::read(&path)?;
         for (id, profile) in &mut profiles {
+            if profile.port == 0 {
+                profile.port = if profile.security == MqttBrokerSecurity::Plain {
+                    1883
+                } else {
+                    8883
+                };
+            }
             profile.ca_pem = profile.ca_pem.as_ref().map(|ca| directory.join(ca));
             if let Some(ca) = profile.ca_pem.as_deref() {
-                export::read_ca(ca).with_context(|| format!("MQTT 中继 {id} 的 Broker CA 无效"))?;
+                export::read_ca(ca, profile.security)
+                    .with_context(|| format!("MQTT 中继 {id} 的 Broker CA 无效"))?;
             } else {
                 ensure!(
-                    !profile.enabled,
+                    !profile.enabled || profile.security != MqttBrokerSecurity::Pqc,
                     "启用 MQTT 中继 {id} 须配置 ML-DSA-87 Broker CA"
                 );
             }
-            profile.server.resolve(directory)?;
+            profile.server.resolve(directory, profile.security)?;
             for credential in profile.clients.values_mut() {
-                credential.resolve(directory)?;
+                credential.resolve(directory, profile.security)?;
             }
         }
         let profiles: BTreeMap<_, _> = profiles
@@ -160,6 +176,7 @@ impl MqttDeploymentProfiles {
                 catalog.push(MqttProfile {
                     id: id.to_owned(),
                     label: profile.label.clone(),
+                    security: profile.security,
                     owner: profile.owner.clone(),
                     allow_shared: profile.allow_shared,
                     credential_refs: profile.clients.keys().cloned().collect(),
@@ -284,6 +301,7 @@ impl Profile {
     fn broker(&self, device: &str) -> MqttBrokerConfig {
         MqttBrokerConfig {
             host: self.host.clone(),
+            security: self.security,
             port: self.port,
             client_id: client_id('s', &self.namespace, device),
             username: Some(self.server.username.clone()),
@@ -296,47 +314,6 @@ impl Profile {
             ca_inline: self.ca_inline.clone(),
             client_tls_inline: self.server.tls_identity.clone(),
         }
-    }
-}
-
-impl Credential {
-    fn resolve(&mut self, directory: &Path) -> Result<()> {
-        ensure!(
-            !self.username.is_empty()
-                && self.username.len() <= 256
-                && !self.username.chars().any(char::is_control),
-            "MQTT Broker 用户名无效"
-        );
-        let file = self
-            .password_file
-            .as_mut()
-            .context("MQTT Broker 认证缺少密码文件")?;
-        *file = directory.join(&*file);
-        self.password()?;
-        Ok(())
-    }
-
-    fn password(&self) -> Result<Zeroizing<String>> {
-        if let Some(password) = &self.password_inline {
-            return Ok((**password).clone());
-        }
-        let path = self
-            .password_file
-            .as_ref()
-            .context("MQTT Broker 认证缺少密码文件")?;
-        let bytes =
-            read_material(path, MAX_PASSWORD_BYTES + 2).context("读取 MQTT Broker 密码文件")?;
-        let value = std::str::from_utf8(&bytes).context("MQTT 密码需使用 UTF-8")?;
-        let value = value
-            .strip_suffix("\r\n")
-            .or_else(|| value.strip_suffix('\n'))
-            .unwrap_or(value);
-        ensure!(
-            (20..=MAX_PASSWORD_BYTES).contains(&value.len())
-                && !value.chars().any(char::is_control),
-            "MQTT Broker 密码须为 20 至 1024 字节并且不含控制字符"
-        );
-        Ok(Zeroizing::new(value.to_owned()))
     }
 }
 

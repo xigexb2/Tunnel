@@ -10,16 +10,17 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use rumqttc::{
     AsyncClient, Broker, Event, EventLoop, MqttOptions, Packet, PubAckReason, Publish, QoS,
-    SubscribeReasonCode, Transport, UnsubAckReason,
+    SubscribeReasonCode, UnsubAckReason,
 };
-use rustls::{ClientConfig, pki_types::ServerName};
+use rustls::pki_types::ServerName;
 use tokio::{fs, io::AsyncReadExt, sync::mpsc, time::timeout};
-use tunnel_pki::{pqc_provider, pqc_roots};
 use zeroize::Zeroizing;
 
 #[path = "broker/client_tls.rs"]
 mod client_tls;
+mod security;
 pub use client_tls::ClientTlsIdentity;
+pub use security::BrokerSecurity;
 
 pub(crate) const MQTT_QUEUE: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -33,8 +34,11 @@ const MAX_PASSWORD: usize = 1024;
 pub struct BrokerConfig {
     /// 用于 TCP 连接和 TLS 服务端名称验证的主机名或 IP
     pub host: String,
-    /// Broker 的 TLS 监听端口，零值无效
+    /// Broker 的监听端口，零值无效
     pub port: u16,
+    /// 仅决定 Broker 外层传输方式，省略时仍要求 PQC TLS
+    #[serde(default)]
+    pub security: BrokerSecurity,
     /// Broker 使用的 MQTT Client ID，同一 Broker 上的并发连接需要不同标识
     pub client_id: String,
     /// 可选的用户名，配置后必须同时提供一种密码来源
@@ -43,7 +47,7 @@ pub struct BrokerConfig {
     pub password: Option<String>,
     /// UTF-8 密码文件，读取时移除一个末尾换行
     pub password_file: Option<PathBuf>,
-    /// 用于核验 Broker 证书的 ML-DSA-87 信任根文件
+    /// 用于核验 Broker 证书的专用信任根文件
     pub ca_pem: Option<PathBuf>,
     /// 可选的双向 TLS 客户端证书链文件，须与私钥文件成对设置
     pub client_cert_pem: Option<PathBuf>,
@@ -100,6 +104,16 @@ impl BrokerConfig {
         if let Some(password) = &self.password_inline {
             validate_password(password)?;
         }
+        if self.security == BrokerSecurity::Plain {
+            ensure!(
+                self.ca_inline.is_none()
+                    && self.ca_pem.is_none()
+                    && self.client_cert_pem.is_none()
+                    && self.client_key_pem.is_none()
+                    && self.client_tls_inline.is_none(),
+                "明文 MQTT Broker 不能配置 TLS 材料"
+            );
+        }
         ensure!(
             self.ca_inline
                 .as_ref()
@@ -135,46 +149,7 @@ impl BrokerConfig {
 
     async fn options(&self) -> Result<MqttOptions> {
         self.validate()?;
-        let ca_file = match &self.ca_pem {
-            Some(path) => Some(
-                read_material(path, MAX_PEM)
-                    .await
-                    .context("读取 MQTT Broker CA")?,
-            ),
-            None => None,
-        };
-        let ca_bytes = self
-            .ca_inline
-            .as_deref()
-            .or_else(|| ca_file.as_ref().map(|bytes| bytes.as_slice()))
-            .context("MQTT Broker 须配置一份 ML-DSA-87 CA 材料")?;
-        let ca = std::str::from_utf8(ca_bytes).context("MQTT Broker CA 须为 UTF-8 PEM")?;
-        let builder = ClientConfig::builder_with_provider(pqc_provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(pqc_roots(ca).context("校验 MQTT Broker CA")?);
-        let mut tls = match (
-            &self.client_cert_pem,
-            &self.client_key_pem,
-            &self.client_tls_inline,
-        ) {
-            (Some(cert), Some(key), None) => {
-                let cert = read_material(cert, MAX_PEM)
-                    .await
-                    .context("读取 MQTT 客户端证书")?;
-                let key = read_material(key, MAX_PEM)
-                    .await
-                    .context("读取 MQTT 客户端私钥")?;
-                let (chain, key) = client_tls::parse(&cert, &key)?;
-                builder.with_client_auth_cert(chain, key)?
-            }
-            (None, None, Some(identity)) => {
-                let (chain, key) =
-                    client_tls::parse(identity.certificate(), identity.private_key())?;
-                builder.with_client_auth_cert(chain, key)?
-            }
-            _ => builder.with_no_client_auth(),
-        };
-        tls.resumption = rustls::client::Resumption::disabled();
+        let transport = self.transport().await?;
         let mut options = MqttOptions::new(&self.client_id, Broker::tcp(&self.host, self.port));
         let mut network = options.network_options();
         network.set_tcp_nodelay(true);
@@ -188,7 +163,7 @@ impl BrokerConfig {
             .set_request_problem_info(Some(0))
             .set_keep_alive(15)
             .set_connect_timeout(IO_TIMEOUT)
-            .set_transport(Transport::tls_with_config(tls.into()));
+            .set_transport(transport);
         if let Some(username) = &self.username {
             if let Some(path) = &self.password_file {
                 let bytes = read_material(path, MAX_PASSWORD as u64 + 2)

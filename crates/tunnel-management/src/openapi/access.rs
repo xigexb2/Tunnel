@@ -227,9 +227,11 @@ fn mqtt_schemas(schemas: &mut Value) {
         direct,
         object(required, mqtt(json!({"type":"string","enum":["independent","shared"]})))
     ]});
+    let security = json!({"type":"string","enum":["plain","tls","pqc"],"default":"pqc",
+        "description":"Broker 连接方式为无 TLS、普通 TLS 或 PQC TLS。内层隧道始终使用双向 PQC 认证。"});
     schemas["MqttProfileSummary"] = object(
-        &["id", "label", "allow_shared"],
-        json!({"id":identifier,"label":{"type":"string"},"allow_shared":{"type":"boolean"}}),
+        &["id", "label", "allow_shared", "security"],
+        json!({"id":identifier,"label":{"type":"string"},"allow_shared":{"type":"boolean"},"security":security}),
     );
     let credential = object(
         &["username", "has_password", "has_tls_identity"],
@@ -241,7 +243,7 @@ fn mqtt_schemas(schemas: &mut Value) {
     client_credential["required"] = json!(["ref", "username", "has_password", "has_tls_identity"]);
     client_credential["properties"]["ref"] = identifier.clone();
     let fields = json!({
-        "label":{"type":"string"}, "host":{"type":"string"},
+        "label":{"type":"string"}, "host":{"type":"string"}, "security":security,
         "port":{"type":"integer","minimum":1,"maximum":65535},
         "namespace":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,80}$"},
         "server_name":{"type":"string","description":"Tunnel TLS 服务端证书的名称"},
@@ -261,14 +263,13 @@ fn mqtt_schemas(schemas: &mut Value) {
     let mut relay = fields.clone();
     relay["id"] = identifier;
     relay["source"] = json!({"type":"string","enum":["managed","deployment"]});
-    relay["has_ca"] =
-        json!({"type":"boolean","description":"是否已配置可用的 ML-DSA-87 Broker CA"});
+    relay["has_ca"] = json!({"type":"boolean","description":"是否已配置自定义 Broker CA"});
     relay["activity"] = json!({
         "oneOf": [reference("MqttRelayActivity"), {"type":"null"}],
         "description":"列表中的当前进程观测，停用返回 null"
     });
     let mut output_required = required.to_vec();
-    output_required.extend(["id", "source", "has_ca", "clients"]);
+    output_required.extend(["id", "source", "has_ca", "clients", "security"]);
     schemas["MqttRelay"] = object(&output_required, relay);
     mqtt_activity_schema(schemas);
     schemas["MqttRelayPage"] = object(
@@ -279,11 +280,11 @@ fn mqtt_schemas(schemas: &mut Value) {
         }),
     );
     let mut input = fields;
-    input["ca_pem"] = json!({"type":["string","null"],"description":"ML-DSA-87 Broker CA 的 PEM，最大 128 KiB。省略以保留原配置，传 null 清除。启用中继时必须已有可用 CA 或提供新 CA。"});
+    input["ca_pem"] = json!({"type":["string","null"],"description":"Broker CA 的 PEM，最大 128 KiB。省略保留，传 null 清除。PQC TLS 启用时需要 ML-DSA-87 根，普通 TLS 未指定时使用公共根，无 TLS 不使用证书。"});
     let password = json!({"type":"string","format":"password","writeOnly":true});
     let identity = json!({
         "oneOf":[object(&["cert_pem", "key_pem"], json!({
-            "cert_pem":{"type":"string","writeOnly":true,"description":"ML-DSA-87 Broker 客户端证书链，最大 32 KiB 的 PEM"},
+            "cert_pem":{"type":"string","writeOnly":true,"description":"与连接方式匹配的 Broker 客户端证书链，最大 32 KiB 的 PEM"},
             "key_pem":{"type":"string","writeOnly":true,"description":"匹配的未加密 PKCS #8 私钥，最大 16 KiB 的 PEM"}
         })),{"type":"null"}],
         "description":"省略时保留已有的 Broker 客户端证书，传 null 清除"

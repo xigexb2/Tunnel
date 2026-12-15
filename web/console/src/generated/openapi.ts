@@ -319,6 +319,7 @@ export type MqttProfileSummary = {
   allow_shared: boolean
   id: string
   label: string
+  security: ("plain" | "tls" | "pqc")
 }
 
 export type NativeIngressStatus = {

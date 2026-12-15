@@ -10,11 +10,13 @@ repository.workspace = true
 anyhow.workspace = true
 bytes = "1"
 rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-no-provider"] }
-rustls.workspace = true
+rustls = { workspace = true, features = ["tls12"] }
 serde.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 tunnel-pki = { path = "../tunnel-pki" }
+webpki-roots = "1"
+x509-parser.workspace = true
 zeroize = "1"
 uuid.workspace = true

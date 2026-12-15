@@ -223,6 +223,7 @@ onScopeDispose(() => { lifetime.abort(); clearPreview() })
       </a-form>
       <a-alert v-if="unavailable" type="warning" show-icon message="当前协议没有启用的接入方式，请检查系统兼容客户端设置。" />
       <a-space v-if="mqtt && kind === 'native'" wrap>
+        <span>部署包沿用所选中继的 Broker 连接方式。隧道内的业务数据始终使用 PQC TLS 加密。</span>
         <a-button type="primary" @click="emit('mqttCertificate')">打开 MQTT 证书部署包</a-button>
       </a-space>
       <a-space v-else wrap>
@@ -247,7 +248,8 @@ onScopeDispose(() => { lifetime.abort(); clearPreview() })
             :aria-label="'下载 ' + file" @click="download(file)">{{ file }}</a-button></a-space>
         </div>
       </template>
-      <FrpInstanceCertificate v-if="kind === 'frp'" ref="certificatePanel" :client-id="clientId"
+      <!-- 权限变化时卸载旧弹窗，释放已选择的证书与私钥文件。 -->
+      <FrpInstanceCertificate v-if="kind === 'frp'" :key="canManage ? 'edit' : 'read'" ref="certificatePanel" :client-id="clientId"
         :can-manage="canManage" @changed="clearPreview" />
     </template>
     <a-modal v-if="secretFile !== undefined" :open="true" title="设置 JKS 信任库密码"

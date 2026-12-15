@@ -9,8 +9,8 @@ use tokio::{
     time::{Instant, sleep},
 };
 pub use tunnel_mqtt::{
-    BrokerConfig as MqttBrokerConfig, ClientTlsIdentity as MqttClientTlsIdentity,
-    PeerTopics as MqttPeerTopics,
+    BrokerConfig as MqttBrokerConfig, BrokerSecurity as MqttBrokerSecurity,
+    ClientTlsIdentity as MqttClientTlsIdentity, PeerTopics as MqttPeerTopics,
 };
 use tunnel_pki as pki;
 use tunnel_protocol::control_auth::{EXTENSIONS_TLS_ALPN, RESOURCES_TLS_ALPN};

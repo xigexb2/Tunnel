@@ -1,6 +1,6 @@
 //! 持久化并热更新控制台管理的 MQTT 中继资源。
 
-use super::{MqttDeploymentProfiles, Profile, Profiles, export};
+use super::{MqttBrokerSecurity, MqttDeploymentProfiles, Profile, Profiles, export};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -14,7 +14,7 @@ use tunnel_storage::{Database, DeviceKeyCipher};
 use zeroize::Zeroizing;
 
 #[path = "managed/identity.rs"]
-mod identity;
+pub(super) mod identity;
 #[path = "managed/materialize.rs"]
 mod materialize;
 #[path = "managed/store_io.rs"]
@@ -67,6 +67,8 @@ pub(super) struct Store {
 pub(super) struct Form {
     label: String,
     host: String,
+    #[serde(default)]
+    security: MqttBrokerSecurity,
     port: u16,
     namespace: String,
     server_name: String,
@@ -243,6 +245,8 @@ fn profile_from_form(
         form.clients.len() <= MAX_CLIENTS,
         InvalidProfile("每个中继最多配置 32 个独立客户端账号")
     );
+    let security = form.security;
+    let keep_tls = old.is_some_and(|profile| profile.security == security);
     let mut clients = BTreeMap::new();
     for client in form.clients {
         ensure!(
@@ -260,6 +264,8 @@ fn profile_from_form(
                 tls_identity: client.tls_identity,
             },
             previous,
+            security,
+            keep_tls,
         )?;
         ensure!(
             clients.insert(client.r#ref, credential).is_none(),
@@ -267,11 +273,13 @@ fn profile_from_form(
         );
     }
     let ca_pem = match form.ca_pem {
-        None => old.and_then(|profile| profile.ca_pem.clone()),
+        None => old
+            .filter(|_| keep_tls)
+            .and_then(|profile| profile.ca_pem.clone()),
         Some(None) => None,
         Some(Some(pem)) => Some(String::from_utf8(
-            export::normalize_pqc_pem(&pem)
-                .map_err(|_| InvalidProfile("请填写有效的 ML-DSA-87 Broker CA 证书，最大 128 KiB"))?
+            export::normalize_ca(&pem, security)
+                .map_err(|_| ca_error(security))?
                 .to_vec(),
         )?),
     };
@@ -280,6 +288,7 @@ fn profile_from_form(
         label,
         host,
         port: form.port,
+        security,
         namespace,
         server_name,
         enabled: form.enabled,
@@ -293,6 +302,8 @@ fn profile_from_form(
             "server",
             form.server,
             old.map(|profile| &profile.server),
+            security,
+            keep_tls,
         )?,
     })
 }
@@ -303,6 +314,8 @@ fn store_credential(
     reference: &str,
     form: CredentialForm,
     old: Option<&StoredCredential>,
+    security: MqttBrokerSecurity,
+    keep_tls: bool,
 ) -> Result<StoredCredential> {
     let username = form.username.trim().to_owned();
     ensure!(
@@ -324,13 +337,25 @@ fn store_credential(
             .ok_or(InvalidProfile("新增或更换 MQTT 账号时需填写密码"))?,
     };
     let tls_identity = match form.tls_identity {
-        None => old.and_then(|previous| previous.tls_identity.clone()),
+        None => old
+            .filter(|_| keep_tls)
+            .and_then(|previous| previous.tls_identity.clone()),
         Some(None) => None,
-        Some(Some(identity)) => Some(StoredIdentity::new(identity, cipher, id, reference)?),
+        Some(Some(identity)) => Some(StoredIdentity::new(
+            identity, security, cipher, id, reference,
+        )?),
     };
     Ok(StoredCredential {
         username,
         sealed_password,
         tls_identity,
+    })
+}
+
+fn ca_error(security: MqttBrokerSecurity) -> InvalidProfile {
+    InvalidProfile(match security {
+        MqttBrokerSecurity::Plain => "明文 MQTT 不支持 Broker CA 证书",
+        MqttBrokerSecurity::Tls => "请填写有效的常规 TLS Broker CA 证书，最大 128 KiB",
+        MqttBrokerSecurity::Pqc => "请填写有效的 ML-DSA-87 Broker CA 证书，最大 128 KiB",
     })
 }

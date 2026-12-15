@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import { ApiError } from '../../../api'
 import BusinessDrawer from '../../../layout/BusinessDrawer.vue'
-import { saveMqttRelay, type MqttRelay, type MqttRelayCredential, type MqttRelayInput } from './api'
+import { saveMqttRelay, securityOptions, type MqttRelay, type MqttRelayCredential, type MqttRelayInput } from './api'
 import MqttTlsIdentityFields from './MqttTlsIdentityFields.vue'
 import { brokerTlsIdentity, newTlsIdentity, type TlsIdentityDraft } from './tls-identity'
 
 const props = defineProps<{ relay?: MqttRelay; readonly?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [relay: MqttRelay] }>()
 const relay = props.relay
+const originalSecurity = relay?.security ?? 'pqc'
 const busy = ref(false)
 const error = ref('')
 const request = new AbortController()
@@ -20,11 +21,12 @@ const draft = ref({
   label: relay?.label ?? '',
   host: relay?.host ?? '',
   port: relay?.port ?? 8883,
+  security: originalSecurity,
   namespace: relay?.namespace ?? '',
   server_name: relay?.server_name ?? '',
   enabled: relay?.enabled ?? true,
   allow_shared: relay?.allow_shared ?? false,
-  caMode: relay?.has_ca ? 'keep' : 'custom',
+  caMode: relay?.has_ca ? 'keep' : originalSecurity === 'tls' ? 'public' : 'custom',
   ca: '',
   username: relay?.server.username ?? '',
   password: '',
@@ -33,6 +35,23 @@ const draft = ref({
     key: nextCredentialKey++, ref: row.ref, username: row.username, password: '', tls: newTlsIdentity(),
   })) ?? [],
 })
+const encrypted = computed(() => draft.value.security !== 'plain')
+const pqc = computed(() => draft.value.security === 'pqc')
+const sameSecurity = computed(() => originalSecurity === draft.value.security)
+const keepCa = computed(() => sameSecurity.value && Boolean(relay?.has_ca))
+
+// 切换连接方式会改变证书要求，清除未提交的材料。只自动替换默认端口。
+watch(() => draft.value.security, (next, previous) => {
+  const value = draft.value
+  if (value.port === (previous === 'plain' ? 1883 : 8883)) value.port = next === 'plain' ? 1883 : 8883
+  value.caMode = keepCa.value ? 'keep' : next === 'tls' ? 'public' : 'custom'
+  value.ca = ''
+  value.tls = newTlsIdentity()
+  for (const client of value.clients) client.tls = newTlsIdentity()
+  error.value = ''
+})
+watch(() => draft.value.caMode, () => { draft.value.ca = '' })
+
 function tlsDraft({ mode, certificate, key }: TlsIdentityDraft) {
   return mode === 'replace' ? [mode, certificate.trim(), key.trim()] : mode
 }
@@ -42,7 +61,8 @@ function draftKey() {
   return JSON.stringify({
     label: value.label.trim(), host: value.host.trim().replace(/^\[(.+)\]$/, '$1'), port: value.port,
     namespace: value.namespace.trim(), serverName: value.server_name.trim().replace(/^\[(.+)\]$/, '$1'),
-    enabled: value.enabled, allowShared: value.allow_shared, ca: value.caMode === 'custom' ? value.ca.trim() : '',
+    enabled: value.enabled, allowShared: value.allow_shared, security: value.security,
+    caMode: value.caMode, ca: value.caMode === 'custom' ? value.ca.trim() : '',
     username: value.username.trim(), password: value.password, tls: tlsDraft(value.tls),
     clients: value.clients.map(row => [row.ref.trim(), row.username.trim(), row.password, tlsDraft(row.tls)]),
   })
@@ -51,10 +71,11 @@ const initial = draftKey()
 const dirty = computed(() => !props.readonly && draftKey() !== initial)
 const disabled = computed(() => Boolean(props.readonly || busy.value))
 const title = computed(() => props.readonly ? '查看 MQTT 中继' : relay ? '编辑 MQTT 中继' : '添加 MQTT 中继')
-const caOptions = [
-  { label: '保留已配置的 CA', value: 'keep' },
-  { label: '替换 CA 证书', value: 'custom' },
-]
+const caOptions = computed(() => [
+  ...(keepCa.value ? [{ label: '保留已配置的 CA', value: 'keep' }] : []),
+  ...(!pqc.value ? [{ label: '公共根证书', value: 'public' }] : []),
+  { label: keepCa.value ? '替换 CA 证书' : '私有 CA 证书', value: 'custom' },
+])
 const keepServerPassword = computed(() => keepsPassword(draft.value.username, relay?.server))
 
 function addCredential() {
@@ -85,19 +106,23 @@ function payload(): MqttRelayInput {
     if (refs.has(ref)) throw new Error(`${name}的标识已使用`)
     refs.add(ref)
     validateCredential(username, row.password, keepClientPassword(row), name)
-    return { ref, username, password: row.password || undefined, tls_identity: brokerTlsIdentity(row.tls, name) }
+    return { ref, username, password: row.password || undefined,
+      tls_identity: encrypted.value ? brokerTlsIdentity(row.tls, name) : undefined }
   })
 
-  const ca = value.caMode === 'custom' ? value.ca.trim() : ''
-  if (value.enabled && !ca && !(value.caMode === 'keep' && relay?.has_ca)) {
+  const ca = encrypted.value && value.caMode === 'custom' ? value.ca.trim() : ''
+  if (pqc.value && value.enabled && !ca && !(value.caMode === 'keep' && keepCa.value)) {
     throw new Error('启用 MQTT 中继须填写 ML-DSA-87 Broker CA 证书')
   }
+  if (value.security === 'tls' && value.caMode === 'custom' && !ca) throw new Error('请填写私有 CA 证书或选择公共根证书')
   if (ca && !ca.startsWith('-----BEGIN CERTIFICATE-----')) throw new Error('请输入 PEM 格式的 Broker CA 证书')
   if (new TextEncoder().encode(ca).byteLength > 128 * 1024) throw new Error('Broker CA 证书不能超过 128 KiB')
   return {
     label, host, port: value.port, namespace, server_name: serverName,
-    enabled: value.enabled, allow_shared: value.allow_shared, ca_pem: ca || undefined,
-    server: { username, password: value.password || undefined, tls_identity: brokerTlsIdentity(value.tls, '服务端认证') },
+    security: value.security, enabled: value.enabled, allow_shared: value.allow_shared,
+    ca_pem: ca || (encrypted.value && keepCa.value && value.caMode !== 'keep' ? null : undefined),
+    server: { username, password: value.password || undefined,
+      tls_identity: encrypted.value ? brokerTlsIdentity(value.tls, '服务端认证') : undefined },
     clients,
   }
 }
@@ -151,12 +176,15 @@ async function save() {
       <a-form-item label="名称" required>
         <a-input v-model:value="draft.label" aria-label="中继名称" :maxlength="120" />
       </a-form-item>
+      <a-form-item label="Broker 连接方式" required extra="仅控制与 Broker 的连接。隧道内的业务数据始终使用 PQC TLS 加密。">
+        <a-select v-model:value="draft.security" aria-label="Broker 连接方式" :options="securityOptions" />
+      </a-form-item>
       <div class="editor-columns">
         <a-form-item label="Broker 地址" required>
           <a-input v-model:value="draft.host" aria-label="Broker 地址" placeholder="broker.example.com" :maxlength="253" />
         </a-form-item>
-        <a-form-item label="Broker TLS 端口" required>
-          <a-input-number v-model:value="draft.port" aria-label="Broker TLS 端口" :min="1" :max="65535" :precision="0" />
+        <a-form-item label="Broker 端口" required>
+          <a-input-number v-model:value="draft.port" aria-label="Broker 端口" :min="1" :max="65535" :precision="0" />
         </a-form-item>
       </div>
       <a-form-item label="主题命名空间" required extra="填写该 Broker 分配给中继的主题前缀。">
@@ -165,15 +193,15 @@ async function save() {
       <a-form-item label="Tunnel TLS 服务名" required extra="填 Tunnel 服务端证书中的域名或 IP 地址。">
         <a-input v-model:value="draft.server_name" aria-label="Tunnel TLS 服务名" :maxlength="253" />
       </a-form-item>
-      <a-form-item v-if="relay?.has_ca && !readonly" label="Broker CA 信任来源">
+      <a-form-item v-if="encrypted && !readonly && caOptions.length > 1" label="Broker CA 信任来源">
         <a-select v-model:value="draft.caMode" aria-label="Broker CA 信任来源" :options="caOptions" />
       </a-form-item>
-      <a-form-item v-if="!readonly && draft.caMode === 'custom'" label="ML-DSA-87 Broker CA 证书" :required="draft.enabled"
-        extra="Broker 须支持 TLS 1.3、ML-KEM-1024 和 AES-256-GCM。">
+      <a-form-item v-if="encrypted && !readonly && draft.caMode === 'custom'" :label="pqc ? 'ML-DSA-87 Broker CA 证书' : 'Broker 私有 CA 证书'"
+        :required="!pqc || draft.enabled" :extra="pqc ? 'Broker 须支持 TLS 1.3、ML-KEM-1024 和 AES-256-GCM。' : '填写签发 Broker 证书的私有根证书。'">
         <a-textarea v-model:value="draft.ca" aria-label="Broker CA 证书" :rows="5" :maxlength="131072"
           :spellcheck="false" placeholder="粘贴 PEM 格式的 CA 证书" />
       </a-form-item>
-      <p v-if="readonly" class="editor-muted">{{ relay?.has_ca ? '已配置 ML-DSA-87 Broker CA' : '缺少可用的 ML-DSA-87 Broker CA' }}</p>
+      <p v-if="readonly && encrypted" class="editor-muted">{{ relay?.has_ca ? '已配置 Broker CA' : pqc ? '缺少 ML-DSA-87 Broker CA' : '使用公共根证书' }}</p>
 
       <h3>服务端认证</h3>
       <div class="editor-columns credential-columns">
@@ -185,7 +213,7 @@ async function save() {
             :maxlength="1024" :placeholder="keepServerPassword ? '留空保留已保存的密码' : undefined" />
         </a-form-item>
       </div>
-      <MqttTlsIdentityFields v-model="draft.tls" label="服务端认证" :stored="relay?.server.has_tls_identity"
+      <MqttTlsIdentityFields v-if="encrypted" v-model="draft.tls" label="服务端认证" :pqc="pqc" :stored="sameSecurity && relay?.server.has_tls_identity"
         :readonly="readonly" />
       <a-form-item>
         <Checkbox v-model:checked="draft.allow_shared">允许客户端共用服务端认证</Checkbox>
@@ -214,8 +242,8 @@ async function save() {
           <a-input-password v-model:value="client.password" :aria-label="`第 ${index + 1} 条 Broker 密码`" autocomplete="new-password"
             :maxlength="1024" :placeholder="keepClientPassword(client) ? '留空保留已保存的密码' : undefined" />
         </a-form-item>
-        <MqttTlsIdentityFields v-model="client.tls" :label="`第 ${index + 1} 条客户端凭据`"
-          :stored="relay?.clients.find(row => row.ref === client.ref.trim())?.has_tls_identity" :readonly="readonly" />
+        <MqttTlsIdentityFields v-if="encrypted" v-model="client.tls" :label="`第 ${index + 1} 条客户端凭据`" :pqc="pqc"
+          :stored="sameSecurity && relay?.clients.find(row => row.ref === client.ref.trim())?.has_tls_identity" :readonly="readonly" />
       </div>
       <a-form-item class="enabled-field">
         <Checkbox v-model:checked="draft.enabled">启用 MQTT 中继</Checkbox>

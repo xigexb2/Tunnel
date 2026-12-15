@@ -1,5 +1,17 @@
 import { api } from '../../../api'
 import { credentialApi } from '../../../accounts/credential-api'
+import type { MqttProfileSummary } from '../../../generated/openapi'
+
+export type BrokerSecurity = MqttProfileSummary['security']
+export const securityOptions: { value: BrokerSecurity; label: string }[] = [
+  { value: 'plain', label: '无 TLS' },
+  { value: 'tls', label: 'TLS' },
+  { value: 'pqc', label: 'PQC TLS' },
+]
+
+export function securityLabel(security: BrokerSecurity = 'pqc') {
+  return securityOptions.find(option => option.value === security)?.label ?? '未知'
+}
 
 export type MqttRelayCredential = { username: string; has_password: boolean; has_tls_identity: boolean }
 
@@ -15,6 +27,7 @@ export type MqttRelayActivity = {
 
 export type MqttRelay = {
   id: string
+  security: BrokerSecurity
   label: string
   host: string
   port: number
@@ -34,6 +47,7 @@ export type BrokerTlsIdentity = { cert_pem: string; key_pem: string }
 type CredentialInput = { username: string; password?: string; tls_identity?: BrokerTlsIdentity | null }
 
 export type MqttRelayInput = {
+  security: BrokerSecurity
   label: string
   host: string
   port: number

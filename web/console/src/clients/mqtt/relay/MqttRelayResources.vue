@@ -5,7 +5,7 @@ import { ApiError } from '../../../api'
 import { useCompactContent } from '../../../layout/useCompactContent'
 import ListPagination from '../../../lists/ListPagination.vue'
 import { useConsole } from '../../../store'
-import { brokerAddress, deleteMqttRelay, mqttRelays, type MqttRelay } from './api'
+import { brokerAddress, deleteMqttRelay, mqttRelays, securityLabel, type MqttRelay } from './api'
 import MqttRelayActivityCell from './MqttRelayActivityCell.vue'
 import MqttRelayEditor from './MqttRelayEditor.vue'
 
@@ -41,6 +41,7 @@ function setPage(next: number, size: number) {
 }
 
 watch(search, () => { page.value = 1 })
+watch(canManage, allowed => { if (!allowed && !editor.value?.readonly) editor.value = undefined })
 watch([search, page, pageSize, revision, () => state.account?.username, backgroundRevision], (currentQuery, previous, cleanup) => {
   const [keyword, current, size] = currentQuery
   const background = previous?.[5] !== currentQuery[5] && currentQuery.slice(0, 5).every((value, index) => value === previous?.[index])
@@ -120,11 +121,14 @@ function confirmDelete(relay: MqttRelay) {
       <vxe-column field="label" title="名称" :min-width="compact ? 160 : 190" class-name="wrap-table-cell">
         <template #default="{ row }">
           <strong>{{ row.label }}</strong>
-          <div v-if="compact" class="relay-secondary">{{ brokerAddress(row.host, row.port) }}</div>
+          <div v-if="compact" class="relay-secondary">{{ brokerAddress(row.host, row.port) }} · {{ securityLabel(row.security) }}</div>
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" title="Broker 地址" min-width="180" class-name="wrap-table-cell">
-        <template #default="{ row }">{{ brokerAddress(row.host, row.port) }}</template>
+        <template #default="{ row }">
+          {{ brokerAddress(row.host, row.port) }}
+          <div class="relay-secondary">{{ securityLabel(row.security) }}</div>
+        </template>
       </vxe-column>
       <vxe-column v-if="!compact" field="namespace" title="主题命名空间" min-width="130" class-name="wrap-table-cell" />
       <vxe-column v-if="!compact" title="认证" width="130">

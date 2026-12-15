@@ -6,7 +6,10 @@ use serde::Deserialize;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tunnel_device_identity::{ActiveIdentity, Config};
-pub use tunnel_mqtt::{BrokerConfig as MqttBrokerConfig, PeerTopics as MqttPeerTopics};
+pub use tunnel_mqtt::{
+    BrokerConfig as MqttBrokerConfig, BrokerSecurity as MqttBrokerSecurity,
+    PeerTopics as MqttPeerTopics,
+};
 use tunnel_protocol::{
     control_auth::{EXTENSIONS_TLS_ALPN, RESOURCES_TLS_ALPN},
     relay_protocol::{RelayProtocol, RelayProtocols},
@@ -51,6 +54,7 @@ impl MqttOptions {
         id: &ActiveIdentity,
         heartbeat_secs: u16,
     ) -> Result<(Socket, BridgeClient)> {
+        // 即使 Broker 使用明文，内层握手仍须用设备身份和隧道根证书进行双向 PQC 认证。
         let mut tls = id.tls.tls_config();
         Arc::make_mut(&mut tls).alpn_protocols =
             vec![RESOURCES_TLS_ALPN.to_vec(), EXTENSIONS_TLS_ALPN.to_vec()];

@@ -1,7 +1,9 @@
 //! 在数据库中按中继标识保存配置，首次启动时初始化可选部署文件。
 
 use super::{InvalidProfile, identity::StoredIdentity, materialize::materialize};
-use crate::mqtt_deployment::{Credential, MqttDeploymentProfiles, Profile, export};
+use crate::mqtt_deployment::{
+    Credential, MqttBrokerSecurity, MqttDeploymentProfiles, Profile, export,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -33,6 +35,8 @@ pub(super) struct StoredProfile {
     pub(super) label: String,
     pub(super) host: String,
     pub(super) port: u16,
+    #[serde(default)]
+    pub(super) security: MqttBrokerSecurity,
     pub(super) namespace: String,
     pub(super) server_name: String,
     pub(super) enabled: bool,
@@ -163,7 +167,9 @@ fn seed(path: Option<&Path>, cipher: &DeviceKeyCipher) -> Result<Document> {
 /// 将一个部署中继的文件引用解析为证书公文和密文凭据。
 fn from_deployment(id: &str, profile: &Profile, cipher: &DeviceKeyCipher) -> Result<StoredProfile> {
     let ca_pem = if let Some(path) = profile.ca_pem.as_deref() {
-        Some(String::from_utf8(export::read_ca(path)?.to_vec())?)
+        Some(String::from_utf8(
+            export::read_ca(path, profile.security)?.to_vec(),
+        )?)
     } else {
         None
     };
@@ -181,6 +187,7 @@ fn from_deployment(id: &str, profile: &Profile, cipher: &DeviceKeyCipher) -> Res
         label: profile.label.clone(),
         host: profile.host.clone(),
         port: profile.port,
+        security: profile.security,
         namespace: profile.namespace.clone(),
         server_name: profile.server_name.clone(),
         enabled: profile.enabled,
@@ -203,6 +210,10 @@ fn from_credential(
     Ok(StoredCredential {
         username: credential.username.clone(),
         sealed_password: cipher.seal_mqtt_password(id, reference, &password)?,
-        tls_identity: None,
+        tls_identity: credential
+            .tls_identity
+            .as_deref()
+            .map(|identity| StoredIdentity::seal(identity, cipher, id, reference))
+            .transpose()?,
     })
 }

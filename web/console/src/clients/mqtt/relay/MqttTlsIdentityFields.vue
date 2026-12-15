@@ -3,7 +3,7 @@ import { computed, useId } from 'vue'
 import { certificateLimit, newTlsIdentity, privateKeyLimit, type TlsIdentityDraft } from './tls-identity'
 
 const draft = defineModel<TlsIdentityDraft>({ required: true })
-const props = defineProps<{ label: string; stored?: boolean; readonly?: boolean }>()
+const props = defineProps<{ label: string; stored?: boolean; readonly?: boolean; pqc: boolean }>()
 const fieldId = 'mqtt-broker-identity-' + useId()
 const options = computed(() => [
   { value: 'keep', label: props.stored ? '保留已保存的客户端证书' : '不配置客户端证书' },
@@ -21,7 +21,7 @@ function changeMode(mode: TlsIdentityDraft['mode']) {
     <summary>{{ label }}的 Broker 客户端证书</summary>
     <div class="identity-fields">
       <a-form-item label="双向 TLS" :html-for="fieldId"
-        extra="Broker 要求双向认证时，填写 ML-DSA-87 客户端证书链和匹配的未加密 PKCS #8 私钥。">
+        :extra="pqc ? '填写 ML-DSA-87 客户端证书链和匹配的未加密 PKCS #8 私钥。' : 'Broker 要求双向认证时，填写客户端证书链和匹配的未加密私钥。'">
         <a-select :id="fieldId" :value="draft.mode" :options="options" @update:value="changeMode" />
       </a-form-item>
       <template v-if="draft.mode === 'replace'">

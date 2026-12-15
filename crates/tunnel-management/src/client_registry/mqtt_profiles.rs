@@ -10,6 +10,7 @@ use axum::{Extension, Json, extract::State as AppState, http::HeaderMap};
 use serde::Serialize;
 use serde_json::json;
 use tunnel_authorization::Permission;
+use tunnel_gateway::MqttBrokerSecurity;
 use tunnel_session::State;
 use tunnel_storage::{ClientMqttBinding, MqttAuthentication, valid_mqtt_identifier};
 
@@ -18,6 +19,7 @@ use crate::{Api, accounts::auth};
 pub struct MqttProfile {
     pub id: String,
     pub label: String,
+    pub security: MqttBrokerSecurity,
     pub allow_shared: bool,
     pub owner: String,
     pub credential_refs: Vec<String>,
@@ -92,6 +94,7 @@ impl MqttProfiles {
 struct Summary<'a> {
     id: &'a str,
     label: &'a str,
+    security: MqttBrokerSecurity,
     allow_shared: bool,
 }
 
@@ -109,6 +112,7 @@ pub(crate) async fn list(
         .map(|profile| Summary {
             id: &profile.id,
             label: &profile.label,
+            security: profile.security,
             allow_shared: profile.allow_shared,
         })
         .collect();
