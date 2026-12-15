@@ -1,13 +1,14 @@
 //! 管理原生负载组和各目标的主动探测状态。
 
 use super::{Api, ApiError, auth, failure, mappings, write_guard};
+use crate::role_permissions::{RolePermissions, can_edit_config, recheck_config_write};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State as AppState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::get,
 };
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
@@ -23,30 +24,25 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 struct BackendUpdate {
     backends: Vec<NativeBackend>,
-    #[serde(default, deserialize_with = "present_health")]
+    #[serde(default, deserialize_with = "crate::health::present")]
     health_check: Option<Option<PublicHealthCheck>>,
 }
 
-fn present_health<'de, D: Deserializer<'de>>(
-    input: D,
-) -> Result<Option<Option<PublicHealthCheck>>, D::Error> {
-    Option::deserialize(input).map(Some)
-}
+const BACKEND_PATH: &str = "/api/v1/native-route-backends/{*path}";
 
 pub(super) fn router() -> Router<Arc<State>> {
-    Router::new().route(
-        "/api/v1/native-route-backends/{*path}",
-        get(read).put(update),
-    )
+    Router::new().route(BACKEND_PATH, get(read).put(update))
 }
 
 async fn read(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(path): Path<String>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let editable = can_edit_config(&permissions, &account, BACKEND_PATH, &Method::PUT).await;
     let _guard = state.mapping_gate.read().await;
     let owner = &account.username;
     let mapping = require_native(&state, owner, &format!("/{path}")).await?;
@@ -55,11 +51,14 @@ async fn read(
         .native_route_backends(owner, &mapping.path)
         .await
         .map_err(failure)?;
-    let health = state
+    let mut health = state
         .db
         .native_route_health(owner, &mapping.path)
         .await
         .map_err(failure)?;
+    if !editable {
+        crate::health::redact(&mut health);
+    }
     let snapshots = native.backend_health(owner, &mapping.path).await;
     view(&state, &mapping, &backends, health, &snapshots).await
 }
@@ -67,6 +66,7 @@ async fn read(
 async fn update(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(path): Path<String>,
     Json(mut input): Json<BackendUpdate>,
@@ -74,6 +74,15 @@ async fn update(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     let guard = state.mapping_gate.clone().write_owned().await;
+    recheck_config_write(
+        &permissions,
+        &state,
+        &headers,
+        &account.username,
+        BACKEND_PATH,
+        &Method::PUT,
+    )
+    .await?;
     let path = format!("/{path}");
     // 请求取消后仍完成已提交的快照发布，避免监听和持久化配置分离。
     tokio::spawn(async move {
@@ -112,7 +121,8 @@ async fn update(
             .health_check
             .unwrap_or_else(|| previous_health.clone());
         if let Some(health) = &mut health {
-            tunnel_storage::normalize_native_health(&mapping, health).map_err(failure)?;
+            tunnel_storage::normalize_native_health(&mapping, health)
+                .map_err(crate::public_ingress::configuration::write_error)?;
         }
         let reapply = mapping.enabled && !native.listening(owner, &path).await;
         let changed = previous != input.backends || previous_health != health;

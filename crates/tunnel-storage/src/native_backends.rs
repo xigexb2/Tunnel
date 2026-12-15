@@ -2,8 +2,8 @@
 
 use crate::configuration_history::{Operation, Phase};
 use crate::mappings::provider;
-use crate::repository::{native_read, native_transaction};
-use crate::{Database, Mapping, PublicHealthCheck, PublicKind};
+use crate::repository::{NativeTransaction, native_read, native_transaction};
+use crate::{Database, Mapping, PublicHealthCheck, PublicHealthKind, WebProxyError};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
@@ -118,9 +118,13 @@ pub fn validate_native_backends(mapping: &Mapping, backends: &[NativeBackend]) -
 pub fn normalize_native_health(mapping: &Mapping, health: &mut PublicHealthCheck) -> Result<()> {
     ensure!(
         mapping.supports_native_health(),
-        "原生健康检查需要直接连接 TCP 目标"
+        WebProxyError("原生健康检查需要独立的 TCP 或 UDP 入口")
     );
-    health.normalize(PublicKind::Http)
+    ensure!(
+        mapping.native_target_is_udp() == (health.kind == PublicHealthKind::Udp),
+        WebProxyError("健康检查协议与原生业务目标不匹配")
+    );
+    health.normalize()
 }
 
 impl Database {
@@ -157,6 +161,27 @@ impl Database {
                 .fetch_optional(pool)
                 .await?
         }))
+    }
+
+    /// 目标协议变更时保留已有探测配置，冲突时阻止提交，避免后台用错误协议探测。
+    pub(crate) async fn check_native_health_in(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        mapping: &Mapping,
+    ) -> Result<()> {
+        let statement = self.sql("SELECT config FROM native_route_health WHERE owner=? AND path=?");
+        let health: Option<PublicHealthCheck> = native_transaction!(tx, connection, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(&mapping.path)
+                .fetch_optional(connection)
+                .await?
+        });
+        if let Some(mut health) = health {
+            normalize_native_health(mapping, &mut health)?;
+        }
+        Ok(())
     }
 
     /// 在同一事务内替换成员，并在写入时核对设备归属和角色。
@@ -223,14 +248,15 @@ impl Database {
             if let Some(health) = health {
                 let inserted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
                     "INSERT INTO native_route_health(owner,path,config) \
-                     SELECT owner,path,? FROM native_routes WHERE owner=? AND path=? AND kind='tcp'",
+                     SELECT owner,path,? FROM native_routes WHERE owner=? AND path=? AND kind=?",
                 )))
                 .bind(health)
                 .bind(owner)
                 .bind(&mapping.path)
+                .bind(&mapping.kind)
                 .execute(connection)
                 .await?;
-                ensure!(inserted.rows_affected() == 1, "原生 TCP 映射已变化");
+                ensure!(inserted.rows_affected() == 1, "原生映射已变化");
             }
         });
         self.supersede_pending_native_group(&mut tx, operation)

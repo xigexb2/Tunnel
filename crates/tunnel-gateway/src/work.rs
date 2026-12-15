@@ -67,6 +67,16 @@ pub(super) async fn probe_work(
     confirm_target(bound, mode).await
 }
 
+/// 探测使用独立 UDP 工作流和真实提供端，不计入业务转发的成功或失败数。
+pub(super) async fn probe_datagrams(
+    state: &State,
+    mapping: &Mapping,
+    addresses: Option<(SocketAddr, SocketAddr)>,
+) -> Result<Bound> {
+    let (bound, mode) = open_work(state, mapping, Kind::Udp, addresses).await?;
+    Ok(confirm_target(bound, mode).await?.0)
+}
+
 async fn confirm_target(mut bound: Bound, mode: Mode) -> Result<(Bound, Mode)> {
     let wait = super::relay::lifetime(bound.expires).min(TARGET_READY_TIMEOUT);
     ensure!(!wait.is_zero(), "工作连接的设备认证已过期");

@@ -78,11 +78,8 @@ impl PublicRouteConfig {
             "每条 WebSocket 路径需要 1–8 个目标"
         );
         ensure!(
-            self.backends.is_empty()
-                && self.health_check.is_none()
-                && self.proxy_protocol.is_none()
-                && self.route_user.is_none(),
-            "WebSocket 路径使用独立目标列表，且不接受健康探测、PROXY 协议和用户名分流"
+            self.backends.is_empty() && self.proxy_protocol.is_none() && self.route_user.is_none(),
+            "WebSocket 路径使用独立目标列表，且不接受 PROXY 协议和用户名分流"
         );
         let mut seen = HashSet::with_capacity(self.targets.len());
         for member in &mut self.targets {

@@ -32,12 +32,21 @@ pub(super) fn register(document: &mut Value) {
         &["label", "path", "enabled", "targets"],
         json!({
             "label":{"type":"string"},"path":{"type":"string"},"enabled":{"type":"boolean"},
+            "health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}],
+                "description":"路径更新时，省略保留现有检查，传 null 移除。所有目标须使用一致的传输协议才能共用检查。"},
             "targets":{"type":"array","items":reference("RouteSocketTarget"),"minItems":1,"maxItems":8,
                 "if":{"contains":direct},"then":{"items":direct}}
         }),
     );
+    schema["RoutePathInput"]["allOf"] = json!([reference("RouteTargetHealthPolicy")]);
     schema["RoutePath"] = json!({"allOf":[reference("RoutePathInput"),metadata,
-        object(&["listening"],json!({"listening":{"type":"boolean"}}))]});
+    object(&["listening","health","health_check"],json!({
+        "listening":{"type":"boolean"},"health":reference("RouteHealth"),
+        "targets":{"type":"array","items":object(&["online","health"],json!({
+            "online":{"type":"boolean","description":"服务器直连恒为 true，目标可用性由 health 表示。"},
+            "health":reference("RouteHealth")
+        }))}
+    }))]});
 
     let revision_input = object(&["revision"], json!({"revision":revision}));
     let update = |name| json!({"allOf":[reference(name),revision_input]});

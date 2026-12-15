@@ -11,7 +11,9 @@ use tokio::{sync::oneshot, time::Instant};
 use tunnel_storage::{PublicHealthCheck, PublicRoute};
 
 pub(crate) mod probe;
+mod response;
 mod scheduler;
+mod udp;
 
 #[derive(Default)]
 pub(super) struct HealthChecks {
@@ -47,6 +49,8 @@ pub struct HealthSnapshot {
     pub status: &'static str,
     pub checked_at_ms: Option<i64>,
     pub consecutive_failures: u16,
+    pub consecutive_successes: u16,
+    pub latency_ms: Option<u32>,
     pub reason: Option<&'static str>,
     pub http_status: Option<u16>,
 }
@@ -57,6 +61,8 @@ impl HealthSnapshot {
             status,
             checked_at_ms: None,
             consecutive_failures: 0,
+            consecutive_successes: 0,
+            latency_ms: None,
             reason: None,
             http_status: None,
         }
@@ -207,6 +213,7 @@ impl HealthChecks {
         check: &PublicHealthCheck,
         index: usize,
         result: Result<Option<StatusCode>, ProbeError>,
+        elapsed: Duration,
     ) {
         let mut routes = self.entries();
         let Some(entry) = routes
@@ -217,7 +224,7 @@ impl HealthChecks {
             return;
         };
         entry.cancel = None;
-        entry.outcome.record(check, result);
+        entry.outcome.record(check, result, elapsed);
     }
 }
 

@@ -203,14 +203,17 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    /// 只为原生 TCP 入口到 TCP 目标启用原生后端健康检查
+    /// 带独立端口的 TCP/UDP 映射可按实际目标的传输协议执行健康检查。
     pub fn supports_native_health(&self) -> bool {
-        self.port.is_some()
-            && self.kind == "tcp"
-            && matches!(
-                self.target_protocol,
-                None | Some(protocol::target::TargetProtocol::Tcp)
-            )
+        self.port.is_some() && matches!(self.kind.as_str(), "tcp" | "udp")
+    }
+
+    /// 入口和目标协议可能不同，探测链路需要跳过业务转换后直接连接目标。
+    pub fn native_target_is_udp(&self) -> bool {
+        self.target_protocol.map_or_else(
+            || self.kind == "udp",
+            |protocol| protocol == protocol::target::TargetProtocol::Udp,
+        )
     }
 
     /// 组装协议层目标配置，目标适配设置由返回值持有

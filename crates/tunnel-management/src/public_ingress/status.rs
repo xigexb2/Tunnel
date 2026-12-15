@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use tunnel_gateway::HealthSnapshot;
 use tunnel_storage::SERVER_PROVIDER;
 
+pub(super) const SOCKET_PATH: &str = "/api/v1/route-ingresses/{id}/paths/{path_id}";
+
 pub(super) async fn routes(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
@@ -25,6 +27,8 @@ pub(super) async fn routes(
         &Method::PUT,
     )
     .await;
+    // 独立路径也可能出现在公网路由列表，配置可见性须按实际写入口判断。
+    let view_paths = can_edit_config(&permissions, &account, SOCKET_PATH, &Method::PUT).await;
     let owner = &account.username;
     // 路由、端口授权、监听与安全组采用同一份配置快照，避免切换端口期间混用两代状态。
     let (routes, bindings) = {
@@ -89,8 +93,9 @@ pub(super) async fn routes(
                     })
                 })
                 .collect();
-            if !view_headers {
-                hide_fixed_headers(&mut route.config);
+            let editable = if route.config.kind.is_socket() { view_paths } else { view_headers };
+            if !editable {
+                crate::health::redact(&mut route.config.health_check);
             }
             let mut route_config = json!(route);
             if !view_headers && let Some(config) = route_config.get_mut("config") {
@@ -128,24 +133,13 @@ pub(super) async fn routes(
     })))
 }
 
-fn hide_fixed_headers(config: &mut tunnel_storage::PublicRouteConfig) {
-    if let Some(check) = &mut config.health_check {
-        check.headers.values_mut().for_each(String::clear);
-    }
-}
-
-fn health_json(health: HealthSnapshot, waiting: bool) -> Value {
+pub(super) fn health_json(health: HealthSnapshot, waiting: bool) -> Value {
     if waiting {
+        // 端口授权已失效时不能沿用前一轮检查的耗时或恢复进度。
         return json!({
-            "status": "waiting_for_listener", "checked_at_ms": null,
-            "consecutive_failures": 0, "reason": null, "http_status": null
+            "status":"waiting_for_listener", "checked_at_ms":null, "latency_ms":null,
+            "consecutive_failures":0, "consecutive_successes":0, "reason":null, "http_status":null,
         });
     }
-    json!({
-        "status": health.status,
-        "checked_at_ms": health.checked_at_ms,
-        "consecutive_failures": health.consecutive_failures,
-        "reason": health.reason,
-        "http_status": health.http_status
-    })
+    json!(health)
 }

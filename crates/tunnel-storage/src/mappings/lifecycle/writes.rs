@@ -26,6 +26,8 @@ impl Database {
         if desired.port.is_none() {
             self.lock_visitor_mapping(tx, owner, &desired.path).await?;
             self.ensure_visitor_provider(tx, owner, desired).await?;
+        } else if desired.provider != crate::SERVER_PROVIDER {
+            self.check_native_health_in(tx, owner, desired).await?;
         }
         let previous = self.mapping_change_in(tx, owner, &desired.path).await?;
         let revision = previous.as_ref().map_or(0, |entry| entry.version.revision);

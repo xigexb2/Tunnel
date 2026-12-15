@@ -149,11 +149,19 @@ impl NativeIngress {
                 let Some(health) = &route.backends.health else {
                     return;
                 };
-                let mapping = route.backends.mapping(&route, index);
+                let mut mapping = route.backends.mapping(&route, index);
+                // 探测本身就是目标协议报文，跨协议映射不再执行入口的业务编码。
+                let kind = if mapping.native_target_is_udp() { "udp" } else { "tcp" };
+                kind.clone_into(&mut mapping.kind);
+                mapping.target_protocol = None;
+                mapping.target_adapter = None;
+                let mut revoked = route.revoked.clone();
                 let deadline = Duration::from_secs(health.check.timeout_seconds.into());
+                let started = Instant::now();
                 let outcome = tokio::select! {
                     biased;
                     _ = version.changed() => None,
+                    _ = revoked.changed() => None,
                     result = timeout(deadline, probe(&route.state, &mapping, &health.check, None)) => {
                         Some(result.unwrap_or(Err(ProbeError::Timeout)))
                     },
@@ -162,7 +170,7 @@ impl NativeIngress {
                 let member = &mut members[index];
                 member.running = false;
                 if let Some(outcome) = outcome {
-                    member.snapshot.record(&health.check, outcome);
+                    member.snapshot.record(&health.check, outcome, started.elapsed());
                 }
             });
         }

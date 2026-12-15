@@ -23,7 +23,7 @@ pub(super) fn require_listener_port(config: &PublicRouteConfig) -> Result<(), Ap
 }
 
 /// 只向管理端暴露预定义的校验和冲突原因，保留数据库内部错误的统一处理。
-pub(super) fn write_error(error: anyhow::Error) -> ApiError {
+pub(crate) fn write_error(error: anyhow::Error) -> ApiError {
     if let Some(invalid) = error.downcast_ref::<tunnel_storage::WebProxyError>() {
         return ApiError(StatusCode::BAD_REQUEST, invalid.0);
     }

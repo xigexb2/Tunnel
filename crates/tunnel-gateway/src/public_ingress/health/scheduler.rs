@@ -56,11 +56,8 @@ impl HealthChecks {
                 {
                     continue;
                 }
-                let reserve = if scanned.config.backends.is_empty() {
-                    1
-                } else {
-                    MAX_PUBLIC_BACKENDS
-                };
+                // 独立 WebSocket 路径使用 targets，多目标数不能只从 backends 推断。
+                let reserve = scanned.config.members().count().min(MAX_PUBLIC_BACKENDS);
                 while tasks.len() > MAX_PROBES - reserve {
                     log_join(tasks.join_next().await);
                 }
@@ -109,6 +106,7 @@ impl HealthChecks {
                         (self.clone(), routing.clone(), route.clone(), check.clone());
                     tasks.spawn(async move {
                         let deadline = Duration::from_secs(check.timeout_seconds.into());
+                        let started = Instant::now();
                         let probe = probe_public(&routing.state, &route, index, &check);
                         let outcome = tokio::select! {
                             biased;
@@ -118,7 +116,7 @@ impl HealthChecks {
                                 result.unwrap_or(Err(ProbeError::Timeout))
                             }
                         };
-                        checks.finish(&route, &check, index, outcome);
+                        checks.finish(&route, &check, index, outcome, started.elapsed());
                     });
                 }
             }

@@ -13,7 +13,12 @@ use tokio_rustls::TlsConnector;
 use tunnel_storage::{PublicRouteConfig, WebOrigin};
 use tunnel_transport::Io;
 
-static CONNECTOR: OnceCell<TlsConnector> = OnceCell::const_new();
+struct Connectors {
+    web: TlsConnector,
+    tls: TlsConnector,
+}
+
+static CONNECTORS: OnceCell<Connectors> = OnceCell::const_new();
 
 /// 复用上层从拨号开始计算的连接时限，握手不另行延长期限。
 pub(super) async fn connect(work: PublicStream, config: &PublicRouteConfig) -> Result<Box<dyn Io>> {
@@ -42,22 +47,34 @@ pub(super) async fn wrap(
         return Ok(Box::new(stream));
     };
     let name = ServerName::try_from(host).context("Web 源站的 TLS 主机名无效")?;
-    let connector = CONNECTOR
-        .get_or_try_init(|| async {
-            // 系统证书库可能需要访问磁盘，避免阻塞异步工作线程。
-            spawn_blocking(build_connector)
-                .await
-                .context("加载 Web 源站信任库失败")?
-        })
-        .await?;
-    let stream = connector
+    let stream = connectors()
+        .await?
+        .web
         .connect(name, stream)
         .await
         .context("Web 源站 TLS 握手失败")?;
     Ok(Box::new(stream))
 }
 
-fn build_connector() -> Result<TlsConnector> {
+/// 纯 TLS 探测不发送 HTTP 的 ALPN，适用于独立于 HTTP 的加密协议。
+pub(super) async fn verify(stream: impl Io, host: String) -> Result<()> {
+    let name = ServerName::try_from(host).context("TLS 探测主机名无效")?;
+    connectors().await?.tls.connect(name, stream).await?;
+    Ok(())
+}
+
+async fn connectors() -> Result<&'static Connectors> {
+    CONNECTORS
+        .get_or_try_init(|| async {
+            // 系统证书库可能需要访问磁盘，避免阻塞异步工作线程。
+            spawn_blocking(build_connector)
+                .await
+                .context("加载 Web 源站信任库失败")?
+        })
+        .await
+}
+
+fn build_connector() -> Result<Connectors> {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let native = rustls_native_certs::load_native_certs();
     let (_, skipped) = roots.add_parsable_certificates(native.certs);
@@ -75,6 +92,10 @@ fn build_connector() -> Result<TlsConnector> {
         .with_no_client_auth();
     // 不同提供端可使用相同的内网域名或 IP，不能跨提供端复用会话票据。
     config.resumption = Resumption::disabled();
+    let tls = TlsConnector::from(Arc::new(config.clone()));
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(TlsConnector::from(Arc::new(config)))
+    Ok(Connectors {
+        tls,
+        web: TlsConnector::from(Arc::new(config)),
+    })
 }

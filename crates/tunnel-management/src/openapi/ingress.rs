@@ -3,6 +3,8 @@
 use super::{Access, array, error, nullable, object, parameter, path_uuid, reference, uuid_schema};
 use serde_json::{Value, json};
 
+mod health;
+
 pub(super) fn register(document: &mut Value) {
     let host = [parameter(
         "host",
@@ -86,6 +88,7 @@ pub(super) fn register(document: &mut Value) {
     paths["/public-routes/{id}"] = json!({"put":update_route,"delete":delete_route});
 
     let schemas = &mut document["components"]["schemas"];
+    health::register(schemas);
     web_proxy_schemas(schemas);
     public_schemas(schemas);
 }
@@ -124,7 +127,6 @@ fn web_proxy_schemas(schemas: &mut Value) {
 }
 
 fn public_schemas(schemas: &mut Value) {
-    let headers = json!({"type":"object","additionalProperties":{"type":"string"}});
     let target = json!({
         "type":"string",
         "description":concat!(
@@ -159,33 +161,6 @@ fn public_schemas(schemas: &mut Value) {
             "provider":reference("MappingProvider"),"target":target
         }),
     );
-    schemas["RouteHealthCheck"] = object(
-        &[
-            "kind",
-            "interval_seconds",
-            "timeout_seconds",
-            "failure_threshold",
-        ],
-        json!({
-            "kind":{"enum":["tcp","http"]},"interval_seconds":{"type":"integer","minimum":1,"maximum":3600},
-            "timeout_seconds":{"type":"integer","minimum":1,"maximum":30,"description":"不得超过探测间隔"},
-            "failure_threshold":{"type":"integer","minimum":1,"maximum":20},
-            "path":{"type":["string","null"],"maxLength":512},"headers":headers
-        }),
-    );
-    schemas["RouteHealth"] = object(
-        &[
-            "status",
-            "checked_at_ms",
-            "consecutive_failures",
-            "reason",
-            "http_status",
-        ],
-        json!({
-            "status":{"type":"string"},"checked_at_ms":nullable("integer"),"consecutive_failures":{"type":"integer","minimum":0},
-            "reason":nullable("string"),"http_status":nullable("integer")
-        }),
-    );
     schemas["RouteMember"] = json!({"allOf":[reference("RouteBackend"),object(
         &["online","health"],json!({
             "online":{"type":"boolean","description":"客户端控制连接在线时为 true，服务器直连恒为 true。目标可用性由 health 独立表示。"},
@@ -209,13 +184,14 @@ fn public_schemas(schemas: &mut Value) {
             "response_header_rules":{"type":"array","items":reference("HttpHeaderRule"),"maxItems":24},
             "force_https":{"type":"boolean","default":false},"connect_passthrough":{"type":"boolean","default":false},
             "proxy_protocol":{"enum":["v2",null]},"relay_protocol":{"enum":["tcp","kcp","quic","websocket","wss","mqtt",null]},
-            "relay_compression":nullable("boolean"),"health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}]},
+            "relay_compression":nullable("boolean"),"health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}],
+                "description":"公网路由为完整替换，省略或传 null 移除检查。独立 WS/WSS 路径通过路径接口更新。"},
             "backends":{"type":"array","items":reference("RouteBackend"),"maxItems":7,
                 "description":"附加目标与主目标采用相同的地址规则，WS/WSS 专用目标不能与 HTTP/HTTPS 或裸地址混用。"}
         }),
     );
     let direct = json!({"properties":{"provider":{"const":tunnel_storage::SERVER_PROVIDER}}});
-    schemas["PublicRouteConfig"]["allOf"] = json!([{
+    schemas["PublicRouteConfig"]["allOf"] = json!([reference("RouteTargetHealthPolicy"),{
         "if":{"properties":{"web_proxy":{"type":"object"}},"required":["web_proxy"]},
         "then":{"properties":{"kind":{"const":"http"}}}
     },{
@@ -232,8 +208,8 @@ fn public_schemas(schemas: &mut Value) {
         "properties":{"kind":{"enum":["http","https","tcpmux"]}},
         "required":["kind"]
     });
-    schemas["PublicRouteConfig"]["then"] =
-        json!({"required":["listen_port"],"not":{"required":["port"]}});
+    schemas["PublicRouteConfig"]["then"] = json!({"required":["listen_port"],"not":{"required":["port"]},
+               "properties":{"health_check":{"properties":{"kind":{"not":{"const":"udp"}}}}}});
     schemas["PublicRouteConfig"]["else"] =
         json!({"required":["port","targets","ingress_id"],"not":{"required":["listen_port"]}});
     schemas["PublicWebPort"] = object(

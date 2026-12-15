@@ -1,8 +1,11 @@
 //! 管理路由入口下的 URL 路径及转发目标。
 
-use super::super::{configuration, conflict, not_found, owned_route, register_route};
+use super::super::{
+    configuration, conflict, not_found, owned_route, register_route, requires_revocation,
+    status::{SOCKET_PATH, health_json},
+};
 use super::{Revision, ensure_owned_domain, ingress, web_ports};
-use crate::role_permissions::{RolePermissions, recheck_config_write};
+use crate::role_permissions::{RolePermissions, can_edit_config, recheck_config_write};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json,
@@ -11,11 +14,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::{NativeIngress, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
-use tunnel_storage::{PublicRoute, PublicRouteConfig, PublicSocketTarget};
+use tunnel_storage::{
+    PublicHealthCheck, PublicRoute, PublicRouteConfig, PublicSocketTarget, SERVER_PROVIDER,
+};
 use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
@@ -24,24 +29,80 @@ pub(super) struct PathInput {
     path: String,
     enabled: bool,
     targets: Vec<PublicSocketTarget>,
+    #[serde(
+        default,
+        deserialize_with = "crate::health::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    health_check: Option<Option<PublicHealthCheck>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<i64>,
 }
 
-fn path_view(route: PublicRoute, listening: bool) -> serde_json::Value {
+async fn online_clients(state: &State, routes: &[PublicRoute]) -> HashSet<String> {
+    let controls = state.controls.lock().await;
+    routes
+        .iter()
+        .flat_map(|route| &route.config.targets)
+        .filter(|item| item.provider != SERVER_PROVIDER && controls.contains_key(&item.provider))
+        .map(|item| item.provider.clone())
+        .collect()
+}
+
+fn path_view(
+    mut route: PublicRoute,
+    listening: bool,
+    endpoints: &PublicEndpoints,
+    editable: bool,
+    online: &HashSet<String>,
+) -> serde_json::Value {
+    let waiting = !listening && route.config.enabled && route.config.health_check.is_some();
+    let health = health_json(endpoints.health(&route), waiting);
+    let targets = route
+        .config
+        .targets
+        .iter()
+        .zip(endpoints.member_health(&route))
+        .map(|(item, snapshot)| {
+            json!({
+                "provider":item.provider, "target":item.target, "protocol":item.protocol,
+                "online":item.provider == SERVER_PROVIDER || online.contains(&item.provider),
+                "health":health_json(snapshot, waiting),
+            })
+        })
+        .collect::<Vec<_>>();
+    if !editable {
+        crate::health::redact(&mut route.config.health_check);
+    }
     json!({
         "id":route.id, "revision":route.revision, "label":route.config.label, "path":route.config.path,
-        "enabled":route.config.enabled, "listening":listening, "targets":route.config.targets,
+        "enabled":route.config.enabled, "listening":listening, "targets":targets,
+        "health":health, "health_check":route.config.health_check,
     })
+}
+
+async fn saved_path(
+    state: &State,
+    endpoints: &PublicEndpoints,
+    route: PublicRoute,
+    editable: bool,
+) -> Api {
+    let online = online_clients(state, std::slice::from_ref(&route)).await;
+    let listening = route.config.enabled && endpoints.listens_route(&route.config);
+    Ok(Json(path_view(
+        route, listening, endpoints, editable, &online,
+    )))
 }
 
 pub(super) async fn paths(
     AppState(state): AppState<Arc<State>>,
     Extension(endpoints): Extension<PublicEndpoints>,
+    Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let editable = can_edit_config(&permissions, &account, SOCKET_PATH, &Method::PUT).await;
     let _guard = state.mapping_gate.read().await;
     let owner = &account.username;
     ingress(&state, owner, id).await?;
@@ -50,13 +111,14 @@ pub(super) async fn paths(
         state.db.permitted_public_route_ids(owner),
     )
     .map_err(failure)?;
+    let online = online_clients(&state, &rows).await;
     let paths: Vec<_> = rows
         .into_iter()
         .map(|row| {
             let listening = row.config.enabled
                 && permitted.contains(&row.id)
                 && endpoints.listens_route(&row.config);
-            path_view(row, listening)
+            path_view(row, listening, &endpoints, editable, &online)
         })
         .collect();
     Ok(Json(json!(paths)))
@@ -84,8 +146,10 @@ async fn prepare_path(
         input.targets,
         input.enabled,
     )
-    .map_err(failure)?;
+    .map_err(configuration::write_error)?;
     config.ingress_id = Some(id);
+    // 路径和探测作为同一份配置进行校验、预约与持久化。
+    config.health_check = input.health_check.flatten();
     web_ports::validate(state, native, owner, &mut config, creating).await?;
     if config.enabled || creating {
         register_route(state, hooks, owner, &mut config).await?;
@@ -115,6 +179,7 @@ pub(super) async fn create_path(
         &Method::POST,
     )
     .await?;
+    let editable = can_edit_config(&permissions, &account, SOCKET_PATH, &Method::PUT).await;
     let config = prepare_path(&state, &native, &hooks, owner, id, input, true).await?;
     let reservation = endpoints
         .reserve_route(&config)
@@ -129,9 +194,7 @@ pub(super) async fn create_path(
             .map_err(configuration::write_error)?;
         reservation.activate();
         configuration::finish(&state, &endpoints, &change).await;
-        let listening =
-            change.route.config.enabled && endpoints.listens_route(&change.route.config);
-        Ok(Json(path_view(change.route, listening)))
+        saved_path(&state, &endpoints, change.route, editable).await
     })
     .await
 }
@@ -156,7 +219,7 @@ pub(super) async fn update_path(
     Extension(hooks): Extension<ServerHooks>,
     (Extension(permissions), headers): (Extension<RolePermissions>, HeaderMap),
     Path((id, path_id)): Path<(Uuid, Uuid)>,
-    Json(input): Json<PathInput>,
+    Json(mut input): Json<PathInput>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
@@ -167,13 +230,16 @@ pub(super) async fn update_path(
         &state,
         &headers,
         owner,
-        "/api/v1/route-ingresses/{id}/paths/{path_id}",
+        SOCKET_PATH,
         &Method::PUT,
     )
     .await?;
     let before = child(&state, owner, id, path_id).await?;
     if input.revision != Some(before.revision) {
         return Err(conflict());
+    }
+    if input.health_check.is_none() {
+        input.health_check = Some(before.config.health_check.clone());
     }
     let config = prepare_path(&state, &native, &hooks, owner, id, input, false).await?;
     let reservation = endpoints
@@ -189,7 +255,16 @@ pub(super) async fn update_path(
             .map_err(configuration::write_error)?
             .ok_or_else(conflict)?;
         reservation.activate();
-        state.stop_route(owner, &before.runtime_path()).await;
+        endpoints.invalidate_health(&before.id);
+        // 仅调整探测参数时保留存量 WebSocket 会话，后续调度读取新一代健康状态。
+        let updated = &change.route;
+        if requires_revocation(&before, updated)
+            || before.config.port != updated.config.port
+            || before.config.targets != updated.config.targets
+            || before.config.label != updated.config.label
+        {
+            state.stop_route(owner, &before.runtime_path()).await;
+        }
         let release = if before.config.enabled && !change.route.config.enabled {
             endpoints.close_unused(&state.db).await
         } else {
@@ -197,9 +272,7 @@ pub(super) async fn update_path(
         };
         configuration::finish(&state, &endpoints, &change).await;
         release.map_err(configuration::release_error)?;
-        let listening =
-            change.route.config.enabled && endpoints.listens_route(&change.route.config);
-        Ok(Json(path_view(change.route, listening)))
+        saved_path(&state, &endpoints, change.route, true).await
     })
     .await
 }
@@ -221,7 +294,7 @@ pub(super) async fn remove_path(
         &state,
         &headers,
         owner,
-        "/api/v1/route-ingresses/{id}/paths/{path_id}",
+        SOCKET_PATH,
         &Method::DELETE,
     )
     .await?;
@@ -238,6 +311,7 @@ pub(super) async fn remove_path(
             .await
             .map_err(failure)?
             .ok_or_else(conflict)?;
+        endpoints.invalidate_health(&change.route.id);
         state
             .forget_route(owner, &change.route.runtime_path())
             .await;

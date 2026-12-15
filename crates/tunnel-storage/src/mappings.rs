@@ -96,6 +96,7 @@ impl Database {
         row: &Mapping,
     ) -> Result<()> {
         self.verify_route_provider(tx, owner, row).await?;
+        self.check_native_health_in(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
             "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
@@ -137,17 +138,6 @@ impl Database {
         if let Some(version) = row.proxy_protocol {
             self.insert_proxy_version(tx, owner, &row.path, version)
                 .await?;
-        }
-        if !row.supports_native_health() {
-            native_transaction!(tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(
-                    self.sql("DELETE FROM native_route_health WHERE owner=? AND path=?"),
-                ))
-                .bind(owner)
-                .bind(&row.path)
-                .execute(connection)
-                .await?;
-            });
         }
         self.save_mapping_target(tx, owner, row).await?;
         self.store_relay_protocol(tx, owner, row).await?;
