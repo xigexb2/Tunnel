@@ -30,7 +30,21 @@ CREATE TABLE IF NOT EXISTS public_web_ports (
     FOREIGN KEY(port) REFERENCES ingress_port_pool(port)
 );
 CREATE INDEX public_web_ports_port ON public_web_ports(port,protocol);
+CREATE TABLE IF NOT EXISTS public_web_port_grants (
+    port BIGINT NOT NULL, owner VARCHAR(40) NOT NULL,
+    PRIMARY KEY(port,owner),
+    FOREIGN KEY(port) REFERENCES ingress_port_pool(port) ON DELETE CASCADE,
+    FOREIGN KEY(owner) REFERENCES accounts(username) ON DELETE CASCADE
+);
 "#;
+
+// 只为升级时已经共用 Web 入口的账号补充授权，不改变端口组及原生映射的权限。
+const WEB_ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,
+    CASE WHEN w.owner IS NULL THEN g.scope ELSE 'account' END AS scope,
+    COALESCE(w.owner,g.assignee) AS assignee
+    FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id
+    LEFT JOIN public_web_port_grants w ON w.port=p.port AND w.owner=?
+    WHERE p.port=?";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PublicListenerPort {
@@ -65,6 +79,8 @@ impl Database {
         format!(
             "pool.enabled=1 AND g.enabled=1 AND (g.scope='global'
             OR (g.scope='account' AND g.assignee=r.owner)
+            OR EXISTS (SELECT 1 FROM public_web_port_grants granted
+                       WHERE granted.port=pool.port AND granted.owner=r.owner)
             OR (g.scope='provider' AND g.assignee=r.provider AND {members}))"
         )
     }
@@ -99,6 +115,7 @@ impl Database {
              FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id
              WHERE p.enabled=1 AND g.enabled=1
                 AND (g.scope='global' OR (g.scope='account' AND g.assignee=?)
+                OR EXISTS (SELECT 1 FROM public_web_port_grants w WHERE w.port=p.port AND w.owner=?)
                 OR (g.scope='provider' AND EXISTS (
                     SELECT 1 FROM client_owners o WHERE o.client_id=g.assignee AND o.owner=?
                 )))
@@ -111,6 +128,7 @@ impl Database {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(owner)
+                .bind(owner)
                 .fetch_all(pool)
                 .await?
                 .into_iter()
@@ -120,6 +138,31 @@ impl Database {
                     Ok((u16::try_from(port)?, http3))
                 })
                 .collect()
+        })
+    }
+
+    /// 入口运行校验和编辑表单按同一份授权判定，额外账号同样受端口及端口组启停约束。
+    pub(crate) async fn web_port_access(
+        &self,
+        owner: &str,
+        port: u16,
+    ) -> Result<Option<(PortScope, String, bool)>> {
+        let statement = self.sql(WEB_ACCESS);
+        native_read!(self, pool, {
+            let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(i64::from(port))
+                .fetch_optional(pool)
+                .await?;
+            row.map(|row| {
+                Ok((
+                    PortScope::parse(&row.try_get_unchecked::<String, _>("scope")?)?,
+                    row.try_get_unchecked("assignee")?,
+                    row.try_get::<i64, _>("port_enabled")? != 0
+                        && row.try_get::<i64, _>("group_enabled")? != 0,
+                ))
+            })
+            .transpose()
         })
     }
 
@@ -156,12 +199,10 @@ impl Database {
             self.lock_pool_port(tx, port).await?,
             "请从端口池选择监听端口"
         );
-        let statement = self.sql(
-            "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,g.scope,g.assignee
-             FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id WHERE p.port=?",
-        );
+        let statement = self.sql(WEB_ACCESS);
         let (scope_permitted, enabled) = native_transaction!(tx, connection, {
             let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
                 .bind(i64::from(port))
                 .fetch_one(connection)
                 .await?;

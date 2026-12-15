@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use std::{borrow::Cow, collections::BTreeSet, sync::LazyLock};
 
 const TABLE: &str = "tunnel_schema";
-const DDL: &str = "CREATE TABLE IF NOT EXISTS tunnel_schema (
+pub(super) const DDL: &str = "CREATE TABLE IF NOT EXISTS tunnel_schema (
     id BIGINT PRIMARY KEY CHECK(id=1), signature VARCHAR(64) NOT NULL,
     ready BIGINT NOT NULL CHECK(ready IN (0,1)))";
 pub(super) const SELECT: &str = "SELECT signature,ready FROM tunnel_schema WHERE id=1";
@@ -20,11 +20,31 @@ static SIGNATURE: LazyLock<String> = LazyLock::new(|| {
     tunnel_pki::fingerprint(definitions.join(",\n").as_bytes())
 });
 
-/// 返回空库、初始化未完成或当前格式完成三种状态，拒绝外部或不受支持的结构
+pub(super) enum State {
+    Empty,
+    Initializing,
+    Ready,
+    Upgrade,
+}
+
+/// 维护命令只接受当前格式，不允许把升级路径当作空库初始化或冷恢复。
 pub(super) async fn inspect(
     connection: &mut MaintenanceConnection,
     backend: Backend,
 ) -> Result<Option<bool>> {
+    Ok(match startup(connection, backend).await? {
+        State::Empty => None,
+        State::Initializing => Some(false),
+        State::Ready => Some(true),
+        State::Upgrade => anyhow::bail!("旧版数据库须先正常启动服务完成升级"),
+    })
+}
+
+/// 先读取格式登记，单向升级还须在持有排他锁后核对完整源结构。
+pub(super) async fn startup(
+    connection: &mut MaintenanceConnection,
+    backend: Backend,
+) -> Result<State> {
     let session = &mut connection.session();
     let catalog = Catalog::read(session, backend).await?;
     if !catalog.contains(TABLE) {
@@ -32,7 +52,7 @@ pub(super) async fn inspect(
             catalog.tables().next().is_none(),
             "发现旧版或其他数据库结构，请使用空数据库安装当前版本"
         );
-        return Ok(None);
+        return Ok(State::Empty);
     }
     catalog.validate(DDL, true)?;
     let Some((signature, ready)) = session.schema_format().await? else {
@@ -40,11 +60,18 @@ pub(super) async fn inspect(
             catalog.tables().eq([TABLE]),
             "数据库缺少有效格式登记，请核对数据库或恢复备份"
         );
-        return Ok(Some(false));
+        return Ok(State::Initializing);
     };
+    if super::upgrade::supported(backend, &signature, ready) {
+        return Ok(State::Upgrade);
+    }
     let ready = check(&signature, ready)?;
     validate_catalog(session, backend, &catalog, ready).await?;
-    Ok(Some(ready))
+    Ok(if ready {
+        State::Ready
+    } else {
+        State::Initializing
+    })
 }
 
 /// 当前格式签名用于校验冷恢复归档中的原生 SQL 导出记录。
@@ -67,7 +94,7 @@ pub(super) async fn validate_cold_import(
     validate_catalog(session, backend, &catalog, true).await
 }
 
-async fn validate_catalog(
+pub(super) async fn validate_catalog(
     session: &mut MaintenanceSession<'_>,
     backend: Backend,
     catalog: &Catalog,
@@ -106,7 +133,7 @@ pub(super) async fn require_current(connection: &mut impl RuntimeConnection) -> 
 fn check(signature: &str, ready: i64) -> Result<bool> {
     ensure!(
         signature == SIGNATURE.as_str() && matches!(ready, 0 | 1),
-        "数据库格式与当前版本不匹配，请使用当前版本的备份或空数据库"
+        "未知或不受支持的数据库格式，禁止降级，请核对程序版本与数据库备份"
     );
     Ok(ready == 1)
 }
@@ -168,11 +195,11 @@ async fn install(connection: &mut MaintenanceSession<'_>, backend: Backend) -> R
     Ok(())
 }
 
-fn tables() -> impl Iterator<Item = &'static str> {
+pub(super) fn tables() -> impl Iterator<Item = &'static str> {
     statements(definition::TABLES).filter(|ddl| !ddl.starts_with(indexes::PREFIX))
 }
 
-fn index_statements() -> impl Iterator<Item = &'static str> {
+pub(super) fn index_statements() -> impl Iterator<Item = &'static str> {
     statements(definition::TABLES)
         .chain(statements(definition::INDEXES))
         .filter(|ddl| ddl.starts_with(indexes::PREFIX))
@@ -186,7 +213,7 @@ fn statements(definitions: &'static [&'static str]) -> impl Iterator<Item = &'st
         .filter(|ddl| !ddl.is_empty())
 }
 
-fn dialect_ddl(backend: Backend, statement: &str) -> Cow<'_, str> {
+pub(super) fn dialect_ddl(backend: Backend, statement: &str) -> Cow<'_, str> {
     if matches!(backend, Backend::Mysql) {
         Cow::Owned(format!(
             "{statement} ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"

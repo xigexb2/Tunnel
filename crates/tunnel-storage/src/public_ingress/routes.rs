@@ -27,6 +27,10 @@ impl Database {
         let key = prepare(&mut config, password_hash.as_deref())?;
         let settings = settings::encode(&config)?;
         let mut tx = self.begin_native_security_write(owner).await?;
+        if config.requires_certificate() {
+            self.require_route_certificate(&mut tx, owner, &config.host)
+                .await?;
+        }
         self.check_public_backend_owners(&mut tx, owner, &config)
             .await?;
         let statement = self.native_count_sql("FROM public_routes WHERE owner=?");
@@ -92,7 +96,7 @@ impl Database {
         );
         let mut tx = self.begin_native_security_write(&previous.owner).await?;
         let change = self
-            .update_public_route_in(&mut tx, previous, config, password_hash)
+            .update_public_route_in(&mut tx, previous, config, password_hash, None)
             .await?;
         tx.commit().await?;
         Ok(change)
@@ -105,6 +109,7 @@ impl Database {
         previous: &PublicRoute,
         mut config: PublicRouteConfig,
         password_hash: Option<String>,
+        checked_wss_host: Option<&str>,
     ) -> Result<Option<PublicRouteChange>> {
         let (owner, id, revision) = (
             previous.owner.as_str(),
@@ -120,6 +125,17 @@ impl Database {
             (false, true) => "enable",
             _ => "update",
         };
+        // 批量修改 WSS 入口端口时，同一事务已锁定父入口证书，子路径无需重复查库。
+        let already_checked =
+            config.kind == super::PublicKind::Wss && checked_wss_host == Some(config.host.as_str());
+        if config.requires_certificate()
+            && !already_checked
+            && (password_hash != previous.password_hash
+                || !config.is_disable_only(&previous.config))
+        {
+            self.require_route_certificate(tx, owner, &config.host)
+                .await?;
+        }
         self.check_public_backend_owners(tx, owner, &config).await?;
         self.check_public_domain_limit(tx, owner, &config.host, id)
             .await?;
@@ -268,7 +284,7 @@ fn prepare(config: &mut PublicRouteConfig, password_hash: Option<&str>) -> Resul
     route_key(config)
 }
 
-fn route_key(config: &PublicRouteConfig) -> Result<String> {
+pub(crate) fn route_key(config: &PublicRouteConfig) -> Result<String> {
     if config.kind.is_socket() {
         return socket_route_key(config.port.context("路由入口缺少端口")?, &config.path);
     }

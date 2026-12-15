@@ -1,0 +1,109 @@
+//! 通过正式版签名与真实目录双重确认源结构，拒绝未知库和未登记的中间格式。
+
+use super::{Catalog, MaintenanceSession, NEW_TABLES, format, indexes, table_definition};
+use crate::{Backend, database::runtime_state};
+use anyhow::{Context, Result, ensure};
+use std::collections::{BTreeMap, BTreeSet};
+
+const ROUTES: [&str; 3] = ["native_routes", "native_route_backends", "public_routes"];
+const POLICIES: &str = "public_domain_acme_policies";
+
+/// 只有带本次升级专用签名的 MySQL 才可接受按执行顺序产生的中间状态。
+pub(super) async fn validate(
+    session: &mut MaintenanceSession<'_>,
+    backend: Backend,
+    resume: bool,
+) -> Result<()> {
+    let catalog = Catalog::read(session, backend).await?;
+    catalog.validate(format::DDL, true)?;
+    let mut expected = BTreeSet::from(["tunnel_schema"]);
+    let mut changed = BTreeMap::new();
+    let mut added = Vec::new();
+    for ddl in format::tables() {
+        let (name, _) = table_definition(ddl)?;
+        expected.insert(name);
+        if NEW_TABLES.contains(&name) {
+            added.push((name, ddl));
+        } else if name == POLICIES || ROUTES.contains(&name) {
+            changed.insert(name, ddl);
+        } else {
+            catalog.validate(&runtime_state::table_ddl(backend, ddl), true)?;
+        }
+    }
+    ensure!(
+        added.len() == NEW_TABLES.len() && expected.len() == 100 + added.len(),
+        "升级目标表清单与 v0.0.3 不匹配"
+    );
+    for name in catalog.tables() {
+        ensure!(expected.contains(name), "升级源库存在未知表 {name}");
+    }
+
+    let mut can_resume = validate_changed(&catalog, &changed, resume)?;
+    for (name, ddl) in added {
+        if !catalog.contains(name) {
+            can_resume = false;
+            continue;
+        }
+        ensure!(can_resume, "升级源库存在非预期表 {name}");
+        catalog.validate(ddl, true)?;
+        // 所有业务变更与最终签名原子提交，中断时新增表不应包含任何记录。
+        let sql = format!("SELECT 1 FROM {name} LIMIT 1");
+        ensure!(
+            session.fetch_optional(&sql, &[]).await?.is_none(),
+            "升级未完成但新增表 {name} 已含数据"
+        );
+    }
+    for statement in format::index_statements() {
+        let table = statement
+            .split_once(" ON ")
+            .and_then(|(_, index)| index.split_once('('))
+            .context("内置索引缺少目标表")?
+            .0;
+        if !NEW_TABLES.contains(&table) {
+            indexes::validate(session, backend, statement).await?;
+        }
+    }
+    Ok(())
+}
+
+/// MySQL 依次放宽三张路由表，再追加 ACME 列、补齐数据和收紧约束。
+/// 遇到首个未完成步骤后，后续表必须仍保持旧版原样。
+fn validate_changed(
+    catalog: &Catalog,
+    changed: &BTreeMap<&str, &str>,
+    mut resume: bool,
+) -> Result<bool> {
+    for name in ROUTES {
+        let ddl = changed.get(name).context("缺少路由表定义")?;
+        if resume && catalog.validate(ddl, true).is_ok() {
+            continue;
+        }
+        resume = false;
+        let old = ddl.replace("provider VARCHAR(36),", "provider VARCHAR(36) NOT NULL,");
+        ensure!(old != *ddl, "路由表 {name} 升级列定义异常");
+        catalog.validate(&old, true)?;
+    }
+    let ddl = changed.get(POLICIES).context("缺少签发策略表定义")?;
+    if resume {
+        if catalog.validate(ddl, true).is_ok() {
+            return Ok(true);
+        }
+        let pending = ddl.replace(
+            "issue_options TEXT NOT NULL, sealed_secrets TEXT NOT NULL,",
+            "issue_options TEXT, sealed_secrets TEXT,",
+        );
+        if catalog.validate(&pending, true).is_ok() {
+            return Ok(false);
+        }
+    }
+    let start = ddl
+        .find("renew_before_days BIGINT")
+        .context("签发策略缺少新增列")?;
+    let end = ddl
+        .find("FOREIGN KEY(host,owner)")
+        .context("签发策略缺少外键")?;
+    ensure!(start < end, "签发策略升级列顺序异常");
+    let old = format!("{}{}", &ddl[..start], &ddl[end..]);
+    catalog.validate(&old, true)?;
+    Ok(false)
+}

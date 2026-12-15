@@ -1,0 +1,201 @@
+//! 公网证书续签时可公开的签发参数，凭据、EAB 和自定义私钥单独加密保存。
+
+use super::DomainAcmeProvider;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+/// 机构可配置在全局或单域名级别，目录与外部账号绑定由机构决定。
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AcmeAuthority {
+    pub issuer: String,
+    pub directory_url: Option<String>,
+    pub order_timeout_seconds: u32,
+}
+
+impl Default for AcmeAuthority {
+    fn default() -> Self {
+        Self {
+            issuer: "letsencrypt".into(),
+            directory_url: None,
+            order_timeout_seconds: 420,
+        }
+    }
+}
+
+/// 每个域名独立的签发参数，省略机构表示执行时继承全局配置。
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AcmeOptions {
+    pub additional_domains: Vec<String>,
+    pub key_source: String,
+    pub key_algorithm: String,
+    pub authority: Option<AcmeAuthority>,
+    pub validity_hours: Option<u32>,
+    pub preferred_chain: Option<String>,
+    pub profile: Option<String>,
+    pub omit_common_name: bool,
+    pub dns_resolvers: Vec<String>,
+    pub dns_wait_seconds: Option<u32>,
+    pub dns_timeout_seconds: Option<u32>,
+    pub dns_ttl_seconds: Option<u32>,
+    pub disable_cname: bool,
+    pub disable_ari: bool,
+}
+
+impl Default for AcmeOptions {
+    fn default() -> Self {
+        Self {
+            additional_domains: Vec::new(),
+            key_source: "random".into(),
+            key_algorithm: "EC256".into(),
+            authority: None,
+            validity_hours: None,
+            preferred_chain: None,
+            profile: None,
+            omit_common_name: true,
+            dns_resolvers: Vec::new(),
+            dns_wait_seconds: None,
+            dns_timeout_seconds: None,
+            dns_ttl_seconds: None,
+            disable_cname: false,
+            disable_ari: true,
+        }
+    }
+}
+
+impl AcmeOptions {
+    /// 主域名始终排在首位，附加名称按输入顺序去重，避免重复挑战和私钥写入。
+    pub fn normalize_domains(&mut self, host: &str, provider: DomainAcmeProvider) -> Result<()> {
+        super::require_dns_name(host)?;
+        let mut names = Vec::with_capacity(self.additional_domains.len().min(99));
+        for value in &self.additional_domains {
+            let name = crate::normalize_public_domain(value)?;
+            super::require_dns_name(&name)?;
+            if name != host && !names.contains(&name) {
+                ensure!(names.len() < 99, "同一张证书最多包含 100 个域名");
+                names.push(name);
+            }
+        }
+        ensure!(
+            provider != DomainAcmeProvider::Http01
+                || (!host.starts_with("*.") && names.iter().all(|name| !name.starts_with("*."))),
+            "HTTP-01 不支持通配域名"
+        );
+        self.additional_domains = names;
+        Ok(())
+    }
+
+    /// 写入配置和执行签发前均校验，禁止透传未知选项或无效的服务商参数。
+    pub fn validate(&self, provider: DomainAcmeProvider) -> Result<()> {
+        ensure!(
+            self.additional_domains.len() < 100,
+            "同一张证书最多包含 100 个域名"
+        );
+        for name in &self.additional_domains {
+            super::require_dns_name(name)?;
+            ensure!(
+                provider != DomainAcmeProvider::Http01 || !name.starts_with("*."),
+                "HTTP-01 不支持通配域名"
+            );
+        }
+        ensure!(
+            matches!(self.key_source.as_str(), "random" | "reuse" | "custom"),
+            "证书私钥来源无效"
+        );
+        ensure!(
+            matches!(
+                self.key_algorithm.as_str(),
+                "EC256" | "EC384" | "RSA2048" | "RSA3072" | "RSA4096" | "RSA8192"
+            ),
+            "证书私钥算法或位数无效"
+        );
+        if let Some(authority) = &self.authority {
+            authority.validate()?;
+        }
+        ensure!(
+            self.validity_hours
+                .is_none_or(|hours| (1..=8760).contains(&hours)),
+            "申请有效期须为 1–8760 小时"
+        );
+        if let Some(chain) = &self.preferred_chain {
+            ensure!(
+                (1..=128).contains(&chain.len())
+                    && chain.trim() == chain
+                    && chain.bytes().all(|b| b == b' ' || b.is_ascii_graphic()),
+                "首选证书链名称须为 1–128 个可见 ASCII 字符且不能以空格开头或结尾"
+            );
+        }
+        if let Some(profile) = &self.profile {
+            ensure!(
+                (1..=64).contains(&profile.len())
+                    && profile
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')),
+                "证书配置名称仅接受 1–64 个字母、数字、下划线、点或短横线"
+            );
+        }
+        self.validate_dns(provider)
+    }
+
+    fn validate_dns(&self, provider: DomainAcmeProvider) -> Result<()> {
+        let Some(minimum) = provider.min_ttl() else {
+            ensure!(
+                self.dns_resolvers.is_empty()
+                    && self.dns_wait_seconds.is_none()
+                    && self.dns_timeout_seconds.is_none()
+                    && self.dns_ttl_seconds.is_none()
+                    && !self.disable_cname,
+                "HTTP-01 不接受 DNS 验证参数"
+            );
+            return Ok(());
+        };
+        ensure!(
+            self.dns_resolvers.len() <= 4
+                && self.dns_resolvers.iter().all(|value| valid_resolver(value)),
+            "最多填写 4 个单播 IPv4 解析器，可附带非零端口"
+        );
+        ensure!(
+            [self.dns_wait_seconds, self.dns_timeout_seconds]
+                .into_iter()
+                .flatten()
+                .all(|value| (1..=300).contains(&value)),
+            "DNS 等待和超时须为 1–300 秒"
+        );
+        ensure!(
+            self.dns_ttl_seconds
+                .is_none_or(|ttl| (minimum..=86_400).contains(&ttl)),
+            "所选 DNS 服务商的 TTL 须为 {minimum}–86400 秒"
+        );
+        Ok(())
+    }
+}
+
+fn valid_resolver(value: &str) -> bool {
+    let address = if let Ok(address) = value.parse::<Ipv4Addr>() {
+        address
+    } else if let Ok(socket) = value.parse::<SocketAddrV4>() {
+        if socket.port() == 0 {
+            return false;
+        }
+        *socket.ip()
+    } else {
+        return false;
+    };
+    // 排除当前网络、组播及保留网段，允许内网和本地解析器。
+    (1..224).contains(&address.octets()[0])
+}
+
+impl DomainAcmeProvider {
+    /// 服务商的 TXT 记录最短生存时间，以秒为单位。HTTP-01 无需 TXT 记录。
+    pub const fn min_ttl(self) -> Option<u32> {
+        match self {
+            Self::Http01 => None,
+            Self::Cloudflare => Some(120),
+            Self::Godaddyv3 => Some(600),
+            Self::Porkbun | Self::Linode | Self::Gandiv5 => Some(300),
+            _ => Some(1),
+        }
+    }
+}

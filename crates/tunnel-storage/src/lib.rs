@@ -40,6 +40,7 @@ pub use accounts::totp::AccountTotp;
 pub use accounts::{
     AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
+pub use database::enable_gateway_upgrade;
 pub use database::gateway_owner::GatewayDatabaseGuard;
 pub use database::maintenance;
 pub use device_key::{
@@ -47,9 +48,10 @@ pub use device_key::{
 };
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
+pub use public_ingress::acme::global::AcmeSettings;
 pub use public_ingress::acme::{
-    DomainAcmeFailure, DomainAcmeJob, DomainAcmeOutcome, DomainAcmePolicy, DomainAcmePolicyInput,
-    DomainAcmeProvider,
+    AcmeAuthority, AcmeOptions, DomainAcmeFailure, DomainAcmeJob, DomainAcmeLog, DomainAcmeOutcome,
+    DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, next_renewal_at,
 };
 pub use public_ingress::{
     DomainCertificate, DomainCertificateMaterial, MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain,

@@ -1,5 +1,7 @@
 //! 保存经过校验的公网证书，并将私钥密文绑定到域名及其归属。
 
+mod history;
+
 use crate::{
     Database, NativeTransaction,
     notifications::AlertRule,
@@ -16,6 +18,16 @@ CREATE TABLE IF NOT EXISTS public_domain_certificates (
     expires_at BIGINT NOT NULL, uploaded_at BIGINT NOT NULL,
     certificate_pem TEXT NOT NULL, sealed_key TEXT NOT NULL,
     UNIQUE(owner,resource_id),
+    FOREIGN KEY(host,owner) REFERENCES public_domains(host,owner) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS public_domain_certificate_history (
+    host VARCHAR(253) NOT NULL, owner VARCHAR(40) NOT NULL,
+    replacement_order BIGINT NOT NULL CHECK(replacement_order>0),
+    resource_id VARCHAR(64) NOT NULL, fingerprint VARCHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL, uploaded_at BIGINT NOT NULL,
+    certificate_pem TEXT NOT NULL, sealed_key TEXT NOT NULL,
+    PRIMARY KEY(host,owner,replacement_order),
+    UNIQUE(host,owner,fingerprint),
     FOREIGN KEY(host,owner) REFERENCES public_domains(host,owner) ON DELETE CASCADE
 );
 "#;
@@ -51,6 +63,17 @@ pub struct DomainCertificateObservation {
 
 macro_rules! rows {
     ($row:ty, $text:ident) => {
+        impl FromRow<'_, $row> for DomainCertificate {
+            fn from_row(row: &$row) -> sqlx::Result<Self> {
+                Ok(Self {
+                    resource_id: row.$text("resource_id")?,
+                    fingerprint: row.$text("fingerprint")?,
+                    expires_at: row.try_get("expires_at")?,
+                    uploaded_at: row.try_get("uploaded_at")?,
+                })
+            }
+        }
+
         impl FromRow<'_, $row> for DomainCertificateMaterial {
             fn from_row(row: &$row) -> sqlx::Result<Self> {
                 Ok(Self {
@@ -86,7 +109,9 @@ impl Database {
         material: &DomainCertificateMaterial,
     ) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
-        if !self.lock_acme_domain(&mut tx, host, owner).await? {
+        if !self.lock_acme_owner(&mut tx, owner).await?
+            || !self.lock_acme_domain(&mut tx, host, owner).await?
+        {
             tx.commit().await?;
             return Ok(false);
         }
@@ -94,15 +119,10 @@ impl Database {
             .replace_domain_certificate(&mut tx, host, owner, certificate, material)
             .await?;
         if changed {
-            self.update_acme_after_manual_certificate(
-                &mut tx,
-                host,
-                owner,
-                Some(certificate.expires_at),
-            )
-            .await?;
+            self.update_acme_after_manual_certificate(&mut tx, host, owner, Some(certificate))
+                .await?;
+            tx.commit().await?;
         }
-        tx.commit().await?;
         Ok(changed)
     }
 
@@ -115,6 +135,8 @@ impl Database {
         certificate: &DomainCertificate,
         material: &DomainCertificateMaterial,
     ) -> Result<bool> {
+        self.archive_domain_certificate(tx, host, owner, &certificate.fingerprint)
+            .await?;
         let delete = self.sql("DELETE FROM public_domain_certificates WHERE host=? AND owner=?");
         let insert = self.sql(
             "INSERT INTO public_domain_certificates
@@ -146,10 +168,14 @@ impl Database {
     /// 移除域名绑定的证书材料
     pub async fn delete_domain_certificate(&self, host: &str, owner: &str) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
-        if !self.lock_acme_domain(&mut tx, host, owner).await? {
+        if !self.lock_acme_owner(&mut tx, owner).await?
+            || !self.lock_acme_domain(&mut tx, host, owner).await?
+        {
             tx.commit().await?;
             return Ok(false);
         }
+        self.clear_domain_certificate_history(&mut tx, host, owner)
+            .await?;
         let sql = self.sql("DELETE FROM public_domain_certificates WHERE host=? AND owner=?");
         let changed = native_transaction!(&mut tx, connection, {
             let result = sqlx::query(sqlx::AssertSqlSafe(&*sql))

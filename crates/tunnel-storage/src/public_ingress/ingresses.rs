@@ -144,6 +144,10 @@ impl Database {
     /// 新增指定域名、入口协议和端口组成的公网入口
     pub async fn create_route_ingress(&self, owner: &str, row: &RouteIngress) -> Result<()> {
         let mut tx = self.begin_native_security_write(owner).await?;
+        if row.kind == PublicKind::Wss {
+            self.require_route_certificate(&mut tx, owner, &row.host)
+                .await?;
+        }
         let count = self.native_count_sql("FROM route_ingresses WHERE owner=?");
         let statement = self.sql("INSERT INTO route_ingresses (id,owner,host,label,kind,port,revision) VALUES (?,?,?,?,?,?,1)");
         native_transaction!(&mut tx, connection, {
@@ -175,6 +179,10 @@ impl Database {
         row: &RouteIngress,
     ) -> Result<Option<Vec<PublicRouteChange>>> {
         let mut tx = self.begin_native_security_write(owner).await?;
+        if row.kind == PublicKind::Wss {
+            self.require_route_certificate(&mut tx, owner, &row.host)
+                .await?;
+        }
         let statement = self.sql(
             "UPDATE route_ingresses SET label=?,host=?,kind=?,port=?,revision=? WHERE owner=? AND id=? AND revision=?
             AND (?=1 OR NOT EXISTS (SELECT 1 FROM route_ingress_paths WHERE ingress_id=?))");
@@ -220,7 +228,13 @@ impl Database {
                 let mut config = route.config.clone();
                 config.port = Some(row.port);
                 let Some(change) = self
-                    .update_public_route_in(&mut tx, &route, config, route.password_hash.clone())
+                    .update_public_route_in(
+                        &mut tx,
+                        &route,
+                        config,
+                        route.password_hash.clone(),
+                        (row.kind == PublicKind::Wss).then_some(row.host.as_str()),
+                    )
                     .await?
                 else {
                     return Ok(None);

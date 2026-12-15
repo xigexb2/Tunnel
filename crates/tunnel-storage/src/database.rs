@@ -12,6 +12,8 @@ pub mod maintenance;
 pub(crate) mod managed_bootstrap;
 mod runtime_state;
 mod schema;
+mod upgrade;
+pub use upgrade::enable_gateway_upgrade;
 
 use crate::{Backend, Database};
 use anyhow::{Context, Result, ensure};
@@ -50,15 +52,24 @@ impl Database {
         if let Some(owner) = &owner {
             owner.verify(&mut connection, backend).await?;
         }
-        let initialize = format::inspect(&mut connection, backend).await? != Some(true);
+        let state = format::startup(&mut connection, backend).await?;
+        let initialize = matches!(state, format::State::Empty | format::State::Initializing);
+        let upgrade = matches!(state, format::State::Upgrade);
         if !initialize {
             maintenance::recovery::ensure_inactive(&mut connection).await?;
         }
         let restore_wal = sqlite.is_some() && connection.sqlite_journal_mode(false).await? != "wal";
-        let sqlite_exclusive = sqlite.is_some() && (initialize || restore_wal);
-        if initialize || restore_wal {
+        let maintenance = initialize || upgrade || restore_wal;
+        let sqlite_exclusive = sqlite.is_some() && maintenance;
+        if maintenance {
             configure_maintenance(&mut connection, backend).await?;
             fence::lock_exclusive(&mut connection, backend, sqlite.as_ref()).await?;
+        }
+        if upgrade {
+            if let Some(owner) = &owner {
+                owner.verify(&mut connection, backend).await?;
+            }
+            upgrade::run(&mut connection, backend).await?;
         }
         if restore_wal {
             ensure!(

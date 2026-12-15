@@ -11,8 +11,10 @@ const GROUP_TALLY: &str = "SELECT CAST(COUNT(*) AS BIGINT) FROM ingress_port_gro
 const MYSQL_GROUP_TALLY: &str = "SELECT CAST(COUNT(*) AS SIGNED) FROM ingress_port_groups";
 const LOCK_GROUP_CREATION: &str =
     "SELECT pool_required FROM ingress_port_policy WHERE id=1 FOR UPDATE";
-const GROUP_ENABLED: &str = "SELECT enabled FROM ingress_port_groups WHERE id=?";
-const LOCK_GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=? FOR UPDATE";
+const GROUP_ACCESS: &str = "SELECT scope,assignee FROM ingress_port_groups WHERE id=?";
+const LOCK_GROUP: &str = "SELECT scope,assignee FROM ingress_port_groups WHERE id=? FOR UPDATE";
+const REVOKE_WEB_GRANTS: &str = "DELETE FROM public_web_port_grants
+    WHERE port IN (SELECT port FROM ingress_port_pool WHERE group_id=?)";
 const ADD: &str =
     "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee) VALUES(?,?,?,?,?)";
 const EDIT: &str = "UPDATE ingress_port_groups SET name=?,enabled=?,scope=?,assignee=? WHERE id=?";
@@ -113,13 +115,21 @@ macro_rules! write_group {
                 true
             }
             Change::Edit(config) => {
-                let current = $db.sql(if $external { LOCK_GROUP } else { GROUP_ENABLED });
-                let exists = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*current))
+                let current = $db.sql(if $external { LOCK_GROUP } else { GROUP_ACCESS });
+                let previous = sqlx::query(sqlx::AssertSqlSafe(&*current))
                     .bind($id)
                     .fetch_optional(&mut *transaction)
-                    .await?
-                    .is_some();
-                if exists {
+                    .await?;
+                if let Some(row) = &previous {
+                    // 明确更改授权范围或对象时同步撤销旧共享授权，仅改名或暂停使用时保留。
+                    if row.try_get_unchecked::<String, _>("scope")? != config.scope.name()
+                        || row.try_get_unchecked::<String, _>("assignee")? != config.assignee
+                    {
+                        sqlx::query(sqlx::AssertSqlSafe($db.sql(REVOKE_WEB_GRANTS)))
+                            .bind($id)
+                            .execute(&mut *transaction)
+                            .await?;
+                    }
                     sqlx::query(sqlx::AssertSqlSafe($db.sql(EDIT)))
                         .bind(config.name.trim())
                         .bind(i64::from(config.enabled))
@@ -129,7 +139,7 @@ macro_rules! write_group {
                         .execute(&mut *transaction)
                         .await?;
                 }
-                exists
+                previous.is_some()
             }
             Change::Remove => {
                 sqlx::query(sqlx::AssertSqlSafe($db.sql(REMOVE)))

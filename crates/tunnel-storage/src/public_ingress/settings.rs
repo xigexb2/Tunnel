@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 const REGISTERED_HEADERS: &str = "registered_hook_headers";
 
-pub(super) fn encode(config: &PublicRouteConfig) -> Result<String> {
+pub(crate) fn encode(config: &PublicRouteConfig) -> Result<String> {
     if config.registered_hook_headers.is_empty() {
         return Ok(serde_json::to_string(config)?);
     }

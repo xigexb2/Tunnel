@@ -148,3 +148,65 @@ impl Database {
         Ok(())
     }
 }
+
+impl PublicRouteConfig {
+    /// 只比较可由账号提交的业务字段，平台注册的内部钩子注解不参与停用判定。
+    pub fn is_disable_only(&self, before: &PublicRouteConfig) -> bool {
+        if self.enabled || !before.enabled {
+            return false;
+        }
+        let mut previous = before.clone();
+        previous.enabled = false;
+        matches!(
+            (serde_json::to_vec(self), serde_json::to_vec(&previous)),
+            (Ok(new), Ok(old)) if new == old
+        )
+    }
+
+    /// TLS 由平台终止时必须有有效证书；HTTPS 透传由业务目标自行完成握手。
+    pub fn requires_certificate(&self) -> bool {
+        self.web_tls || self.web_http3 || self.kind == PublicKind::Wss
+    }
+}
+
+impl Database {
+    /// 与手动证书维护、续签共用域名写锁。精确证书过期时不能切换到通配证书。
+    pub(super) async fn require_route_certificate(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        host: &str,
+    ) -> Result<()> {
+        let wildcard = host.split_once('.').and_then(|(label, suffix)| {
+            (label != "*" && suffix.contains('.') && host.parse::<Ipv4Addr>().is_err())
+                .then(|| format!("*.{suffix}"))
+        });
+        // MySQL 事务先前可能已读取旧快照，必须使用加锁读核对当前证书。
+        let statement = self.sql(match self.backend {
+            Backend::Sqlite => "SELECT expires_at FROM public_domain_certificates WHERE host=? AND owner=?",
+            Backend::Mysql | Backend::Postgres => "SELECT expires_at FROM public_domain_certificates WHERE host=? AND owner=? FOR UPDATE",
+        });
+        for domain in std::iter::once(host).chain(wildcard.as_deref()) {
+            if !self.lock_acme_domain(tx, domain, owner).await? {
+                break;
+            }
+            let expiration = native_transaction!(tx, connection, {
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*statement))
+                    .bind(domain)
+                    .bind(owner)
+                    .fetch_optional(connection)
+                    .await?
+            });
+            if let Some(expires_at) = expiration {
+                ensure!(
+                    expires_at > tunnel_pki::now(),
+                    crate::WebProxyError("当前域名证书已过期，请先更换有效证书")
+                );
+                return Ok(());
+            }
+        }
+        anyhow::bail!(crate::WebProxyError(
+            "该域名尚无本账号可用的证书，请先配置有效证书"
+        ))
+    }
+}

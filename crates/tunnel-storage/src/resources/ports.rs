@@ -180,7 +180,7 @@ impl Database {
 
     /// 选择入口端口时检查账号归属，写入路径时逐个校验目标客户端。
     pub async fn public_socket_port_available_to(&self, owner: &str, port: u16) -> Result<bool> {
-        let Some((scope, assignee, true)) = self.port_access(port).await? else {
+        let Some((scope, assignee, true)) = self.web_port_access(owner, port).await? else {
             return Ok(false);
         };
         match scope {
@@ -200,7 +200,7 @@ impl Database {
             return Ok(false);
         };
         Ok(self
-            .port_access(port)
+            .web_port_access(owner, port)
             .await?
             .is_some_and(|(scope, assignee, enabled)| {
                 enabled

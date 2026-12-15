@@ -87,14 +87,14 @@ impl Database {
         ensure!(next_attempt_at > now, "续签任务的下次执行时间无效");
         let mut tx = self.begin_native_write().await?;
         if !self
-            .lock_acme_domain(&mut tx, &job.host, &job.owner)
+            .lock_acme_group(&mut tx, &job.owner, &job.host, &job.policy.options)
             .await?
         {
             tx.commit().await?;
             return Ok(false);
         }
         let (success_at, failures, failure_code) = match &outcome {
-            DomainAcmeOutcome::Issued(_, _) => (Some(now), 0, None),
+            DomainAcmeOutcome::Issued(_) => (Some(now), 0, None),
             DomainAcmeOutcome::Failed(failure) => (
                 None,
                 job.policy.failure_count.saturating_add(1),
@@ -137,18 +137,8 @@ impl Database {
             }
             finished
         });
-        if accepted && let DomainAcmeOutcome::Issued(certificate, material) = outcome {
-            ensure!(
-                self.replace_domain_certificate(
-                    &mut tx,
-                    &job.host,
-                    &job.owner,
-                    certificate,
-                    material
-                )
-                .await?,
-                "续签域名在写入证书前已变化"
-            );
+        if accepted && let DomainAcmeOutcome::Issued(members) = outcome {
+            self.publish_acme_group(&mut tx, job, members).await?;
         }
         tx.commit().await?;
         Ok(accepted)

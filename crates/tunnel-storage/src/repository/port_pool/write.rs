@@ -3,14 +3,16 @@
 use super::PoolChange;
 use crate::{Database, repository::Repository, write_queue::Lane};
 use anyhow::{Result, ensure};
+use sqlx::Row;
 use std::collections::BTreeSet;
 
 const SEED_POLICY: &str = "INSERT INTO ingress_port_policy(id,pool_required) SELECT 1,1 \
     WHERE NOT EXISTS(SELECT 1 FROM ingress_port_policy WHERE id=1)";
 const GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=?";
 const LOCK_GROUP: &str = "SELECT enabled FROM ingress_port_groups WHERE id=? FOR UPDATE";
-const PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=?";
-const LOCK_PORT: &str = "SELECT port FROM ingress_port_pool WHERE port=? FOR UPDATE";
+const PORT: &str = "SELECT port,group_id FROM ingress_port_pool WHERE port=?";
+const LOCK_PORT: &str = "SELECT port,group_id FROM ingress_port_pool WHERE port=? FOR UPDATE";
+const REVOKE_WEB_GRANTS: &str = "DELETE FROM public_web_port_grants WHERE port=?";
 const USED: &str = "SELECT port FROM native_port_claims WHERE port=? LIMIT 1";
 const WEB_USED: &str = "SELECT port FROM public_web_ports WHERE port=? LIMIT 1";
 const ADD: &str = "INSERT INTO ingress_port_pool(port,group_id,enabled) ";
@@ -118,18 +120,28 @@ impl Database {
                 let delete = self.sql(DELETE);
                 let used = self.sql(USED);
                 let web_used = self.sql(WEB_USED);
+                let revoke_web = self.sql(REVOKE_WEB_GRANTS);
                 for port in ports {
                     let port = i64::from(port);
                     match change {
                         PoolChange::Add(_) => unreachable!(),
                         PoolChange::Update { group, enabled } => {
-                            let exists =
-                                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*port_lock))
+                            let Some(row) = sqlx::query(sqlx::AssertSqlSafe(&*port_lock))
+                                .bind(port)
+                                .fetch_optional(&mut *transaction)
+                                .await?
+                            else {
+                                anyhow::bail!("部分端口不在端口池");
+                            };
+                            // 旧共享授权只属于迁移时的组，不能随端口转移到其他组。
+                            if let Some(next) = group
+                                && row.try_get_unchecked::<String, _>("group_id")? != next
+                            {
+                                sqlx::query(sqlx::AssertSqlSafe(&*revoke_web))
                                     .bind(port)
-                                    .fetch_optional(&mut *transaction)
-                                    .await?
-                                    .is_some();
-                            ensure!(exists, "部分端口不在端口池");
+                                    .execute(&mut *transaction)
+                                    .await?;
+                            }
                             sqlx::query(sqlx::AssertSqlSafe(&*update))
                                 .bind(group)
                                 .bind(enabled.map(i64::from))

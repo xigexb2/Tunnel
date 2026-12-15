@@ -61,6 +61,7 @@ pub(super) const TABLES: &[&str] = &[
     public_ingress::CERTIFICATE_SCHEMA,
     public_ingress::ingresses::SCHEMA,
     public_ingress::acme::SCHEMA,
+    public_ingress::acme::global::SCHEMA,
     crate::device_key::CERTIFICATE_BUNDLE_SCHEMA,
     crate::device_key::mqtt_access::SCHEMA,
     crate::target_presets::SCHEMA,
