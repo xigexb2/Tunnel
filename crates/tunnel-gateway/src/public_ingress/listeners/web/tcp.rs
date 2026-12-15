@@ -1,14 +1,10 @@
 //! 同端口处理明文 HTTP、CONNECT、WebSocket 与按 SNI 分流的 TLS。
 
 use super::super::super::{IngressPeer, PublicIngress, WebTransport, http, https};
+use crate::acme_http::WebListener;
 use anyhow::{Context, Result};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::Semaphore,
-    task::JoinSet,
-    time::timeout,
-};
+use tokio::{net::TcpStream, sync::Semaphore, task::JoinSet, time::timeout};
 use tunnel_storage::SecurityProtocol;
 use tunnel_transport::accept_tcp;
 
@@ -16,7 +12,7 @@ const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 const TLS_HANDSHAKE_RECORD: u8 = 22;
 
 pub(super) async fn run(
-    listener: TcpListener,
+    listener: WebListener,
     routing: Arc<PublicIngress>,
     limit: Arc<Semaphore>,
 ) -> Result<()> {
@@ -24,7 +20,7 @@ pub(super) async fn run(
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            incoming = accept_tcp(&listener) => {
+            incoming = accept_tcp(listener.socket()) => {
                 let (socket, peer) = incoming.context("接受共享业务 TCP 连接")?;
                 let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
                 let routing = routing.clone();

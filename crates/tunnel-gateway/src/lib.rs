@@ -48,7 +48,8 @@ pub use p2p::P2pIngress;
 pub use proxy_ingress::TrustedProxyPeers;
 pub use public_ingress::{
     AdminHttp3, HealthSnapshot, Http3RequestBody, PublicEndpoints, PublicListenerReservation,
-    PublicListeners, validate_uploaded_certificate,
+    PublicListeners, acme_http, business_key_algorithm, validate_acme_certificate,
+    validate_active_domain_certificate, validate_uploaded_certificate,
 };
 use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};
@@ -95,6 +96,7 @@ impl Tls {
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
+            control_auth::RESOURCES_TLS_ALPN.to_vec(),
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
             control_auth::P2P_LINK_TLS_ALPN.to_vec(),
@@ -122,6 +124,7 @@ impl Tls {
         let mut shared_web = authenticated.clone();
         shared_web.alpn_protocols = vec![
             wire::http_stream::ALPN.to_vec(),
+            control_auth::RESOURCES_TLS_ALPN.to_vec(),
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
             control_auth::P2P_LINK_TLS_ALPN.to_vec(),
@@ -137,7 +140,10 @@ impl Tls {
             b"http/1.1".to_vec(),
         ];
         let mut mqtt = authenticated.clone();
-        mqtt.alpn_protocols = vec![control_auth::EXTENSIONS_TLS_ALPN.to_vec()];
+        mqtt.alpn_protocols = vec![
+            control_auth::RESOURCES_TLS_ALPN.to_vec(),
+            control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
+        ];
         Ok(Self {
             authenticated: Arc::new(authenticated),
             control: Arc::new(control),

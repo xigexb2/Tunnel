@@ -18,6 +18,19 @@ pub(in crate::public_ingress) struct DomainTls(Mutex<HashMap<String, (String, Ge
 
 impl DomainTls {
     pub(super) async fn resolve(&self, state: &State, name: &str) -> Result<Option<Generation>> {
+        let changes = state.domain_certificates_changed.subscribe();
+        let generation = self.lookup(state, name).await?;
+        // 解析期间若有发布，按最新元数据重查一次。持续变更时拒绝本次握手。
+        if changes.has_changed()? {
+            let revision = state.domain_certificates_changed.subscribe();
+            let generation = self.lookup(state, name).await?;
+            ensure!(!revision.has_changed()?, "域名证书持续变更");
+            return Ok(generation);
+        }
+        Ok(generation)
+    }
+
+    async fn lookup(&self, state: &State, name: &str) -> Result<Option<Generation>> {
         let name = normalize_public_host(name)?;
         let mut names = vec![name.clone()];
         if let Some((_, suffix)) = name.split_once('.')
@@ -43,7 +56,9 @@ impl DomainTls {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&cache_key)
-            .filter(|(cached, generation)| *cached == fingerprint && generation.expires_at > now)
+            .filter(|(cached, generation)| {
+                *cached == fingerprint && generation.expires_at == certificate.expires_at
+            })
             .cloned()
         {
             return Ok(Some(generation));
@@ -68,6 +83,15 @@ impl DomainTls {
     }
 }
 
+/// 保存路由时按握手相同的标准校验当前证书与密钥，检查结果不包含私钥。
+pub async fn validate_active_domain_certificate(
+    state: &State,
+    domain: &PublicDomain,
+) -> Result<()> {
+    load(state, domain).await?;
+    Ok(())
+}
+
 pub(in crate::public_ingress) async fn load(
     state: &State,
     domain: &PublicDomain,
@@ -86,6 +110,7 @@ pub(in crate::public_ingress) async fn load(
     let host = domain.host.clone();
     let owner = domain.owner.clone();
     let fingerprint = certificate.fingerprint.clone();
+    let expires_at = certificate.expires_at;
     let material = state
         .db
         .domain_certificate_material(&host, &owner, &fingerprint)
@@ -96,6 +121,10 @@ pub(in crate::public_ingress) async fn load(
         let key = cipher.open_domain_key(&owner, &host, &fingerprint, &material.sealed_key)?;
         let generation = uploaded(&host, material.certificate_pem.as_bytes(), &key)?;
         ensure!(generation.fingerprint == fingerprint, "公网证书指纹不匹配");
+        ensure!(
+            generation.expires_at == expires_at && expires_at > tunnel_pki::now(),
+            "公网证书有效期不匹配或已过期"
+        );
         Ok(generation)
     })
     .await?

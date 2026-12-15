@@ -9,18 +9,32 @@ pub(super) fn parse_uploaded(
     certificates: &[u8],
     private_key: &[u8],
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    ensure!(certificates.len() <= 48 * 1024, "证书链最大 48 KiB");
     let mut chain = Vec::new();
-    strict_pem(certificates, &["CERTIFICATE"])?;
-    strict_pem(private_key, &["PRIVATE KEY"]).context("HTTPS 私钥须为 PKCS#8 PEM")?;
+    let blocks = strict_pem(certificates, &["CERTIFICATE"])?;
     read_pem(certificates, Some(&mut chain), None)?;
-    let mut parsed_key = None;
-    read_pem(private_key, None, Some(&mut parsed_key))?;
-    Ok((chain, parsed_key.context("HTTPS 证书材料缺少私钥")?))
+    ensure!(!chain.is_empty(), "HTTPS 证书链为空");
+    ensure!(chain.len() == blocks, "HTTPS 证书链包含未解析的 PEM 块");
+    Ok((chain, parse_key(private_key)?))
 }
 
-fn strict_pem(bytes: &[u8], types: &[&str]) -> Result<()> {
+pub(super) fn parse_key(private_key: &[u8]) -> Result<PrivateKeyDer<'static>> {
+    ensure!(private_key.len() <= 16 * 1024, "业务私钥最大 16 KiB");
+    let blocks = strict_pem(
+        private_key,
+        &["PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY"],
+    )
+    .context("HTTPS 私钥须为未加密的 PKCS#8、SEC1 或 PKCS#1 PEM")?;
+    ensure!(blocks == 1, "业务私钥文件须包含且仅包含一个私钥块");
+    let mut parsed_key = None;
+    read_pem(private_key, None, Some(&mut parsed_key))?;
+    parsed_key.context("HTTPS 证书材料缺少私钥")
+}
+
+fn strict_pem(bytes: &[u8], types: &[&str]) -> Result<usize> {
     let text = std::str::from_utf8(bytes).context("PEM 文件必须为 UTF-8")?;
     let mut current = None;
+    let mut blocks = 0;
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         match current {
             Some(label)
@@ -30,6 +44,7 @@ fn strict_pem(bytes: &[u8], types: &[&str]) -> Result<()> {
                     == Some(label) =>
             {
                 current = None;
+                blocks += 1;
             }
             Some(_) => ensure!(
                 line.bytes()
@@ -47,7 +62,7 @@ fn strict_pem(bytes: &[u8], types: &[&str]) -> Result<()> {
         }
     }
     ensure!(current.is_none(), "PEM 块未结束");
-    Ok(())
+    Ok(blocks)
 }
 
 fn read_pem(
@@ -65,6 +80,8 @@ fn read_pem(
                 continue;
             }
             Item::Pkcs8Key(key) => PrivateKeyDer::Pkcs8(key),
+            Item::Pkcs1Key(key) => PrivateKeyDer::Pkcs1(key),
+            Item::Sec1Key(key) => PrivateKeyDer::Sec1(key),
             _ => bail!("HTTPS 证书材料携带无关对象"),
         };
         let key = key.as_mut().context("HTTPS 证书链文件不能包含私钥")?;

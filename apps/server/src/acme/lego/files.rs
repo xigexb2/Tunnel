@@ -70,18 +70,39 @@ impl Workspace {
     }
 
     /// 按各自大小上限读取签发后的证书链和对应私钥
-    pub(super) async fn read_certificate(&self) -> Result<IssuedCertificate, IssueError> {
-        let certificate_pem =
+    pub(super) async fn read_certificate(
+        &self,
+        key: Option<Zeroizing<String>>,
+    ) -> Result<IssuedCertificate, IssueError> {
+        let mut certificate_pem =
             read_pem(&self.output.join(CERTIFICATE_FILE), MAX_CERTIFICATE).await?;
-        let private_key_pem = read_pem(&self.output.join(KEY_FILE), MAX_PRIVATE_KEY).await?;
+        // lego 默认捆绑中间证书。若仅写出叶证书，补齐分离的颁发链后再交给网关验签。
+        if chain_length(&certificate_pem)? == 1 {
+            let issuer = read_pem(&self.output.join("tunnel.issuer.crt"), MAX_CERTIFICATE).await?;
+            certificate_pem.push('\n');
+            certificate_pem.push_str(&issuer);
+        }
+        if certificate_pem.len() as u64 > MAX_CERTIFICATE || chain_length(&certificate_pem)? < 2 {
+            return Err(IssueError::Certificate);
+        }
+        let private_key_pem = match key {
+            Some(key) => key,
+            None => read_pem(&self.output.join(KEY_FILE), MAX_PRIVATE_KEY).await?,
+        };
         Ok(IssuedCertificate {
             certificate_pem: certificate_pem.to_string(),
             private_key_pem,
+            suggested_renewal_at: None,
         })
     }
 
     fn clear_artifacts(&self) -> io::Result<()> {
         let mut result = Ok(());
+        if let Err(error) = fs::remove_file(self.path.join("order.csr"))
+            && error.kind() != ErrorKind::NotFound
+        {
+            result = Err(error);
+        }
         for name in ARTIFACT_NAMES {
             if let Err(error) = fs::remove_file(self.output.join(name))
                 && error.kind() != ErrorKind::NotFound
@@ -165,4 +186,35 @@ async fn read_pem(path: &Path, limit: u64) -> Result<Zeroizing<String>, IssueErr
         return Err(IssueError::Certificate);
     }
     Ok(pem)
+}
+
+fn chain_length(pem: &str) -> Result<usize, IssueError> {
+    rustls_pemfile::certs(&mut pem.as_bytes())
+        .try_fold(0, |total, item| item.map(|_| total + 1))
+        .map_err(|_| IssueError::Certificate)
+}
+
+/// 每个订单独占一个短期验证目录，避免跨订单继续响应旧的挑战。
+pub(super) struct ChallengeRoot(PathBuf);
+
+impl ChallengeRoot {
+    pub(super) fn create(base: &Path) -> Result<Self, IssueError> {
+        let path = base.join(format!("challenge-{}", uuid::Uuid::new_v4()));
+        private_dir(&path).map_err(|_| IssueError::Unavailable)?;
+        Ok(Self(path))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ChallengeRoot {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!("无法清理本次 HTTP-01 临时目录");
+        }
+    }
 }

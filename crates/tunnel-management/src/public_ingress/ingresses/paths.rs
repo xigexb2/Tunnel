@@ -4,7 +4,7 @@ use super::super::{
     configuration, conflict, not_found, owned_route, register_route, requires_revocation,
     status::{SOCKET_PATH, health_json},
 };
-use super::{Revision, ensure_owned_domain, ingress, web_ports};
+use super::{Revision, ingress, web_ports};
 use crate::role_permissions::{RolePermissions, can_edit_config, recheck_config_write};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
@@ -24,6 +24,7 @@ use tunnel_storage::{
 use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct PathInput {
     label: String,
     path: String,
@@ -131,12 +132,9 @@ async fn prepare_path(
     owner: &str,
     id: Uuid,
     input: PathInput,
-    creating: bool,
+    previous: Option<&PublicRouteConfig>,
 ) -> Result<PublicRouteConfig, ApiError> {
     let row = ingress(state, owner, id).await?;
-    if input.enabled {
-        ensure_owned_domain(state, owner, &row.host, row.kind).await?;
-    }
     let mut config = PublicRouteConfig::socket_path(
         input.label,
         row.host,
@@ -150,8 +148,8 @@ async fn prepare_path(
     config.ingress_id = Some(id);
     // 路径和探测作为同一份配置进行校验、预约与持久化。
     config.health_check = input.health_check.flatten();
-    web_ports::validate(state, native, owner, &mut config, creating).await?;
-    if config.enabled || creating {
+    web_ports::validate(state, native, owner, &mut config, previous).await?;
+    if config.enabled || previous.is_none() {
         register_route(state, hooks, owner, &mut config).await?;
     }
     Ok(config)
@@ -180,7 +178,7 @@ pub(super) async fn create_path(
     )
     .await?;
     let editable = can_edit_config(&permissions, &account, SOCKET_PATH, &Method::PUT).await;
-    let config = prepare_path(&state, &native, &hooks, owner, id, input, true).await?;
+    let config = prepare_path(&state, &native, &hooks, owner, id, input, None).await?;
     let reservation = endpoints
         .reserve_route(&config)
         .map_err(configuration::listen_error)?;
@@ -241,7 +239,16 @@ pub(super) async fn update_path(
     if input.health_check.is_none() {
         input.health_check = Some(before.config.health_check.clone());
     }
-    let config = prepare_path(&state, &native, &hooks, owner, id, input, false).await?;
+    let config = prepare_path(
+        &state,
+        &native,
+        &hooks,
+        owner,
+        id,
+        input,
+        Some(&before.config),
+    )
+    .await?;
     let reservation = endpoints
         .reserve_route(&config)
         .map_err(configuration::listen_error)?;

@@ -1,6 +1,6 @@
-//! 仅在授权的域名范围内读写 DNS-01 策略并调度签发。
+//! 仅在授权的域名范围内读写 ACME 策略并调度签发。
 
-use super::{Availability, Credentials, worker::RENEW_BEFORE_SECS};
+use super::{Availability, secrets::Secrets};
 use crate::{Api, ApiError, auth, failure, write_guard};
 use axum::{
     Extension, Json, Router,
@@ -10,15 +10,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{net::Ipv4Addr, sync::Arc};
+use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_pki::now;
 use tunnel_session::State;
-use tunnel_storage::{
-    DomainAcmeFailure, DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, PublicDomain,
-    normalize_public_domain,
-};
-use zeroize::Zeroizing;
+use tunnel_storage::{DomainAcmeFailure, DomainAcmePolicy, PublicDomain, normalize_public_domain};
+mod save;
+use save::save;
 
 pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -27,17 +25,9 @@ pub(crate) fn router() -> Router<Arc<State>> {
             get(read).put(save).delete(remove),
         )
         .route("/api/v1/public-domains/{host}/renewal/run", post(schedule))
-        .layer(DefaultBodyLimit::max(4096))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PolicyInput {
-    provider: DomainAcmeProvider,
-    email: String,
-    enabled: bool,
-    revision: i64,
-    credentials: Option<Credentials>,
+        .route("/api/v1/public-domains/{host}/renewal/logs", get(logs))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(super::global::routes())
 }
 
 #[derive(Deserialize)]
@@ -52,99 +42,37 @@ async fn read(
     headers: HeaderMap,
     Path(host): Path<String>,
 ) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    let domain = domain(&state, &host).await?;
+    let domain = readable_domain(&state, &headers, &host).await?;
+    let policy = read_policy(&state, &domain).await?;
+    response(&state, &domain, is_available(&state, availability), policy)
+}
+
+async fn logs(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(host): Path<String>,
+) -> Api {
+    let domain = readable_domain(&state, &headers, &host).await?;
+    let items = state
+        .db
+        .domain_acme_logs(&domain.host, &domain.owner)
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "读取签发日志失败"))?;
+    Ok(Json(json!({"items": items})))
+}
+
+/// 续签策略和签发日志共用域名授权，普通账号不能读取其他账号的订单。
+async fn readable_domain(
+    state: &State,
+    headers: &HeaderMap,
+    host: &str,
+) -> Result<PublicDomain, ApiError> {
+    let account = auth(state, headers, Permission::Read).await?;
+    let domain = domain(state, host).await?;
     if account.role != "admin" && account.username != domain.owner {
         return Err(not_found());
     }
-    let policy = read_policy(&state, &domain).await?;
-    response(is_available(&state, availability), policy)
-}
-
-async fn save(
-    AppState(state): AppState<Arc<State>>,
-    availability: Option<Extension<Availability>>,
-    headers: HeaderMap,
-    Path(host): Path<String>,
-    Json(input): Json<PolicyInput>,
-) -> Api {
-    let actor = write_actor(&state, &headers).await?;
-    let available = is_available(&state, availability);
-    if input.enabled && !available {
-        return Err(unavailable());
-    }
-    if input.revision < 0 || !valid_email(&input.email) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "续签版本或联系邮箱无效"));
-    }
-    let _guard = state.mapping_gate.write().await;
-    let domain = domain(&state, &host).await?;
-    let dns_name = domain.host.strip_prefix("*.").unwrap_or(&domain.host);
-    if !dns_name.contains('.') || dns_name.parse::<Ipv4Addr>().is_ok() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "DNS 续签需要使用已注册的 DNS 域名",
-        ));
-    }
-    let existing = read_policy(&state, &domain).await?;
-    if existing.as_ref().map_or(0, |policy| policy.revision) != input.revision {
-        return Err(conflict());
-    }
-    let sealed = match input.credentials {
-        Some(credentials) if credentials.valid_for(input.provider) => {
-            let cipher = state.domain_key_cipher.as_ref().ok_or_else(unavailable)?;
-            let json = Zeroizing::new(serde_json::to_string(&credentials).map_err(internal)?);
-            Some(
-                cipher
-                    .seal_domain_acme_credentials(
-                        &domain.owner,
-                        &domain.host,
-                        input.provider,
-                        &json,
-                    )
-                    .map_err(internal)?,
-            )
-        }
-        None if existing
-            .as_ref()
-            .is_some_and(|policy| policy.provider == input.provider) =>
-        {
-            None
-        }
-        _ => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "请填写该 DNS 服务商要求的凭据",
-            ));
-        }
-    };
-    let stamp = now();
-    let next_attempt = domain.certificate.as_ref().map_or(stamp, |certificate| {
-        certificate
-            .expires_at
-            .saturating_sub(RENEW_BEFORE_SECS)
-            .max(stamp)
-    });
-    let policy = state
-        .db
-        .save_domain_acme_policy(
-            &domain.host,
-            &domain.owner,
-            (input.revision > 0).then_some(input.revision),
-            &DomainAcmePolicyInput {
-                provider: input.provider,
-                email: input.email,
-                enabled: input.enabled,
-            },
-            sealed.as_deref(),
-            next_attempt,
-        )
-        .await
-        .map_err(internal)?
-        .ok_or_else(conflict)?;
-    state
-        .history
-        .operation(&actor, &domain.host, "update", "public_domain_renewal");
-    response(available, Some(policy))
+    Ok(domain)
 }
 
 async fn remove(
@@ -205,7 +133,7 @@ async fn schedule(
             .history
             .operation(&actor, &domain.host, "schedule", "public_domain_renewal");
     }
-    response(true, Some(policy))
+    response(&state, &domain, true, Some(policy))
 }
 
 async fn write_actor(state: &State, headers: &HeaderMap) -> Result<String, ApiError> {
@@ -238,7 +166,19 @@ fn is_available(state: &State, availability: Option<Extension<Availability>>) ->
     state.domain_key_cipher.is_some() && availability.is_some_and(|Extension(value)| value.0)
 }
 
-fn response(available: bool, policy: Option<DomainAcmePolicy>) -> Api {
+fn response(
+    state: &State,
+    domain: &PublicDomain,
+    available: bool,
+    policy: Option<DomainAcmePolicy>,
+) -> Api {
+    let (eab_configured, custom_key_configured) = if let Some(policy) = &policy {
+        let secrets =
+            Secrets::open(state, &domain.owner, &domain.host, policy).map_err(internal)?;
+        (secrets.eab.is_some(), secrets.key.is_some())
+    } else {
+        (false, false)
+    };
     let policy = policy.map(|policy| {
         let stamp = now();
         let status = if !policy.enabled {
@@ -256,6 +196,8 @@ fn response(available: bool, policy: Option<DomainAcmePolicy>) -> Api {
         };
         json!({
             "provider": policy.provider, "email": policy.email, "enabled": policy.enabled,
+            "renew_before_days": policy.renew_before_days, "options":policy.options,
+            "eab_configured":eab_configured, "custom_key_configured":custom_key_configured,
             "revision": policy.revision, "status": status,
             "next_attempt_at": policy.enabled.then_some(policy.next_attempt_at),
             "last_attempt_at": policy.last_attempt_at, "last_success_at": policy.last_success_at,
@@ -263,25 +205,6 @@ fn response(available: bool, policy: Option<DomainAcmePolicy>) -> Api {
         })
     });
     Ok(Json(json!({"available": available, "policy": policy})))
-}
-
-fn valid_email(email: &str) -> bool {
-    let Some((local, domain)) = email.split_once('@') else {
-        return false;
-    };
-    email.len() <= 254
-        && (1..=64).contains(&local.len())
-        && !local.starts_with(['-', '.'])
-        && !local.ends_with('.')
-        && !local.contains("..")
-        && local
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._%+-".contains(&byte))
-        && domain.contains('.')
-        && !domain.starts_with("*.")
-        && !domain.ends_with('.')
-        && domain.parse::<Ipv4Addr>().is_err()
-        && normalize_public_domain(domain).is_ok()
 }
 
 fn not_found() -> ApiError {
@@ -298,10 +221,10 @@ fn conflict() -> ApiError {
 fn unavailable() -> ApiError {
     ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
-        "服务端未启用 DNS-01 签发组件",
+        "服务端未启用 ACME 签发组件",
     )
 }
 
-fn internal(_: impl std::fmt::Display) -> ApiError {
+pub(super) fn internal(_: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::INTERNAL_SERVER_ERROR, "读取或保存续签策略失败")
 }

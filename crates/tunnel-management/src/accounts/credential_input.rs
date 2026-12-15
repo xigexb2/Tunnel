@@ -143,6 +143,7 @@ async fn issue(
         (ANONYMOUS_CAPACITY, ANONYMOUS_PER_SOURCE_CAPACITY)
     } else {
         if input.path.starts_with("/system/backup/")
+            || input.path == "/public-domain-certificates/private-key"
             || input.path.starts_with("/settings/compat-clients/")
         {
             crate::role_permissions::admin_session(&challenges.state, &headers).await?;

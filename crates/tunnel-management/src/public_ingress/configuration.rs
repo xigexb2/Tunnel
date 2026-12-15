@@ -66,7 +66,7 @@ pub(super) async fn finish(state: &State, endpoints: &PublicEndpoints, change: &
     if change.route.config.kind == tunnel_storage::PublicKind::Http {
         state.domain_certificates_changed.send_replace(());
     }
-    if let Err(error) = confirm(state, endpoints, &change.operation()).await {
+    if let Err(error) = confirm(state, endpoints, &change.operation(), false).await {
         tracing::warn!(operation = change.operation_id, %error, "公网路由确认记录等待恢复");
     }
 }
@@ -82,7 +82,7 @@ pub async fn recover_public_configuration(
             return Ok(());
         }
         for event in events {
-            confirm(state, endpoints, &event.operation()).await?;
+            confirm(state, endpoints, &event.operation(), true).await?;
         }
     }
 }
@@ -91,6 +91,7 @@ async fn confirm(
     state: &State,
     endpoints: &PublicEndpoints,
     operation: &Operation<'_>,
+    recovering: bool,
 ) -> anyhow::Result<()> {
     let current = state
         .db
@@ -108,6 +109,10 @@ async fn confirm(
                     .db
                     .public_socket_ports_permitted(&route.owner, &route.config)
                     .await?
+                // 重启恢复时重新核验当前证书，避免仅凭共享端口监听就标记为已生效。
+                && (!recovering || !route.config.requires_certificate()
+                    || super::web_ports::validate_domain(state, &route.owner, &route.config.host, true)
+                        .await.is_ok())
             {
                 (Phase::PlatformApplied, "gateway_listening")
             } else {

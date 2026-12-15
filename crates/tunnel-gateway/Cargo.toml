@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+cap-fs-ext = "3.4.5"
+cap-std = "3.4.5"
 anyhow.workspace = true
 async-trait = "0.1"
 aws-lc-rs.workspace = true
@@ -43,3 +45,6 @@ tunnel-transport = { path = "../tunnel-transport" }
 tunnel-mqtt = { path = "../tunnel-mqtt" }
 tunnel-session = { path = "../tunnel-session" }
 tunnel-storage = { path = "../tunnel-storage" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

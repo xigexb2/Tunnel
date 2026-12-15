@@ -2,6 +2,7 @@
 
 use super::super::http3;
 use super::{PublicEndpoints, PublicIngress, PublicListenerReservation};
+use crate::acme_http::WebListener;
 use anyhow::{Context, Result};
 use std::{
     collections::HashMap,
@@ -10,7 +11,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::TcpListener,
     sync::{Semaphore, watch},
     task::JoinHandle,
     time::{MissedTickBehavior, interval, timeout},
@@ -79,7 +79,7 @@ impl Drop for Running {
 
 pub(super) struct Reservation {
     entry: PublicListenerPort,
-    tcp: Option<TcpListener>,
+    tcp: Option<WebListener>,
     udp: Option<http3::Listener>,
     routing: Arc<PublicIngress>,
     web: Arc<Web>,
@@ -164,7 +164,7 @@ impl Web {
         }
         let tcp = if new_tcp {
             Some(
-                tunnel_transport::bind_tcp_listener(address)
+                WebListener::bind(address)
                     .with_context(|| format!("绑定共享业务 TCP 入口 {address}"))?,
             )
         } else {

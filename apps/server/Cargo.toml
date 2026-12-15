@@ -28,7 +28,8 @@ percent-encoding.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
 reed-solomon-erasure = "6"
-reqwest = { version = "0.13", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+x509-parser.workspace = true
 russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 rustls = { workspace = true, features = ["tls12"] }
 rustls-pemfile.workspace = true

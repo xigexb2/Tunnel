@@ -22,6 +22,7 @@ pub(super) fn accepts(path: &str) -> bool {
             | "mqtt-relays",
         ] => uri.query().is_none(),
         ["", "two-factor", "setup" | "enable"] => uri.query().is_none(),
+        ["", "public-domain-certificates", "private-key"] => uri.query().is_none(),
         ["", "accounts", username] => {
             (3..=40).contains(&username.len())
                 && username.bytes().all(|byte| {

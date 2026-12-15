@@ -68,7 +68,10 @@ pub(super) async fn candidates(
             .get(&port)
             .map(|(kinds, udp)| (!kinds.is_empty(), *udp))
             .unwrap_or_default();
-        if !tcp && !bind_available(&sockets, Kind::Tcp, address).map_err(failure)? {
+        if !tcp
+            && !tunnel_gateway::acme_http::can_share_web(address)
+            && !bind_available(&sockets, Kind::Tcp, address).map_err(failure)?
+        {
             continue;
         }
         let http3 = check_http3
@@ -91,7 +94,7 @@ pub(super) async fn validate(
     native: &NativeIngress,
     owner: &str,
     config: &mut PublicRouteConfig,
-    creating: bool,
+    previous: Option<&PublicRouteConfig>,
 ) -> Result<(), ApiError> {
     config
         .normalize()
@@ -103,7 +106,14 @@ pub(super) async fn validate(
     if !native.allows_port(port) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
     }
-    if !config.enabled && !creating {
+    // 即使证书失效，仍允许停用原有路由。新建的停用路由和编辑操作必须完整校验。
+    if previous.is_some_and(|before| config.is_disable_only(before)) {
+        return Ok(());
+    }
+    if config.requires_certificate() || config.kind.is_socket() {
+        validate_domain(state, owner, &config.host, config.requires_certificate()).await?;
+    }
+    if !config.enabled && previous.is_some() {
         return Ok(());
     }
     if !state
@@ -122,45 +132,59 @@ pub(super) async fn validate(
     {
         return Err(ApiError(StatusCode::CONFLICT, "业务端口已分配"));
     }
-    if config.enabled
-        && config.web_tls
-        && !has_active_certificate(state, owner, &config.host).await?
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请先为该域名配置有效的业务证书",
-        ));
-    }
     Ok(())
 }
 
-async fn has_active_certificate(state: &State, owner: &str, host: &str) -> Result<bool, ApiError> {
-    let Some(domain) = state.db.public_domain(host).await.map_err(failure)? else {
-        return Ok(false);
-    };
-    if domain.owner != owner {
-        return Ok(false);
+/// 只使用当前账号的在线证书。仅在精确域名未配置证书时，才选取同账号的一级通配证书。
+pub(super) async fn validate_domain(
+    state: &State,
+    owner: &str,
+    host: &str,
+    tls: bool,
+) -> Result<(), ApiError> {
+    let mut names = vec![host.to_owned()];
+    if tls
+        && !host.starts_with("*.")
+        && host.parse::<std::net::Ipv4Addr>().is_err()
+        && let Some((_, suffix)) = host.split_once('.')
+        && suffix.contains('.')
+    {
+        names.push(format!("*.{suffix}"));
     }
-    if let Some(certificate) = domain.certificate {
-        return Ok(certificate.expires_at > tunnel_pki::now());
-    }
-    if host.starts_with("*.") || host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return Ok(false);
-    }
-    let Some((_, suffix)) = host
-        .split_once('.')
-        .filter(|(_, suffix)| suffix.contains('.'))
-    else {
-        return Ok(false);
-    };
-    Ok(state
+    let domains = state
         .db
-        .public_domain(&format!("*.{suffix}"))
+        .public_domain_candidates(&names)
         .await
-        .map_err(failure)?
-        .filter(|domain| domain.owner == owner)
-        .and_then(|domain| domain.certificate)
-        .is_some_and(|certificate| certificate.expires_at > tunnel_pki::now()))
+        .map_err(failure)?;
+    let exact = domains
+        .iter()
+        .find(|domain| domain.host == host && domain.owner == owner)
+        .ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "请选择当前账号下已登记的域名",
+        ))?;
+    if !tls {
+        return Ok(());
+    }
+    let domain = if exact.certificate.is_some() {
+        Some(exact)
+    } else {
+        domains
+            .iter()
+            .find(|domain| domain.owner == owner && domain.certificate.is_some())
+    }
+    .ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "请先为该域名配置有效的业务证书",
+    ))?;
+    tunnel_gateway::validate_active_domain_certificate(state, domain)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "该域名的当前证书不可用，请先更新有效证书",
+            )
+        })
 }
 
 pub(crate) async fn revoke_unpermitted(

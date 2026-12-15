@@ -1,18 +1,20 @@
 //! 从数据库领取到期任务，限制签发并发和重试频率。
 
-use super::{Credentials, IssueError, IssueRequest, Issuer};
-use crate::public_ingress::prepare_certificate;
-use axum::http::StatusCode;
+use super::{
+    AcmeEab, Credentials, IssueError, IssueRequest, IssuedCertificate, Issuer, global, logs,
+    secrets::{self, Secrets},
+};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
     task::JoinSet,
-    time::{MissedTickBehavior, interval, timeout},
+    time::{Instant, MissedTickBehavior, interval, timeout_at},
 };
 use tunnel_pki::now;
 use tunnel_session::State;
 use tunnel_storage::{
-    DomainAcmeJob, DomainAcmeOutcome, DomainCertificate, DomainCertificateMaterial,
+    AcmeAuthority, DeviceKeyCipher, DomainAcmeJob, DomainAcmeOutcome, DomainAcmeProvider,
+    DomainCertificate, DomainCertificateMaterial, next_renewal_at,
 };
 
 const WORKER_SLOTS: usize = 2;
@@ -20,7 +22,11 @@ const LEASE_SECS: i64 = 10 * 60;
 const ISSUE_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 const RETRY_SECS: i64 = 5 * 60;
 const MAX_RETRY_SECS: i64 = 6 * 60 * 60;
-pub(super) const RENEW_BEFORE_SECS: i64 = 30 * 24 * 60 * 60;
+
+struct Prepared {
+    members: Vec<(String, DomainCertificate, DomainCertificateMaterial)>,
+    next: i64,
+}
 
 /// 在当前服务代次处理签发，停止时释放本进程的任务和子进程。
 pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Receiver<bool>) {
@@ -38,14 +44,14 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
             }
             completed = jobs.join_next(), if !jobs.is_empty() => {
                 if completed.is_some_and(|result| result.is_err()) {
-                    tracing::warn!("DNS-01 签发任务提前结束，数据库租约到期后可重新调度");
+                    tracing::warn!("ACME 签发任务提前结束，数据库租约到期后可重新调度");
                 }
             }
             _ = poll.tick(), if jobs.len() < WORKER_SLOTS => {
                 match state.db.claim_domain_acme_job(now(), LEASE_SECS).await {
                     Ok(Some(job)) => { jobs.spawn(process(state.clone(), issuer.clone(), job)); }
                     Ok(None) => {}
-                    Err(_) => tracing::warn!("DNS-01 签发任务领取失败"),
+                    Err(_) => tracing::warn!("ACME 签发任务领取失败"),
                 }
             }
         }
@@ -54,16 +60,35 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
 }
 
 async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob) {
-    let result = timeout(ISSUE_TIMEOUT, issue(&state, issuer.as_ref(), &job))
+    let deadline = Instant::now() + ISSUE_TIMEOUT;
+    // 机构及绑定只解析一次，使日志与实际发出的订单使用同一份全局配置。
+    let authority = match &job.policy.options.authority {
+        Some(value) => Ok((value.clone(), None)),
+        None => match timeout_at(deadline, global::resolve(&state)).await {
+            Ok(result) => result.map_err(|_| IssueError::Credential),
+            Err(_) => Err(IssueError::Timeout),
+        },
+    };
+    let name = authority
+        .as_ref()
+        .map_or("unknown", |(value, _)| issuer.issuer_name(value));
+    let diagnostics = logs::start(&state, &job, name).await;
+    let result = match authority {
+        Ok(binding) => timeout_at(
+            deadline,
+            issue(&state, issuer.as_ref(), &job, binding, &diagnostics),
+        )
         .await
-        .unwrap_or(Err(IssueError::Timeout));
-    let _guard = state.mapping_gate.write().await;
+        .unwrap_or(Err(IssueError::Timeout)),
+        Err(error) => Err(error),
+    };
+    let guard = state.mapping_gate.write().await;
     let stamp = now();
     let jitter = i64::from(tunnel_pki::fingerprint(job.host.as_bytes()).as_bytes()[0]) % 60;
     let (next, outcome) = match &result {
-        Ok((certificate, material)) => (
-            next_renewal(stamp, certificate.expires_at, jitter),
-            DomainAcmeOutcome::Issued(certificate, material),
+        Ok(prepared) => (
+            prepared.next.max(stamp.saturating_add(RETRY_SECS)),
+            DomainAcmeOutcome::Issued(&prepared.members),
         ),
         Err(error) => {
             let failures = job.policy.failure_count.clamp(0, 7) as u32;
@@ -74,41 +99,49 @@ async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob)
             )
         }
     };
-    match state
+    let saved = state
         .db
         .finish_domain_acme_job(&job, stamp, next, outcome)
-        .await
-    {
-        Ok(true) => match result {
-            Ok(_) => {
+        .await;
+    match &saved {
+        Ok(true) => match &result {
+            Ok(prepared) => {
                 state.domain_certificates_changed.send_replace(());
-                state.history.operation(
-                    &job.owner,
-                    &job.host,
-                    "renew",
-                    "public_domain_certificate",
-                );
-                tracing::info!(domain = %job.host, "域名证书 DNS-01 签发成功");
+                for (host, _, _) in &prepared.members {
+                    state
+                        .history
+                        .operation(&job.owner, host, "renew", "public_domain_certificate");
+                }
+                tracing::info!(domain = %job.host, provider = job.policy.provider.as_str(), "域名证书 ACME 签发成功");
             }
             Err(error) => {
-                tracing::warn!(domain = %job.host, code = error.as_str(), "域名证书 DNS-01 签发待重试")
+                tracing::warn!(domain = %job.host, provider = job.policy.provider.as_str(), code = error.as_str(), "域名证书 ACME 签发待重试")
             }
         },
         Ok(false) => tracing::debug!(domain = %job.host, "签发结果已失效"),
-        Err(_) => tracing::warn!(domain = %job.host, "DNS-01 签发结果保存失败"),
+        Err(_) => tracing::warn!(domain = %job.host, "ACME 签发结果保存失败"),
     }
+    drop(guard);
+    logs::finish(&state, &job, diagnostics, saved.ok(), result.err(), next).await;
 }
 
 async fn issue(
     state: &State,
     issuer: &dyn Issuer,
     job: &DomainAcmeJob,
-) -> Result<(DomainCertificate, DomainCertificateMaterial), IssueError> {
+    (authority, inherited): (AcmeAuthority, Option<AcmeEab>),
+    diagnostics: &logs::Diagnostics,
+) -> Result<Prepared, IssueError> {
     let cipher = state
         .domain_key_cipher
         .as_ref()
         .ok_or(IssueError::Unavailable)?;
-    let credentials = {
+    let credentials = if job.policy.provider == DomainAcmeProvider::Http01 {
+        if job.host.starts_with("*.") {
+            return Err(IssueError::Provider);
+        }
+        Credentials::default()
+    } else {
         let plaintext = cipher
             .open_domain_acme_credentials(
                 &job.owner,
@@ -122,30 +155,126 @@ async fn issue(
     if !credentials.valid_for(job.policy.provider) {
         return Err(IssueError::Credential);
     }
+    // 密文只绑定持久化的域名策略，继承全局配置必须在解封后进行。
+    let secrets = Secrets::open(state, &job.owner, &job.host, &job.policy)
+        .map_err(|_| IssueError::Credential)?;
+    let mut options = job.policy.options.clone();
+    let eab = if options.authority.is_none() {
+        inherited
+    } else {
+        secrets.eab
+    };
+    options.authority = Some(authority);
+    options
+        .validate(job.policy.provider)
+        .map_err(|_| IssueError::Provider)?;
+    if let Some(binding) = &eab {
+        binding.validate().map_err(|_| IssueError::Credential)?;
+    } else if options
+        .authority
+        .as_ref()
+        .is_some_and(|value| value.requires_eab())
+    {
+        return Err(IssueError::Credential);
+    }
+    let key = match options.key_source.as_str() {
+        "random" => None,
+        "custom" => Some(secrets.key.ok_or(IssueError::Credential)?),
+        "reuse" => {
+            let domain = state
+                .db
+                .public_domain(&job.host)
+                .await
+                .map_err(|_| IssueError::Unavailable)?
+                .filter(|domain| domain.owner == job.owner)
+                .ok_or(IssueError::Certificate)?;
+            Some(
+                secrets::installed_key(state, &domain)
+                    .await
+                    .map_err(|_| IssueError::Certificate)?,
+            )
+        }
+        _ => return Err(IssueError::Credential),
+    };
+    let private_key_pem = if let Some(key) = key {
+        Some(
+            secrets::checked_key(key, &options)
+                .await
+                .map_err(|_| IssueError::Credential)?,
+        )
+    } else {
+        None
+    };
     let result = issuer
         .issue(IssueRequest {
             host: job.host.clone(),
             email: job.policy.email.clone(),
             provider: job.policy.provider,
             credentials,
+            options,
+            eab,
+            private_key_pem,
+            diagnostics: diagnostics.clone(),
         })
         .await?;
-    let (certificate, material) =
-        prepare_certificate(cipher.clone(), job.owner.clone(), job.host.clone(), result)
-            .await
-            .map_err(|error| match error.0 {
-                StatusCode::TOO_MANY_REQUESTS => IssueError::Unavailable,
-                _ => IssueError::Certificate,
-            })?;
-    if certificate.expires_at <= now().saturating_add(RETRY_SECS) {
-        return Err(IssueError::Certificate);
-    }
-    Ok((certificate, material))
+    diagnostics.lock().unwrap_or_else(|p| p.into_inner()).stage = "download".into();
+    let cipher = cipher.clone();
+    let owner = job.owner.clone();
+    let primary = job.host.clone();
+    let options = job.policy.options.clone();
+    let days = job.policy.renew_before_days;
+    tokio::task::spawn_blocking(move || prepare(&cipher, &owner, primary, options, days, result))
+        .await
+        .map_err(|_| IssueError::Unavailable)?
 }
 
-fn next_renewal(stamp: i64, expires_at: i64, jitter: i64) -> i64 {
-    let lead = (expires_at.saturating_sub(stamp) / 3).min(RENEW_BEFORE_SECS);
-    expires_at
-        .saturating_sub(lead)
-        .saturating_add(jitter.min(lead / 2))
+/// 一个订单只校验证书链一次。所有 SAN 必须与申请清单精确匹配，再按各自域名封装私钥。
+fn prepare(
+    cipher: &DeviceKeyCipher,
+    owner: &str,
+    primary: String,
+    options: tunnel_storage::AcmeOptions,
+    days: u16,
+    result: IssuedCertificate,
+) -> Result<Prepared, IssueError> {
+    let (fingerprint, expires_at) = tunnel_gateway::validate_acme_certificate(
+        &primary,
+        &options.additional_domains,
+        result.certificate_pem.as_bytes(),
+        result.private_key_pem.as_bytes(),
+    )
+    .map_err(|_| IssueError::Certificate)?;
+    let uploaded_at = now();
+    if expires_at <= uploaded_at.saturating_add(RETRY_SECS)
+        || tunnel_gateway::business_key_algorithm(&result.private_key_pem)
+            .map_err(|_| IssueError::Certificate)?
+            != options.key_algorithm
+    {
+        return Err(IssueError::Certificate);
+    }
+    let mut next = next_renewal_at(uploaded_at, expires_at, days);
+    if !options.disable_ari
+        && let Some(suggested) = result.suggested_renewal_at
+        && suggested > uploaded_at.saturating_add(RETRY_SECS)
+    {
+        next = next.min(suggested);
+    }
+    let mut members = Vec::with_capacity(1 + options.additional_domains.len());
+    for host in std::iter::once(primary).chain(options.additional_domains) {
+        let sealed_key = cipher
+            .seal_domain_key(owner, &host, &fingerprint, &result.private_key_pem)
+            .map_err(|_| IssueError::Unavailable)?;
+        let certificate = DomainCertificate {
+            resource_id: DomainCertificate::resource_id(&host),
+            fingerprint: fingerprint.clone(),
+            expires_at,
+            uploaded_at,
+        };
+        let material = DomainCertificateMaterial {
+            certificate_pem: result.certificate_pem.clone(),
+            sealed_key,
+        };
+        members.push((host, certificate, material));
+    }
+    Ok(Prepared { members, next })
 }

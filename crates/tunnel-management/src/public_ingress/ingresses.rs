@@ -40,6 +40,7 @@ pub(super) fn router() -> Router<Arc<State>> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IngressInput {
     label: String,
     host: String,
@@ -79,7 +80,7 @@ async fn normalize_ingress(
             "该端口已由其他 TCP 映射使用",
         ));
     }
-    ensure_owned_domain(state, owner, &row.host, row.kind).await?;
+    web_ports::validate_domain(state, owner, &row.host, row.kind == PublicKind::Wss).await?;
     if !state
         .db
         .public_socket_port_available_to(owner, row.port)
@@ -92,35 +93,6 @@ async fn normalize_ingress(
         ));
     }
     Ok(row)
-}
-
-async fn ensure_owned_domain(
-    state: &State,
-    owner: &str,
-    host: &str,
-    kind: PublicKind,
-) -> Result<(), ApiError> {
-    let domain = state
-        .db
-        .public_domain(host)
-        .await
-        .map_err(failure)?
-        .filter(|domain| domain.owner == owner)
-        .ok_or(ApiError(
-            StatusCode::FORBIDDEN,
-            "请选择当前账号下已登记的域名",
-        ))?;
-    if kind == PublicKind::Wss
-        && domain
-            .certificate
-            .is_none_or(|certificate| certificate.expires_at <= tunnel_pki::now())
-    {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "请为 WSS 域名上传有效业务证书",
-        ));
-    }
-    Ok(())
 }
 
 async fn ports(

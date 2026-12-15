@@ -22,8 +22,11 @@ use zeroize::Zeroizing;
 
 static CERTIFICATE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+mod downloads;
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
+        .merge(downloads::router())
         .route("/api/v1/public-domains", get(list).post(create))
         .route("/api/v1/public-domains/{host}", put(update).delete(remove))
         .route(
@@ -181,6 +184,7 @@ async fn upload_certificate(
         IssuedCertificate {
             certificate_pem: input.certificate_pem,
             private_key_pem: input.private_key_pem,
+            suggested_renewal_at: None,
         },
     )
     .await?;
@@ -203,7 +207,7 @@ async fn upload_certificate(
     Ok(Json(json!(certificate)))
 }
 
-pub(crate) async fn prepare_certificate(
+async fn prepare_certificate(
     cipher: Arc<DeviceKeyCipher>,
     owner: String,
     host: String,

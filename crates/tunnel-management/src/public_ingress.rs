@@ -18,7 +18,6 @@ use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
 pub(crate) mod configuration;
 mod domains;
-pub(crate) use domains::prepare_certificate;
 mod ingresses;
 mod status;
 pub(super) mod web_ports;
@@ -104,7 +103,7 @@ async fn create_route(
         &Method::POST,
     )
     .await?;
-    web_ports::validate(&state, &native, &account.username, &mut input.config, true).await?;
+    web_ports::validate(&state, &native, &account.username, &mut input.config, None).await?;
     relay::validate(
         &state,
         &account.username,
@@ -169,7 +168,9 @@ async fn update_route(
         &Method::PUT,
     )
     .await?;
-    web_ports::validate(&state, &native, owner, &mut input.config, false).await?;
+    // 只有凭据和路由信息均未变更的纯停用操作可以跳过当前证书校验。
+    let previous = (password == old.password_hash).then_some(&old.config);
+    web_ports::validate(&state, &native, owner, &mut input.config, previous).await?;
     if input.config.enabled
         || input.config.relay_protocol != old.config.relay_protocol
         || input.config.relay_compression != old.config.relay_compression

@@ -19,8 +19,12 @@ use tunnel_session::State;
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
 
 pub use health::HealthSnapshot;
+pub use http::acme_http;
 pub use http3::{AdminHttp3, RequestBody as Http3RequestBody};
-pub use https::identity::validate_uploaded_certificate;
+pub use https::{
+    domain_tls::validate_active_domain_certificate,
+    identity::{business_key_algorithm, validate_acme_certificate, validate_uploaded_certificate},
+};
 pub use listeners::{PublicEndpoints, PublicListenerReservation, PublicListeners};
 
 const MAX_WORK_STREAMS: usize = 1024;

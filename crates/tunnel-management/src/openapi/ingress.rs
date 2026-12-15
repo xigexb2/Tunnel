@@ -3,9 +3,11 @@
 use super::{Access, array, error, nullable, object, parameter, path_uuid, reference, uuid_schema};
 use serde_json::{Value, json};
 
+mod downloads;
 mod health;
 
 pub(super) fn register(document: &mut Value) {
+    downloads::register(document);
     let host = [parameter(
         "host",
         "path",

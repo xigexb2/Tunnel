@@ -1,6 +1,9 @@
 //! QUIC 握手从内存快照按域名选择已校验的业务证书
 
-use super::super::https::{domain_tls, identity::Generation};
+use super::super::https::{
+    domain_tls,
+    identity::{Generation, business_provider},
+};
 use super::server_config;
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
@@ -64,7 +67,7 @@ impl Binding {
 }
 
 pub(super) fn tls(resolver: Arc<Snapshot>) -> Result<ServerConfig> {
-    let mut config = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
+    let mut config = ServerConfig::builder_with_provider(business_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_cert_resolver(resolver);
@@ -74,7 +77,7 @@ pub(super) fn tls(resolver: Arc<Snapshot>) -> Result<ServerConfig> {
 
 #[derive(Default)]
 pub(super) struct Snapshot {
-    loaded_at: Mutex<Option<Instant>>,
+    loaded_at: Mutex<Option<(Instant, watch::Receiver<()>)>>,
     domains: HashMap<String, Domain>,
 }
 
@@ -104,7 +107,10 @@ impl Snapshot {
         self.loaded_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .is_some_and(|stamp| stamp.elapsed() < MAX_SNAPSHOT_AGE)
+            .as_ref()
+            .is_some_and(|(stamp, revision)| {
+                stamp.elapsed() < MAX_SNAPSHOT_AGE && matches!(revision.has_changed(), Ok(false))
+            })
     }
 
     fn keep_binding(&self, next: &Self) -> bool {
@@ -123,10 +129,11 @@ impl Snapshot {
         {
             return false;
         }
-        let stamp = *next
+        let stamp = next
             .loaded_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         *self
             .loaded_at
             .lock()
@@ -159,7 +166,11 @@ impl Snapshot {
     }
 
     async fn load(&self, state: &State) -> Result<Self> {
-        let started = Instant::now();
+        // 先固定变更版本，换证或撤销发生时旧快照立即停止用于新握手。
+        let started = (
+            Instant::now(),
+            state.domain_certificates_changed.subscribe(),
+        );
         let web_hosts = WebHosts::load(state).await?;
         let mut domains = HashMap::with_capacity(self.domains.len());
         if web_hosts.has_wildcard {
@@ -213,7 +224,9 @@ impl Snapshot {
                     .get(&domain.host)
                     .filter(|entry| entry.owner == domain.owner)
                     .and_then(|entry| entry.certificate.as_ref())
-                    .filter(|entry| entry.fingerprint == meta.fingerprint);
+                    .filter(|entry| {
+                        entry.fingerprint == meta.fingerprint && entry.expires_at == meta.expires_at
+                    });
                 match previous {
                     Some(certificate) => Some(certificate.clone()),
                     None => match domain_tls::load(state, &domain).await {

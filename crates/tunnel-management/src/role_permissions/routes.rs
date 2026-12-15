@@ -188,9 +188,11 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "proxy-diagnostics/link" => Any(&["diagnostics.run"]),
         "protocol-catalog" => Any(&["page.protocols"]),
         "protocol-catalog/{id}/label" => Any(&["protocols.manage"]),
+        "acme-settings" => Any(&["public.manage"]),
         "public-domains"
         | "public-domains/{host}"
         | "public-domains/{host}/renewal"
+        | "public-domains/{host}/renewal/logs"
         | "public-routes"
         | "public-routes/ports"
         | "public-routes/{id}"
@@ -201,6 +203,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "public-domains"
         | "public-domains/{host}"
         | "public-domains/{host}/certificate"
+        | "public-domains/{host}/certificate/history"
+        | "public-domain-certificates/fullchain"
+        | "public-domain-certificates/private-key"
         | "public-domains/{host}/renewal"
         | "public-domains/{host}/renewal/run"
         | "public-routes"

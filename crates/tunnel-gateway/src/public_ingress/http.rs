@@ -12,6 +12,7 @@ use hyper::{
 use std::{error::Error, sync::Mutex, time::Duration};
 use tunnel_storage::{PublicKind, normalize_public_host};
 
+pub mod acme_http;
 mod body;
 mod forward;
 mod headers;
@@ -101,6 +102,12 @@ where
         Ok(host) => host,
         Err(_) => return bad_request(),
     };
+    // 签发期间的精确域名校验先于业务转发、强制 HTTPS 和用户认证。
+    if tls_host.is_none()
+        && let Some(response) = acme_http::respond(&host, request.method(), request.uri()).await
+    {
+        return response;
+    }
     let path = match headers::canonical_path(request.uri().path()) {
         Ok(path) => path,
         Err(_) => return bad_request(),
