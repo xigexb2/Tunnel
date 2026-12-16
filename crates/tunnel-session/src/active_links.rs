@@ -148,10 +148,12 @@ impl ActiveLinks {
             security_rule: rule,
             close_reason: Some("security_group_denied".to_owned()),
         };
-        self.recorder
+        let recorder = self
+            .recorder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .record(event);
+            .clone();
+        recorder.record(event);
     }
 
     /// 仅克隆本页的记录引用，锁外读取动态指标并组装返回结果
