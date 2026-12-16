@@ -1,4 +1,4 @@
-//! v0.0.3 已安装网关的启动交接。旧参数不用于新安装，也不创建固定业务监听。
+//! v0.0.1-v0.0.3 已安装网关的启动交接。旧参数不用于新安装，也不创建固定业务监听。
 
 use super::RunArgs;
 use crate::Driver;
@@ -93,10 +93,10 @@ impl LegacyArgs {
         }
         ensure!(
             installed,
-            "检测到 v0.0.3 启动参数，但当前数据库没有安装登记。请检查原数据库连接与数据卷。首次安装请移除旧参数，通过 --admin-password 或 TUNNEL_INIT_ADMIN_PASSWORD 设置口令，并使用默认 cert 目录或 TUNNEL_CERT_PATH"
+            "检测到 v0.0.1-v0.0.3 启动参数，但当前数据库没有安装登记。请检查原数据库连接与数据卷。首次安装请移除旧参数，通过 --admin-password 或 TUNNEL_INIT_ADMIN_PASSWORD 设置口令，并使用默认 cert 目录或 TUNNEL_CERT_PATH"
         );
         tracing::warn!(
-            "已识别 v0.0.3 启动参数，使用库中已登记的身份与管理员。公网监听由业务配置按需启用，升级完成后请移除旧参数"
+            "已识别 v0.0.1-v0.0.3 启动参数，使用库中已登记的身份与管理员。公网监听由业务配置按需启用，升级完成后请移除旧参数"
         );
         Ok(())
     }

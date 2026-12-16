@@ -1,4 +1,4 @@
-//! v0.0.3 的 Web 与 TCPMUX 已按端口入池。透传沿用原进程监听端口，WS/WSS 沿用入口端口。
+//! v0.0.1-v0.0.3 的 Web 与 TCPMUX 已按端口入池。透传沿用原进程监听端口，WS/WSS 沿用入口端口。
 
 mod ports;
 
@@ -52,7 +52,7 @@ pub(super) async fn migrate(
             let revision = row.required_number(7)?;
             let settings = row.required_text(9)?;
             let config = convert(&settings, https_port)
-                .with_context(|| format!("v0.0.3 公网路由 {cursor} 无法转换"))?;
+                .with_context(|| format!("v0.0.1-v0.0.3 公网路由 {cursor} 无法转换"))?;
             let target = if config.target.len() <= 80 {
                 &config.target[..]
             } else {
@@ -67,7 +67,7 @@ pub(super) async fn migrate(
                     && row.required_number(6)? == i64::from(config.enabled)
                     && (row.required_text(10)? == "yes") == config.username.is_some()
                     && row.text(11)?.as_ref() == Some(&owner),
-                "v0.0.3 公网路由 {cursor} 与域名、目标或认证记录不一致"
+                "v0.0.1-v0.0.3 公网路由 {cursor} 与域名、目标或认证记录不一致"
             );
             let ingress = config.ingress_id.map(|id| id.to_string());
             let parent_port = if ingress.is_some() {
@@ -77,11 +77,11 @@ pub(super) async fn migrate(
             };
             ensure!(
                 row.text(12)? == ingress && row.number(13)? == parent_port,
-                "v0.0.3 公网路由 {cursor} 与 WebSocket 父入口不一致"
+                "v0.0.1-v0.0.3 公网路由 {cursor} 与 WebSocket 父入口不一致"
             );
             check_providers(session, backend, &owner, &config, &mut verified)
                 .await
-                .with_context(|| format!("v0.0.3 公网路由 {cursor} 目标校验失败"))?;
+                .with_context(|| format!("v0.0.1-v0.0.3 公网路由 {cursor} 目标校验失败"))?;
             ports.register(&cursor, &owner, &config, row.number(14)?, row.number(15)?)?;
             let key = route_key(&config)?;
             // 旧版 TLS Web 键未包含加密标记。保持 ID、版本、认证和安全组不动。
@@ -99,7 +99,7 @@ pub(super) async fn migrate(
                         ],
                     )
                     .await?;
-                ensure!(affected == 1, "v0.0.3 公网路由 {cursor} 已变更");
+                ensure!(affected == 1, "v0.0.1-v0.0.3 公网路由 {cursor} 已变更");
             }
         }
     }

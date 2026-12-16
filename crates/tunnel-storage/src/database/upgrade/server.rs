@@ -30,13 +30,17 @@ const MYSQL_FILL: &str = "UPDATE public_domain_acme_policies
 const MYSQL_REQUIRE: &str = "ALTER TABLE public_domain_acme_policies
     MODIFY COLUMN issue_options TEXT NOT NULL, MODIFY COLUMN sealed_secrets TEXT NOT NULL";
 
-pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend) -> Result<()> {
+pub(super) async fn run(
+    connection: &mut MaintenanceConnection,
+    backend: Backend,
+    source_signature: &str,
+) -> Result<()> {
     match (&*connection, backend) {
         (MaintenanceConnection::Postgres(_), Backend::Postgres) => (),
         (MaintenanceConnection::Mysql(_), Backend::Mysql) => {
             // MySQL 的结构变更会隐式提交，必须在第一条 DDL 前持久化升级标记。
             let session = &mut connection.session();
-            super::mark_mysql(session).await?;
+            super::mark_mysql(session, source_signature).await?;
             mysql_providers(session).await?;
             mysql_policies(session).await?;
             super::install_new(session, backend).await?;
@@ -51,7 +55,7 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
         super::install_new(session, backend).await?;
     }
     // 业务数据回填、结构复核和切换最终签名必须共同提交。
-    super::finish(session, backend).await?;
+    super::finish(session, backend, source_signature).await?;
     transaction.commit().await.context("提交数据库升级失败")
 }
 

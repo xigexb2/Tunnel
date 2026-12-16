@@ -2,16 +2,18 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/setup.md)
 
-## Upgrade from official v0.0.3
+## Upgrade from official v0.0.1-v0.0.3
 
-**Only the original database of an official `v0.0.3` installation supports automatic one-way upgrade.** Replace the images or binaries. No manual SQL, database recreation, device reenrollment, or `init-ca` is needed. Downgrades are prohibited. Never point an old image or program at an upgraded database or volume.
+**Original databases from official `v0.0.1`, `v0.0.2`, and `v0.0.3` installations support direct one-way upgrade to the current version.** These releases use the same base database format. During normal gateway startup, the current version matches the recorded historical format signature and runs the controlled migration. No manual SQL, database recreation, device reenrollment, or `init-ca` is needed. Downgrades are prohibited. Never point an old image or program at an upgraded database or volume.
+
+Future releases use the same migration mechanism. When a release changes persistent storage, it keeps the source signature, current target signature, and idempotent migration steps, then registers every officially supported historical signature in the migration plan. Startup selects a plan only from the signature recorded in the database and migrates a supported historical format directly to the current format. After completion, the database accepts only the current format. Unknown formats, newer formats, and older programs are rejected. Each MySQL resume marker binds both the source signature and the current target signature, so a restart can continue only the same target and cannot switch versions or downgrade.
 
 1. Confirm the original server completed installation. Back up the database, volumes, configuration, certificates, and identity files. Let maintenance tasks finish and stop the old server to avoid concurrent writes. Keep the same database engine and connection or SQLite directory. For older Compose files that only set `TUNNEL_DATABASE_URL`, the gateway infers the driver from `mysql://`, `postgres://`, or `postgresql://`. A conflicting explicit driver is rejected.
 2. Replace the server image or binary first. Keep the original configuration, launch arguments, and mounts and start normally with `server run`. **Keep the old `--https-proxy` address if you have HTTPS passthrough routes.** The initial upgrade needs its port. Only normal gateway startup performs the upgrade. Read-only checks, backup, and restore commands do not.
 3. Check console access, domains, routes, port grants, and actual traffic. For public TLS terminated by Tunnel, replace any old ML-DSA-87 site certificates with [trusted conventional site certificates](examples.md#deploy-business-certificates) before checking HTTPS, WSS, and HTTP/3. Keep the original Tunnel CA and device identities. Managed links still require PQC.
 4. After verifying the server, replace each client image or binary in turn while retaining its identity directory, certificates, enrollment key, and connection settings. Verify registration and application traffic. Remove [old launch options](reference.md#dynamic-listeners-and-port-sharing) after successful verification. On `run`, the new client validates the old `current.json` and upgrades its local identity format, preserving certificates, keys, tokens, and pending requests. Offline `check` leaves identity files unchanged. Never attach an older client to an upgraded identity volume.
 
-The gateway rejects other source versions, unknown or inconsistent older schemas, and installations with unfinished controlled recovery. Preserve the original data and investigate startup errors. Avoid substituting an empty database. SQLite and PostgreSQL upgrades run in transactions. After an interrupted MySQL schema update, restart the same target version with the original configuration. It verifies the recorded upgrade state before continuing. Restoring a backup requires matching database engine and schema and cannot downgrade the software.
+The gateway rejects unregistered source formats, unknown or inconsistent older schemas, and installations with unfinished controlled recovery. Preserve the original data and investigate startup errors. Avoid substituting an empty database. SQLite and PostgreSQL upgrades run in transactions. After an interrupted MySQL schema update, restart the same target version with the original configuration. It verifies the recorded upgrade state before continuing. Future releases retain published migration plans and select the path from the source format signature recorded in the database, so supported historical versions can upgrade directly to the current version. Restoring a backup requires matching database engine and schema and cannot downgrade the software.
 
 ## Prepare binaries or images
 
@@ -61,7 +63,7 @@ Set the required gateway hostname or IP address that clients will connect to. Us
 
 SQLite needs no connection URL. For [PostgreSQL or MySQL](../../deploy/README.en.md#optional-databases), create a dedicated empty database and configure its connection URL. Changing databases does not migrate existing data.
 
-On a fresh installation the server creates the current schema in an empty database. For existing deployments, see [Upgrade from official v0.0.3](#upgrade-from-official-v003).
+On a fresh installation the server creates the current schema in an empty database. For existing deployments, see [Upgrade from official v0.0.1-v0.0.3](#upgrade-from-official-v001-v003).
 
 The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Before first startup, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. After initialization, you can remove this setting. Later starts use the stored password hash. [Server settings](reference.md#server-configuration)
 

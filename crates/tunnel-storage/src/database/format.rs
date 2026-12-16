@@ -73,7 +73,7 @@ pub(super) async fn startup(
                     .fetch_optional(recovery::BLOCKING_SLOT_SQL, &[])
                     .await?
                     .is_none(),
-                "v0.0.3 数据库尚未完成受控恢复，请先使用原版 v0.0.3 程序完成受控恢复，再启动当前版本升级"
+                "v0.0.1-v0.0.3 数据库尚未完成受控恢复，请先使用原版本程序完成受控恢复，再启动当前版本升级"
             );
         }
         return Ok(State::Upgrade);

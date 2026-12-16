@@ -1,20 +1,17 @@
-//! 仅对已就绪的 v0.0.3 原库执行 SQLite 原子升级，全程保持外键检查开启。
+//! 仅对已就绪的 v0.0.1-v0.0.3 原库执行 SQLite 原子升级，全程保持外键检查开启。
 
 use crate::{
     Backend,
     database::{
-        connection::{MaintenanceConnection, MaintenanceSession, RuntimeConnection},
+        connection::{Bind, MaintenanceConnection, MaintenanceSession, RuntimeConnection},
         format,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use sqlx::Connection;
 
-const ROUTE_UPDATES: [&str; 3] = [
-    "ALTER TABLE native_routes ALTER COLUMN provider DROP NOT NULL",
-    "ALTER TABLE native_route_backends ALTER COLUMN provider DROP NOT NULL",
-    "ALTER TABLE public_routes ALTER COLUMN provider DROP NOT NULL",
-];
+const ROUTE_TABLES: [&str; 3] = ["native_routes", "native_route_backends", "public_routes"];
+const PROVIDER_COLUMN: &str = "provider VARCHAR(36) NOT NULL";
 
 const COPY_POLICIES: &str = "INSERT INTO public_domain_acme_policies
     (host,owner,enabled,provider,email,sealed_credentials,revision,
@@ -24,7 +21,10 @@ const COPY_POLICIES: &str = "INSERT INTO public_domain_acme_policies
            next_attempt_at,last_attempt_at,last_success_at,failure_count,last_error,claim_id,running_until,
            10,'{}','' FROM tunnel_v003_acme_policies";
 
-pub(super) async fn run(connection: &mut MaintenanceConnection) -> Result<()> {
+pub(super) async fn run(
+    connection: &mut MaintenanceConnection,
+    source_signature: &str,
+) -> Result<()> {
     let MaintenanceConnection::Sqlite(sqlite) = connection else {
         bail!("SQLite 升级要求使用 SQLite 维护连接");
     };
@@ -32,7 +32,11 @@ pub(super) async fn run(connection: &mut MaintenanceConnection) -> Result<()> {
         .begin_with("BEGIN EXCLUSIVE")
         .await
         .context("无法取得 SQLite 升级写锁")?;
-    let result = upgrade(&mut MaintenanceSession::Sqlite(&mut transaction)).await;
+    let result = upgrade(
+        &mut MaintenanceSession::Sqlite(&mut transaction),
+        source_signature,
+    )
+    .await;
     if let Err(error) = result {
         transaction
             .rollback()
@@ -43,12 +47,12 @@ pub(super) async fn run(connection: &mut MaintenanceConnection) -> Result<()> {
     transaction.commit().await.context("提交 SQLite 升级失败")
 }
 
-async fn upgrade(session: &mut MaintenanceSession<'_>) -> Result<()> {
+async fn upgrade(session: &mut MaintenanceSession<'_>, source_signature: &str) -> Result<()> {
     // 取得写锁后再次核对版本与恢复状态，防止检查和实际执行之间发生变化。
     let source = session.schema_format().await?;
     ensure!(
-        matches!(source, Some((signature, 1)) if signature == super::V003_SIGNATURE),
-        "SQLite 仅支持从已就绪的 v0.0.3 数据库升级，拒绝未知格式或降级"
+        matches!(source, Some((signature, 1)) if signature == source_signature),
+        "SQLite 仅支持从已就绪的 v0.0.1-v0.0.3 数据库升级，拒绝未知格式或降级"
     );
     session.verify_recovery_idle().await?;
     ensure!(
@@ -57,16 +61,10 @@ async fn upgrade(session: &mut MaintenanceSession<'_>) -> Result<()> {
     );
     check_foreign_keys(session).await?;
 
-    // 项目内置的 SQLite 支持原地解除非空约束，保留所有引用路由的级联子表。
-    for sql in ROUTE_UPDATES {
-        session
-            .statement(sql)
-            .await
-            .context("更新 SQLite 路由提供端约束失败")?;
-    }
+    relax_route_providers(session).await?;
     rebuild_policies(session).await?;
     super::install_new(session, Backend::Sqlite).await?;
-    super::finish(session, Backend::Sqlite).await?;
+    super::finish(session, Backend::Sqlite, source_signature).await?;
 
     // 数据、约束、索引和签名都在同一事务中验证。任何异常均退回原始结构。
     check_foreign_keys(session).await?;
@@ -76,6 +74,62 @@ async fn upgrade(session: &mut MaintenanceSession<'_>) -> Result<()> {
         .required_text(0)?;
     ensure!(result == "ok", "SQLite 升级完整性检查失败");
     Ok(())
+}
+
+/// SQLite 没有 ALTER COLUMN。通过受校验的 sqlite_schema 原地更新约束，避免重建父表触发级联删除。
+async fn relax_route_providers(session: &mut MaintenanceSession<'_>) -> Result<()> {
+    let mut updates = Vec::with_capacity(ROUTE_TABLES.len());
+    for table in ROUTE_TABLES {
+        let row = session
+            .fetch_one(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                &[table.into()],
+            )
+            .await
+            .with_context(|| format!("读取 SQLite 路由表 {table} 定义失败"))?;
+        let original = row.required_text(0)?;
+        let updated = nullable_provider_definition(table, &original)?;
+        updates.push((table, original, updated));
+    }
+    session.statement("PRAGMA writable_schema=ON").await?;
+    let result = async {
+        for (table, original, updated) in &updates {
+            let changed = session
+                .execute(
+                    "UPDATE sqlite_master SET sql=? WHERE type='table' AND name=? AND sql=?",
+                    &[
+                        Bind::Text(Some(updated)),
+                        Bind::Text(Some(table)),
+                        Bind::Text(Some(original)),
+                    ],
+                )
+                .await?;
+            ensure!(changed == 1, "更新 SQLite 路由表 {table} 定义失败");
+        }
+        session.statement("PRAGMA writable_schema=OFF").await?;
+        let version = session
+            .fetch_one("PRAGMA schema_version", &[])
+            .await?
+            .required_number(0)?;
+        let next = version.checked_add(1).context("SQLite schema 版本号溢出")?;
+        session
+            .statement(&format!("PRAGMA schema_version={next}"))
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = session.statement("PRAGMA writable_schema=OFF").await;
+    }
+    result
+}
+
+fn nullable_provider_definition(table: &str, original: &str) -> Result<String> {
+    ensure!(
+        original.matches(PROVIDER_COLUMN).count() == 1,
+        "SQLite 路由表 {table} 的 provider 约束与旧版不符"
+    );
+    Ok(original.replacen(PROVIDER_COLUMN, "provider VARCHAR(36)", 1))
 }
 
 async fn check_foreign_keys(session: &mut MaintenanceSession<'_>) -> Result<()> {
@@ -120,7 +174,7 @@ async fn rebuild_policies(session: &mut MaintenanceSession<'_>) -> Result<()> {
         )
         .await?
         .required_number(0)?;
-    ensure!(columns == 14, "原 ACME 策略表列数与 v0.0.3 不符");
+    ensure!(columns == 14, "原 ACME 策略表列数与 v0.0.1-v0.0.3 不符");
     let ddl = format::tables()
         .find(|sql| sql.starts_with("CREATE TABLE IF NOT EXISTS public_domain_acme_policies ("))
         .context("当前格式缺少 ACME 策略表定义")?;
@@ -141,4 +195,33 @@ async fn rebuild_policies(session: &mut MaintenanceSession<'_>) -> Result<()> {
         .statement("DROP TABLE tunnel_v003_acme_policies")
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nullable_provider_definition;
+
+    #[test]
+    fn only_the_legacy_provider_constraint_is_relaxed() {
+        let original = "CREATE TABLE native_routes (provider VARCHAR(36) NOT NULL, target TEXT)";
+        assert_eq!(
+            nullable_provider_definition("native_routes", original).expect("应转换旧定义"),
+            "CREATE TABLE native_routes (provider VARCHAR(36), target TEXT)"
+        );
+    }
+
+    #[test]
+    fn unexpected_provider_definition_is_rejected() {
+        assert!(
+            nullable_provider_definition("native_routes", "CREATE TABLE t (provider TEXT)")
+                .is_err()
+        );
+        assert!(
+            nullable_provider_definition(
+                "native_routes",
+                "CREATE TABLE t (provider VARCHAR(36) NOT NULL, provider VARCHAR(36) NOT NULL)"
+            )
+            .is_err()
+        );
+    }
 }

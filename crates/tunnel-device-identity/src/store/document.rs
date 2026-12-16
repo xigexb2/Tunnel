@@ -35,7 +35,7 @@ pub(super) fn encode(file: &str, data: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// 读操作不写盘。仅接收当前显式格式和正式 v0.0.3 的无版本结构，拒绝未知字段。
+/// 读操作不写盘。仅接收当前显式格式和 v0.0.1-v0.0.3 的无版本结构，拒绝未知字段。
 pub(super) fn read<T: DeserializeOwned>(dir: &Path, file: &str) -> Result<Option<Loaded<T>>> {
     let Some(bytes) = read_identity_file(&dir.join(file), MAX_DOCUMENT, true)? else {
         return Ok(None);

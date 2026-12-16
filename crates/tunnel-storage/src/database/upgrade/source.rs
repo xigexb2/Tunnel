@@ -32,7 +32,7 @@ pub(super) async fn validate(
     }
     ensure!(
         added.len() == NEW_TABLES.len() && expected.len() == 100 + added.len(),
-        "升级目标表清单与 v0.0.3 不匹配"
+        "升级目标表清单与 v0.0.1-v0.0.3 不匹配"
     );
     for name in catalog.tables() {
         ensure!(expected.contains(name), "升级源库存在未知表 {name}");
