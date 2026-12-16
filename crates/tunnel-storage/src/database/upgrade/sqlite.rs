@@ -125,11 +125,22 @@ async fn relax_route_providers(session: &mut MaintenanceSession<'_>) -> Result<(
 }
 
 fn nullable_provider_definition(table: &str, original: &str) -> Result<String> {
+    let lower = original.to_ascii_lowercase();
+    let needle = PROVIDER_COLUMN.to_ascii_lowercase();
+    let mut matches = lower.match_indices(&needle);
+    let (start, _) = matches
+        .next()
+        .with_context(|| format!("SQLite 路由表 {table} 的 provider 约束与旧版不符"))?;
     ensure!(
-        original.matches(PROVIDER_COLUMN).count() == 1,
+        matches.next().is_none(),
         "SQLite 路由表 {table} 的 provider 约束与旧版不符"
     );
-    Ok(original.replacen(PROVIDER_COLUMN, "provider VARCHAR(36)", 1))
+    let end = start + PROVIDER_COLUMN.len();
+    let mut updated = String::with_capacity(original.len() - " NOT NULL".len());
+    updated.push_str(&original[..start]);
+    updated.push_str("provider VARCHAR(36)");
+    updated.push_str(&original[end..]);
+    Ok(updated)
 }
 
 async fn check_foreign_keys(session: &mut MaintenanceSession<'_>) -> Result<()> {
@@ -206,6 +217,14 @@ mod tests {
         let original = "CREATE TABLE native_routes (provider VARCHAR(36) NOT NULL, target TEXT)";
         assert_eq!(
             nullable_provider_definition("native_routes", original).expect("应转换旧定义"),
+            "CREATE TABLE native_routes (provider VARCHAR(36), target TEXT)"
+        );
+        assert_eq!(
+            nullable_provider_definition(
+                "native_routes",
+                "CREATE TABLE native_routes (PROVIDER varchar(36) not null, target TEXT)"
+            )
+            .expect("应兼容 SQL 导入后的大小写"),
             "CREATE TABLE native_routes (provider VARCHAR(36), target TEXT)"
         );
     }
