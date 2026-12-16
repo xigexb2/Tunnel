@@ -128,9 +128,8 @@ impl LogArgs {
                 && !target.starts_with("tungstenite::handshake")
                 && !target.starts_with("tungstenite::protocol")
         };
-        let terminal = tracing_subscriber::fmt::layer().with_filter(filter_fn(move |metadata| {
-            output_enabled(metadata) && (!writes_file || *metadata.level() == Level::ERROR)
-        }));
+        // 文件归档和标准错误各自独立输出完整的允许级别，便于容器日志系统实时采集。
+        let terminal = tracing_subscriber::fmt::layer().with_filter(filter_fn(output_enabled));
         let archive = file.as_ref().map(|writer| {
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
