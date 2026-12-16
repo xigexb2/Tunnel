@@ -49,6 +49,7 @@ export function useConsoleState() {
     canOpen: panel => {
       if (panel === 'systemSettings') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications')
+      if (panel === 'activity') return state.can('page.traffic')
       const adminOnly = panel === 'securityManagement' || panel === 'compatClients'
       return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
