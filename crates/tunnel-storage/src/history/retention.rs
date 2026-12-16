@@ -160,6 +160,14 @@ impl Database {
         let (audit, runs) = self.clean_operations(cutoffs.hour_before).await?;
         result.add(audit);
         result.add(runs);
+        // 活动日志使用独立的可配置保留天数，默认保留最近 30 天。
+        let retention_days = self.activity_retention_days().await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let before = now.saturating_sub(i64::from(retention_days) * DAY_MS);
+        result.add(self.clean_activity(before).await?);
         if !result.pending {
             native_write!(self, Lane::Traffic, connection, {
                 sqlx::query("UPDATE flow_retention SET pending=0 WHERE slot=1")

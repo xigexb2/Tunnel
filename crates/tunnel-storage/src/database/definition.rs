@@ -17,6 +17,7 @@ pub(super) const TABLES: &[&str] = &[
     device_rotation::SCHEMA,
     gateway_rotation::GATEWAY_ROTATION_SCHEMA,
     history::HISTORY_SCHEMA,
+    crate::activity::SCHEMA,
     resources::RESOURCE_SCHEMA,
     visitor_operations::VISITOR_SCHEMA,
     private_access::PRIVATE_SCHEMA,
@@ -69,4 +70,8 @@ pub(super) const TABLES: &[&str] = &[
     runtime_state::SCHEMA,
 ];
 
-pub(super) const INDEXES: &[&str] = &[indexes::HISTORY, indexes::DEVICE_ROTATION];
+pub(super) const INDEXES: &[&str] = &[
+    indexes::HISTORY,
+    indexes::DEVICE_ROTATION,
+    indexes::ACTIVITY,
+];

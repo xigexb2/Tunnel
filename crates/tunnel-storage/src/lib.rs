@@ -3,6 +3,7 @@
 //! 存储接口统一领域操作，驱动与 SQL 方言由各数据库适配层负责
 
 mod accounts;
+pub mod activity;
 pub mod configuration_history;
 pub mod device_extensions;
 mod device_key;
