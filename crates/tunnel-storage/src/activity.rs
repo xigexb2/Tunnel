@@ -206,7 +206,7 @@ impl Database {
         ensure!(input.started_at > 0, "活动日志开始时间无效");
         let sql = self.sql("INSERT INTO connection_activity
             (id,owner,mapping_path,mapping_label,mapping_kind,transport,public_route,provider,provider_label,visitor,visitor_label,target,source_ip,source_port,source_address,ip_country,ip_region,ip_isp,ip_asn,security_group_id,security_group_name,security_action,security_rule_index,security_rule_cidr,security_rule_action,security_protocol,security_port_start,security_port_end,started_at,established_at,disconnected_at,duration_ms,bytes_up,bytes_down,datagrams_up,datagrams_down,status,close_reason)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,0,0,0,0,0,?,?)");
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,NULL,0,0,0,0,0,0,?,?)");
         native_write!(self, Lane::Traffic, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(&input.id)
@@ -379,4 +379,3 @@ impl Database {
         })
     }
 }
-
