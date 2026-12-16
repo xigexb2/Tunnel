@@ -172,7 +172,7 @@ pub(super) fn register(document: &mut Value) {
     paths["/security-groups/{id}/activities"] = paths["/security-groups/{id}/activity"].clone();
     paths["/activity/settings"] = json!({
         "get":Access::Read.operation("activityRetention", "读取连接活动日志保留设置", &[], None, reference("ActivityRetention")),
-        "put":Access::MaintenanceWrite.operation("saveActivityRetention", "保存连接活动日志保留天数", &[parameter("X-Xigexb-Request","header",true,json!({"type":"string","enum":["1"]}))], Some(object(&["retention_days"],json!({"retention_days":{"type":"integer","minimum":1,"maximum":3650}}))), reference("ActivityRetention"))
+        "put":Access::MaintenanceWrite.operation("saveActivityRetention", "保存连接活动日志保留天数", &[], Some(object(&["retention_days"],json!({"retention_days":{"type":"integer","minimum":1,"maximum":3650}}))), reference("ActivityRetention"))
     });
     paths["/history/traffic"] = json!({"get":Access::Read.operation("trafficHistory", "按时间窗口及资源维度查询流量", &filters, None, reference("TrafficReport"))});
     paths["/history/traffic.csv"] = json!({"get":export});
