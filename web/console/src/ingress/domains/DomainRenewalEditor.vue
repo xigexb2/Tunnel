@@ -96,7 +96,12 @@ function addExtraInput() {
 function pasteExtra(event: ClipboardEvent) {
   event.preventDefault()
   const value = event.clipboardData?.getData('text') ?? ''
-  if (addDomains(value)) extraInput.value = ''
+  if (addDomains(value)) {
+    extraInput.value = ''
+  } else {
+    // 超出数量上限时保留未完全加入的原始内容，便于用户调整后再次提交。
+    extraInput.value = value
+  }
 }
 
 function removeDomain(index: number) {
