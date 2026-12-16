@@ -13,7 +13,7 @@ import { matchesKeyword, useListPage } from '../lists/useListPage'
 import SecurityGroupAction from './SecurityGroupAction.vue'
 import SecurityGroupRowActions from './SecurityGroupRowActions.vue'
 import SecurityRuleEditor from './SecurityRuleEditor.vue'
-import { normalizeSource, sourceHint } from '../security/source-rules'
+import { parseSourceList, sourceHint } from '../security/source-rules'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
 const resources = ref<SecurityResources>()
@@ -141,9 +141,14 @@ async function saveGroup() {
   if (!name) throw new Error('请输入安全组名称')
   if (encoder.encode(name).byteLength > 120) throw new Error('请将安全组名称缩短至 120 字节以内')
   if (encoder.encode(draft.description).byteLength > 360) throw new Error('请将安全组说明缩短至 360 字节以内')
-  const rules = draft.rules.map((rule, index) => {
-    const source = normalizeSource(rule.cidr)
-    if (!source) throw new Error('请检查第 ' + (index + 1) + ' 条规则的来源。' + sourceHint)
+  const rules = draft.rules.flatMap((rule, index) => {
+    let sources: string[]
+    try {
+      sources = parseSourceList(rule.cidr)
+    } catch (error) {
+      throw new Error('请检查第 ' + (index + 1) + ' 条规则的来源。' + (error instanceof Error ? error.message : sourceHint))
+    }
+    if (!sources.length) throw new Error('请检查第 ' + (index + 1) + ' 条规则的来源。' + sourceHint)
     if (!Number.isInteger(rule.priority) || rule.priority < 0 || rule.priority > 65535) {
       throw new Error(`请输入第 ${index + 1} 条规则的优先级，范围是 0 至 65535 的整数`)
     }
@@ -157,11 +162,12 @@ async function saveGroup() {
     if (remark && (encoder.encode(remark).byteLength > 120 || /\p{Cc}/u.test(remark))) {
       throw new Error('第 ' + (index + 1) + ' 条规则的备注最多 120 字节，且不能包含控制字符')
     }
-    return {
-      ...rule, cidr: source, protocol: rule.protocol ?? undefined,
+    return sources.map(cidr => ({
+      ...rule, cidr, protocol: rule.protocol ?? undefined,
       port_start: start, port_end: end, remark: remark || undefined,
-    }
+    }))
   })
+  if (rules.length > 128) throw new Error('规则展开后超过 128 条上限，请减少来源数量')
   const base = '/security-groups'
   const config = { ...draft, name, rules }
   const input = groupId.value

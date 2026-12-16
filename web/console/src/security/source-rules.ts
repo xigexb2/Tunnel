@@ -10,7 +10,7 @@ const aliases: Readonly<Record<string, string>> = {
   局域网: 'GEOIP,LAN',
 }
 
-export const sourceHint = '支持 IP、网段（如 10.90.0.0/16）、国内、国外及 GeoX 规则（如 GEOIP,US、IP-ASN,13335）。'
+export const sourceHint = '支持多个来源，每行或逗号分隔。可填写 IP、网段（如 10.90.0.0/16）、国内、国外及 GeoX 规则（如 GEOIP,US、IP-ASN,13335）。'
 const encoder = new TextEncoder()
 
 export function validAddress(value: string) {

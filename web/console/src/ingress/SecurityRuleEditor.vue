@@ -12,6 +12,7 @@ const bulkSources = ref('')
 const bulkAction = ref<AccessAction>()
 const bulkPriority = ref<number | null>(100)
 const bulkError = ref('')
+const examplesOpen = ref(false)
 const ids = new WeakMap<Rule, number>()
 let nextId = 0
 const suggestedAction = computed<AccessAction>(() => props.defaultAction === 'deny' ? 'allow' : 'deny')
@@ -91,9 +92,10 @@ function addBatch() {
         <a-button :disabled="disabled || rules.length >= maxRules" @click="addOne">添加规则</a-button>
         <a-button :disabled="disabled || rules.length >= maxRules" :aria-expanded="bulk && bulkAction === 'allow'" @click="openBulk('allow')">批量添加允许</a-button>
         <a-button :disabled="disabled || rules.length >= maxRules" :aria-expanded="bulk && bulkAction === 'deny'" @click="openBulk('deny')">批量添加拒绝</a-button>
+        <a-button @click="examplesOpen = true">查看全部规则案例</a-button>
       </a-space>
     </div>
-    <p class="hint">数字越小越先匹配。同优先级按列表顺序取首条。协议和端口留空表示不限。</p>
+    <p class="hint">来源支持多行或逗号分隔，保存时展开为独立规则。数字越小越先匹配，同优先级按列表顺序取首条。协议和端口留空表示不限。</p>
     <div v-if="bulk" class="bulk-panel">
       <a-alert v-if="bulkError" :message="bulkError" type="error" show-icon />
       <a-form-item :label="bulkAction === 'allow' ? '批量允许的来源' : '批量拒绝的来源'" required extra="支持多行和逗号分隔，重复输入只添加一条。">
@@ -118,8 +120,8 @@ function addBatch() {
       </div>
       <div class="fields">
         <a-form-item class="source" label="来源地址或 GeoX 规则" :extra="sourceHint" required>
-          <a-input :value="rule.cidr" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的地址'"
-            placeholder="例如 192.0.2.0/24 或 GEOIP,CN" @update:value="(value: string) => update(rule, { cidr: value })" />
+          <a-textarea :value="rule.cidr" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的地址'"
+            :rows="2" placeholder="支持多个来源，每行或逗号分隔，例如 192.0.2.0/24, GEOIP,CN" @update:value="(value: string) => update(rule, { cidr: value })" />
         </a-form-item>
         <a-form-item label="优先级" required>
           <a-input-number :value="rule.priority" :disabled="disabled" :aria-label="'规则 ' + (index + 1) + ' 的优先级'"
@@ -147,6 +149,23 @@ function addBatch() {
         </a-form-item>
       </div>
     </div>
+    <a-modal v-model:open="examplesOpen" title="安全组规则案例" :footer="null" width="760px">
+      <div class="rule-examples">
+        <article v-for="example in [
+          { title: '单一 IP', source: '192.0.2.10', detail: '只允许或拒绝一个固定 IPv4 地址。' },
+          { title: '网段与端口', source: '10.90.0.0/16', detail: '限定办公网段访问 TCP 22 端口，起始端口和结束端口填相同值即可。' },
+          { title: '多个来源', source: '192.0.2.10\n198.51.100.0/24\nGEOIP,CN', detail: '同一条编辑项支持多行或逗号分隔，保存时自动展开为多条规则。' },
+          { title: 'GeoX 地区', source: 'GEOIP,US', detail: '匹配 GeoIP 美国地址，其他地区继续按默认动作处理。' },
+          { title: 'GeoX 排除地区', source: 'GEOIP,!CN', detail: '匹配已知的中国大陆以外地址，数据不可识别的地址不会被强行归类。' },
+          { title: '自治系统', source: 'IP-ASN,13335', detail: '匹配指定 ASN，可写成 IP-ASN,AS13335。' },
+          { title: '组合优先级', source: '192.0.2.10\nGEOIP,CN', detail: '数字越小越先匹配，可以先拒绝单个地址，再允许所在地区。' },
+        ]" :key="example.title" class="rule-example">
+          <h3>{{ example.title }}</h3>
+          <code>{{ example.source }}</code>
+          <p>{{ example.detail }}</p>
+        </article>
+      </div>
+    </a-modal>
   </section>
 </template>
 
@@ -156,9 +175,15 @@ function addBatch() {
 h2 { margin: 0; font-size: 16px; }
 .hint { margin: 10px 0; color: var(--console-muted); }
 .bulk-panel, .rule-card { border: 1px solid var(--console-border); border-radius: 8px; padding: 12px; margin-top: 10px; }
+.rule-examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rule-example { border: 1px solid var(--console-border); border-radius: 8px; padding: 12px; }
+.rule-example h3 { margin: 0 0 8px; font-size: 14px; }
+.rule-example code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--console-accent); }
+.rule-example p { margin: 8px 0 0; color: var(--console-muted); }
 .fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 12px; margin-top: 8px; }
 .fields .source, .fields .remark { grid-column: span 2; }
 .fields .ant-form-item { margin-bottom: 8px; }
 .fields .ant-input-number { width: 100%; }
 @media (max-width: 650px) { .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 650px) { .rule-examples { grid-template-columns: 1fr; } }
 </style>
