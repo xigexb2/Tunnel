@@ -5,6 +5,7 @@ import AppearanceSettings from '../appearance/AppearanceSettings.vue'
 import type { ConsoleAppearance } from '../appearance/types'
 import { useConsoleAppearance } from '../brand/useConsoleAppearance'
 import { defaultBrand } from '../brand/useConsoleBrand'
+import ActivityRetentionSettings from './ActivityRetentionSettings.vue'
 
 const props = defineProps<{ appearance?: ConsoleAppearance; loading: boolean; serverVersion?: string }>()
 const emit = defineEmits<{ updated: [value: ConsoleAppearance]; reload: [] }>()
@@ -45,6 +46,9 @@ const BackupSettings = defineAsyncComponent(() => import('./backup/BackupSetting
     </TabPane>
     <TabPane key="backup" tab="备份">
       <BackupSettings v-if="tab === 'backup'" />
+    </TabPane>
+    <TabPane key="activity" tab="连接活动">
+      <ActivityRetentionSettings v-if="tab === 'activity'" />
     </TabPane>
   </Tabs>
 </template>

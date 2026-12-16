@@ -164,6 +164,9 @@ pub(super) async fn run(
     let mqtt_peers = mqtt.peers(&state.db).await?;
     state.relay_protocols.insert(state::RelayProtocol::Mqtt)?;
     let geo = tunnel_geox::GeoX::open(state.db.geox_store()).await?;
+    state
+        .active_links
+        .set_recorder(super::activity::database_recorder(Arc::clone(&state.db)));
     let (mqtt_updates, mqtt_registrations) = tokio::sync::watch::channel(mqtt_peers);
     let state = Arc::new(state);
     state.client_protocols.start(&state);

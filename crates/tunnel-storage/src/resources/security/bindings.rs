@@ -28,6 +28,33 @@ pub enum BindingChange {
 }
 
 impl Database {
+    /// 查询映射当前绑定的安全组标识，活动日志写入时使用快照值。
+    pub async fn activity_security_group(
+        &self,
+        owner: &str,
+        path: &str,
+    ) -> Result<Option<(String, String)>> {
+        let sql = self.sql(
+            "SELECT g.id,g.name FROM ingress_security_bindings b \
+             JOIN ingress_security_groups g ON b.owner=g.owner AND b.group_id=g.id \
+             WHERE b.owner=? AND b.path=?",
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(owner)
+                .bind(path)
+                .fetch_optional(pool)
+                .await?
+                .map(|row| {
+                    Ok::<_, sqlx::Error>((
+                        row.try_get_unchecked("id")?,
+                        row.try_get_unchecked("name")?,
+                    ))
+                })
+                .transpose()?
+        }))
+    }
+
     /// 列出账号下现有的映射安全组绑定
     pub async fn security_bindings(&self, owner: &str) -> Result<Vec<SecurityBinding>> {
         let statement = self

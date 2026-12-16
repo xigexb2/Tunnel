@@ -101,6 +101,7 @@ pub(super) async fn run(
                             peer: Some(peer),
                             provider: None,
                             visitor: None,
+                            target: Some(current.mapping.target.clone()),
                             public_route: false,
                             can_limit: true,
                         },
@@ -196,6 +197,7 @@ async fn forward_session(
         peer: Some(flow.peer),
         provider: Some(provider.into()),
         visitor: None,
+        target: Some(route.mapping.target.clone()),
         public_route: false,
         can_limit: true,
     });

@@ -111,6 +111,7 @@ impl PublicIngress {
             peer: Some(route.peer.source),
             provider: Some(provider.into()),
             visitor: None,
+            target: None,
             public_route: true,
             can_limit: true,
         });

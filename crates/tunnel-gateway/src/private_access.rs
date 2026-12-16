@@ -106,6 +106,7 @@ pub(super) async fn authorize_visit(
                 peer: Some(SocketAddr::new(source, 0)),
                 provider: Some(mapping.provider.clone()),
                 visitor: Some(device.id.clone()),
+                target: Some(mapping.target.clone()),
                 public_route: false,
                 can_limit: true,
             },

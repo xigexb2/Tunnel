@@ -54,6 +54,7 @@ pub(super) async fn forward_queries(
             peer: Some(flow.peer),
             provider: Some(provider.into()),
             visitor: None,
+            target: Some(route.mapping.target.clone()),
             public_route: false,
             can_limit: true,
         });

@@ -217,6 +217,7 @@ pub(super) async fn visit(
                 peer: business_addresses.map(|(remote, _)| remote).or(request.peer),
                 provider: Some(mapping.provider.clone()),
                 visitor: Some(device.id.clone()),
+                target: Some(mapping.target.clone()),
                 public_route: false,
                 can_limit: true,
             });

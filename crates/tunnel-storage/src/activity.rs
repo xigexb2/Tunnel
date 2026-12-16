@@ -161,7 +161,6 @@ CREATE INDEX connection_activity_mapping_time ON connection_activity(owner,mappi
 ";
 
 impl Database {
-    /// 读取活动日志保留天数，首次使用时原子初始化为 30 天。
     pub async fn activity_retention_days(&self) -> Result<u16> {
         let value = self
             .runtime_value_or_initialize(
@@ -182,7 +181,6 @@ impl Database {
         Ok(days)
     }
 
-    /// 保存活动日志保留天数，单位为天，范围为 1 至 3650 天。
     pub async fn save_activity_retention_days(&self, days: u16) -> Result<u16> {
         ensure!(
             (MIN_ACTIVITY_RETENTION_DAYS..=MAX_ACTIVITY_RETENTION_DAYS).contains(&days),
@@ -196,8 +194,6 @@ impl Database {
         .await?;
         Ok(days)
     }
-
-    /// 记录连接发起或安全组拒绝事件，调用方可立即返回，不等待后续统计。
     pub async fn insert_activity(&self, input: &ActivityCreate) -> Result<()> {
         ensure!(
             !input.id.is_empty() && input.id.len() <= 36,
@@ -206,7 +202,7 @@ impl Database {
         ensure!(input.started_at > 0, "活动日志开始时间无效");
         let sql = self.sql("INSERT INTO connection_activity
             (id,owner,mapping_path,mapping_label,mapping_kind,transport,public_route,provider,provider_label,visitor,visitor_label,target,source_ip,source_port,source_address,ip_country,ip_region,ip_isp,ip_asn,security_group_id,security_group_name,security_action,security_rule_index,security_rule_cidr,security_rule_action,security_protocol,security_port_start,security_port_end,started_at,established_at,disconnected_at,duration_ms,bytes_up,bytes_down,datagrams_up,datagrams_down,status,close_reason)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,NULL,0,0,0,0,0,0,?,?)");
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,NULL,0,0,0,0,0,?,?)");
         native_write!(self, Lane::Traffic, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(&input.id)
@@ -246,7 +242,6 @@ impl Database {
             Ok(())
         })
     }
-
     /// 以活动编号幂等更新连接终态和流量统计，找不到记录时返回 false。
     pub async fn finish_activity(
         &self,
@@ -272,6 +267,24 @@ impl Database {
                 .bind(finish.datagrams_down)
                 .bind(status)
                 .bind(reason)
+                .bind(id)
+                .execute(connection)
+                .await?
+                .rows_affected()
+                == 1)
+        })
+    }
+
+    /// 记录连接建立时间，并将连接状态切换为已建立。
+    pub async fn establish_activity(&self, id: &str, established_at: i64) -> Result<bool> {
+        ensure!(established_at > 0, "活动日志建立时间无效");
+        let sql = self.sql(
+            "UPDATE connection_activity SET established_at=?,status='connected' \
+             WHERE id=? AND established_at IS NULL",
+        );
+        native_write!(self, Lane::Traffic, connection, {
+            Ok(sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(established_at)
                 .bind(id)
                 .execute(connection)
                 .await?

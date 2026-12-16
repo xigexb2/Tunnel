@@ -14,6 +14,7 @@ use tunnel_protocol::{
 };
 use tunnel_session as state;
 
+mod activity;
 mod advertised;
 mod bootstrap;
 mod compatibility;

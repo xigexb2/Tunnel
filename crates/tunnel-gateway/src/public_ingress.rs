@@ -243,6 +243,7 @@ impl PublicIngress {
                     peer: Some(peer.source),
                     provider: None,
                     visitor: None,
+                    target: None,
                     public_route: true,
                     can_limit: true,
                 },

@@ -16,12 +16,13 @@ use std::sync::{LazyLock, OnceLock};
 
 // 取自 v0.0.3 正式标签的完整表、索引与格式登记定义，三种方言共用。
 const V003_SIGNATURE: &str = "CX36aDVTXlnEL70pGRHeLtSOVRG5CohWV58WYrHBSQg";
-const NEW_TABLES: [&str; 5] = [
+const NEW_TABLES: [&str; 6] = [
     "public_domain_certificate_history",
     "public_domain_acme_members",
     "public_domain_acme_logs",
     "acme_settings",
     "public_web_port_grants",
+    "connection_activity",
 ];
 
 // MySQL 的 DDL 会隐式提交。中间签名同时绑定原格式和目标格式，旧版无法重新接管。

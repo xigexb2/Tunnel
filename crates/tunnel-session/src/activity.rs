@@ -28,6 +28,7 @@ pub struct ActivityEvent {
     pub peer: Option<SocketAddr>,
     pub provider: Option<String>,
     pub visitor: Option<String>,
+    pub target: Option<String>,
     pub public_route: bool,
     pub happened_at_ms: i64,
     pub started_at_ms: i64,

@@ -36,6 +36,8 @@ pub struct ActiveLinkMetadata {
     pub peer: Option<SocketAddr>,
     pub provider: Option<String>,
     pub visitor: Option<String>,
+    /// 目标地址或目标客户端标识，无法从入口确定时为空。
+    pub target: Option<String>,
     pub can_limit: bool,
     pub public_route: bool,
 }

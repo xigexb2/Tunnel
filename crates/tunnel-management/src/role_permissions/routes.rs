@@ -266,9 +266,12 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "history/activities"
         | "history/activity/{id}"
         | "security-groups/{id}/activity"
-        | "security-groups/{id}/activities" => {
-            Any(&["page.traffic", "page.mappings", "page.public", "page.security"])
-        }
+        | "security-groups/{id}/activities" => Any(&[
+            "page.traffic",
+            "page.mappings",
+            "page.public",
+            "page.security",
+        ]),
         "activity/settings" => Any(&["page.traffic"]),
         "history/audit" => Any(&["page.audit"]),
         "history/configuration" => Any(&["page.configurationHistory"]),

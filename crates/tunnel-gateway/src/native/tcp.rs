@@ -103,6 +103,7 @@ async fn forward(
                                 peer: Some(source),
                                 provider: None,
                                 visitor: None,
+                                target: Some(route.mapping.target.clone()),
                                 public_route: false,
                                 can_limit: true,
                             },
@@ -134,6 +135,7 @@ async fn forward(
                 peer: Some(source),
                 provider: Some(provider.into()),
                 visitor: None,
+                target: Some(route.mapping.target.clone()),
                 public_route: false,
                 can_limit: true,
             });
