@@ -3,6 +3,7 @@
 use super::{PortAvailability, PortPoolEntry};
 use crate::Database;
 use anyhow::{Result, ensure};
+use std::collections::HashSet;
 
 impl Database {
     /// 列出已登记的端口及所属授权组
@@ -17,6 +18,16 @@ impl Database {
                 row.udp_allocated = occupation.1;
                 row
             })
+            .collect())
+    }
+
+    /// 返回已配置的原生映射端口，供管理端排除停用映射遗留的重复候选。
+    pub async fn native_mapping_ports(&self, kind: &str) -> Result<HashSet<u16>> {
+        ensure!(matches!(kind, "tcp" | "udp"), "端口协议无效");
+        Ok(self
+            .read_native_mapping_ports(kind)
+            .await?
+            .into_iter()
             .collect())
     }
 

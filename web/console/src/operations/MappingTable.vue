@@ -4,7 +4,8 @@ import { Checkbox } from 'ant-design-vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingStatus, mappingStatuses } from './mapping-list/mapping-status'
-import type { Mapping } from '../api'
+import type { Client, Mapping } from '../api'
+import { clientTypeLabel, clientTypeOptions, type ClientType } from '../clients/client-types'
 import { useConsole } from '../store'
 import MappingApplyStatus from './MappingApplyStatus.vue'
 import MappingBatchDialog from './MappingBatchDialog.vue'
@@ -20,6 +21,7 @@ import { useCompactContent } from '../layout/useCompactContent'
 
 const props = defineProps<{
   mappings: Mapping[]
+  devices: Client[]
   busy: boolean
   observedAt?: number | null
   publicPort: (port: number) => string
@@ -41,16 +43,30 @@ const canSelect = computed(() => canBatch.value || canDelete.value)
 const keyword = ref('')
 const kind = ref<Mapping['kind']>()
 const status = ref<keyof typeof mappingStatuses>()
+type ProviderType = 'server' | ClientType
+const providerTypeFilter = ref<ProviderType>()
 const kinds = ['tcp', 'udp', 'stcp', 'sudp', 'xtcp'].map(value => ({ value, label: value.toUpperCase() }))
 const statuses = Object.entries(mappingStatuses).map(([value, { label }]) => ({ value, label }))
+const providerTypes = [
+  { value: 'server' as const, label: SERVER_PROVIDER_LABEL },
+  ...clientTypeOptions(['native', 'frp', 'neutrino']),
+]
+function mappingProviderType(row: Mapping): ProviderType | undefined {
+  if (row.provider === SERVER_PROVIDER) return 'server'
+  return props.devices.find(device => device.id === row.provider)?.client_type
+}
+function providerTypeLabel(type: ProviderType | undefined) {
+  return type === 'server' ? SERVER_PROVIDER_LABEL : type ? clientTypeLabel(type) : ''
+}
 const matching = computed(() => props.mappings.filter(row =>
   (!kind.value || row.kind === kind.value)
   && (!status.value || mappingStatus(row, props.observedAt) === status.value)
+  && (!providerTypeFilter.value || mappingProviderType(row) === providerTypeFilter.value)
   && matchesKeyword(keyword.value, row.label, row.path, row.target, row.kind, mappingProtocol(row), row.port?.toString(), row.port == null ? '访问者穿透' : '原生穿透', row.port == null ? undefined : props.publicPort(row.port),
     mappingStatuses[mappingStatus(row, props.observedAt)].label,
-    props.deviceLabel(row.provider), row.provider === SERVER_PROVIDER ? undefined : mappingRelayText(row))))
+    props.deviceLabel(row.provider), providerTypeLabel(mappingProviderType(row)), row.provider === SERVER_PROVIDER ? undefined : mappingRelayText(row))))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => matching.value,
-  () => [keyword.value, kind.value, status.value, consoleState.account?.username])
+  () => [keyword.value, kind.value, status.value, providerTypeFilter.value, consoleState.account?.username])
 const selected = ref(new Set<string>())
 const batch = ref<{ rows: Mapping[]; enabled: boolean }>()
 const deletingPath = ref<string>()
@@ -61,7 +77,7 @@ const allSelected = computed(() => visibleRows.value.length > 0 && pageSelection
 const canSelectAll = computed(() => visibleRows.value.length > 0
   && selected.value.size + visibleRows.value.length - pageSelection.value <= mappingBatchLimit)
 
-watch([keyword, kind, status, () => consoleState.account?.username], () => selected.value.clear())
+watch([keyword, kind, status, providerTypeFilter, () => consoleState.account?.username], () => selected.value.clear())
 
 watch(() => props.mappings, rows => {
   const visible = new Set(rows.map(row => row.path))
@@ -96,6 +112,7 @@ function activating(row: Mapping) {
       <a-input-search v-model:value="keyword" aria-label="筛选映射" placeholder="搜索名称、路径、提供端或目标" allow-clear />
       <a-select v-model:value="kind" aria-label="按协议筛选映射" placeholder="全部协议" :options="kinds" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选映射" placeholder="全部状态" :options="statuses" allow-clear />
+      <a-select v-model:value="providerTypeFilter" aria-label="按提供端类型筛选映射" placeholder="全部提供端类型" :options="providerTypes" allow-clear />
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
       <slot name="tools" :matching="matching" />
     </div>

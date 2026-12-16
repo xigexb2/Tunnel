@@ -298,12 +298,18 @@ async fn available_ports(
             .available_ports(&account.username, &query.provider, &query.kind)
             .await
             .map_err(failure)?;
+        let configured = state
+            .db
+            .native_mapping_ports(&query.kind)
+            .await
+            .map_err(failure)?;
         let _probe = port_probe::PROBE_GATE.lock().await;
         for (index, row) in candidates.into_iter().enumerate() {
             if index != 0 && index % 128 == 0 {
                 tokio::task::yield_now().await;
             }
-            if native.allows_port(row.port)
+            if !configured.contains(&row.port)
+                && native.allows_port(row.port)
                 && !compat.get(&row.port).is_some_and(|&(tcp, udp)| match kind {
                     Kind::Tcp => tcp,
                     Kind::Udp => udp,

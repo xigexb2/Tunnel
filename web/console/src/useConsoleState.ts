@@ -22,6 +22,14 @@ function preserveMappingDraft(reason: unknown): never {
   throw reason
 }
 
+/** 为不需要用户配置公开路径的原生映射生成稳定的内部资源标识。 */
+function newNativeMappingPath(): string {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  const suffix = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return '/native-' + suffix
+}
+
 export function useConsoleState() {
   const state = useConsole()
   const dialog = ref<'mapping' | 'device' | 'password' | 'account' | 'twoFactor' | null>(null)
@@ -325,7 +333,8 @@ export function useConsoleState() {
     udpMode.value = draft?.udp_policy ? 'request' : 'session'
     Object.assign(udpPolicy, draft?.udp_policy ?? { responses: 1, timeout_ms: 3000 })
     Object.assign(mapping, {
-      path: draft?.path ?? '', label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
+      path: draft?.path ?? (ingress.value === 'native' ? newNativeMappingPath() : ''),
+      label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
       provider: draft?.provider ?? '', port: draft?.port,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,

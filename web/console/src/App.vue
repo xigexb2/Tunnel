@@ -185,7 +185,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           </OperationsMonitor>
           <a-tabs v-else-if="panel === 'mappings'" v-model:active-key="mappingTab">
             <a-tab-pane key="native" tab="原生穿透">
-              <MappingTable :mappings="nativeMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
+              <MappingTable :mappings="nativeMappings" :devices="state.devices" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
                 :device-label="label" @detail="mappingDetail = $event" @health="showMappingHealth"
                 @edit="openMapping" @toggle="toggle"
                 @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
@@ -208,7 +208,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <RouteIngressList v-else :owner="currentOwner" :clients="nativeClients" :create-revision="routeCreateRevision" />
             </a-tab-pane>
             <a-tab-pane key="visitor" tab="访问者穿透">
-              <MappingTable :mappings="visitorMappings" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
+              <MappingTable :mappings="visitorMappings" :devices="state.devices" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
                 :device-label="label" @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle"
                 @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
                 <template #tools="{ matching }">
@@ -285,7 +285,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" :maxlength="120" /></a-form-item>
 
-        <a-form-item :label="ingress === 'visitor' ? '映射路径' : '映射标识'" name="path" html-for="mapping-path" required
+        <a-form-item v-if="ingress === 'visitor'" label="映射路径" name="path" html-for="mapping-path" required
           extra="每一段可用英文字母、数字、短横线和下划线。">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="例如 dell740-pg" :readonly="editingMapping" />
         </a-form-item>

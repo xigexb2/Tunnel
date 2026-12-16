@@ -78,6 +78,7 @@ const ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enable
 const OCCUPATION: &str = "SELECT port,kind FROM native_port_claims \
     UNION SELECT w.port,w.protocol AS kind FROM public_web_ports w \
     JOIN public_routes r ON r.id=w.route_id WHERE r.enabled=1 LIMIT 131071";
+const NATIVE_MAPPING_PORTS: &str = "SELECT port FROM native_routes WHERE kind=?";
 const PROVIDERS: &str = "SELECT d.id,o.owner,d.label FROM clients d JOIN client_owners o ON d.id=o.client_id \
     ORDER BY o.owner,d.id LIMIT 1000";
 const PROVIDER_EXISTS: &str = "SELECT o.client_id FROM clients d JOIN client_owners o ON o.client_id=d.id \
@@ -195,6 +196,23 @@ impl Database {
                     "udp" => flags.1 = true,
                     _ => {}
                 }
+            }
+            Ok(ports)
+        })
+    }
+
+    /// 返回指定协议已配置的原生映射端口，包括当前停用映射保留的端口。
+    pub(crate) async fn read_native_mapping_ports(&self, kind: &str) -> Result<Vec<u16>> {
+        let database = self;
+        let statement = self.sql(NATIVE_MAPPING_PORTS);
+        read_driver!(database, pool, _text, {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(kind)
+                .fetch_all(pool)
+                .await?;
+            let mut ports = Vec::with_capacity(rows.len());
+            for row in rows {
+                ports.push(port_number(row.try_get("port")?)?);
             }
             Ok(ports)
         })
