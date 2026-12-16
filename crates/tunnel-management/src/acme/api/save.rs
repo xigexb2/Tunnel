@@ -47,7 +47,7 @@ pub(super) async fn save(
     payload: Result<Json<PolicyInput>, JsonRejection>,
 ) -> Api {
     let actor = write_actor(&state, &headers).await?;
-    let Json(input) =
+    let Json(mut input) =
         payload.map_err(|error| ApiError(error.status(), "签发参数格式或长度无效"))?;
     let available = is_available(&state, availability);
     if input.enabled && !available {
@@ -103,6 +103,9 @@ pub(super) async fn save(
     options
         .validate(input.provider)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "请检查密钥、签发机构和验证参数"))?;
+    if let Some(credentials) = input.credentials.as_mut() {
+        credentials.normalize();
+    }
     let sealed_secrets = secrets::prepare(
         &state,
         &domain,

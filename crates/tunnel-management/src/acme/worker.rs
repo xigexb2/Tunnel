@@ -143,7 +143,7 @@ async fn issue(
         .domain_key_cipher
         .as_ref()
         .ok_or(IssueError::Unavailable)?;
-    let credentials = if job.policy.provider == DomainAcmeProvider::Http01 {
+    let mut credentials = if job.policy.provider == DomainAcmeProvider::Http01 {
         if job.host.starts_with("*.") {
             return Err(IssueError::Provider);
         }
@@ -159,6 +159,7 @@ async fn issue(
             .map_err(|_| IssueError::Credential)?;
         serde_json::from_str::<Credentials>(&plaintext).map_err(|_| IssueError::Credential)?
     };
+    credentials.normalize();
     if !credentials.valid_for(job.policy.provider) {
         return Err(IssueError::Credential);
     }

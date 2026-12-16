@@ -14,10 +14,8 @@ const signingChanged = ref(false)
 const initialRetries = props.policy?.options?.max_retries ?? defaultMaxRetries
 const maxRetries = ref<number | null>(initialRetries)
 const extra = ref(props.policy?.options?.additional_domains?.slice() ?? [])
+const extraInput = ref('')
 const extraInitial = JSON.stringify(extra.value)
-const selectable = computed(() => props.otherHosts.map(host => ({
-  value: host, label: host, disabled: extra.value.length >= 99 && !extra.value.includes(host),
-})))
 const options = Object.entries(dnsProviders).map(([value, item]) => ({ value, label: item.label }))
 const wildcard = computed(() => props.host.startsWith('*.') || extra.value.some(name => name.startsWith('*.')))
 const modes = computed(() => [
@@ -44,11 +42,13 @@ const error = ref('')
 const feedback = ref<HTMLElement>()
 watch(error, value => { if (value) feedback.value?.focus() }, { flush: 'post' })
 const fields = computed(() => draft.provider === 'http01' ? [] : dnsProviders[draft.provider].fields)
-const replacingCredentials = computed(() => Object.values(credentials.value).some(Boolean))
+const replacingCredentials = computed(() => Object.values(credentials.value)
+  .some(value => Boolean(normalizeCredential(value))))
 const credentialRequired = computed(() => mode.value === 'dns' && (draft.provider !== props.policy?.provider || replacingCredentials.value))
 const initial = { ...draft }
 const dirty = computed(() => draft.provider !== initial.provider || draft.email.trim() !== initial.email
-  || signingChanged.value || maxRetries.value !== initialRetries || JSON.stringify(extra.value) !== extraInitial
+  || signingChanged.value || maxRetries.value !== initialRetries || Boolean(extraInput.value.trim())
+  || JSON.stringify(extra.value) !== extraInitial
   || draft.renew_before_days !== initial.renew_before_days || (props.available && draft.enabled !== initial.enabled) || replacingCredentials.value)
 watch(dirty, value => emit('dirty', value), { immediate: true })
 
@@ -57,13 +57,60 @@ watch(() => draft.provider, () => {
   error.value = ''
 })
 
+function normalizeCredential(value: string | undefined) {
+  return (value ?? '').replace(/[\u200B\u200C\u200D\u2060\uFEFF]/gu, '').trim()
+}
+
+function normalizeDomain(value: string) {
+  return normalizeCredential(value).replace(/^["'“”‘’]+|["'“”‘’]+$/gu, '').replace(/[。\.]+$/u, '').toLowerCase()
+}
+
+function splitDomains(value: string) {
+  return value
+    .split(/[\s,，|｜;；、]+/u)
+    .map(normalizeDomain)
+    .filter(Boolean)
+}
+
+function addDomains(value: string) {
+  let reachedLimit = false
+  for (const name of splitDomains(value)) {
+    if (extra.value.some(item => item.toLowerCase() === name)) continue
+    if (extra.value.length >= 99) {
+      reachedLimit = true
+      break
+    }
+    extra.value.push(name)
+  }
+  if (reachedLimit) error.value = '附加域名最多 99 个，超出的内容未加入'
+  return !reachedLimit
+}
+
+function addExtraInput() {
+  if (!extraInput.value.trim()) return true
+  const accepted = addDomains(extraInput.value)
+  if (accepted) extraInput.value = ''
+  return accepted
+}
+
+function pasteExtra(event: ClipboardEvent) {
+  event.preventDefault()
+  const value = event.clipboardData?.getData('text') ?? ''
+  if (addDomains(value)) extraInput.value = ''
+}
+
+function removeDomain(index: number) {
+  extra.value.splice(index, 1)
+}
+
 function save() {
   if (props.busy || !signing.value) return
+  if (extraInput.value.trim() && !addExtraInput()) return
   const email = draft.email.trim()
   const replacing = credentialRequired.value
   error.value = ''
-  if (extra.value.length > 99 || extra.value.some(host => !props.otherHosts.includes(host))) {
-    error.value = '请选择同一账号下已登记的域名，附加域名最多 99 个'
+  if (extra.value.length > 99) {
+    error.value = '附加域名最多 99 个'
     return
   }
   if (draft.provider === 'http01' && wildcard.value) {
@@ -88,7 +135,8 @@ function save() {
   }
   if (replacing) {
     for (const field of fields.value) {
-      const value = credentials.value[field.name]
+      const value = normalizeCredential(credentials.value[field.name])
+      credentials.value[field.name] = value
       if (field.name === 'region' && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(value ?? '')) {
         error.value = '请填写华为云区域，例如 cn-north-4'
         return
@@ -122,9 +170,23 @@ function save() {
           :maxlength="254" placeholder="例如 ops@example.net" :disabled="busy" />
       </a-form-item>
     </div>
-    <a-form-item label="附加域名" html-for="acme-extra" :extra="'仅可选择同一账号的已登记域名，已选 ' + extra.length + ' / 99。'">
-      <a-select id="acme-extra" v-model:value="extra" mode="multiple" show-search :options="selectable" :disabled="busy"
-        placeholder="可选，与主域名共用证书" option-filter-prop="label" allow-clear :max-tag-count="4" />
+    <a-form-item label="附加域名" html-for="acme-extra"
+      :extra="'可粘贴多个域名，已添加 ' + extra.length + ' / 99。支持换行、空格、制表符、中英文逗号、分号和竖线。'">
+      <div class="extra-domain-editor">
+        <div class="extra-domain-input">
+          <a-textarea id="acme-extra" v-model:value="extraInput" :disabled="busy" :rows="2"
+            placeholder="输入或粘贴域名，例如 *.api.example.com、www.example.net" @paste="pasteExtra"
+            @keydown.enter.exact.prevent="addExtraInput" />
+          <a-button :disabled="busy || !extraInput.trim()" @click="addExtraInput">添加</a-button>
+        </div>
+        <ol v-if="extra.length" class="extra-domain-list" aria-label="已添加的附加域名">
+          <li v-for="(name, index) in extra" :key="name">
+            <span>{{ name }}</span>
+            <button type="button" :aria-label="'移除 ' + name" :disabled="busy" @click="removeDomain(index)">×</button>
+          </li>
+        </ol>
+        <p v-else class="extra-domain-empty">可选。附加域名会和主域名共用一张证书。</p>
+      </div>
     </a-form-item>
     <h3>执行策略</h3>
     <div class="renewal-toggle">
@@ -206,6 +268,50 @@ function save() {
 }
 .renewal-credentials p { margin: 0 0 12px; color: var(--console-muted); }
 .retry-hint { margin: 0; color: var(--console-muted); line-height: 1.6; }
+.extra-domain-editor { display: grid; gap: 10px; }
+.extra-domain-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }
+.extra-domain-input :deep(.ant-input) { resize: vertical; }
+.extra-domain-input .ant-btn { align-self: end; min-inline-size: 64px; }
+.extra-domain-list {
+  display: grid;
+  gap: 6px;
+  max-block-size: 220px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface-muted);
+  list-style: none;
+}
+.extra-domain-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-block-size: 32px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  color: var(--console-text);
+  overflow-wrap: anywhere;
+}
+.extra-domain-list li:hover { background: var(--console-surface); }
+.extra-domain-list button {
+  flex: 0 0 auto;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--console-muted);
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.extra-domain-list button:hover { color: var(--console-danger); background: var(--console-danger-bg); }
+.extra-domain-list button:disabled { cursor: not-allowed; opacity: .5; }
+.extra-domain-empty { margin: 0; color: var(--console-muted); }
 .renewal-toggle { display: flex; align-items: center; gap: 14px; min-block-size: 36px; }
 .renewal-editor-actions {
   display: flex;
@@ -217,5 +323,7 @@ function save() {
 }
 @media (max-width: 480px) {
   .renewal-fields { grid-template-columns: minmax(0, 1fr); }
+  .extra-domain-input { grid-template-columns: minmax(0, 1fr); }
+  .extra-domain-input .ant-btn { inline-size: 100%; }
 }
 </style>

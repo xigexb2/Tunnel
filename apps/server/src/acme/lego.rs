@@ -58,12 +58,13 @@ impl Lego {
             host,
             email,
             provider,
-            credentials,
+            mut credentials,
             diagnostics,
             mut options,
             mut eab,
             private_key_pem,
         } = request;
+        credentials.normalize();
         if !valid_host(&host) || !valid_email(&email) {
             return Err(IssueError::Credential);
         }

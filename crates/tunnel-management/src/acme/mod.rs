@@ -78,6 +78,32 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    /// 清理复制凭据时常见的 BOM、零宽字符和首尾空白。
+    pub fn normalize(&mut self) {
+        let fields = [
+            &mut self.api_token,
+            &mut self.access_key_id,
+            &mut self.access_key_secret,
+            &mut self.secret_id,
+            &mut self.secret_key,
+            &mut self.region,
+        ];
+        for field in fields {
+            let Some(value) = field else { continue };
+            let cleaned: String = value
+                .chars()
+                .filter(|character| {
+                    !matches!(
+                        *character,
+                        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
+                    )
+                })
+                .collect();
+            value.clear();
+            value.push_str(cleaned.trim());
+        }
+    }
+
     /// 管理端保存和签发前均只接受选定服务商要求的完整字段，拒绝无关密钥。
     pub fn valid_for(&self, provider: DomainAcmeProvider) -> bool {
         use DomainAcmeProvider::*;
