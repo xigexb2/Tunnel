@@ -187,6 +187,12 @@ DNS-01 首次保存或更换服务商时须提供[对应凭据](reference.md#acm
 
 公开业务路由的链路操作要求 `public.manage`，其他链路要求 `mappings.edit`。限速与断开均作用于指定的连接。 [链路接口契约](../../crates/tunnel-management/src/openapi/mappings/activity.rs) · [通知接口契约](../../crates/tunnel-management/src/openapi/notifications.rs) · [封禁规则接口契约](../../crates/tunnel-management/src/openapi/login_security.rs)
 
+### 连接活动日志
+
+活动日志接口提供历史连接的分页列表、单条详情和安全组范围查询。查询条件包括来源 IP 或 CIDR（例如 `192.168.0.0/16`）、时间范围、穿透业务、映射路径、协议、目标客户端或服务器直连、安全动作和连接状态。返回值包含来源地址及 GeoX 归属、发起/建立/断开时间、持续时长、上行和下行字节数、UDP 数据报数量、命中安全组规则和断开原因。被安全组拦截的请求也会返回，建立时间为空。
+
+活动日志遵循当前账号的映射和安全组权限。系统管理员可在系统设置中调整保留天数，默认 30 天。实际路径、请求参数、分页字段和权限以运行中的 `GET /api/v1/openapi.json` 为准。字段说明和控制台操作见[连接活动日志](activity-logs.md)。
+
 ## 恢复过期设备证书
 
 `POST /api/v1/clients/{id}/certificate/recover` 为当前账号所属且仍可接入的设备签发恢复 ZIP。设备的活动证书须已过期。请求要求 `clients.key` 和 `rotation.manage` 权限，每次操作都需通过凭据挑战提交本次双因素动态码或当前密码。成功响应为 `application/zip`，恢复证书在原设备完成双向认证后生效。设备不存在或不属于当前账号时返回 `404`。证书仍有效、设备禁止接入或证书代次变化时返回 `409`。 [证书恢复步骤](operations.md#证书轮换) · [接口契约](../../crates/tunnel-management/src/openapi/access.rs)

@@ -187,6 +187,12 @@ The backup API requires a signed-in system administrator. `GET /api/v1/system/ba
 
 Public route link changes require `public.manage`. Other link changes require `mappings.edit`. Limits and disconnects apply to the specified connection. [Active link API contract](../../crates/tunnel-management/src/openapi/mappings/activity.rs) · [Notification API contract](../../crates/tunnel-management/src/openapi/notifications.rs) · [Ban-rule API contract](../../crates/tunnel-management/src/openapi/login_security.rs)
 
+### Connection activity logs
+
+The activity-log API provides paginated history, single-record details, and security-group scoped queries. Filters include a source IP or CIDR such as `192.168.0.0/16`, a time range, tunnel business, mapping path, protocol, client or server-direct target, security action, and connection status. Responses include the source address and GeoX enrichment, start/establishment/disconnect times, duration, bytes in both directions, UDP datagram counts, matched security-group rules, and the close reason. Denied requests are included with an empty establishment time.
+
+Activity logs follow the signed-in account's mapping and security-group permissions. System administrators can change the retention period in System Settings. The default is 30 days. Use `GET /api/v1/openapi.json` from the running server for exact paths, request fields, pagination, and permissions. See [Connection activity logs](activity-logs.md) for field and console details.
+
 ## Recover an expired device certificate
 
 `POST /api/v1/clients/{id}/certificate/recover` issues a recovery ZIP for a device owned by the signed-in account that is still allowed to connect. Its active certificate must have expired. The request requires `clients.key` and `rotation.manage`. Submit a new credential challenge with the authenticator code or current password for each request. The successful response is `application/zip`. The certificate becomes active after mutual authentication by the original device. A missing device or one owned by another account returns `404`. A still-valid certificate, blocked access, or a changed certificate generation returns `409`. [Certificate recovery steps](operations.md#certificate-rotation) · [API contract](../../crates/tunnel-management/src/openapi/access.rs)

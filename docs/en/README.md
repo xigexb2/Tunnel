@@ -11,6 +11,7 @@ This documentation follows the current source. For a public release, use its tag
 | Configure business certificates and automatic renewal | [ACME issuers and advanced options](acme.md) · [Deploy business certificates](examples.md#deploy-business-certificates) |
 | Connect an official FRP client | [FRP setup](frp.md) |
 | Check runtime state, rotate certificates, or restore a backup | [Operations and recovery](operations.md) · [FAQ](faq.md) |
+| Query connection activity and security-group audit records | [Connection activity logs](activity-logs.md) · [Features](features.md#monitoring) |
 | Look up ports, settings, and the request contract | [Configuration and command reference](reference.md) · [Management API](management-api.md) |
 | Build locally, verify behavior, and locate source code | [Build from source](build.md) |
 | Connect an official Neutrino Proxy client | [Neutrino Proxy setup](neutrino.md) |
