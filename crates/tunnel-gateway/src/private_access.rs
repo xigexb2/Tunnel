@@ -83,14 +83,13 @@ pub(super) async fn authorize_visit(
     else {
         return Ok(Err(DENIED));
     };
-    if state
-        .db
-        .route_access(&owner, path)
-        .await?
-        .is_some_and(|access| {
-            !access.allows_for(source, Some(request.protocol()), Some(local_port))
-        })
-    {
+    let policy = state.db.route_access(&owner, path).await?;
+    let (allowed, rule) = policy.as_ref().map_or((true, None), |access| {
+        let (action, rule) =
+            access.decision_for(source, Some(request.protocol()), Some(local_port));
+        (action == tunnel_storage::AccessAction::Allow, rule)
+    });
+    if !allowed {
         let kind = match request.kind {
             managed_visitors::Kind::Tcp => ActiveLinkKind::NativeTcp,
             managed_visitors::Kind::Udp => ActiveLinkKind::NativeUdp,
@@ -110,7 +109,7 @@ pub(super) async fn authorize_visit(
                 public_route: false,
                 can_limit: true,
             },
-            None,
+            rule.map(|index| format!("index:{index}")),
         );
         return Ok(Err("来源地址不在安全组允许范围内"));
     }

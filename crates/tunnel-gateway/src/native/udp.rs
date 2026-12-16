@@ -87,7 +87,11 @@ pub(super) async fn run(
                 }
                 // 来源判定、取消信号与新会话共享同一代路由
                 let current = route.borrow().clone();
-                if !current.allows_peer(peer.ip(), tunnel_storage::SecurityProtocol::Udp) {
+                let (allowed, rule) = current.access_decision(
+                    peer.ip(),
+                    tunnel_storage::SecurityProtocol::Udp,
+                );
+                if !allowed {
                     current.state.active_links.record_blocked(
                         ActiveLinkMetadata {
                             owner: current.owner.to_string(),
@@ -100,7 +104,7 @@ pub(super) async fn run(
                             public_route: false,
                             can_limit: true,
                         },
-                        None,
+                        rule.map(|index| format!("index:{index}")),
                     );
                     continue;
                 }

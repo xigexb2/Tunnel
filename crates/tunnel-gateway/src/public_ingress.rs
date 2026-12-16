@@ -213,18 +213,19 @@ impl PublicIngress {
     }
 
     async fn permits(&self, route: &PublicRoute, peer: IngressPeer) -> Result<bool> {
-        let allowed = self
+        let policy = self
             .state
             .db
             .route_access(&route.owner, &route.runtime_path())
-            .await?
-            .is_none_or(|access| {
-                access.allows_for(
-                    peer.source.ip(),
-                    Some(peer.protocol),
-                    Some(peer.actual_local_port),
-                )
-            });
+            .await?;
+        let (allowed, rule) = policy.as_ref().map_or((true, None), |access| {
+            let (action, rule) = access.decision_for(
+                peer.source.ip(),
+                Some(peer.protocol),
+                Some(peer.actual_local_port),
+            );
+            (action == tunnel_storage::AccessAction::Allow, rule)
+        });
         if !allowed {
             let kind = match route.config.kind {
                 PublicKind::Http => ActiveLinkKind::PublicHttp,
@@ -245,7 +246,7 @@ impl PublicIngress {
                     public_route: true,
                     can_limit: true,
                 },
-                None,
+                rule.map(|index| format!("index:{index}")),
             );
         }
         Ok(allowed)

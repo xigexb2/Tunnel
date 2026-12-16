@@ -340,8 +340,14 @@ impl Route {
     }
 
     fn allows_peer(&self, ip: IpAddr, protocol: SecurityProtocol) -> bool {
-        self.access
-            .as_ref()
-            .is_none_or(|access| access.allows_for(ip, Some(protocol), self.mapping.port))
+        self.access_decision(ip, protocol).0
+    }
+
+    /// 返回来源准入结果及命中的安全组规则索引。
+    fn access_decision(&self, ip: IpAddr, protocol: SecurityProtocol) -> (bool, Option<usize>) {
+        self.access.as_ref().map_or((true, None), |access| {
+            let (action, rule) = access.decision_for(ip, Some(protocol), self.mapping.port);
+            (action == tunnel_storage::AccessAction::Allow, rule)
+        })
     }
 }
