@@ -98,6 +98,19 @@ impl PublicIngress {
             }
         };
         let provider = persisted.config.member(index).0;
+        let security_rule = self
+            .state
+            .db
+            .route_access(&route.owner, &path)
+            .await?
+            .and_then(|access| {
+                let (_, rule) = access.decision_for(
+                    route.peer.source.ip(),
+                    Some(route.peer.protocol),
+                    Some(route.peer.actual_local_port),
+                );
+                rule.map(|index| format!("index:{index}"))
+            });
         let attribution = self
             .state
             .history
@@ -112,9 +125,11 @@ impl PublicIngress {
             provider: Some(provider.into()),
             visitor: None,
             target: None,
+            security_rule,
             public_route: true,
             can_limit: true,
         });
+        link.as_ref().map(ActiveLink::establish);
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (complete, completion) = oneshot::channel();
         let close_peer = bound.transport() == Some(RelayProtocol::Kcp);

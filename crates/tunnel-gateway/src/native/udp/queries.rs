@@ -46,6 +46,8 @@ pub(super) async fn forward_queries(
         let attribution = route.relay_traffic(member, bound.generation()).await;
         let bandwidth = &mut bandwidths[member];
         let provider = route.backends.provider(route, member);
+        let (_, security_rule) =
+            route.access_decision(flow.peer.ip(), tunnel_storage::SecurityProtocol::Udp);
         let link = route.state.active_links.register(ActiveLinkMetadata {
             owner: route.owner.to_string(),
             path: route.mapping.path.clone(),
@@ -55,9 +57,11 @@ pub(super) async fn forward_queries(
             provider: Some(provider.into()),
             visitor: None,
             target: Some(route.mapping.target.clone()),
+            security_rule: security_rule.map(|index| format!("index:{index}")),
             public_route: false,
             can_limit: true,
         });
+        link.as_ref().map(ActiveLink::establish);
         let limiter = BandwidthLimiter::default();
         let mut override_bandwidth =
             limiter.connection_with_override(None, link.as_ref().map(ActiveLink::bandwidth));

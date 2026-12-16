@@ -164,6 +164,18 @@ where
                 .all(|target| target.transport() == Some(*protocol))
         });
     let provider = (targets.len() == 1).then(|| targets[0].provider.clone());
+    let security_rule = state
+        .db
+        .route_access(&route.owner, &route.runtime_path())
+        .await?
+        .and_then(|access| {
+            let (_, rule) = access.decision_for(
+                peer.ip(),
+                Some(tunnel_storage::SecurityProtocol::from(route.config.kind)),
+                route.config.listen_port,
+            );
+            rule.map(|index| format!("index:{index}"))
+        });
     let link = state.active_links.register(ActiveLinkMetadata {
         owner: route.owner.clone(),
         path: route.runtime_path(),
@@ -177,9 +189,11 @@ where
         provider,
         visitor: None,
         target: None,
+        security_rule,
         public_route: true,
         can_limit: true,
     });
+    link.as_ref().map(ActiveLink::establish);
     let limiter = BandwidthLimiter::default();
     let mut bandwidth =
         limiter.connection_with_override(None, link.as_ref().map(ActiveLink::bandwidth));

@@ -114,6 +114,7 @@ pub(super) async fn visit(
         owner,
         grant_expiry,
         managed_life,
+        security_rule,
     } = selected;
     let selected_path = &mapping.path;
     let business_addresses = managed_life.business_addresses(request.peer);
@@ -218,9 +219,11 @@ pub(super) async fn visit(
                 provider: Some(mapping.provider.clone()),
                 visitor: Some(device.id.clone()),
                 target: Some(mapping.target.clone()),
+                security_rule,
                 public_route: false,
                 can_limit: true,
             });
+            link.as_ref().map(ActiveLink::establish);
             let metrics = FlowMetrics::new(&account, &traffic, &attribution).with_link(link.as_ref());
             if let Some((p2p, attempt, fingerprint)) = fallback {
                 p2p.relay_ready(attempt, &owner, path, &device.id, fingerprint);

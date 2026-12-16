@@ -244,6 +244,7 @@ impl PublicIngress {
                     provider: None,
                     visitor: None,
                     target: None,
+                    security_rule: None,
                     public_route: true,
                     can_limit: true,
                 },

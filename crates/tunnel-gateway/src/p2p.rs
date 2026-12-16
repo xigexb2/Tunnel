@@ -166,6 +166,7 @@ impl P2pIngress {
             owner,
             grant_expiry,
             managed_life,
+            security_rule: _,
         } = match authorize_visit(
             state,
             (&visitor.device, &visitor.certificate),

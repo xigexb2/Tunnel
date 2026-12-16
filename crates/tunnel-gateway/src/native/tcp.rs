@@ -87,7 +87,7 @@ async fn forward(
         _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         _ = revoked.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         result = async {
-            let (bound, member, quota, source) = tokio::select! {
+            let (bound, member, quota, source, security_rule) = tokio::select! {
                 biased;
                 _ = admission.changed() => return Ok(()),
                 result = async {
@@ -104,6 +104,7 @@ async fn forward(
                                 provider: None,
                                 visitor: None,
                                 target: Some(route.mapping.target.clone()),
+                                security_rule: None,
                                 public_route: false,
                                 can_limit: true,
                             },
@@ -120,7 +121,7 @@ async fn forward(
                     let addresses = Some((source, destination));
                     let (bound, member) = route.backends.dial::<TcpStream>(&route, addresses, None).await
                         .inspect_err(|_| route.traffic.record_failed_attempt())?;
-                    Ok(Some((bound, member, quota, source)))
+                    Ok(Some((bound, member, quota, source, rule)))
                 } => match result? { Some(accepted) => accepted, None => return Ok(()) },
             };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
@@ -136,9 +137,11 @@ async fn forward(
                 provider: Some(provider.into()),
                 visitor: None,
                 target: Some(route.mapping.target.clone()),
+                security_rule: security_rule.map(|index| format!("index:{index}")),
                 public_route: false,
                 can_limit: true,
             });
+            link.as_ref().map(ActiveLink::establish);
             let bandwidth = route.bandwidth.connection_with_override(
                 defaults.as_deref(),
                 link.as_ref().map(ActiveLink::bandwidth),

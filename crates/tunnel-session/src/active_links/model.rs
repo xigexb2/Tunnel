@@ -38,6 +38,8 @@ pub struct ActiveLinkMetadata {
     pub visitor: Option<String>,
     /// 目标地址或目标客户端标识，无法从入口确定时为空。
     pub target: Option<String>,
+    /// 当前准入决策命中的安全组规则索引。
+    pub security_rule: Option<String>,
     pub can_limit: bool,
     pub public_route: bool,
 }

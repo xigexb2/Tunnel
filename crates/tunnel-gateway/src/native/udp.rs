@@ -102,6 +102,7 @@ pub(super) async fn run(
                             provider: None,
                             visitor: None,
                             target: Some(current.mapping.target.clone()),
+                            security_rule: None,
                             public_route: false,
                             can_limit: true,
                         },
@@ -185,6 +186,8 @@ async fn forward_session(
     queue: &mut mpsc::Receiver<Vec<u8>>,
     quota: FlowQuota<'_>,
 ) -> Result<()> {
+    let (_, security_rule) =
+        route.access_decision(flow.peer.ip(), tunnel_storage::SecurityProtocol::Udp);
     let (bound, member) = open_work(route, flow, None).await?;
     let provider = route.backends.provider(route, member);
     let defaults = route.provider_limits(member).await;
@@ -198,9 +201,11 @@ async fn forward_session(
         provider: Some(provider.into()),
         visitor: None,
         target: Some(route.mapping.target.clone()),
+        security_rule: security_rule.map(|index| format!("index:{index}")),
         public_route: false,
         can_limit: true,
     });
+    link.as_ref().map(ActiveLink::establish);
     let mut bandwidth = route.bandwidth.connection_with_override(
         defaults.as_deref(),
         link.as_ref().map(ActiveLink::bandwidth),

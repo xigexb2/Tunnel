@@ -18,6 +18,7 @@ pub(super) struct VisitAuthorization {
     pub(super) owner: String,
     pub(super) grant_expiry: Option<i64>,
     pub(super) managed_life: VisitorLife,
+    pub(super) security_rule: Option<String>,
 }
 
 impl VisitRequest {
@@ -107,6 +108,7 @@ pub(super) async fn authorize_visit(
                 provider: Some(mapping.provider.clone()),
                 visitor: Some(device.id.clone()),
                 target: Some(mapping.target.clone()),
+                security_rule: None,
                 public_route: false,
                 can_limit: true,
             },
@@ -119,6 +121,7 @@ pub(super) async fn authorize_visit(
         owner,
         grant_expiry,
         managed_life,
+        security_rule: rule.map(|index| format!("index:{index}")),
     }))
 }
 

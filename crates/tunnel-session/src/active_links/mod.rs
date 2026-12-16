@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    future::pending,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -16,6 +15,7 @@ use uuid::Uuid;
 use crate::history::now_ms;
 use crate::{ActivityEvent, ActivityPhase, ActivityRecorder};
 
+mod link;
 mod model;
 pub use model::{
     ActiveLinkFilter, ActiveLinkKind, ActiveLinkMetadata, ActiveLinkPage, ActiveLinkSnapshot,
@@ -40,7 +40,7 @@ impl Default for ActiveLinks {
 }
 
 #[derive(Default)]
-struct Registry {
+pub(super) struct Registry {
     next: u64,
     entries: HashMap<Uuid, Arc<Entry>>,
     owners: HashMap<String, BTreeMap<u64, Arc<Entry>>>,
@@ -52,6 +52,7 @@ struct Entry {
     metadata: ActiveLinkMetadata,
     started_at_ms: i64,
     started: Instant,
+    established_at_ms: std::sync::atomic::AtomicI64,
     active_ms: AtomicU64,
     bytes_up: AtomicU64,
     bytes_down: AtomicU64,
@@ -90,6 +91,7 @@ impl ActiveLinks {
             metadata,
             started_at_ms: now_ms(),
             started: Instant::now(),
+            established_at_ms: std::sync::atomic::AtomicI64::new(-1),
             active_ms: AtomicU64::new(0),
             bytes_up: AtomicU64::new(0),
             bytes_down: AtomicU64::new(0),
@@ -111,7 +113,6 @@ impl ActiveLinks {
             entry,
         };
         link.emit(ActivityPhase::Opened, None);
-        link.emit(ActivityPhase::Established, None);
         Some(link)
     }
 
@@ -240,6 +241,10 @@ impl ActiveLinks {
     }
 }
 
+pub(super) fn lock(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
+    registry.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Registry {
     fn owned(&self, owner: &str, id: Uuid) -> Option<&Arc<Entry>> {
         self.entries
@@ -296,131 +301,4 @@ impl Entry {
             closing: *self.close.borrow(),
         }
     }
-}
-
-impl ActiveLink {
-    pub fn bandwidth(&self) -> &ProviderBandwidth {
-        &self.entry.bandwidth
-    }
-
-    pub fn subscribe_bandwidth(&self) -> watch::Receiver<DeviceBandwidthLimits> {
-        self.entry.bandwidth_change.subscribe()
-    }
-
-    /// 转发两端可各自等待同一次关闭操作。
-    pub fn subscribe_close(&self) -> watch::Receiver<bool> {
-        self.entry.close.subscribe()
-    }
-
-    pub async fn closed(&self) {
-        let _ = self.subscribe_close().wait_for(|closing| *closing).await;
-    }
-
-    pub async fn wait_closed(link: Option<&Self>) {
-        match link {
-            Some(link) => link.closed().await,
-            None => pending().await,
-        }
-    }
-
-    /// 入向记录访问端到目标的数据量，出向记录目标返回的数据量
-    pub fn record(&self, bytes: usize, upload: bool) {
-        self.record_with_kind(bytes, upload, false);
-    }
-
-    /// 记录字节与可选的数据报数量。
-    pub fn record_with_kind(&self, bytes: usize, upload: bool, datagram: bool) {
-        if bytes == 0 {
-            return;
-        }
-        let entry = &self.entry;
-        let counter = if upload {
-            &entry.bytes_up
-        } else {
-            &entry.bytes_down
-        };
-        counter.fetch_add(bytes as u64, Ordering::Relaxed);
-        if datagram {
-            let counter = if upload {
-                &entry.datagrams_up
-            } else {
-                &entry.datagrams_down
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
-        self.mark_activity();
-    }
-
-    /// 汇总端侧累计值，延迟或重复的观测保持计数单调。
-    pub fn record_totals(&self, up: u64, down: u64) {
-        let entry = &self.entry;
-        let old_up = entry.bytes_up.fetch_max(up, Ordering::Relaxed);
-        let old_down = entry.bytes_down.fetch_max(down, Ordering::Relaxed);
-        if up > old_up || down > old_down {
-            self.mark_activity();
-        }
-    }
-
-    fn mark_activity(&self) {
-        let entry = &self.entry;
-        entry.active_ms.fetch_max(
-            entry.started.elapsed().as_millis() as u64,
-            Ordering::Relaxed,
-        );
-    }
-
-    fn emit(&self, phase: ActivityPhase, close_reason: Option<String>) {
-        let entry = &self.entry;
-        let now = now_ms();
-        let duration_ms = entry.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        let disconnected = matches!(phase, ActivityPhase::Closed | ActivityPhase::Blocked);
-        entry.recorder.record(ActivityEvent {
-            id: entry.id,
-            phase,
-            owner: entry.metadata.owner.clone(),
-            path: entry.metadata.path.clone(),
-            kind: entry.metadata.kind,
-            transport: entry.metadata.transport,
-            peer: entry.metadata.peer,
-            provider: entry.metadata.provider.clone(),
-            visitor: entry.metadata.visitor.clone(),
-            target: entry.metadata.target.clone(),
-            public_route: entry.metadata.public_route,
-            happened_at_ms: now,
-            started_at_ms: entry.started_at_ms,
-            established_at_ms: matches!(phase, ActivityPhase::Established | ActivityPhase::Closed)
-                .then_some(entry.started_at_ms),
-            disconnected_at_ms: disconnected.then_some(now),
-            duration_ms: disconnected.then_some(duration_ms),
-            bytes_up: entry.bytes_up.load(Ordering::Relaxed),
-            bytes_down: entry.bytes_down.load(Ordering::Relaxed),
-            datagrams_up: entry.datagrams_up.load(Ordering::Relaxed),
-            datagrams_down: entry.datagrams_down.load(Ordering::Relaxed),
-            security_action: Some("allow".to_owned()),
-            security_rule: None,
-            close_reason,
-        });
-    }
-}
-
-impl Drop for ActiveLink {
-    fn drop(&mut self) {
-        self.emit(ActivityPhase::Closed, Some("connection_closed".to_owned()));
-        let Some(registry) = self.registry.upgrade() else {
-            return;
-        };
-        let mut registry = lock(&registry);
-        registry.entries.remove(&self.entry.id);
-        let owner = &self.entry.metadata.owner;
-        if let Some(entries) = registry.owners.get_mut(owner) {
-            entries.remove(&self.entry.order);
-            if entries.is_empty() {
-                registry.owners.remove(owner);
-            }
-        }
-    }
-}
-
-fn lock(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
-    registry.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -14,7 +14,7 @@ use tunnel_protocol::{
     p2p::{NEGOTIATION_BUDGET, SESSION_SECONDS},
     relay_protocol::RelayProtocol,
 };
-use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, P2pFailure, State};
+use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata, P2pFailure, State};
 use tunnel_storage::Mapping;
 use uuid::Uuid;
 
@@ -205,9 +205,11 @@ impl P2pIngress {
             provider: Some(mapping.provider.clone()),
             visitor: Some(peers[0].device.clone()),
             target: Some(mapping.target.clone()),
+            security_rule: None,
             can_limit: provider.link_bandwidth,
             public_route: false,
         });
+        active.as_ref().map(ActiveLink::establish);
         tracing::info!(access_id = %id, "XTCP 直连已提交");
         traffic::run(
             state,
