@@ -26,7 +26,6 @@ const statuses = [
 const page = ref<ActivityPage>()
 const displayed = ref<ActivityRow>()
 const active = ref<ActivityQuery>()
-const cursorHistory = ref<(string | undefined)[]>([undefined])
 const pageIndex = ref(0)
 const pageSize = ref(20)
 const loading = ref(false)
@@ -74,14 +73,12 @@ function mappingLabel(row: ActivityRow) {
   return row.mapping_label || row.mapping_path || row.public_route || '—'
 }
 
-async function load(target = 0, cursor?: string, submitted = query()) {
+async function load(target = 0, submitted = query()) {
   if (loading.value) return
   loading.value = true
   error.value = ''
   try {
-    const result = await loadActivity({ ...submitted, cursor }, lifetime.signal)
-    if (target === 0) cursorHistory.value = [undefined]
-    else cursorHistory.value[target] = cursor
+    const result = await loadActivity({ ...submitted, page: target + 1 }, lifetime.signal)
     page.value = result
     active.value = submitted
     pageIndex.value = target
@@ -91,18 +88,17 @@ async function load(target = 0, cursor?: string, submitted = query()) {
     loading.value = false
   }
 }
-function search() { void load(0, undefined, query()) }
-function refresh() { void load(pageIndex.value, cursorHistory.value[pageIndex.value], active.value ?? query()) }
+function search() { void load(0, query()) }
+function refresh() { void load(pageIndex.value, active.value ?? query()) }
 function move(direction: -1 | 1) {
   const target = pageIndex.value + direction
   if (target < 0 || !active.value) return
-  if (direction < 0) return void load(target, cursorHistory.value[target], active.value)
-  const cursor = page.value?.next_cursor
-  if (page.value?.has_more && cursor) void load(target, cursor, active.value)
+  if (direction < 0) return void load(target, active.value)
+  if (page.value?.has_more) void load(target, active.value)
 }
 function resize(size: number) {
   pageSize.value = size
-  void load(0, undefined, query())
+  void load(0, query())
 }
 function reset() {
   Object.assign(filters, { sourceIp: '', cidr: '', from: '', until: '', securityAction: undefined, status: undefined, mappingPath: '' })

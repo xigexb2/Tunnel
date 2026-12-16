@@ -42,7 +42,7 @@ export type ActivityRow = {
   status: ActivityStatus
   close_reason?: string | null
 }
-export type ActivityPage = { rows: ActivityRow[]; has_more: boolean; next_cursor?: string | null }
+export type ActivityPage = { rows: ActivityRow[]; items?: ActivityRow[]; total: number; page: number; page_size: number; has_more: boolean }
 export type ActivityQuery = {
   source_ip?: string
   cidr?: string
@@ -53,11 +53,11 @@ export type ActivityQuery = {
   mapping_path?: string
   security_group_id?: string
   page_size: number
-  cursor?: string
+  page?: number
 }
 
 export function loadActivity(query: ActivityQuery, signal?: AbortSignal) {
-  const params = new URLSearchParams({ page: '1', page_size: String(query.page_size) })
+  const params = new URLSearchParams({ page: String(query.page ?? 1), page_size: String(query.page_size) })
   if (query.source_ip) params.set('source_ip', query.source_ip)
   if (query.cidr) params.set('source_cidr', query.cidr)
   if (query.security_action) params.set('security_action', query.security_action)
@@ -66,7 +66,6 @@ export function loadActivity(query: ActivityQuery, signal?: AbortSignal) {
   if (query.security_group_id) params.set('security_group_id', query.security_group_id)
   if (query.from != null) params.set('from', String(query.from))
   if (query.until != null) params.set('to', String(query.until))
-  if (query.cursor) params.set('cursor', query.cursor)
   return api<ActivityPage>('/history/activities?' + params, 'GET', undefined, signal)
 }
 
