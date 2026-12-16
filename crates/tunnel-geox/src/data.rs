@@ -1,6 +1,6 @@
 //! 校验完整数据代次，并提供可用于连接路径的只读匹配快照。
 
-use crate::{GeoSelector, dat, settings::FILES};
+use crate::{GeoSelector, IpInformation, dat, settings::FILES};
 use anyhow::{Context, Result, ensure};
 use maxminddb::{Reader, geoip2};
 use std::{collections::HashMap, net::IpAddr, sync::Arc};
@@ -125,6 +125,51 @@ impl GeoSnapshot {
             .decode::<geoip2::Asn>()
             .ok()??;
         result.autonomous_system_number
+    }
+
+    /// 查询来源地址的国家、ASN 与网络组织信息，适合写入活动日志。
+    pub fn ip_information(&self, address: IpAddr) -> IpInformation {
+        if !self.enabled {
+            return IpInformation::default();
+        }
+        let Some(data) = self.data.as_ref() else {
+            return IpInformation::default();
+        };
+        let ip = address.to_canonical();
+        let country = data
+            .country
+            .lookup(ip)
+            .ok()
+            .and_then(|result| result.decode::<geoip2::Country>().ok().flatten());
+        let asn = data
+            .asn
+            .lookup(ip)
+            .ok()
+            .and_then(|result| result.decode::<geoip2::Asn>().ok().flatten());
+        IpInformation {
+            country_code: country.as_ref().and_then(|value| {
+                value
+                    .country
+                    .iso_code
+                    .or(value.registered_country.iso_code)
+                    .map(str::to_owned)
+            }),
+            country_name: country.as_ref().and_then(|value| {
+                value
+                    .country
+                    .names
+                    .simplified_chinese
+                    .or(value.country.names.english)
+                    .or(value.registered_country.names.simplified_chinese)
+                    .or(value.registered_country.names.english)
+                    .map(str::to_owned)
+            }),
+            asn: asn
+                .as_ref()
+                .and_then(|value| value.autonomous_system_number),
+            organization: asn
+                .and_then(|value| value.autonomous_system_organization.map(str::to_owned)),
+        }
     }
 
     /// 判断地址是否匹配，无法得出结果时返回空值。启用状态下，局域网规则可独立于数据批次匹配

@@ -75,6 +75,19 @@ pub struct Status {
     pub ready: bool,
 }
 
+/// 来源地址的 GeoX 归属信息。数据库缺少对应记录时字段保持为空。
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct IpInformation {
+    /// ISO 3166-1 alpha-2 国家代码。
+    pub country_code: Option<String>,
+    /// 优先使用简体中文国家名称，其次使用英文名称。
+    pub country_name: Option<String>,
+    /// 自治系统编号。
+    pub asn: Option<u32>,
+    /// ASN 注册组织，可作为运营商或网络组织名称展示。
+    pub organization: Option<String>,
+}
+
 /// 供管理端一次读取的 GeoX 策略与状态
 #[derive(Serialize)]
 pub struct View {
