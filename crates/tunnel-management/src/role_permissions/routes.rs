@@ -261,6 +261,15 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "history/traffic/exports"
         | "history/traffic/exports/{id}"
         | "history/traffic/exports/{id}/download" => Any(&["traffic.export"]),
+        // 连接活动日志按流量、映射和安全组页面授权读取，避免新增独立权限点导致旧角色看不到日志。
+        "history/activity"
+        | "history/activities"
+        | "history/activity/{id}"
+        | "security-groups/{id}/activity"
+        | "security-groups/{id}/activities" => {
+            Any(&["page.traffic", "page.mappings", "page.public", "page.security"])
+        }
+        "activity/settings" => Any(&["page.traffic"]),
         "history/audit" => Any(&["page.audit"]),
         "history/configuration" => Any(&["page.configurationHistory"]),
         "jobs" | "jobs/runs" => Any(&["page.jobs"]),
