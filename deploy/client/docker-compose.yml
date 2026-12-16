@@ -12,6 +12,8 @@ services:
       TUNNEL_CLIENT_ENDPOINT:
       TUNNEL_CLIENT_WEB_ENDPOINT:
       TUNNEL_CLIENT_KEY:
+      # 根证书领证模式必填，指向只读挂载的公开根证书。
+      TUNNEL_CLIENT_ROOT: /app/cert/root.pem
       # 可选。额外中继使用逗号分隔。反向代理使用 443 时须显式填写 :443。
       TUNNEL_CLIENT_RELAY_ENDPOINT:
       TUNNEL_CLIENT_RELAY_ENDPOINTS:
@@ -19,3 +21,5 @@ services:
       # 用根证书领证时只复制公开的 root.pem，禁止挂载服务端根私钥。
       - ./cert:/app/cert:ro
       - ./data:/app/data
+      # 文件日志需要由容器用户 10001 写入，启动前请将宿主机目录设为该用户所有。
+      - ./logs:/app/logs

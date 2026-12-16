@@ -116,10 +116,10 @@ Use `--acme-staging` or `TUNNEL_ACME_STAGING=true` in an isolated test deploymen
 
 ### Client
 
-1. Add a client in the console and obtain its registration key. Download the certificate ZIP. Run `mkdir -p cert` in the client deployment directory, then extract `client.pem`, `client.key`, and `tunnel-ca.pem` into it.
+1. Add a client in the console and obtain its registration key. The native deployment bundle from **Configuration and certificates** uses root-based enrollment and contains only the public `cert/root.pem` plus the configuration file. After startup, the client uses the registration key from `.env` to request its device certificate over HTTP/3 and stores the identity in `data/`. For pre-issued PEM credentials, download the certificate ZIP from **Native certificate rotation**, then extract `client.pem`, `client.key`, and `tunnel-ca.pem` into `cert/`.
 
    ```sh
-   sudo install -d -m 0700 -o 10001 -g 10001 data
+   sudo install -d -m 0700 -o 10001 -g 10001 data logs
    chmod 0644 cert/client.pem cert/tunnel-ca.pem
    sudo chown 10001:10001 cert/client.key
    sudo chmod 0600 cert/client.key

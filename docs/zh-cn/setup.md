@@ -95,7 +95,7 @@ server run --root-ca-pem-path /srv/ca/root.pem --root-ca-key-path /srv/keys/root
 3. 在 `client.yml` 设置 `endpoint: tls://api.tunnel.example.com`、`web_endpoint: https://api.tunnel.example.com` 和登记密钥 `client_key`，或通过 `TUNNEL_CLIENT_KEY` 提供密钥。运行 `client --config ./client.yml run`。
 4. 客户端用预置的根证书验证网关，在本机生成 ML-DSA-87 私钥和 CSR，并通过直连 HTTP/3 领取证书和传输口令。随后通过 `9651/TCP` 建立双向 TLS 控制连接。在管理台确认客户端上线。 [配置参考](reference.md#客户端配置)
 
-也可在客户端详情的「证书」页下载预签发的证书 ZIP，将 `client.pem`、`client.key` 和 `tunnel-ca.pem` 解压到 `cert/`，并通过三个 PEM 配置项部署。证书从签发起最长有效 24 小时。Linux 将 `client.key` 设为 `0600`，容器内由 UID `10001` 读取。MQTT 接入使用这套 PEM 部署方式。 [容器部署](../../deploy/README.md#客户端)
+客户端详情「配置与证书」中的原生部署包采用根证书领证模式，通常只包含公开的 `cert/root.pem` 和配置文件。启动后客户端使用登记密钥通过 HTTP/3 自动申请设备证书，并将身份保存到 `data/`。也可在「原生证书轮换」页下载预签发的证书 ZIP，将 `client.pem`、`client.key` 和 `tunnel-ca.pem` 解压到 `cert/`，并通过三个 PEM 配置项部署。证书从签发起最长有效 24 小时。Linux 将 `client.key` 设为 `0600`，容器内由 UID `10001` 读取。MQTT 接入使用这套 PEM 部署方式。 [容器部署](../../deploy/README.md#客户端)
 
 客户端证书默认每 6 小时轮换，客户端在线后执行。用户保存过的轮换策略按所设的到期提前量执行。
 

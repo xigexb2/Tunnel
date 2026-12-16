@@ -222,6 +222,9 @@ onScopeDispose(() => { lifetime.abort(); clearPreview() })
         <FrpProxyFields v-if="kind === 'frp'" v-model="proxies" />
       </a-form>
       <a-alert v-if="unavailable" type="warning" show-icon message="当前协议没有启用的接入方式，请检查系统兼容客户端设置。" />
+      <a-alert v-if="kind === 'native' && !mqtt" type="info" show-icon
+        message="原生客户端部署包只包含公开的 root.pem。客户端启动后会使用配置中的登记密钥通过 HTTP/3 自动申请设备证书，并将身份保存在 data/ 中。"
+        description="如果需要预签发证书文件，请在“原生证书轮换”页下载客户端证书 ZIP。请勿把服务端 root.key 放到客户端。" />
       <a-space v-if="mqtt && kind === 'native'" wrap>
         <span>部署包沿用所选中继的 Broker 连接方式。隧道内的业务数据始终使用 PQC TLS 加密。</span>
         <a-button type="primary" @click="emit('mqttCertificate')">打开 MQTT 证书部署包</a-button>

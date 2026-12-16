@@ -116,10 +116,10 @@ location ^~ /.well-known/acme-challenge/ {
 
 ### 客户端
 
-1. 在管理台添加客户端并获取登记密钥，下载证书 ZIP。在客户端部署目录执行 `mkdir -p cert`，再将 `client.pem`、`client.key` 和 `tunnel-ca.pem` 解压到 `cert/`。
+1. 在管理台添加客户端并获取登记密钥。客户端详情「配置与证书」中的原生客户端部署包采用根证书领证模式，ZIP 内只有公开的 `cert/root.pem` 和配置文件。启动后客户端使用 `.env` 中的登记密钥，通过 HTTP/3 自动申请设备证书，并将身份保存到 `data/`。需要预签发证书时，改在「原生证书轮换」页下载证书 ZIP，再将 `client.pem`、`client.key` 和 `tunnel-ca.pem` 解压到 `cert/`。
 
    ```sh
-   sudo install -d -m 0700 -o 10001 -g 10001 data
+   sudo install -d -m 0700 -o 10001 -g 10001 data logs
    chmod 0644 cert/client.pem cert/tunnel-ca.pem
    sudo chown 10001:10001 cert/client.key
    sudo chmod 0600 cert/client.key

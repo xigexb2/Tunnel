@@ -188,7 +188,7 @@ async fn main() -> Result<()> {
     let long_running = matches!(&cli.command, Command::Run(_));
     let default_log_path = tunnel_config::default_log_path(&data_path);
     let log_path = cli.log.path(&default_log_path).to_owned();
-    let log = cli.log.init(
+    let log = cli.log.init_best_effort(
         if long_running {
             "client.log"
         } else {
@@ -196,6 +196,7 @@ async fn main() -> Result<()> {
         },
         long_running,
         long_running.then_some(&default_log_path),
+        |directory| Ok(directory.to_owned()),
     )?;
     log.finish(execute(cli, &matches, data_path, log_path).await)
 }
