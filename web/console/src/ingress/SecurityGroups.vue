@@ -16,6 +16,7 @@ import SecurityRuleEditor from './SecurityRuleEditor.vue'
 import { parseSourceList, sourceHint } from '../security/source-rules'
 
 const props = defineProps<{ canConfigure: boolean; mappings: Mapping[] }>()
+const emit = defineEmits<{ activity: [groupId: string] }>()
 const resources = ref<SecurityResources>()
 const dialog = ref<'edit' | 'preview' | 'binding'>()
 const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace' }>()
@@ -269,6 +270,7 @@ function refreshAfterAction() {
             <div class="security-row-actions">
               <SecurityGroupRowActions :busy="busy" :can-configure="canConfigure" :bound="groupsWithBindings.has(row.id)"
                 :enabled="row.enabled" @preview="openPreview(row)" @edit="openGroup(row)" @action="action => groupAction = { group: row, action }" />
+              <a-button size="small" type="link" @click="emit('activity', row.id)">活动</a-button>
             </div>
           </template>
         </vxe-column>

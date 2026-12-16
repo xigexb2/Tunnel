@@ -7,7 +7,7 @@ const props = defineProps<{ panel?: ConsolePanel; visiblePanels: ConsolePanel[];
 const emit = defineEmits<{ select: [panel: ConsolePanel]; expand: [] }>()
 const groups = [
   { title: '运行状态', icon: 'activity', items: [
-    ['overview', '运行概览', 'overview'], ['monitoring', '运维监控', 'activity'], ['diagnostics', '代理诊断', 'activity'], ['traffic', '历史流量', 'traffic'],
+    ['overview', '运行概览', 'overview'], ['monitoring', '运维监控', 'activity'], ['diagnostics', '代理诊断', 'activity'], ['traffic', '历史流量', 'traffic'], ['activity', '连接活动', 'history'],
   ] },
   { title: '客户端', icon: 'devices', items: [
     ['clients', '列表', 'devices'],
