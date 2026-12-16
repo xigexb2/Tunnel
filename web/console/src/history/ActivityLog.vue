@@ -140,7 +140,7 @@ onUnmounted(() => lifetime.abort())
         <a-descriptions-item label="来源 IP 归属">{{ display(displayed.ip_country) }} / {{ display(displayed.ip_region) }} / {{ display(displayed.ip_isp) }} / {{ display(displayed.ip_asn) }}</a-descriptions-item>
         <a-descriptions-item label="提供端 / 访问端">{{ display(displayed.provider_label || displayed.provider) }} / {{ display(displayed.visitor_label || displayed.visitor) }}</a-descriptions-item>
         <a-descriptions-item label="目标">{{ display(displayed.target) }}</a-descriptions-item>
-        <a-descriptions-item label="安全组规则">{{ display(displayed.security_rule_cidr) }} · {{ actionLabel(displayed.security_rule_action) }}<span v-if="displayed.security_rule_index != null"> · 第 {{ displayed.security_rule_index + 1 }} 条</span></a-descriptions-item>
+        <a-descriptions-item label="安全组规则">{{ display(displayed.security_rule_cidr) }} · {{ actionLabel(displayed.security_rule_action) }} · {{ display(displayed.security_protocol) }}<span v-if="displayed.security_port_start"> · 端口 {{ displayed.security_port_start }}<template v-if="displayed.security_port_end && displayed.security_port_end !== displayed.security_port_start">-{{ displayed.security_port_end }}</template></span><span v-if="displayed.security_rule_index != null"> · 第 {{ displayed.security_rule_index + 1 }} 条</span></a-descriptions-item>
         <a-descriptions-item label="发起时间">{{ activityDateTime(displayed.started_at) }}</a-descriptions-item>
         <a-descriptions-item label="建立时间">{{ activityDateTime(displayed.established_at) }}</a-descriptions-item>
         <a-descriptions-item label="断开时间">{{ activityDateTime(displayed.disconnected_at) }}</a-descriptions-item>

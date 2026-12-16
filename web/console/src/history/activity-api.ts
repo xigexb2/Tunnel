@@ -28,9 +28,9 @@ export type ActivityRow = {
   security_rule_index?: number | null
   security_rule_cidr?: string | null
   security_rule_action?: ActivitySecurityAction | null
-  security_rule_protocol?: string | null
-  security_rule_port_start?: number | null
-  security_rule_port_end?: number | null
+  security_protocol?: string | null
+  security_port_start?: number | null
+  security_port_end?: number | null
   started_at: number
   established_at?: number | null
   disconnected_at?: number | null
