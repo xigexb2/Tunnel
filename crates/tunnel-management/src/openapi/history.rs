@@ -1,6 +1,6 @@
 //! 历史流量和维护任务接口契约。
 
-use super::{Access, array, nullable, object, parameter, reference};
+use super::{Access, array, nullable, object, parameter, reference, uuid_schema};
 use serde_json::{Value, json};
 
 pub(super) fn register(document: &mut Value) {
@@ -108,6 +108,72 @@ pub(super) fn register(document: &mut Value) {
     ));
     filters.push(parameter("cursor", "query", false, json!({"type":"string","description":"传入上一页返回的 v2 next_cursor，并同时指定 limit。保持查询筛选、排序和授权范围"})));
     let paths = &mut document["paths"];
+    let activity_filters = vec![
+        parameter(
+            "source_ip",
+            "query",
+            false,
+            json!({"type":"string","description":"来源 IPv4 或 IPv6 地址"}),
+        ),
+        parameter(
+            "source_cidr",
+            "query",
+            false,
+            json!({"type":"string","description":"来源 CIDR，例如 192.168.0.0/16"}),
+        ),
+        parameter(
+            "from",
+            "query",
+            false,
+            json!({"type":"integer","format":"int64","minimum":0}),
+        ),
+        parameter(
+            "to",
+            "query",
+            false,
+            json!({"type":"integer","format":"int64","minimum":1}),
+        ),
+        parameter(
+            "security_action",
+            "query",
+            false,
+            json!({"type":"string","enum":["allow","deny"]}),
+        ),
+        parameter(
+            "status",
+            "query",
+            false,
+            json!({"type":"string","maxLength":16}),
+        ),
+        parameter(
+            "mapping_path",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128}),
+        ),
+        parameter("security_group_id", "query", false, uuid_schema()),
+        parameter(
+            "page",
+            "query",
+            false,
+            json!({"type":"integer","minimum":1,"default":1}),
+        ),
+        parameter(
+            "page_size",
+            "query",
+            false,
+            json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
+        ),
+    ];
+    paths["/history/activity"] = json!({"get":Access::Read.operation("activityLogs", "查询连接活动日志", &activity_filters, None, reference("ActivityPage"))});
+    paths["/history/activities"] = paths["/history/activity"].clone();
+    paths["/history/activity/{id}"] = json!({"get":Access::Read.operation("activityLog", "读取连接活动详情", &[parameter("id","path",true,uuid_schema())], None, reference("ActivityLog"))});
+    paths["/security-groups/{id}/activity"] = json!({"get":Access::Read.operation("securityGroupActivity", "查询经过安全组的连接活动", &[parameter("id","path",true,uuid_schema())], None, reference("ActivityPage"))});
+    paths["/security-groups/{id}/activities"] = paths["/security-groups/{id}/activity"].clone();
+    paths["/activity/settings"] = json!({
+        "get":Access::Read.operation("activityRetention", "读取连接活动日志保留设置", &[], None, reference("ActivityRetention")),
+        "put":Access::MaintenanceWrite.operation("saveActivityRetention", "保存连接活动日志保留天数", &[parameter("X-Xigexb-Request","header",true,json!({"type":"string","enum":["1"]}))], Some(object(&["retention_days"],json!({"retention_days":{"type":"integer","minimum":1,"maximum":3650}}))), reference("ActivityRetention"))
+    });
     paths["/history/traffic"] = json!({"get":Access::Read.operation("trafficHistory", "按时间窗口及资源维度查询流量", &filters, None, reference("TrafficReport"))});
     paths["/history/traffic.csv"] = json!({"get":export});
     background_exports(paths, Value::Object(properties), background_download);
@@ -217,6 +283,27 @@ pub(super) fn register(document: &mut Value) {
             "id":{"type":"string"},"job_id":{"type":"string"},"trigger_type":{"type":"string"},
             "scheduled_at":int,"started_at":int,"finished_at":int,"status":{"type":"string"},"result_text":{"type":"string"}
         }),
+    );
+    schemas["ActivityLog"] = object(
+        &[
+            "id",
+            "owner",
+            "mapping_path",
+            "source_ip",
+            "started_at",
+            "status",
+        ],
+        json!({
+            "id":uuid_schema(),"owner":{"type":"string"},"mapping_path":{"type":"string"},"mapping_label":{"type":"string"},"mapping_kind":{"type":"string"},"transport":{"type":"string"},"public_route":{"type":"string"},"provider":{"type":"string"},"provider_label":{"type":"string"},"visitor":{"type":"string"},"visitor_label":{"type":"string"},"target":{"type":"string"},"source_ip":{"type":"string"},"source_port":{"type":"integer"},"source_address":{"type":"string"},"ip_country":{"type":"string"},"ip_region":{"type":"string"},"ip_isp":{"type":"string"},"ip_asn":{"type":"string"},"security_group_id":{"type":"string"},"security_group_name":{"type":"string"},"security_action":{"type":"string","enum":["allow","deny"]},"security_rule_index":{"type":"integer"},"security_rule_cidr":{"type":"string"},"security_rule_action":{"type":"string"},"security_protocol":{"type":"string"},"security_port_start":{"type":"integer"},"security_port_end":{"type":"integer"},"started_at":{"type":"integer","format":"int64"},"established_at":{"type":["integer","null"],"format":"int64"},"disconnected_at":{"type":["integer","null"],"format":"int64"},"duration_ms":{"type":"integer","minimum":0},"bytes_up":{"type":"integer","minimum":0},"bytes_down":{"type":"integer","minimum":0},"datagrams_up":{"type":"integer","minimum":0},"datagrams_down":{"type":"integer","minimum":0},"status":{"type":"string"},"close_reason":{"type":"string"}
+        }),
+    );
+    schemas["ActivityPage"] = object(
+        &["rows", "items", "total", "page", "page_size", "has_more"],
+        json!({"rows":array("ActivityLog"),"items":array("ActivityLog"),"total":{"type":"integer","minimum":0},"page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":100},"has_more":{"type":"boolean"}}),
+    );
+    schemas["ActivityRetention"] = object(
+        &["retention_days", "unit"],
+        json!({"retention_days":{"type":"integer","minimum":1,"maximum":3650},"unit":{"const":"day"},"default_days":{"type":"integer","const":30}}),
     );
 }
 

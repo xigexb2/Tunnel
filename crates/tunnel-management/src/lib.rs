@@ -20,6 +20,7 @@ use tunnel_session::State;
 mod account_access;
 mod accounts;
 pub mod acme;
+mod activity;
 mod appearance;
 pub use appearance::Appearance;
 pub mod backup;
@@ -203,6 +204,7 @@ pub fn router(
         .merge(acme::router())
         .merge(public_ingress::router())
         .merge(operation_history::routes())
+        .merge(activity::router())
         .merge(ssh_grants::router())
         .merge(system_logs::router());
     let router = role_permissions::attach(router, state.clone());
