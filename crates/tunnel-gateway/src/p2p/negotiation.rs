@@ -205,7 +205,7 @@ impl P2pIngress {
             provider: Some(mapping.provider.clone()),
             visitor: Some(peers[0].device.clone()),
             target: Some(mapping.target.clone()),
-            security_rule: None,
+            security_rule: negotiation.security_rule.clone(),
             can_limit: provider.link_bandwidth,
             public_route: false,
         });

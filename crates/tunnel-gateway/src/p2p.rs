@@ -62,6 +62,7 @@ struct Access<'a> {
 struct Negotiation<'a> {
     metrics: &'a Traffic,
     owner: &'a str,
+    security_rule: Option<String>,
     report_traffic: bool,
     replay_traffic: bool,
     select_path: bool,
@@ -166,7 +167,7 @@ impl P2pIngress {
             owner,
             grant_expiry,
             managed_life,
-            security_rule: _,
+            security_rule,
         } = match authorize_visit(
             state,
             (&visitor.device, &visitor.certificate),
@@ -230,6 +231,7 @@ impl P2pIngress {
         let mut negotiation = Negotiation {
             metrics: &metrics,
             owner: &owner,
+            security_rule,
             report_traffic: capabilities.report_traffic,
             replay_traffic: capabilities.replay_traffic,
             select_path: capabilities.select_path,
