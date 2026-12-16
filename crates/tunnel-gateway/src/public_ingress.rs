@@ -15,7 +15,7 @@ use crate::{ServerHooks, TrustedProxyPeers};
 use anyhow::{Result, ensure};
 use std::{net::SocketAddr, ops::Deref, sync::Arc};
 use tokio::sync::Semaphore;
-use tunnel_session::State;
+use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, State};
 use tunnel_storage::{PublicKind, PublicRoute, SecurityProtocol, normalize_public_host};
 
 pub use health::HealthSnapshot;
@@ -213,7 +213,7 @@ impl PublicIngress {
     }
 
     async fn permits(&self, route: &PublicRoute, peer: IngressPeer) -> Result<bool> {
-        Ok(self
+        let allowed = self
             .state
             .db
             .route_access(&route.owner, &route.runtime_path())
@@ -224,6 +224,30 @@ impl PublicIngress {
                     Some(peer.protocol),
                     Some(peer.actual_local_port),
                 )
-            }))
+            });
+        if !allowed {
+            let kind = match route.config.kind {
+                PublicKind::Http => ActiveLinkKind::PublicHttp,
+                PublicKind::Https => ActiveLinkKind::PublicHttps,
+                PublicKind::Tcpmux => ActiveLinkKind::TcpMux,
+                PublicKind::Ws => ActiveLinkKind::PublicWs,
+                PublicKind::Wss => ActiveLinkKind::PublicWss,
+            };
+            self.state.active_links.record_blocked(
+                ActiveLinkMetadata {
+                    owner: route.owner.clone(),
+                    path: route.runtime_path(),
+                    kind,
+                    transport: None,
+                    peer: Some(peer.source),
+                    provider: None,
+                    visitor: None,
+                    public_route: true,
+                    can_limit: true,
+                },
+                None,
+            );
+        }
+        Ok(allowed)
     }
 }

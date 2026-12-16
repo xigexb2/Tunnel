@@ -27,6 +27,7 @@ pub enum ActiveLinkKind {
 }
 
 /// 建立连接后由已授权的业务入口登记的元数据
+#[derive(Clone)]
 pub struct ActiveLinkMetadata {
     pub owner: String,
     pub path: String,

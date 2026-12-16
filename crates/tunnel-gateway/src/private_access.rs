@@ -3,7 +3,7 @@
 use anyhow::Result;
 use std::net::{IpAddr, SocketAddr};
 use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors};
-use tunnel_session::{State, VisitorLife};
+use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, State, VisitorLife};
 use tunnel_storage::{Client, Mapping, SecurityProtocol};
 use uuid::Uuid;
 
@@ -91,6 +91,27 @@ pub(super) async fn authorize_visit(
             !access.allows_for(source, Some(request.protocol()), Some(local_port))
         })
     {
+        let kind = match request.kind {
+            managed_visitors::Kind::Tcp => ActiveLinkKind::NativeTcp,
+            managed_visitors::Kind::Udp => ActiveLinkKind::NativeUdp,
+            managed_visitors::Kind::Stcp => ActiveLinkKind::Stcp,
+            managed_visitors::Kind::Sudp => ActiveLinkKind::Sudp,
+            managed_visitors::Kind::Xtcp => ActiveLinkKind::XtcpRelay,
+        };
+        state.active_links.record_blocked(
+            ActiveLinkMetadata {
+                owner: owner.clone(),
+                path: path.to_owned(),
+                kind,
+                transport: None,
+                peer: Some(SocketAddr::new(source, 0)),
+                provider: Some(mapping.provider.clone()),
+                visitor: Some(device.id.clone()),
+                public_route: false,
+                can_limit: true,
+            },
+            None,
+        );
         return Ok(Err("来源地址不在安全组允许范围内"));
     }
     Ok(Ok(VisitAuthorization {

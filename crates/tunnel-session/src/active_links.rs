@@ -14,6 +14,7 @@ use tunnel_transport::bandwidth::{DeviceBandwidthLimits, ProviderBandwidth};
 use uuid::Uuid;
 
 use crate::history::now_ms;
+use crate::{ActivityEvent, ActivityPhase, ActivityRecorder};
 
 mod model;
 pub use model::{
@@ -24,8 +25,19 @@ pub use model::{
 const CAPACITY: usize = 65_536;
 
 /// 按账号维护倒序分页索引，数据转发期间只访问活动守卫中的原子计数
-#[derive(Default)]
-pub struct ActiveLinks(Arc<Mutex<Registry>>);
+pub struct ActiveLinks {
+    registry: Arc<Mutex<Registry>>,
+    recorder: Arc<Mutex<Arc<dyn ActivityRecorder>>>,
+}
+
+impl Default for ActiveLinks {
+    fn default() -> Self {
+        Self {
+            registry: Arc::new(Mutex::new(Registry::default())),
+            recorder: Arc::new(Mutex::new(crate::activity::noop())),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Registry {
@@ -43,9 +55,12 @@ struct Entry {
     active_ms: AtomicU64,
     bytes_up: AtomicU64,
     bytes_down: AtomicU64,
+    datagrams_up: AtomicU64,
+    datagrams_down: AtomicU64,
     bandwidth: ProviderBandwidth,
     bandwidth_change: watch::Sender<DeviceBandwidthLimits>,
     close: watch::Sender<bool>,
+    recorder: Arc<dyn ActivityRecorder>,
 }
 
 /// 由业务转发任务持有至其结束，正常关闭、异常和取消均移除对应记录
@@ -58,12 +73,17 @@ impl ActiveLinks {
     /// 容量满时让调用方继续转发，待已登记连接退出后自动恢复记录新连接
     pub fn register(&self, metadata: ActiveLinkMetadata) -> Option<ActiveLink> {
         let id = Uuid::new_v4();
-        let mut registry = lock(&self.0);
+        let mut registry = lock(&self.registry);
         if registry.entries.len() >= CAPACITY || registry.entries.contains_key(&id) {
             return None;
         }
         let order = registry.next;
         registry.next = order.checked_add(1)?;
+        let recorder = self
+            .recorder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let entry = Arc::new(Entry {
             id,
             order,
@@ -73,9 +93,12 @@ impl ActiveLinks {
             active_ms: AtomicU64::new(0),
             bytes_up: AtomicU64::new(0),
             bytes_down: AtomicU64::new(0),
+            datagrams_up: AtomicU64::new(0),
+            datagrams_down: AtomicU64::new(0),
             bandwidth: ProviderBandwidth::default(),
             bandwidth_change: watch::Sender::new(DeviceBandwidthLimits::default()),
             close: watch::Sender::new(false),
+            recorder,
         });
         registry
             .owners
@@ -83,10 +106,52 @@ impl ActiveLinks {
             .or_default()
             .insert(order, Arc::clone(&entry));
         registry.entries.insert(id, Arc::clone(&entry));
-        Some(ActiveLink {
-            registry: Arc::downgrade(&self.0),
+        let link = ActiveLink {
+            registry: Arc::downgrade(&self.registry),
             entry,
-        })
+        };
+        link.emit(ActivityPhase::Opened, None);
+        link.emit(ActivityPhase::Established, None);
+        Some(link)
+    }
+
+    /// 替换活动记录接收端，替换后新连接使用新的接收端。
+    pub fn set_recorder(&self, recorder: Arc<dyn ActivityRecorder>) {
+        *self.recorder.lock().unwrap_or_else(PoisonError::into_inner) = recorder;
+    }
+
+    /// 记录未建立连接的安全组拦截事件。
+    pub fn record_blocked(&self, metadata: ActiveLinkMetadata, rule: Option<String>) {
+        let now = now_ms();
+        let id = Uuid::new_v4();
+        let event = ActivityEvent {
+            id,
+            phase: ActivityPhase::Blocked,
+            owner: metadata.owner,
+            path: metadata.path,
+            kind: metadata.kind,
+            transport: metadata.transport,
+            peer: metadata.peer,
+            provider: metadata.provider,
+            visitor: metadata.visitor,
+            public_route: metadata.public_route,
+            happened_at_ms: now,
+            started_at_ms: now,
+            established_at_ms: None,
+            disconnected_at_ms: Some(now),
+            duration_ms: Some(0),
+            bytes_up: 0,
+            bytes_down: 0,
+            datagrams_up: 0,
+            datagrams_down: 0,
+            security_action: Some("deny".to_owned()),
+            security_rule: rule,
+            close_reason: Some("security_group_denied".to_owned()),
+        };
+        self.recorder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(event);
     }
 
     /// 仅克隆本页的记录引用，锁外读取动态指标并组装返回结果
@@ -98,7 +163,7 @@ impl ActiveLinks {
         limit: usize,
     ) -> ActiveLinkPage {
         let keyword = filter.keyword.trim().to_ascii_lowercase();
-        let registry = lock(&self.0);
+        let registry = lock(&self.registry);
         let Some(entries) = registry.owners.get(owner) else {
             return ActiveLinkPage {
                 items: Vec::new(),
@@ -125,7 +190,7 @@ impl ActiveLinks {
     }
 
     pub fn get(&self, owner: &str, id: Uuid) -> Option<ActiveLinkSnapshot> {
-        let entry = lock(&self.0).owned(owner, id).cloned()?;
+        let entry = lock(&self.registry).owned(owner, id).cloned()?;
         Some(entry.snapshot())
     }
 
@@ -136,7 +201,7 @@ impl ActiveLinks {
         id: Uuid,
         limits: DeviceBandwidthLimits,
     ) -> ActiveLinkUpdate {
-        let registry = lock(&self.0);
+        let registry = lock(&self.registry);
         let Some(entry) = registry.owned(owner, id) else {
             return ActiveLinkUpdate::Missing;
         };
@@ -159,7 +224,7 @@ impl ActiveLinks {
 
     /// 只对所选的活动连接发送停止信号，重复提交可安全重试
     pub fn disconnect(&self, owner: &str, id: Uuid) -> bool {
-        let registry = lock(&self.0);
+        let registry = lock(&self.registry);
         let Some(entry) = registry.owned(owner, id) else {
             return false;
         };
@@ -257,6 +322,11 @@ impl ActiveLink {
 
     /// 入向记录访问端到目标的数据量，出向记录目标返回的数据量
     pub fn record(&self, bytes: usize, upload: bool) {
+        self.record_with_kind(bytes, upload, false);
+    }
+
+    /// 记录字节与可选的数据报数量。
+    pub fn record_with_kind(&self, bytes: usize, upload: bool, datagram: bool) {
         if bytes == 0 {
             return;
         }
@@ -267,6 +337,14 @@ impl ActiveLink {
             &entry.bytes_down
         };
         counter.fetch_add(bytes as u64, Ordering::Relaxed);
+        if datagram {
+            let counter = if upload {
+                &entry.datagrams_up
+            } else {
+                &entry.datagrams_down
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
         self.mark_activity();
     }
 
@@ -287,10 +365,43 @@ impl ActiveLink {
             Ordering::Relaxed,
         );
     }
+
+    fn emit(&self, phase: ActivityPhase, close_reason: Option<String>) {
+        let entry = &self.entry;
+        let now = now_ms();
+        let duration_ms = entry.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let disconnected = matches!(phase, ActivityPhase::Closed | ActivityPhase::Blocked);
+        entry.recorder.record(ActivityEvent {
+            id: entry.id,
+            phase,
+            owner: entry.metadata.owner.clone(),
+            path: entry.metadata.path.clone(),
+            kind: entry.metadata.kind,
+            transport: entry.metadata.transport,
+            peer: entry.metadata.peer,
+            provider: entry.metadata.provider.clone(),
+            visitor: entry.metadata.visitor.clone(),
+            public_route: entry.metadata.public_route,
+            happened_at_ms: now,
+            started_at_ms: entry.started_at_ms,
+            established_at_ms: matches!(phase, ActivityPhase::Established | ActivityPhase::Closed)
+                .then_some(entry.started_at_ms),
+            disconnected_at_ms: disconnected.then_some(now),
+            duration_ms: disconnected.then_some(duration_ms),
+            bytes_up: entry.bytes_up.load(Ordering::Relaxed),
+            bytes_down: entry.bytes_down.load(Ordering::Relaxed),
+            datagrams_up: entry.datagrams_up.load(Ordering::Relaxed),
+            datagrams_down: entry.datagrams_down.load(Ordering::Relaxed),
+            security_action: Some("allow".to_owned()),
+            security_rule: None,
+            close_reason,
+        });
+    }
 }
 
 impl Drop for ActiveLink {
     fn drop(&mut self) {
+        self.emit(ActivityPhase::Closed, Some("connection_closed".to_owned()));
         let Some(registry) = self.registry.upgrade() else {
             return;
         };

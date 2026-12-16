@@ -88,6 +88,20 @@ pub(super) async fn run(
                 // 来源判定、取消信号与新会话共享同一代路由
                 let current = route.borrow().clone();
                 if !current.allows_peer(peer.ip(), tunnel_storage::SecurityProtocol::Udp) {
+                    current.state.active_links.record_blocked(
+                        ActiveLinkMetadata {
+                            owner: current.owner.to_string(),
+                            path: current.mapping.path.clone(),
+                            kind: ActiveLinkKind::NativeUdp,
+                            transport: None,
+                            peer: Some(peer),
+                            provider: None,
+                            visitor: None,
+                            public_route: false,
+                            can_limit: true,
+                        },
+                        None,
+                    );
                     continue;
                 }
                 if current.mapping.proxy_protocol.is_some()

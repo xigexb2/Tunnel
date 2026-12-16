@@ -125,7 +125,7 @@ impl<'a> FlowMetrics<'a> {
 
     pub(super) fn record(self, len: usize, udp: bool, upload: bool) {
         if let Some(link) = self.link {
-            link.record(len, upload);
+            link.record_with_kind(len, upload, udp);
         }
         for traffic in [self.account, self.route, self.attribution] {
             let (bytes, datagrams) = if upload {

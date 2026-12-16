@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 mod account_verification;
 mod active_links;
+mod activity;
 mod bandwidth;
 mod client_protocols;
 mod compat_online;
@@ -39,6 +40,7 @@ pub use active_links::{
     ActiveLink, ActiveLinkFilter, ActiveLinkKind, ActiveLinkMetadata, ActiveLinkPage,
     ActiveLinkSnapshot, ActiveLinkUpdate, ActiveLinks,
 };
+pub use activity::{ActivityEvent, ActivityPhase, ActivityRecorder, NoopActivityRecorder};
 pub use client_protocols::{ClientProtocol, ClientProtocols};
 pub use compat_online::{CompatOnline, CompatOnlineGuard};
 pub use control_health::{ControlHeartbeat, DevicePresence};

@@ -93,6 +93,20 @@ async fn forward(
                 result = async {
                     let (source, destination) = trusted.connection_addresses(&mut tcp, peer).await?;
                     if !route.allows_peer(source.ip(), SecurityProtocol::Tcp) {
+                        route.state.active_links.record_blocked(
+                            ActiveLinkMetadata {
+                                owner: route.owner.to_string(),
+                                path: route.mapping.path.clone(),
+                                kind: ActiveLinkKind::NativeTcp,
+                                transport: None,
+                                peer: Some(source),
+                                provider: None,
+                                visitor: None,
+                                public_route: false,
+                                can_limit: true,
+                            },
+                            None,
+                        );
                         return Ok(None);
                     }
                     route.admit_user(source.ip()).await?;
