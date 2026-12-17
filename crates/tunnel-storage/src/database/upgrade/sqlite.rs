@@ -1,5 +1,6 @@
 //! 仅对已就绪的 v0.0.1-v0.0.3 原库执行 SQLite 原子升级，全程保持外键检查开启。
 
+use super::MigrationStep;
 use crate::{
     Backend,
     database::{
@@ -24,6 +25,7 @@ const COPY_POLICIES: &str = "INSERT INTO public_domain_acme_policies
 pub(super) async fn run(
     connection: &mut MaintenanceConnection,
     source_signature: &str,
+    step: MigrationStep,
 ) -> Result<()> {
     let MaintenanceConnection::Sqlite(sqlite) = connection else {
         bail!("SQLite 升级要求使用 SQLite 维护连接");
@@ -35,6 +37,7 @@ pub(super) async fn run(
     let result = upgrade(
         &mut MaintenanceSession::Sqlite(&mut transaction),
         source_signature,
+        step,
     )
     .await;
     if let Err(error) = result {
@@ -47,12 +50,16 @@ pub(super) async fn run(
     transaction.commit().await.context("提交 SQLite 升级失败")
 }
 
-async fn upgrade(session: &mut MaintenanceSession<'_>, source_signature: &str) -> Result<()> {
+async fn upgrade(
+    session: &mut MaintenanceSession<'_>,
+    source_signature: &str,
+    step: MigrationStep,
+) -> Result<()> {
     // 取得写锁后再次核对版本与恢复状态，防止检查和实际执行之间发生变化。
     let source = session.schema_format().await?;
     ensure!(
         matches!(source, Some((signature, 1)) if signature == source_signature),
-        "SQLite 仅支持从已就绪的 v0.0.1-v0.0.3 数据库升级，拒绝未知格式或降级"
+        "SQLite 仅支持从已登记的历史数据库升级，拒绝未知格式或降级"
     );
     session.verify_recovery_idle().await?;
     ensure!(
@@ -61,10 +68,18 @@ async fn upgrade(session: &mut MaintenanceSession<'_>, source_signature: &str) -
     );
     check_foreign_keys(session).await?;
 
-    relax_route_providers(session).await?;
-    rebuild_policies(session).await?;
+    if matches!(step, MigrationStep::LegacyToCurrent) {
+        relax_route_providers(session).await?;
+        rebuild_policies(session).await?;
+    }
     super::install_new(session, Backend::Sqlite).await?;
-    super::finish(session, Backend::Sqlite, source_signature).await?;
+    super::finish(
+        session,
+        Backend::Sqlite,
+        source_signature,
+        matches!(step, MigrationStep::LegacyToCurrent),
+    )
+    .await?;
 
     // 数据、约束、索引和签名都在同一事务中验证。任何异常均退回原始结构。
     check_foreign_keys(session).await?;

@@ -1,5 +1,6 @@
 //! PostgreSQL 在单个事务内升级，MySQL 在各次隐式提交后按列状态断点续做。
 
+use super::MigrationStep;
 use crate::{
     Backend,
     database::connection::{MaintenanceConnection, MaintenanceSession, RuntimeConnection},
@@ -34,6 +35,7 @@ pub(super) async fn run(
     connection: &mut MaintenanceConnection,
     backend: Backend,
     source_signature: &str,
+    step: MigrationStep,
 ) -> Result<()> {
     match (&*connection, backend) {
         (MaintenanceConnection::Postgres(_), Backend::Postgres) => (),
@@ -41,8 +43,10 @@ pub(super) async fn run(
             // MySQL 的结构变更会隐式提交，必须在第一条 DDL 前持久化升级标记。
             let session = &mut connection.session();
             super::mark_mysql(session, source_signature).await?;
-            mysql_providers(session).await?;
-            mysql_policies(session).await?;
+            if matches!(step, MigrationStep::LegacyToCurrent) {
+                mysql_providers(session).await?;
+                mysql_policies(session).await?;
+            }
             super::install_new(session, backend).await?;
         }
         _ => bail!("服务端数据库升级连接与驱动不匹配"),
@@ -50,12 +54,20 @@ pub(super) async fn run(
 
     let mut transaction = connection.begin(false).await?;
     let session = &mut transaction.session();
-    if matches!(backend, Backend::Postgres) {
+    if matches!(backend, Backend::Postgres) && matches!(step, MigrationStep::LegacyToCurrent) {
         postgres(session).await?;
+    }
+    if matches!(backend, Backend::Postgres) {
         super::install_new(session, backend).await?;
     }
     // 业务数据回填、结构复核和切换最终签名必须共同提交。
-    super::finish(session, backend, source_signature).await?;
+    super::finish(
+        session,
+        backend,
+        source_signature,
+        matches!(step, MigrationStep::LegacyToCurrent),
+    )
+    .await?;
     transaction.commit().await.context("提交数据库升级失败")
 }
 

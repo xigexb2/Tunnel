@@ -1,0 +1,64 @@
+use super::{
+    Backend, LEGACY_SOURCE_LABEL, LEGACY_SOURCES, V001_SIGNATURE, V004_SIGNATURE,
+    V004_SOURCE_LABEL, format, legacy_source, migration_for, migration_for_state,
+    mysql_pending_signature, pending_migration, pending_source_signature, supported,
+};
+
+#[test]
+fn all_supported_legacy_aliases_use_the_same_migration() {
+    for (_, signature) in LEGACY_SOURCES {
+        assert_eq!(legacy_source(signature), Some(LEGACY_SOURCE_LABEL));
+        assert!(migration_for(signature).is_some());
+    }
+}
+
+#[test]
+fn unknown_database_signature_is_rejected() {
+    assert_eq!(legacy_source("unknown-format"), None);
+    assert!(!supported(Backend::Sqlite, V001_SIGNATURE, 0));
+    assert!(!supported(Backend::Postgres, V001_SIGNATURE, 0));
+}
+
+#[test]
+fn current_format_is_not_an_upgrade_source() {
+    assert_eq!(legacy_source(format::cold_signature()), None);
+    for backend in [Backend::Sqlite, Backend::Postgres, Backend::Mysql] {
+        assert!(!supported(backend, format::cold_signature(), 1));
+        assert!(!supported(backend, format::cold_signature(), 0));
+    }
+}
+
+#[test]
+fn mysql_pending_state_resumes_the_same_migration() {
+    let pending = mysql_pending_signature(V001_SIGNATURE);
+    let plan = migration_for_state(Backend::Mysql, &pending, 0)
+        .expect("MySQL 待续升状态必须绑定已登记迁移计划");
+    assert_eq!(plan.label, LEGACY_SOURCE_LABEL);
+    assert!(matches!(plan.step, super::MigrationStep::LegacyToCurrent));
+    assert_eq!(pending_source_signature(&pending), Some(V001_SIGNATURE));
+    assert!(migration_for_state(Backend::Sqlite, &pending, 0).is_none());
+}
+
+#[test]
+fn mysql_pending_state_requires_the_original_source_plan() {
+    let pending = mysql_pending_signature(V001_SIGNATURE);
+    assert_eq!(
+        pending_migration(&pending).map(|plan| plan.label),
+        Some(LEGACY_SOURCE_LABEL)
+    );
+}
+
+#[test]
+fn v004_source_uses_lightweight_migration() {
+    assert_eq!(legacy_source(V004_SIGNATURE), Some(V004_SOURCE_LABEL));
+    let plan = migration_for(V004_SIGNATURE).expect("v0.0.4 必须登记迁移计划");
+    assert!(matches!(plan.step, super::MigrationStep::V004ToCurrent));
+    let pending = mysql_pending_signature(V004_SIGNATURE);
+    assert_eq!(pending_source_signature(&pending), Some(V004_SIGNATURE));
+    assert!(matches!(
+        migration_for_state(Backend::Mysql, &pending, 0)
+            .expect("v0.0.4 MySQL 断点必须可恢复")
+            .step,
+        super::MigrationStep::V004ToCurrent
+    ));
+}

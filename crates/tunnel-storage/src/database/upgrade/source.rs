@@ -1,6 +1,9 @@
 //! 通过正式版签名与真实目录双重确认源结构，拒绝未知库和未登记的中间格式。
 
-use super::{Catalog, MaintenanceSession, NEW_TABLES, format, indexes, table_definition};
+use super::{
+    Catalog, MaintenanceSession, MigrationStep, TARGET_NEW_TABLES, format, indexes,
+    table_definition,
+};
 use crate::{Backend, database::runtime_state};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +16,7 @@ pub(super) async fn validate(
     session: &mut MaintenanceSession<'_>,
     backend: Backend,
     resume: bool,
+    step: MigrationStep,
 ) -> Result<()> {
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
@@ -22,23 +26,31 @@ pub(super) async fn validate(
     for ddl in format::tables() {
         let (name, _) = table_definition(ddl)?;
         expected.insert(name);
-        if NEW_TABLES.contains(&name) {
+        if target_new_tables(step).contains(&name) {
             added.push((name, ddl));
-        } else if name == POLICIES || ROUTES.contains(&name) {
+        } else if matches!(step, MigrationStep::LegacyToCurrent)
+            && (name == POLICIES || ROUTES.contains(&name))
+        {
             changed.insert(name, ddl);
         } else {
             catalog.validate(&runtime_state::table_ddl(backend, ddl), true)?;
         }
     }
     ensure!(
-        added.len() == NEW_TABLES.len() && expected.len() == 100 + added.len(),
-        "升级目标表清单与 v0.0.1-v0.0.3 不匹配"
+        added.len() == target_new_tables(step).len(),
+        "升级目标表清单与当前版本不匹配"
     );
     for name in catalog.tables() {
         ensure!(expected.contains(name), "升级源库存在未知表 {name}");
     }
 
-    let mut can_resume = validate_changed(&catalog, &changed, resume)?;
+    let mut can_resume = if matches!(step, MigrationStep::LegacyToCurrent) {
+        validate_changed(&catalog, &changed, resume)?
+    } else {
+        // v0.0.4 已完成旧路由和 ACME 结构迁移，不允许再次执行历史变更。
+        ensure!(changed.is_empty(), "v0.0.4 源结构包含不应重复迁移的旧表");
+        resume
+    };
     for (name, ddl) in added {
         if !catalog.contains(name) {
             can_resume = false;
@@ -59,11 +71,18 @@ pub(super) async fn validate(
             .and_then(|(_, index)| index.split_once('('))
             .context("内置索引缺少目标表")?
             .0;
-        if !NEW_TABLES.contains(&table) {
+        if !target_new_tables(step).contains(&table) {
             indexes::validate(session, backend, statement).await?;
         }
     }
     Ok(())
+}
+
+fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
+    match step {
+        MigrationStep::LegacyToCurrent => &TARGET_NEW_TABLES,
+        MigrationStep::V004ToCurrent => &["connection_activity"],
+    }
 }
 
 /// MySQL 依次放宽三张路由表，再追加 ACME 列、补齐数据和收紧约束。

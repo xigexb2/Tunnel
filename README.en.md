@@ -39,7 +39,7 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-87 certifica
 
 ## Quick start
 
-**Existing official `v0.0.1`, `v0.0.2`, or `v0.0.3` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v003).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
+**Existing official `v0.0.1`, `v0.0.2`, `v0.0.3`, or `v0.0.4` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v004).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
 
 The server defaults to SQLite and creates `data/state.db` on first startup. [PostgreSQL and MySQL](deploy/README.en.md#optional-databases) are also available. Use matching server and client builds.
 
