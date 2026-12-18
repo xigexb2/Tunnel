@@ -2,6 +2,7 @@ import { api } from '../../api'
 import { issuerOptions } from './acme-authority'
 import { algorithms } from './acme-options'
 import { dnsProviders } from './certificate-renewal-api'
+import { formatDateTime } from '../../display/date-time'
 
 const outcomes = {
   running: { label: '签发中', color: 'processing' },
@@ -49,9 +50,8 @@ type LogEntry = {
   next_attempt_at: number | null
 }
 
-const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
 function displayTime(value: number | null) {
-  return value && Number.isFinite(new Date(value * 1000).getTime()) ? clock.format(value * 1000) : '—'
+  return formatDateTime(value)
 }
 
 // 只持有结构化展示值。未知诊断代码不可作为原始错误或签发工具输出呈现。

@@ -1,4 +1,5 @@
 import { api, ApiError, consoleSessionSignal, readApiError } from '../api'
+import { formatDateTime } from '../display/date-time'
 
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
@@ -173,7 +174,7 @@ export function auditPage(
 
 export function dateTime(value: number, timeZone = 'Asia/Shanghai') {
   if (!value) return '—'
-  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone }).format(value)
+  return formatDateTime(value, 'milliseconds', timeZone)
 }
 
 export const jobNames: Record<string, string> = {

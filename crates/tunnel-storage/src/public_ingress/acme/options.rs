@@ -1,7 +1,7 @@
 //! 公网证书续签时可公开的签发参数，凭据、EAB 和自定义私钥单独加密保存。
 
 use super::DomainAcmeProvider;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -72,10 +72,15 @@ impl AcmeOptions {
     /// 主域名始终排在首位，附加名称按输入顺序去重，避免重复挑战和私钥写入。
     pub fn normalize_domains(&mut self, host: &str, provider: DomainAcmeProvider) -> Result<()> {
         super::require_dns_name(host)?;
+        let primary_scope = domain_scope(host)?;
         let mut names = Vec::with_capacity(self.additional_domains.len().min(99));
         for value in &self.additional_domains {
             let name = crate::normalize_public_domain(value)?;
             super::require_dns_name(&name)?;
+            ensure!(
+                domain_scope(&name)? == primary_scope,
+                "附加域名必须与主域名属于同一注册域名"
+            );
             if name != host && !names.contains(&name) {
                 ensure!(names.len() < 99, "同一张证书最多包含 100 个域名");
                 names.push(name);
@@ -176,6 +181,15 @@ impl AcmeOptions {
     }
 }
 
+fn domain_scope(host: &str) -> Result<String> {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let mut labels = name.rsplit('.');
+    let tld = labels.next().context("域名缺少顶级域")?;
+    let registrable = labels.next().context("域名缺少可注册部分")?;
+    ensure!(!tld.is_empty() && !registrable.is_empty(), "域名层级无效");
+    Ok(format!("{registrable}.{tld}"))
+}
+
 fn valid_resolver(value: &str) -> bool {
     let address = if let Ok(address) = value.parse::<Ipv4Addr>() {
         address
@@ -201,5 +215,43 @@ impl DomainAcmeProvider {
             Self::Porkbun | Self::Linode | Self::Gandiv5 => Some(300),
             _ => Some(1),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AcmeOptions, DomainAcmeProvider};
+
+    #[test]
+    fn additional_domains_must_share_primary_domain() {
+        let mut options = AcmeOptions {
+            additional_domains: vec!["api.xigexb.top".into()],
+            ..Default::default()
+        };
+        assert!(
+            options
+                .normalize_domains("xigexb.top", DomainAcmeProvider::Cloudflare)
+                .is_ok()
+        );
+
+        options.additional_domains = vec!["xigexb.xyz".into()];
+        assert!(
+            options
+                .normalize_domains("xigexb.top", DomainAcmeProvider::Cloudflare)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn wildcard_and_base_domain_share_scope() {
+        let mut options = AcmeOptions {
+            additional_domains: vec!["*.api.xigexb.top".into(), "xigexb.top".into()],
+            ..Default::default()
+        };
+        assert!(
+            options
+                .normalize_domains("*.xigexb.top", DomainAcmeProvider::Cloudflare)
+                .is_ok()
+        );
     }
 }

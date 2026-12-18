@@ -1,4 +1,5 @@
 import { api } from '../api'
+import { formatDateTime } from '../display/date-time'
 
 export type ChannelKind = 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | 'email'
 export type Channel = { id: string; name: string; kind: ChannelKind; enabled: boolean; revision: number }
@@ -85,7 +86,7 @@ export function deliveryEventLabel(delivery: Delivery) {
   const source = Object.hasOwn(deliverySources, delivery.source) ? deliverySources[delivery.source] : '未识别的来源'
   return source ? `${event} · ${source}` : event
 }
-export const when = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString('zh-CN') : '—'
+export const when = (seconds: number) => formatDateTime(seconds)
 export const channels = (signal?: AbortSignal) =>
   api<{ enabled: boolean; channels: Channel[] }>('/notification-channels', 'GET', undefined, signal)
 export const rules = (signal?: AbortSignal) => api<{ rules: Rule[] }>('/alert-rules', 'GET', undefined, signal)

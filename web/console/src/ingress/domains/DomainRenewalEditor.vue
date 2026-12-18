@@ -72,6 +72,12 @@ function splitDomains(value: string) {
     .filter(Boolean)
 }
 
+function domainScope(value: string) {
+  const name = value.replace(/^\*\./u, '')
+  const labels = name.split('.').filter(Boolean)
+  return labels.length >= 2 ? labels.slice(-2).join('.') : ''
+}
+
 function addDomains(value: string) {
   let reachedLimit = false
   for (const name of splitDomains(value)) {
@@ -116,6 +122,11 @@ function save() {
   error.value = ''
   if (extra.value.length > 99) {
     error.value = '附加域名最多 99 个'
+    return
+  }
+  const primaryScope = domainScope(props.host)
+  if (extra.value.some(name => !primaryScope || domainScope(name) !== primaryScope)) {
+    error.value = '附加域名必须与主域名属于同一注册域名'
     return
   }
   if (draft.provider === 'http01' && wildcard.value) {

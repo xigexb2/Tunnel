@@ -9,6 +9,7 @@ import {
   deleteRenewal, dnsProviders, readRenewal, runRenewal, saveRenewal,
   type RenewalPolicy, type RenewalWrite, type RenewalView,
 } from './certificate-renewal-api'
+import { formatDateTime } from '../../display/date-time'
 
 const props = defineProps<{ host: string; otherHosts: string[]; active: boolean; canManage: boolean; certificateUploadedAt?: number }>()
 const emit = defineEmits<{ busy: [busy: boolean]; dirty: [value: boolean]; pending: [value: boolean]; renewed: [] }>()
@@ -23,6 +24,7 @@ watch(error, value => { if (value) feedback.value?.focus() }, { flush: 'post' })
 const policy = computed(() => view.value?.policy)
 const http = computed(() => policy.value?.provider === 'http01')
 const maxRetries = computed(() => policy.value?.options?.max_retries ?? defaultMaxRetries)
+const dateTime = (timestamp: number | null) => formatDateTime(timestamp)
 const exhausted = computed(() => policy.value?.status === 'exhausted')
 const issueLabel = computed(() => exhausted.value ? '手动重试'
   : props.certificateUploadedAt == null ? '立即签发' : '立即重签')
@@ -57,11 +59,6 @@ const failureLabels: Record<string, string> = {
   timeout: '签发超时，请检查 DNS 记录传播情况。',
   certificate: '签发结果校验失败。',
   unavailable: '签发服务暂不可用。',
-}
-const formatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
-
-function dateTime(timestamp: number | null) {
-  return timestamp === null ? '—' : formatter.format(timestamp * 1000)
 }
 
 function applyView(next: RenewalView) {
@@ -238,7 +235,7 @@ function remove() {
           :message="http && ['provider', 'timeout'].includes(policy.last_error) ? '请检查域名解析和公网 80 端口的验证路径。'
             : failureLabels[policy.last_error] ?? '签发失败，请检查续签配置。'" />
         <span v-if="canManage && policy?.enabled && cooldownEnd && policy.status !== 'scheduled' && policy.status !== 'running'">
-          手动签发需间隔 5 分钟，{{ new Date(cooldownEnd).toLocaleTimeString('zh-CN') }} 后可再次提交。
+          手动签发需间隔 5 分钟，{{ formatDateTime(cooldownEnd, 'milliseconds') }} 后可再次提交。
         </span>
         <div class="renewal-actions">
           <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>

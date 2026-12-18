@@ -1,4 +1,5 @@
 import { api } from '../api'
+import { formatDateTime } from '../display/date-time'
 
 export type ActivitySecurityAction = 'allow' | 'deny'
 export type ActivityStatus = 'connecting' | 'connected' | 'closed' | 'blocked' | 'failed'
@@ -70,6 +71,5 @@ export function loadActivity(query: ActivityQuery, signal?: AbortSignal) {
 }
 
 export function activityDateTime(value: number | null | undefined) {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' }).format(value)
+  return formatDateTime(value, 'milliseconds')
 }

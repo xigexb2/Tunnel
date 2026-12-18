@@ -88,11 +88,14 @@ pub(super) async fn save(
     });
     options
         .normalize_domains(&domain.host, input.provider)
-        .map_err(|_| {
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                "最多申请 100 个不同域名，通配域名必须使用 DNS-01",
-            )
+        .map_err(|error| {
+            let message = error.to_string();
+            let message = if message.contains("同一注册域名") {
+                "附加域名必须与主域名属于同一注册域名"
+            } else {
+                "最多申请 100 个不同域名，通配域名必须使用 DNS-01"
+            };
+            ApiError(StatusCode::BAD_REQUEST, message)
         })?;
     if !options.omit_common_name && domain.host.len() > 64 {
         return Err(ApiError(
