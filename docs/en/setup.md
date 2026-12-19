@@ -2,9 +2,9 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/setup.md)
 
-## Upgrade from official v0.0.1-v0.0.4
+## Upgrade from official v0.0.1-v0.0.5
 
-**Original databases from official `v0.0.1`, `v0.0.2`, `v0.0.3`, and `v0.0.4` installations support direct one-way upgrade to the current version.** Their database signatures are registered separately. During normal gateway startup, the current version matches the recorded historical signature and runs the corresponding controlled migration. No manual SQL, database recreation, device reenrollment, or `init-ca` is needed. Downgrades are prohibited. Never point an old image or program at an upgraded database or volume.
+**Original databases from official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, and `v0.0.5` installations support direct one-way upgrade to the current version.** Their database signatures are registered separately. During normal gateway startup, the current version matches the recorded historical signature and runs the corresponding controlled migration. No manual SQL, database recreation, device reenrollment, or `init-ca` is needed. Downgrades are prohibited. Never point an old image or program at an upgraded database or volume.
 
 Future releases use the same migration mechanism. When a release changes persistent storage, it keeps the source signature, current target signature, and idempotent migration steps, then registers every officially supported historical signature in the migration plan. Startup selects a plan only from the signature recorded in the database and migrates a supported historical format directly to the current format. After completion, the database accepts only the current format. Unknown formats, newer formats, and older programs are rejected. Each MySQL resume marker binds both the source signature and the current target signature, so a restart can continue only the same target and cannot switch versions or downgrade.
 
@@ -63,7 +63,7 @@ Set the required gateway hostname or IP address that clients will connect to. Us
 
 SQLite needs no connection URL. For [PostgreSQL or MySQL](../../deploy/README.en.md#optional-databases), create a dedicated empty database and configure its connection URL. Changing databases does not migrate existing data.
 
-On a fresh installation the server creates the current schema in an empty database. For existing deployments, see [Upgrade from official v0.0.1-v0.0.4](#upgrade-from-official-v001-v004).
+On a fresh installation the server creates the current schema in an empty database. For existing deployments, see [Upgrade from official v0.0.1-v0.0.5](#upgrade-from-official-v001-v005).
 
 The two built-in roles are Administrator (`admin`) and User (`user`). A fresh installation creates only the administrator account `admin`. Before first startup, supply a password of 12–256 bytes through `TUNNEL_INIT_ADMIN_PASSWORD` or `--admin-password`. After initialization, you can remove this setting. Later starts use the stored password hash. [Server settings](reference.md#server-configuration)
 

@@ -82,6 +82,7 @@ fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
     match step {
         MigrationStep::LegacyToCurrent => &TARGET_NEW_TABLES,
         MigrationStep::V004ToCurrent => &["connection_activity"],
+        MigrationStep::V005ToCurrent => &[],
     }
 }
 

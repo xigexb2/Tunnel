@@ -19,7 +19,12 @@ pub(super) const SELECT: &str = "SELECT signature,ready FROM tunnel_schema WHERE
 
 static SIGNATURE: LazyLock<String> = LazyLock::new(|| {
     let definitions = [definition::TABLES, definition::INDEXES, &[DDL]].concat();
-    tunnel_pki::fingerprint(definitions.join(",\n").as_bytes())
+    let material = format!(
+        "{}\nformat-release:{}",
+        definitions.join(",\n"),
+        env!("CARGO_PKG_VERSION")
+    );
+    tunnel_pki::fingerprint(material.as_bytes())
 });
 
 pub(super) enum State {

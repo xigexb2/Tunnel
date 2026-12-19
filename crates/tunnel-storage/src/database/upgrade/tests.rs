@@ -1,7 +1,8 @@
 use super::{
     Backend, LEGACY_SOURCE_LABEL, LEGACY_SOURCES, V001_SIGNATURE, V004_SIGNATURE,
-    V004_SOURCE_LABEL, format, legacy_source, migration_for, migration_for_state,
-    mysql_pending_signature, pending_migration, pending_source_signature, supported,
+    V004_SOURCE_LABEL, V005_SIGNATURE, V005_SOURCE_LABEL, format, legacy_source, migration_for,
+    migration_for_state, mysql_pending_signature, pending_migration, pending_source_signature,
+    supported,
 };
 
 #[test]
@@ -61,4 +62,14 @@ fn v004_source_uses_lightweight_migration() {
             .step,
         super::MigrationStep::V004ToCurrent
     ));
+}
+
+#[test]
+fn v005_source_rotates_signature_without_schema_changes() {
+    assert_eq!(legacy_source(V005_SIGNATURE), Some(V005_SOURCE_LABEL));
+    let plan = migration_for(V005_SIGNATURE).expect("v0.0.5 必须登记迁移计划");
+    assert!(matches!(plan.step, super::MigrationStep::V005ToCurrent));
+    assert_ne!(format::cold_signature(), V005_SIGNATURE);
+    assert!(supported(Backend::Sqlite, V005_SIGNATURE, 1));
+    assert!(!supported(Backend::Sqlite, format::cold_signature(), 1));
 }

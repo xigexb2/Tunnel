@@ -21,6 +21,8 @@ const V002_SIGNATURE: &str = V001_SIGNATURE;
 const V003_SIGNATURE: &str = V001_SIGNATURE;
 // v0.0.4 已包含公网入口和 ACME 相关结构，但尚未包含连接活动日志表。
 const V004_SIGNATURE: &str = "3S00IeSDBLtn6OW7W6qGMWCsyzCl83Ms8IyHH73kngg";
+// v0.0.5 的结构没有新增表，但其格式签名已绑定发布版本，避免旧程序回接。
+const V005_SIGNATURE: &str = "oPcOtnr9q2am90HKHlKskvw-P0VBMSRy49roSmtITH8";
 // 版本别名用于保留发布记录。相同结构的版本共用一个迁移处理器，不能根据签名伪造具体来源版本。
 const LEGACY_SOURCES: &[(&str, &str)] = &[
     ("v0.0.1", V001_SIGNATURE),
@@ -30,11 +32,14 @@ const LEGACY_SOURCES: &[(&str, &str)] = &[
 const LEGACY_SOURCE_LABEL: &str = "v0.0.1-v0.0.3";
 const V004_SOURCES: &[(&str, &str)] = &[("v0.0.4", V004_SIGNATURE)];
 const V004_SOURCE_LABEL: &str = "v0.0.4";
+const V005_SOURCE_LABEL: &str = "v0.0.5";
+const V005_SOURCES: &[(&str, &str)] = &[("v0.0.5", V005_SIGNATURE)];
 
 #[derive(Clone, Copy)]
 enum MigrationStep {
     LegacyToCurrent,
     V004ToCurrent,
+    V005ToCurrent,
 }
 
 struct MigrationPlan {
@@ -54,6 +59,11 @@ const MIGRATIONS: &[MigrationPlan] = &[
         label: V004_SOURCE_LABEL,
         sources: V004_SOURCES,
         step: MigrationStep::V004ToCurrent,
+    },
+    MigrationPlan {
+        label: V005_SOURCE_LABEL,
+        sources: V005_SOURCES,
+        step: MigrationStep::V005ToCurrent,
     },
 ];
 /// 当前版本相对于已发布历史版本新增的全部表。安装时按 IF NOT EXISTS 重入创建。
@@ -173,6 +183,9 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
         MigrationStep::V004ToCurrent => {
             run_v004_to_current(connection, backend, ready, source_signature, source).await?
         }
+        MigrationStep::V005ToCurrent => {
+            run_v005_to_current(connection, backend, ready, source_signature, source).await?
+        }
     }
     ensure!(
         format::inspect(connection, backend).await? == Some(true),
@@ -204,6 +217,35 @@ async fn run_v004_to_current(
                 backend,
                 source_signature,
                 MigrationStep::V004ToCurrent,
+            )
+            .await?
+        }
+    }
+    Ok(())
+}
+
+async fn run_v005_to_current(
+    connection: &mut MaintenanceConnection,
+    backend: Backend,
+    ready: i64,
+    source_signature: &str,
+    source: &'static str,
+) -> Result<()> {
+    let session = &mut connection.session();
+    source::validate(session, backend, ready == 0, MigrationStep::V005ToCurrent)
+        .await
+        .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
+    tracing::info!(resume = ready == 0, source, "开始单向升级数据库格式签名");
+    match backend {
+        Backend::Sqlite => {
+            sqlite::run(connection, source_signature, MigrationStep::V005ToCurrent).await?
+        }
+        Backend::Mysql | Backend::Postgres => {
+            server::run(
+                connection,
+                backend,
+                source_signature,
+                MigrationStep::V005ToCurrent,
             )
             .await?
         }
