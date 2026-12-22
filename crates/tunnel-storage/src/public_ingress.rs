@@ -1,6 +1,7 @@
 //! 域名授权和公共业务路由的持久化入口
 
 pub(crate) mod acme;
+pub(crate) mod certificate_resources;
 mod certificates;
 mod config;
 mod domains;

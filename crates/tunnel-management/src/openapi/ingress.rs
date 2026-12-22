@@ -58,12 +58,17 @@ pub(super) fn register(document: &mut Value) {
     paths["/public-domains"] = json!({
         "get":Access::Read.operation("listPublicDomains","读取授权的公网域名",&[],None,array("PublicDomain")),
         "post":Access::AdminWrite.operation("createPublicDomain","为指定账号注册公网域名",&[],Some(object(
-            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"}})
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"},"certificate_id":{"type":["string","null"]}})
         )),reference("PublicDomain"))
+    });
+    paths["/public-domains/delete"] = json!({
+        "post":Access::AdminWrite.operation("deletePublicDomains","批量删除公网域名",&[],Some(object(
+            &["hosts"],json!({"hosts":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string"}}})
+        )),object(&["deleted","blocked"],json!({"deleted":{"type":"integer"},"blocked":{"type":"array","items":{"type":"object"}}})))
     });
     paths["/public-domains/{host}"] = json!({
         "put":Access::AdminWrite.operation("updatePublicDomain","修改未关联证书或路由的公网域名",&host,Some(object(
-            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]}})
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]},"certificate_id":{"type":["string","null"]}})
         )),reference("PublicDomain")),
         "delete":Access::AdminWrite.operation("deletePublicDomain","删除域名登记",&host,None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
@@ -78,6 +83,32 @@ pub(super) fn register(document: &mut Value) {
         )),reference("PublicDomainCertificate")),
         "delete":Access::AdminWrite.operation("deletePublicDomainCertificate","删除域名 TLS 证书",&host,None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
+        ))
+    });
+    paths["/public-certificates"] = json!({
+        "get":Access::Read.operation("listPublicCertificates","读取独立公网证书资源",&[],None,object(&["items"],json!({"items":array("PublicCertificateResource")}))),
+        "post":Access::AdminWrite.operation("createPublicCertificate","新建独立公网证书资源",&[],Some(object(
+            &["name","owner","source","domain_hosts"],json!({"name":{"type":"string"},"owner":{"type":"string"},"source":{"enum":["manual","acme"]},"domain_hosts":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}}})
+        )),reference("PublicCertificateResource"))
+    });
+    paths["/public-certificates/{id}"] = json!({
+        "put":Access::AdminWrite.operation("updatePublicCertificate","更新独立公网证书资源",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
+            &["name","source","domain_hosts","revision"],json!({"name":{"type":"string"},"source":{"enum":["manual","acme"]},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}})
+        )),reference("PublicCertificateResource")),
+        "delete":Access::AdminWrite.operation("deletePublicCertificate","删除未被引用的独立公网证书",&[parameter("id","path",true,json!({"type":"string"}))],None,object(
+            &["deleted"],json!({"deleted":{"type":"boolean"}})
+        ))
+    });
+    paths["/public-certificates/delete"] = json!({
+        "post":Access::AdminWrite.operation("deletePublicCertificates","批量删除独立公网证书",&[],Some(object(
+            &["ids"],json!({"ids":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string"}}})
+        )),object(&["deleted","blocked"],json!({"deleted":{"type":"integer"},"blocked":{"type":"array","items":{"type":"object"}}})))
+    });
+    paths["/public-domains/{host}/certificate-binding"] = json!({
+        "put":Access::AdminWrite.operation("bindPublicDomainCertificate","关联或解除域名证书",&host,Some(object(
+            &[],json!({"certificate_id":{"type":["string","null"]}})
+        )),object(
+            &["host","certificate_id"],json!({"host":{"type":"string"},"certificate_id":{"type":["string","null"]},"changed":{"type":"boolean"}})
         ))
     });
     paths["/public-routes"] = json!({
@@ -144,10 +175,38 @@ fn public_schemas(schemas: &mut Value) {
         "examples":["127.0.0.1:8080", "https://app.example.com/api/", "wss://ws.example.com"]
     });
     schemas["PublicDomain"] = object(
-        &["host", "owner", "certificate"],
+        &[
+            "host",
+            "owner",
+            "certificate_id",
+            "certificate_name",
+            "certificate",
+        ],
         json!({
-            "host":{"type":"string"},"owner":{"type":"string"},
+            "host":{"type":"string"},"owner":{"type":"string"},"certificate_id":{"type":["string","null"]},"certificate_name":{"type":["string","null"]},
             "certificate":{"anyOf":[reference("PublicDomainCertificate"),{"type":"null"}]}
+        }),
+    );
+    schemas["PublicCertificateResource"] = object(
+        &[
+            "id",
+            "owner",
+            "name",
+            "source",
+            "fingerprint",
+            "expires_at",
+            "uploaded_at",
+            "algorithm",
+            "status",
+            "domain_count",
+            "domain_hosts",
+            "revision",
+        ],
+        json!({
+            "id":{"type":"string"},"owner":{"type":"string"},"name":{"type":"string"},
+            "source":{"type":"string"},"fingerprint":{"type":["string","null"]},
+            "expires_at":{"type":["integer","null"],"format":"int64"},"uploaded_at":{"type":["integer","null"],"format":"int64"},
+            "algorithm":{"type":["string","null"]},"status":{"type":"string"},"domain_count":{"type":"integer","format":"int64"},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}
         }),
     );
     schemas["PublicDomainCertificate"] = object(

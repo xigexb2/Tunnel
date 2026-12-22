@@ -73,13 +73,7 @@ async fn upgrade(
         rebuild_policies(session).await?;
     }
     super::install_new(session, Backend::Sqlite).await?;
-    super::finish(
-        session,
-        Backend::Sqlite,
-        source_signature,
-        matches!(step, MigrationStep::LegacyToCurrent),
-    )
-    .await?;
+    super::finish(session, Backend::Sqlite, source_signature, step).await?;
 
     // 数据、约束、索引和签名都在同一事务中验证。任何异常均退回原始结构。
     check_foreign_keys(session).await?;

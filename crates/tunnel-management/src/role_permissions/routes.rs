@@ -190,7 +190,13 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "protocol-catalog/{id}/label" => Any(&["protocols.manage"]),
         "acme-settings" => Any(&["public.manage"]),
         "public-domains"
+        | "public-domains/delete"
+        | "public-certificates/delete"
         | "public-domains/{host}"
+        | "public-certificates"
+        | "public-certificates/{id}"
+        | "public-certificates/delete"
+        | "public-domains/{host}/certificate-binding"
         | "public-domains/{host}/renewal"
         | "public-domains/{host}/renewal/logs"
         | "public-routes"
@@ -201,7 +207,12 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             Any(&["page.public", "page.mappings"])
         }
         "public-domains"
+        | "public-domains/delete"
+        | "public-certificates"
+        | "public-certificates/{id}"
+        | "public-certificates/delete"
         | "public-domains/{host}"
+        | "public-domains/{host}/certificate-binding"
         | "public-domains/{host}/certificate"
         | "public-domains/{host}/certificate/history"
         | "public-domain-certificates/fullchain"

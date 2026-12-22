@@ -24,7 +24,18 @@ export type PublicHealth = {
   http_status: number | null
 }
 export type PublicDomainCertificate = { fingerprint: string; expires_at: number; uploaded_at: number; resource_id: string }
-export type PublicDomain = { host: string; owner: string; certificate?: PublicDomainCertificate | null }
+export type DomainDeleteBlocker = { host: string; kind: string; resource: string }
+export type PublicDomainDeleteResult = {
+  deleted: number
+  blocked: Array<{ host: string; reason?: string; blockers?: DomainDeleteBlocker[] }>
+}
+export type PublicDomain = {
+  host: string
+  owner: string
+  certificate_id?: string | null
+  certificate_name?: string | null
+  certificate?: PublicDomainCertificate | null
+}
 export type PublicBackend = { provider: string; target: string }
 export type PublicMember = PublicBackend & { online: boolean; health: PublicHealth }
 export type WebProxy = {
@@ -86,11 +97,15 @@ export type PublicSnapshot = {
 export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
 export const getPublicRoutePorts = (signal?: AbortSignal) => api<PublicRoutePort[]>('/public-routes/ports', 'GET', undefined, signal)
-export const savePublicDomain = (host: string, owner: string) => api<PublicDomain>('/public-domains', 'POST', { host, owner })
+export const savePublicDomain = (host: string, owner: string, certificate_id?: string | null) =>
+  api<PublicDomain>('/public-domains', 'POST', { host, owner, certificate_id })
 const domainPath = (host: string) => '/public-domains/' + encodeURIComponent(host)
 export const removePublicDomain = (host: string) => api(domainPath(host), 'DELETE')
-export const updatePublicDomain = (previousHost: string, host: string, owner: string) =>
-  api<PublicDomain>(domainPath(previousHost), 'PUT', { host, owner })
+export const updatePublicDomain = (
+  previousHost: string, host: string, owner: string, certificate_id?: string | null,
+) => api<PublicDomain>(domainPath(previousHost), 'PUT', { host, owner, certificate_id })
+export const removePublicDomains = (hosts: string[], signal?: AbortSignal) =>
+  api<PublicDomainDeleteResult>('/public-domains/delete', 'POST', { hosts }, signal)
 export const saveDomainCertificate = (host: string, certificate_pem: string, private_key_pem: string) =>
   api<PublicDomainCertificate>(domainPath(host) + '/certificate', 'PUT', { certificate_pem, private_key_pem })
 export const removeDomainCertificate = (host: string) =>

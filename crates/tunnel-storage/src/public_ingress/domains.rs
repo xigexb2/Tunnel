@@ -15,13 +15,17 @@ use std::net::Ipv4Addr;
 pub struct PublicDomain {
     pub host: String,
     pub owner: String,
+    pub certificate_id: Option<String>,
+    pub certificate_name: Option<String>,
     pub certificate: Option<DomainCertificate>,
 }
 
-const DOMAIN_SELECT: &str =
-    "SELECT d.host,d.owner,c.resource_id,c.fingerprint,c.expires_at,c.uploaded_at
+const DOMAIN_SELECT: &str = "SELECT d.host,d.owner,b.certificate_id,pc.name AS certificate_name,
+            c.resource_id,c.fingerprint,c.expires_at,c.uploaded_at
     FROM public_domains d LEFT JOIN public_domain_certificates c
-    ON c.host=d.host AND c.owner=d.owner";
+    ON c.host=d.host AND c.owner=d.owner
+    LEFT JOIN public_certificate_domains b ON b.host=d.host AND b.owner=d.owner
+    LEFT JOIN public_certificates pc ON pc.id=b.certificate_id AND pc.owner=d.owner";
 
 macro_rules! domain_row {
     ($driver_row:ty, $text:ident) => {
@@ -42,6 +46,8 @@ macro_rules! domain_row {
                 Ok(Self {
                     host,
                     owner: row.$text("owner")?,
+                    certificate_id: row.$text("certificate_id")?,
+                    certificate_name: row.$text("certificate_name")?,
                     certificate,
                 })
             }
@@ -170,6 +176,8 @@ impl Database {
         Ok(PublicDomain {
             host,
             owner: owner.to_owned(),
+            certificate_id: None,
+            certificate_name: None,
             certificate: None,
         })
     }
@@ -180,6 +188,7 @@ impl Database {
         previous: &PublicDomain,
         host: &str,
         owner: &str,
+        certificate_id: Option<&str>,
     ) -> Result<bool> {
         let mut tx = self.begin_native_security_write(owner).await?;
         if !self
@@ -191,6 +200,22 @@ impl Database {
         {
             return Ok(false);
         }
+        if let Some(certificate_id) = certificate_id
+            && !self
+                .public_certificate_owner_tx(&mut tx, certificate_id, owner)
+                .await?
+        {
+            return Ok(false);
+        }
+        let clear_certificate =
+            self.sql("DELETE FROM public_certificate_domains WHERE host=? AND owner=?");
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*clear_certificate))
+                .bind(&previous.host)
+                .bind(&previous.owner)
+                .execute(&mut *connection)
+                .await?;
+        });
         let count_statement = self.native_count_sql("FROM public_domains WHERE owner=?");
         let update = self.sql(
             "UPDATE public_domains SET host=?,owner=? WHERE host=? AND owner=?
@@ -222,6 +247,19 @@ impl Database {
             affected == 1
         });
         if changed {
+            if let Some(certificate_id) = certificate_id {
+                let bind = self.sql(
+                    "INSERT INTO public_certificate_domains(certificate_id,host,owner,is_primary) VALUES(?,?,?,0)",
+                );
+                native_transaction!(&mut tx, connection, {
+                    sqlx::query(sqlx::AssertSqlSafe(&*bind))
+                        .bind(certificate_id)
+                        .bind(host)
+                        .bind(owner)
+                        .execute(&mut *connection)
+                        .await?;
+                });
+            }
             tx.commit().await?;
         }
         Ok(changed)
@@ -242,9 +280,29 @@ impl Database {
         {
             return Ok(false);
         }
-        let statement = self.sql("DELETE FROM public_domains WHERE host=? AND owner=?");
+        let statement = self.sql(
+            "DELETE FROM public_domains WHERE host=? AND owner=?
+             AND NOT EXISTS(SELECT 1 FROM public_certificate_domains
+                            WHERE host=? AND owner=?)
+             AND NOT EXISTS(SELECT 1 FROM public_domain_certificates
+                            WHERE host=? AND owner=?)
+             AND NOT EXISTS(SELECT 1 FROM public_domain_certificate_history
+                            WHERE host=? AND owner=?)
+             AND NOT EXISTS(SELECT 1 FROM public_routes WHERE host=? AND owner=?)
+             AND NOT EXISTS(SELECT 1 FROM route_ingresses WHERE host=? AND owner=?)",
+        );
         let deleted = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(&domain.host)
+                .bind(&domain.owner)
+                .bind(&domain.host)
+                .bind(&domain.owner)
+                .bind(&domain.host)
+                .bind(&domain.owner)
+                .bind(&domain.host)
+                .bind(&domain.owner)
+                .bind(&domain.host)
+                .bind(&domain.owner)
                 .bind(&domain.host)
                 .bind(&domain.owner)
                 .execute(connection)

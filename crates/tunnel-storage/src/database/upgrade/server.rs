@@ -61,13 +61,7 @@ pub(super) async fn run(
         super::install_new(session, backend).await?;
     }
     // 业务数据回填、结构复核和切换最终签名必须共同提交。
-    super::finish(
-        session,
-        backend,
-        source_signature,
-        matches!(step, MigrationStep::LegacyToCurrent),
-    )
-    .await?;
+    super::finish(session, backend, source_signature, step).await?;
     transaction.commit().await.context("提交数据库升级失败")
 }
 

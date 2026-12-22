@@ -81,8 +81,17 @@ pub(super) async fn validate(
 fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
     match step {
         MigrationStep::LegacyToCurrent => &TARGET_NEW_TABLES,
-        MigrationStep::V004ToCurrent => &["connection_activity"],
-        MigrationStep::V005ToCurrent => &[],
+        MigrationStep::V004ToCurrent => &[
+            "connection_activity",
+            "public_certificates",
+            "public_certificate_domains",
+            "public_certificate_history",
+        ],
+        MigrationStep::V005ToCurrent | MigrationStep::V006ToCurrent => &[
+            "public_certificates",
+            "public_certificate_domains",
+            "public_certificate_history",
+        ],
     }
 }
 

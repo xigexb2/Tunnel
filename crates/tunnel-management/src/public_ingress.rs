@@ -16,8 +16,10 @@ use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
+mod certificate_resources;
 pub(crate) mod configuration;
 mod domains;
+pub(super) use domains::registered_domain;
 mod ingresses;
 mod status;
 pub(super) mod web_ports;
@@ -28,6 +30,7 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .merge(ingresses::router())
         .merge(domains::router())
+        .merge(certificate_resources::router())
         .route("/api/v1/public-routes", get(routes).post(create_route))
         .route("/api/v1/public-routes/ports", get(web_ports::available))
         .route(

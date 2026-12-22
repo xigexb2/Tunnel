@@ -60,6 +60,7 @@ pub(super) const TABLES: &[&str] = &[
     notifications::TEMPLATE_SCHEMA,
     crate::mappings::target::SCHEMA,
     public_ingress::CERTIFICATE_SCHEMA,
+    public_ingress::certificate_resources::SCHEMA,
     public_ingress::ingresses::SCHEMA,
     public_ingress::acme::SCHEMA,
     public_ingress::acme::global::SCHEMA,

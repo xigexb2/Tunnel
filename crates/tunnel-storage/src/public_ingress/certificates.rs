@@ -100,6 +100,76 @@ rows!(PgRow, try_get);
 rows!(MySqlRow, try_get_unchecked);
 
 impl Database {
+    /// 在同一事务中替换一张独立证书资源关联的全部域名材料。
+    pub async fn put_domain_certificates(
+        &self,
+        owner: &str,
+        certificate_id: Option<&str>,
+        members: &[(String, DomainCertificate, DomainCertificateMaterial)],
+    ) -> Result<bool> {
+        if members.is_empty() {
+            return Ok(false);
+        }
+        let mut tx = self.begin_native_write().await?;
+        if !self.lock_acme_owner(&mut tx, owner).await? {
+            return Ok(false);
+        }
+        for (host, certificate, material) in members {
+            if !self.lock_acme_domain(&mut tx, host, owner).await?
+                || !self
+                    .certificate_binding_matches(&mut tx, host, owner, certificate_id)
+                    .await?
+                || !self
+                    .replace_domain_certificate(&mut tx, host, owner, certificate, material)
+                    .await?
+            {
+                return Ok(false);
+            }
+            self.update_acme_after_manual_certificate(&mut tx, host, owner, Some(certificate))
+                .await?;
+        }
+        let (host, certificate, _) = &members[0];
+        self.sync_public_certificate_metadata_tx(
+            &mut tx,
+            host,
+            owner,
+            &certificate.fingerprint,
+            certificate.expires_at,
+            certificate.uploaded_at,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn certificate_binding_matches(
+        &self,
+        tx: &mut NativeTransaction,
+        host: &str,
+        owner: &str,
+        certificate_id: Option<&str>,
+    ) -> Result<bool> {
+        let sql = match certificate_id {
+            Some(_) => self.sql(
+                "SELECT 1 FROM public_certificate_domains
+                 WHERE certificate_id=? AND host=? AND owner=?",
+            ),
+            None => self.sql(
+                "SELECT 1 FROM public_certificate_domains
+                 WHERE host=? AND owner=?",
+            ),
+        };
+        Ok(native_transaction!(tx, connection, {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(&*sql));
+            if let Some(certificate_id) = certificate_id {
+                query = query.bind(certificate_id).bind(host).bind(owner);
+            } else {
+                query = query.bind(host).bind(owner);
+            }
+            query.fetch_optional(connection).await?.is_some() == certificate_id.is_some()
+        }))
+    }
+
     /// 在校验域名归属后新增或更新证书材料
     pub async fn put_domain_certificate(
         &self,
@@ -112,7 +182,6 @@ impl Database {
         if !self.lock_acme_owner(&mut tx, owner).await?
             || !self.lock_acme_domain(&mut tx, host, owner).await?
         {
-            tx.commit().await?;
             return Ok(false);
         }
         let changed = self
@@ -121,6 +190,15 @@ impl Database {
         if changed {
             self.update_acme_after_manual_certificate(&mut tx, host, owner, Some(certificate))
                 .await?;
+            self.sync_public_certificate_metadata_tx(
+                &mut tx,
+                host,
+                owner,
+                &certificate.fingerprint,
+                certificate.expires_at,
+                certificate.uploaded_at,
+            )
+            .await?;
             tx.commit().await?;
         }
         Ok(changed)
@@ -171,7 +249,6 @@ impl Database {
         if !self.lock_acme_owner(&mut tx, owner).await?
             || !self.lock_acme_domain(&mut tx, host, owner).await?
         {
-            tx.commit().await?;
             return Ok(false);
         }
         let sql = self.sql("DELETE FROM public_domain_certificates WHERE host=? AND owner=?");

@@ -1,9 +1,11 @@
 //! 只在网关启动互斥区执行已发布格式的单向升级。
 
+mod plans;
 mod routes;
 mod server;
 mod source;
 mod sqlite;
+mod v006;
 
 use super::{
     catalog::{Catalog, table_definition},
@@ -34,12 +36,17 @@ const V004_SOURCES: &[(&str, &str)] = &[("v0.0.4", V004_SIGNATURE)];
 const V004_SOURCE_LABEL: &str = "v0.0.4";
 const V005_SOURCE_LABEL: &str = "v0.0.5";
 const V005_SOURCES: &[(&str, &str)] = &[("v0.0.5", V005_SIGNATURE)];
+// v0.0.6 的源签名在 v0.0.6 发布时由当前结构和版本号生成，升级时仅接受该签名。
+const V006_SOURCE_LABEL: &str = "v0.0.6";
+const V006_SIGNATURE: &str = "L0lylDjjosYJ4Egs6QQaSSfR-Q8XnmRts0pouXzUkDk";
+const V006_SOURCES: &[(&str, &str)] = &[("v0.0.6", V006_SIGNATURE)];
 
 #[derive(Clone, Copy)]
 enum MigrationStep {
     LegacyToCurrent,
     V004ToCurrent,
     V005ToCurrent,
+    V006ToCurrent,
 }
 
 struct MigrationPlan {
@@ -65,15 +72,23 @@ const MIGRATIONS: &[MigrationPlan] = &[
         sources: V005_SOURCES,
         step: MigrationStep::V005ToCurrent,
     },
+    MigrationPlan {
+        label: V006_SOURCE_LABEL,
+        sources: V006_SOURCES,
+        step: MigrationStep::V006ToCurrent,
+    },
 ];
 /// 当前版本相对于已发布历史版本新增的全部表。安装时按 IF NOT EXISTS 重入创建。
-const TARGET_NEW_TABLES: [&str; 6] = [
+const TARGET_NEW_TABLES: [&str; 10] = [
     "public_domain_certificate_history",
     "public_domain_acme_members",
     "public_domain_acme_logs",
     "acme_settings",
     "public_web_port_grants",
     "connection_activity",
+    "public_certificates",
+    "public_certificate_domains",
+    "public_certificate_history",
 ];
 
 static GATEWAY: OnceLock<Option<u16>> = OnceLock::new();
@@ -170,7 +185,7 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
     match plan.step {
         MigrationStep::LegacyToCurrent => {
             let https_port = legacy_port()?;
-            run_legacy_to_current(
+            plans::run_legacy_to_current(
                 connection,
                 backend,
                 https_port,
@@ -181,10 +196,13 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
             .await?
         }
         MigrationStep::V004ToCurrent => {
-            run_v004_to_current(connection, backend, ready, source_signature, source).await?
+            plans::run_v004_to_current(connection, backend, ready, source_signature, source).await?
         }
         MigrationStep::V005ToCurrent => {
-            run_v005_to_current(connection, backend, ready, source_signature, source).await?
+            plans::run_v005_to_current(connection, backend, ready, source_signature, source).await?
+        }
+        MigrationStep::V006ToCurrent => {
+            v006::run(connection, backend, ready, source_signature, source).await?
         }
     }
     ensure!(
@@ -192,98 +210,6 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
         "升级后数据库格式未就绪"
     );
     tracing::info!("数据库单向升级完成，请保持使用新版本");
-    Ok(())
-}
-
-async fn run_v004_to_current(
-    connection: &mut MaintenanceConnection,
-    backend: Backend,
-    ready: i64,
-    source_signature: &str,
-    source: &'static str,
-) -> Result<()> {
-    let session = &mut connection.session();
-    source::validate(session, backend, ready == 0, MigrationStep::V004ToCurrent)
-        .await
-        .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
-    tracing::info!(resume = ready == 0, source, "开始单向升级数据库");
-    match backend {
-        Backend::Sqlite => {
-            sqlite::run(connection, source_signature, MigrationStep::V004ToCurrent).await?
-        }
-        Backend::Mysql | Backend::Postgres => {
-            server::run(
-                connection,
-                backend,
-                source_signature,
-                MigrationStep::V004ToCurrent,
-            )
-            .await?
-        }
-    }
-    Ok(())
-}
-
-async fn run_v005_to_current(
-    connection: &mut MaintenanceConnection,
-    backend: Backend,
-    ready: i64,
-    source_signature: &str,
-    source: &'static str,
-) -> Result<()> {
-    let session = &mut connection.session();
-    source::validate(session, backend, ready == 0, MigrationStep::V005ToCurrent)
-        .await
-        .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
-    tracing::info!(resume = ready == 0, source, "开始单向升级数据库格式签名");
-    match backend {
-        Backend::Sqlite => {
-            sqlite::run(connection, source_signature, MigrationStep::V005ToCurrent).await?
-        }
-        Backend::Mysql | Backend::Postgres => {
-            server::run(
-                connection,
-                backend,
-                source_signature,
-                MigrationStep::V005ToCurrent,
-            )
-            .await?
-        }
-    }
-    Ok(())
-}
-
-async fn run_legacy_to_current(
-    connection: &mut MaintenanceConnection,
-    backend: Backend,
-    https_port: Option<u16>,
-    ready: i64,
-    source_signature: &str,
-    source: &'static str,
-) -> Result<()> {
-    let session = &mut connection.session();
-    source::validate(session, backend, ready == 0, MigrationStep::LegacyToCurrent)
-        .await
-        .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
-    routes::migrate(session, backend, https_port, true)
-        .await
-        .context("升级前校验公网路由失败")?;
-
-    tracing::info!(resume = ready == 0, source, "开始单向升级数据库");
-    match backend {
-        Backend::Sqlite => {
-            sqlite::run(connection, source_signature, MigrationStep::LegacyToCurrent).await?
-        }
-        Backend::Mysql | Backend::Postgres => {
-            server::run(
-                connection,
-                backend,
-                source_signature,
-                MigrationStep::LegacyToCurrent,
-            )
-            .await?
-        }
-    }
     Ok(())
 }
 
@@ -329,10 +255,10 @@ async fn finish(
     session: &mut MaintenanceSession<'_>,
     backend: Backend,
     source_signature: &str,
-    migrate_legacy_data: bool,
+    step: MigrationStep,
 ) -> Result<()> {
     session.verify_recovery_idle().await?;
-    if migrate_legacy_data {
+    if matches!(step, MigrationStep::LegacyToCurrent) {
         routes::migrate(session, backend, legacy_port()?, false).await?;
         session
             .execute(
@@ -345,6 +271,15 @@ async fn finish(
             )
             .await
             .context("回填旧域名签发策略成员失败")?;
+    }
+    if matches!(
+        step,
+        MigrationStep::LegacyToCurrent
+            | MigrationStep::V004ToCurrent
+            | MigrationStep::V005ToCurrent
+            | MigrationStep::V006ToCurrent
+    ) {
+        v006::migrate_certificate_resources(session).await?;
     }
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
