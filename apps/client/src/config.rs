@@ -10,6 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod aliases;
+pub(crate) use aliases::{
+    choose_alias, choose_alias_from_file, choose_vec_alias, control_endpoint_alias,
+    web_endpoint_alias,
+};
+
 const MAX_CONFIG_FILES: usize = 32;
 const MAX_INCLUDE_DEPTH: usize = 8;
 
@@ -173,9 +179,12 @@ impl Settings {
                 }
             };
         }
-        let endpoint = choose_alias(
+        let endpoint = choose_alias_from_file(
             self.tunnel_server_endpoint,
             self.endpoint,
+            matches,
+            "server_endpoint",
+            "legacy_endpoint",
             "tunnel_server_endpoint 和 endpoint",
         )?;
         if !explicit(matches, "server_endpoint") && !explicit(matches, "legacy_endpoint") {
@@ -197,9 +206,12 @@ impl Settings {
         option!(cli.web_ca, matches, web_ca);
         option!(cli.data_path, matches, data_path);
         option!(cli.client_key, matches, client_key);
-        let web_endpoint = choose_alias(
+        let web_endpoint = choose_alias_from_file(
             self.tunnel_server_web_endpoint,
             self.web_endpoint,
+            matches,
+            "server_web_endpoint",
+            "legacy_web_endpoint",
             "tunnel_server_web_endpoint 和 web_endpoint",
         )?;
         if !explicit(matches, "server_web_endpoint") && !explicit(matches, "legacy_web_endpoint") {
@@ -219,19 +231,26 @@ impl Settings {
             }
         };
         let sub = matches.subcommand().context("缺少客户端命令")?.1;
-        let relay_endpoint = choose_alias(
+        let relay_endpoint = choose_alias_from_file(
             self.tunnel_server_relay_endpoint,
             self.relay_endpoint,
+            sub,
+            "server_relay_endpoint",
+            "legacy_relay_endpoint",
             "tunnel_server_relay_endpoint 和 relay_endpoint",
         )?;
         if !explicit(sub, "server_relay_endpoint") && !explicit(sub, "legacy_relay_endpoint") {
             relay.server_relay_endpoint = relay_endpoint;
         }
-        let relay_endpoints = choose_vec_alias(
+        let relay_endpoints = choose_alias_from_file(
             self.tunnel_server_relay_endpoints,
             self.relay_endpoints,
+            sub,
+            "server_relay_endpoints",
+            "legacy_relay_endpoints",
             "tunnel_server_relay_endpoints 和 relay_endpoints",
-        )?;
+        )?
+        .unwrap_or_default();
         if !explicit(sub, "server_relay_endpoints") && !explicit(sub, "legacy_relay_endpoints") {
             relay.server_relay_endpoints = relay_endpoints;
         }
@@ -280,46 +299,6 @@ impl Settings {
             relay_kcp_idle_timeout_secs
         );
         Ok(())
-    }
-}
-
-pub(crate) fn choose_alias<T>(
-    primary: Option<T>,
-    legacy: Option<T>,
-    label: &str,
-) -> Result<Option<T>> {
-    ensure!(primary.is_none() || legacy.is_none(), "{label}不能同时配置");
-    Ok(primary.or(legacy))
-}
-
-pub(crate) fn choose_vec_alias<T>(
-    primary: Option<Vec<T>>,
-    legacy: Option<Vec<T>>,
-    label: &str,
-) -> Result<Vec<T>> {
-    ensure!(primary.is_none() || legacy.is_none(), "{label}不能同时配置");
-    Ok(primary.or(legacy).unwrap_or_default())
-}
-
-/// 合并新旧服务端控制端点，并执行统一的地址规范化。
-pub(crate) fn control_endpoint_alias(
-    primary: Option<&str>,
-    legacy: Option<&str>,
-) -> Result<String> {
-    let endpoint = choose_alias(primary, legacy, "服务端端点")?.context("请设置服务端端点")?;
-    super::endpoints::control_endpoint(endpoint)
-}
-
-/// 合并新旧领证端点。未配置时从控制端点推导默认的 9650/UDP 地址。
-pub(crate) fn web_endpoint_alias(
-    primary: Option<&str>,
-    legacy: Option<&str>,
-    control: &str,
-) -> Result<String> {
-    let endpoint = choose_alias(primary, legacy, "服务端领证地址")?;
-    match endpoint {
-        Some(endpoint) => super::identity::normalize_web_endpoint(endpoint),
-        None => super::endpoints::web_endpoint(control),
     }
 }
 
