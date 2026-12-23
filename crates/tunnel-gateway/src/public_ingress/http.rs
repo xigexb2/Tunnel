@@ -14,6 +14,7 @@ use tunnel_storage::{PublicKind, normalize_public_host};
 
 pub mod acme_http;
 mod body;
+mod exchange;
 mod forward;
 mod headers;
 mod rules;
@@ -96,6 +97,7 @@ where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<ProxyError>,
 {
+    let ingress_version = request.version();
     if request.method() == Method::CONNECT {
         return error_response(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -278,6 +280,7 @@ where
         deadline,
         peer.source,
         peer.destination,
+        ingress_version,
         waf,
     )
     .await;

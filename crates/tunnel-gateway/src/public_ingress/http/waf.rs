@@ -1,6 +1,6 @@
 //! 公网 HTTP 入口的 ModSecurity 请求和响应阶段桥接。
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use hyper::{HeaderMap, body::Bytes, http::request::Parts};
 use std::net::SocketAddr;
 use tunnel_waf::{
@@ -26,30 +26,24 @@ impl Context {
         body: Bytes,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
-    ) -> Self {
-        let headers = parts
-            .headers
-            .iter()
-            .map(|(name, value)| Header {
-                name: name.as_str().to_owned(),
-                value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            })
-            .collect();
+        protocol: hyper::Version,
+    ) -> Result<Self> {
+        let headers = header_values(&parts.headers)?;
         let path = parts.uri.path_and_query().map_or_else(
             || parts.uri.path().to_owned(),
             |value| value.as_str().to_owned(),
         );
-        Self {
+        Ok(Self {
             method: parts.method.as_str().to_owned(),
             path,
-            protocol: "HTTP/1.1".to_owned(),
+            protocol: version(protocol),
             headers,
             body,
             remote_addr: client_addr.ip().to_string(),
             remote_port: client_addr.port(),
             server_addr: server_addr.ip().to_string(),
             server_port: server_addr.port(),
-        }
+        })
     }
 }
 
@@ -77,24 +71,45 @@ pub(super) fn start<'a>(engine: &'a Engine, context: &Context) -> Result<Session
 pub(super) fn inspect_response(
     session: &mut Session<'_>,
     status: u16,
+    protocol: &str,
     headers: &[Header],
     body: &Bytes,
 ) -> Result<Decision> {
     let response = WafResponse {
         status,
-        protocol: "HTTP/1.1",
+        protocol,
         headers,
         body,
     };
     session.inspect_response(response)
 }
 
-pub(super) fn response_headers(headers: &HeaderMap) -> Vec<Header> {
+pub(super) fn version(value: hyper::Version) -> String {
+    match value {
+        hyper::Version::HTTP_09 => "HTTP/0.9",
+        hyper::Version::HTTP_10 => "HTTP/1.0",
+        hyper::Version::HTTP_11 => "HTTP/1.1",
+        hyper::Version::HTTP_2 => "HTTP/2",
+        hyper::Version::HTTP_3 => "HTTP/3",
+        _ => "HTTP/1.1",
+    }
+    .to_owned()
+}
+
+pub(super) fn response_headers(headers: &HeaderMap) -> Result<Vec<Header>> {
+    header_values(headers)
+}
+
+fn header_values(headers: &HeaderMap) -> Result<Vec<Header>> {
     headers
         .iter()
-        .map(|(name, value)| Header {
-            name: name.as_str().to_owned(),
-            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        .map(|(name, value)| {
+            let value = std::str::from_utf8(value.as_bytes())
+                .map_err(|error| anyhow!("HTTP 头部值不是 UTF-8: {error}"))?;
+            Ok(Header {
+                name: name.as_str().to_owned(),
+                value: value.to_owned(),
+            })
         })
         .collect()
 }

@@ -1,8 +1,10 @@
 //! 在已授权的目标连接上通过 Pingora 双向流式传输，升级后保留预读数据。
 use super::{
-    MAX_BUFFER, MAX_HEADERS, ProxyError, ProxyResponse, RouteAccess,
+    ProxyError, ProxyResponse, RouteAccess,
     body::{BODY_IDLE_LIMIT, collect_response_body, response_body, response_body_error_status},
-    empty, error_response, headers, rules,
+    empty, error_response,
+    exchange::exchange,
+    headers, rules,
     upstream::Upstream,
     waf::{
         Context as WafContext, inspect_response, response_headers as waf_response_headers,
@@ -17,14 +19,13 @@ use http_body_util::{Full, Limited};
 use hyper::{
     HeaderMap, Request, Response, StatusCode,
     body::{Body, Bytes},
-    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, TRANSFER_ENCODING, UPGRADE},
+    header::{CONTENT_LENGTH, HeaderValue, UPGRADE},
     upgrade::OnUpgrade,
 };
 use pingora_core::protocols::http::v1::client::HttpSession;
-use pingora_http::{RequestHeader, ResponseHeader};
 use std::{net::SocketAddr, sync::Arc};
 use std::{sync::Mutex, time::Duration};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 use tunnel_storage::PublicRouteConfig;
 use tunnel_waf::{Decision, Engine};
 
@@ -82,6 +83,7 @@ pub(super) async fn forward<B>(
     deadline: Instant,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
+    client_protocol: hyper::Version,
     waf: Option<Arc<Engine>>,
 ) -> Result<ProxyResponse>
 where
@@ -104,12 +106,31 @@ where
                 Err(_) => return Ok(error_response(StatusCode::GATEWAY_TIMEOUT)),
                 Ok(Ok(collected)) => collected.to_bytes(),
                 Ok(Err(error)) => {
-                    tracing::debug!(%error, "WAF 请求体超过预算或读取失败");
-                    return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
+                    let status = if error
+                        .downcast_ref::<http_body_util::LengthLimitError>()
+                        .is_some()
+                    {
+                        StatusCode::PAYLOAD_TOO_LARGE
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    };
+                    tracing::debug!(%error, %status, "WAF 请求体读取失败");
+                    return Ok(error_response(status));
                 }
             };
-        let waf_context =
-            WafContext::from_parts(&parts, collected.clone(), client_addr, server_addr);
+        let waf_context = match WafContext::from_parts(
+            &parts,
+            collected.clone(),
+            client_addr,
+            server_addr,
+            client_protocol,
+        ) {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::debug!(%error, "WAF 请求头含有无法安全转换的字节");
+                return Ok(error_response(StatusCode::BAD_REQUEST));
+            }
+        };
         let body = Full::new(collected)
             .map_err(|never| match never {})
             .boxed_unsync();
@@ -165,7 +186,7 @@ where
         _ => None,
     };
     if let Some(session) = waf_session.as_mut() {
-        let decision = match session.request_decision() {
+        let decision = match tokio::task::block_in_place(|| session.request_decision()) {
             Ok(decision) => decision,
             Err(error) => {
                 tracing::error!(%error, path = %request.uri().path(), "WAF 请求检查超过预算");
@@ -174,7 +195,7 @@ where
         };
         match decision {
             Decision::Block(findings) => {
-                session.finish();
+                tokio::task::block_in_place(|| session.abort());
                 tracing::warn!(path = %request.uri().path(), findings = ?findings, "WAF 已阻断公网请求");
                 return Ok(error_response(StatusCode::FORBIDDEN));
             }
@@ -244,17 +265,9 @@ where
         .registered_hook_headers
         .apply_response(response.headers_mut())?;
     hook_headers.apply_response(response.headers_mut())?;
-    let streaming_response = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
-        });
-    let buffered_response = if pending_upgrade.is_none() && waf.is_some() && !streaming_response {
+    // 启用响应体 WAF 时所有普通 HTTP 响应都必须有界收集，流式内容不能绕过
+    // response body phase。收集受 max_body_bytes 和每块空闲超时双重限制。
+    let buffered_response = if pending_upgrade.is_none() && waf.is_some() {
         let max_body_bytes = waf
             .as_ref()
             .map(|engine| engine.limits().max_body_bytes)
@@ -273,11 +286,19 @@ where
         let body = buffered_response
             .as_ref()
             .map_or_else(Bytes::new, Bytes::clone);
-        let response_headers = waf_response_headers(response.headers());
+        let response_headers = match waf_response_headers(response.headers()) {
+            Ok(headers) => headers,
+            Err(error) => {
+                tracing::warn!(%error, "WAF 上游响应头含有无法安全转换的字节");
+                return Ok(error_response(StatusCode::BAD_GATEWAY));
+            }
+        };
+        let response_protocol = super::waf::version(response.version());
         let decision = match tokio::task::block_in_place(|| {
             inspect_response(
                 session,
                 response.status().as_u16(),
+                &response_protocol,
                 &response_headers,
                 &body,
             )
@@ -325,63 +346,4 @@ where
         response.extensions_mut().insert(access);
     }
     Ok(response)
-}
-
-/// 上传和等待响应同时进行，源站可以在客户端传完大请求之前返回拒绝响应。
-async fn exchange<B>(
-    session: &mut HttpSession,
-    request: Request<B>,
-    limit: Option<u64>,
-    read: Duration,
-    send: Duration,
-) -> Result<Result<Box<ResponseHeader>, StatusCode>>
-where
-    B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Into<ProxyError>,
-{
-    let (mut parts, body) = request.into_parts();
-    let mut sending = !body.is_end_stream();
-    if sending && !parts.headers.contains_key(CONTENT_LENGTH) {
-        parts
-            .headers
-            .insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-    }
-    let header = RequestHeader::from(parts);
-    let Ok(result) = timeout(send, session.write_request_header(Box::new(header))).await else {
-        return Ok(Err(StatusCode::GATEWAY_TIMEOUT));
-    };
-    result?;
-    let mut body = Box::pin(body);
-    let mut uploaded = 0u64;
-    let mut interim = 0;
-    loop {
-        tokio::select! {
-            result=timeout(read,session.read_response())=>{
-                let Ok(size)=result else {return Ok(Err(StatusCode::GATEWAY_TIMEOUT))};
-                ensure!(size?<=MAX_BUFFER,"源站响应头过长");
-                let header=session.resp_header().context("源站未返回响应")?;
-                ensure!(header.headers.len()<=MAX_HEADERS,"源站响应头过多");
-                if header.status==StatusCode::SWITCHING_PROTOCOLS || !header.status.is_informational(){
-                    return Ok(Ok(Box::new(header.clone())));
-                }
-                interim+=1;
-                ensure!(interim<=16,"源站中间响应过多");
-            },
-            frame=body.frame(),if sending=>{
-                if let Some(frame)=frame{
-                    let frame=frame.map_err(|err|anyhow::Error::from_boxed(err.into()))?;
-                    let Ok(bytes)=frame.into_data() else {continue};
-                    if bytes.is_empty(){continue;}
-                    uploaded=uploaded.saturating_add(bytes.len() as u64);
-                    if limit.is_some_and(|max|uploaded>max) {return Ok(Err(StatusCode::PAYLOAD_TOO_LARGE));}
-                    let Ok(result)=timeout(send,session.write_body(&bytes)).await else {return Ok(Err(StatusCode::GATEWAY_TIMEOUT));};
-                    ensure!(result?==Some(bytes.len()),"源站请求体长度不匹配");
-                } else {
-                    let Ok(result)=timeout(send,session.finish_body()).await else {return Ok(Err(StatusCode::GATEWAY_TIMEOUT));};
-                    result?;
-                    sending=false;
-                }
-            }
-        }
-    }
 }
