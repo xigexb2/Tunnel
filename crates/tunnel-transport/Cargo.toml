@@ -14,8 +14,8 @@ bytes = "1"
 futures-util.workspace = true
 flate2 = "1"
 h2 = "0.4"
-h3 = "=0.0.8"
-h3-quinn = "=0.0.10"
+h3 = "=0.0.9"
+h3-quinn = "=0.0.12"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 httparse = "1.10"
 http = "1"
