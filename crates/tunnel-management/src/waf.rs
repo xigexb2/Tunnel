@@ -167,33 +167,52 @@ async fn save_catalog(
 
 /// 从运行状态恢复当前规则库，兼容上一版的单策略记录。
 pub async fn restore_waf_policy(state: &Arc<State>) -> anyhow::Result<()> {
-    let catalog = if let Some(encoded) = state
+    let saved_catalog = state
         .db
         .runtime_value(WAF_RUNTIME_NAMESPACE, "catalog")
-        .await?
-    {
-        serde_json::from_slice(&encoded).context("解析 WAF 规则库失败")?
-    } else if let Some(encoded) = state
+        .await?;
+    let saved_policy = state
         .db
         .runtime_value(WAF_RUNTIME_NAMESPACE, WAF_POLICY_RUNTIME_KEY)
-        .await?
-    {
-        let policy: LegacyPolicyInput =
-            serde_json::from_slice(&encoded).context("解析旧 WAF 策略失败")?;
-        let mut catalog = WafCatalog {
-            enabled: policy.enabled.unwrap_or(true),
-            management_enabled: policy.management_enabled.unwrap_or(false),
-            mode: policy.mode,
-            limits: policy.limits,
-            legacy_route_fallback: policy.enabled.unwrap_or(true),
-            ..WafCatalog::default()
-        };
-        replace_legacy_global_rule(&mut catalog, policy.seclang);
-        catalog
-    } else {
-        return Ok(());
+        .await?;
+    let (catalog, migrate_legacy) = match saved_catalog {
+        Some(encoded) => (
+            serde_json::from_slice(&encoded).context("解析 WAF 规则库失败")?,
+            saved_policy.is_some(),
+        ),
+        None => {
+            let Some(encoded) = saved_policy else {
+                return Ok(());
+            };
+            let policy: LegacyPolicyInput =
+                serde_json::from_slice(&encoded).context("解析旧 WAF 策略失败")?;
+            let mut catalog = WafCatalog {
+                enabled: policy.enabled.unwrap_or(true),
+                management_enabled: policy.management_enabled.unwrap_or(false),
+                mode: policy.mode,
+                limits: policy.limits,
+                legacy_route_fallback: policy.enabled.unwrap_or(true),
+                ..WafCatalog::default()
+            };
+            replace_legacy_global_rule(&mut catalog, policy.seclang);
+            (catalog, true)
+        }
     };
     state.validate_waf_catalog(&catalog).await?;
+    if migrate_legacy {
+        let encoded = serde_json::to_vec(&catalog).context("编码迁移后的 WAF 规则库失败")?;
+        state
+            .db
+            .set_runtime_value(WAF_RUNTIME_NAMESPACE, "catalog", &encoded)
+            .await
+            .context("持久化迁移后的 WAF 规则库失败")?;
+        state
+            .db
+            .remove_runtime_value(WAF_RUNTIME_NAMESPACE, WAF_POLICY_RUNTIME_KEY)
+            .await
+            .context("清理旧 WAF 策略失败")?;
+        tracing::info!("已将 0.0.6 旧 WAF 策略迁移到规则库并清理旧运行状态记录");
+    }
     state.replace_waf_catalog(catalog)?;
     Ok(())
 }
