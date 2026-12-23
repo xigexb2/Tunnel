@@ -4,6 +4,7 @@ import { TabPane, Tabs } from 'ant-design-vue'
 import LoginPolicy from './LoginPolicy.vue'
 import LoginSecurityRecords from './LoginSecurityRecords.vue'
 import LoginBanRules from './LoginBanRules.vue'
+import WafCatalog from './WafCatalog.vue'
 
 const banTab = ref('records')
 </script>
@@ -25,6 +26,9 @@ const banTab = ref('records')
           <LoginBanRules />
         </TabPane>
       </Tabs>
+    </TabPane>
+    <TabPane key="waf" tab="WAF 规则库">
+      <WafCatalog />
     </TabPane>
   </Tabs>
 </template>

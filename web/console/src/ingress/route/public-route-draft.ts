@@ -18,6 +18,7 @@ export function createRouteDraft(host: string, original?: PublicRouteConfig) {
     provider: original?.provider ?? '', target: original?.target ?? '',
     backends: (original?.backends ?? []).map((backend, index) => ({ ...backend, id: index + 1 })),
     kind: original?.kind ?? 'http', enabled: original?.enabled ?? true,
+    wafEnabled: original?.waf_enabled ?? null,
     listenPort: original?.listen_port,
     webTls: original?.web_tls ?? false, webHttp3: original?.web_http3 ?? false,
     webProxy: copyProxy(original?.web_proxy),
@@ -48,7 +49,8 @@ export function draftKey(draft: RouteDraft) {
   const supportsUser = draft.kind !== 'https'
   return JSON.stringify({
     label: draft.label.trim(), host: draft.host, provider: draft.provider, target: draft.target,
-    backends: draft.backends.map(({ provider, target }) => [provider, target]), enabled: draft.enabled, kind: draft.kind,
+    backends: draft.backends.map(({ provider, target }) => [provider, target]), enabled: draft.enabled,
+    wafEnabled: draft.kind === 'http' ? draft.wafEnabled : null, kind: draft.kind,
     port: draft.listenPort, webProxy: http ? draft.webProxy : undefined,
     webTls: http && draft.webTls, webHttp3: http && draft.webTls && draft.webHttp3,
     redirectHttps: http && draft.webTls && draft.redirectHttps,

@@ -195,6 +195,7 @@ function submit(preview = false) {
       connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
       request_header_rules: http ? validateHeaderRules(draft.requestHeaders) : [],
       response_header_rules: http ? validateHeaderRules(draft.responseHeaders) : [],
+      waf_enabled: http ? draft.wafEnabled : undefined,
       web_proxy: http ? webProxyEditor.value?.validate() : undefined,
       proxy_protocol: draft.forwardSourceAddress ? 'v2' : null,
       relay_protocol: direct.value ? undefined : draft.relayProtocol,
@@ -283,6 +284,13 @@ function submit(preview = false) {
         <MappingCompressionField id="public-relay-compression" v-model="draft.relayCompression" :providers="relayProviders" :disabled="busy" />
       </template>
       <template v-if="draft.kind === 'http'">
+        <a-form-item label="WAF 防护" extra="默认继承所属客户端开关。全局规则库和客户端开关在安全管理中配置。">
+          <a-select v-model:value="draft.wafEnabled" :disabled="busy" :options="[
+            { label: '继承客户端', value: null },
+            { label: '开启', value: true },
+            { label: '关闭', value: false },
+          ]" />
+        </a-form-item>
         <WebProxyEditor ref="webProxyEditor" v-model="draft.webProxy" :https="secureUpstream" :disabled="busy" />
         <HttpHeaderRules v-model="draft.requestHeaders" title="转发请求头" original-request :disabled="busy" />
         <HttpHeaderRules v-model="draft.responseHeaders" title="转发响应头" original-request :disabled="busy" />

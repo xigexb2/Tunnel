@@ -57,6 +57,8 @@ export type PublicRouteConfig = {
   target: string
   backends?: PublicBackend[]
   enabled: boolean
+  /** 仅终止 HTTP 业务使用，null 表示继承客户端 WAF 开关。 */
+  waf_enabled?: boolean | null
   path?: string
   listen_port: number
   web_tls?: boolean
