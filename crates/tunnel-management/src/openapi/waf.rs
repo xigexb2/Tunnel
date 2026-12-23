@@ -17,8 +17,8 @@ pub(super) fn schemas(schemas: &mut Value) {
     schemas["WafPolicyInput"] = object(
         &["mode", "limits", "seclang"],
         json!({
-            "enabled":{"type":"boolean","description":"公网 HTTP 入口的全局规则作用域开关。省略时保留当前值，新建规则库的默认值为 false。客户端或单业务开关仍需单独开启。"},
-            "management_enabled":{"type":"boolean","description":"是否检查 Tunnel 管理 TCP Web。省略时保留当前值，新建规则库的默认值为 false。设备初始领证 HTTP/3 不在此作用域。"},
+            "enabled":{"type":["boolean","null"],"description":"公网 HTTP 入口的全局规则作用域开关。省略或传 null 时保留当前值，新建规则库的默认值为 false。客户端或单业务开关仍需单独开启。"},
+            "management_enabled":{"type":["boolean","null"],"description":"是否检查 Tunnel 管理 TCP Web。省略或传 null 时保留当前值，新建规则库的默认值为 false。设备初始领证 HTTP/3 不在此作用域。"},
             "mode":{"enum":["Detect","Block"],"description":"规则命中后的处理模式。"},
             "limits":{"type":"object","description":"所有已启用作用域共用的请求头、请求体和处理时限预算。"},
             "seclang":{"type":"string","maxLength":16777216,"description":"兼容入口，仅替换 legacy 全局规则。其他作用域规则请使用 /waf/catalog。"}
