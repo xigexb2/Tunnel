@@ -9,7 +9,10 @@ use anyhow::{Context, Result, bail};
 use std::{
     borrow::Cow,
     net::SocketAddr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex, RwLock,
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -17,7 +20,9 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 use tunnel_protocol::{Kind, proxy_protocol};
-use tunnel_storage::{Mapping, NativeBackend, PublicHealthCheck, SERVER_PROVIDER};
+use tunnel_storage::{
+    FailoverRole, Mapping, NativeBackend, NativeFailoverPolicy, PublicHealthCheck, SERVER_PROVIDER,
+};
 
 const GROUP_DIAL_BUDGET: Duration = Duration::from_secs(8);
 const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
@@ -52,16 +57,43 @@ impl DirectTarget for UdpSocket {
 pub(super) struct Backends {
     extra: Vec<NativeBackend>,
     cursor: AtomicUsize,
+    circuits: Mutex<Vec<Circuit>>,
     pub(super) health: Option<NativeHealth>,
+    threshold: AtomicU32,
+    cooldown_secs: AtomicU64,
+    policy: RwLock<NativeFailoverPolicy>,
+}
+
+struct Circuit {
+    failures: u32,
+    open_until: Option<Instant>,
 }
 
 impl Backends {
-    pub(super) fn new(extra: Vec<NativeBackend>, check: Option<PublicHealthCheck>) -> Self {
-        let health = check.map(|check| NativeHealth::new(check, extra.len() + 1));
+    pub(super) fn new(
+        extra: Vec<NativeBackend>,
+        check: Option<PublicHealthCheck>,
+        policy: NativeFailoverPolicy,
+    ) -> Self {
+        let count = extra.len() + 1;
+        let health = check.map(|check| NativeHealth::new(check, count));
+        let threshold = policy.threshold.max(1).min(100);
+        let cooldown = Duration::from_secs(u64::from(policy.cooldown_secs.max(1)));
         Self {
             extra,
             cursor: AtomicUsize::new(0),
+            circuits: Mutex::new(
+                (0..count)
+                    .map(|_| Circuit {
+                        failures: 0,
+                        open_until: None,
+                    })
+                    .collect(),
+            ),
             health,
+            threshold: AtomicU32::new(threshold),
+            cooldown_secs: AtomicU64::new(cooldown.as_secs()),
+            policy: RwLock::new(policy),
         }
     }
 
@@ -136,11 +168,61 @@ impl Backends {
                 now + ((limit - now) / (candidates.len() as u32 + 1)).min(GROUP_ATTEMPT_CAP)
             };
             // 工作连接确认成功前不发送业务数据，失败切换不会重放首包。
-            if let Ok(Ok(bound)) = timeout_at(deadline, dial(index)).await {
-                return Ok((bound, index));
+            if self.circuit_open(index) {
+                continue;
+            }
+            match timeout_at(deadline, dial(index)).await {
+                Ok(Ok(bound)) => {
+                    self.record_success(index);
+                    return Ok((bound, index));
+                }
+                Ok(Err(error)) => {
+                    self.record_failure(index);
+                    tracing::debug!(backend = index, %error, "后端建连失败，已更新熔断状态");
+                }
+                Err(_) => self.record_failure(index),
             }
         }
         bail!("原生映射的可用目标均连接失败")
+    }
+
+    fn circuit_open(&self, index: usize) -> bool {
+        let mut circuits = self
+            .circuits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let circuit = &mut circuits[index];
+        if let Some(until) = circuit.open_until {
+            if until > Instant::now() {
+                return true;
+            }
+            circuit.open_until = None;
+            circuit.failures = 0;
+        }
+        false
+    }
+
+    fn record_failure(&self, index: usize) {
+        let mut circuits = self
+            .circuits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let circuit = &mut circuits[index];
+        circuit.failures = circuit.failures.saturating_add(1);
+        if circuit.failures >= self.threshold.load(Ordering::Relaxed) {
+            let cooldown = Duration::from_secs(self.cooldown_secs.load(Ordering::Relaxed));
+            circuit.open_until = Some(Instant::now() + cooldown);
+        }
+    }
+
+    fn record_success(&self, index: usize) {
+        let mut circuits = self
+            .circuits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let circuit = &mut circuits[index];
+        circuit.failures = 0;
+        circuit.open_until = None;
     }
 
     async fn candidates(&self, route: &Route, preferred: Option<usize>) -> Vec<usize> {
@@ -152,6 +234,7 @@ impl Backends {
                 .filter(|&index| controls.contains_key(self.provider(route, index)))
                 .collect::<Vec<_>>()
         };
+        self.order_candidates(route, &mut candidates);
         let boundary = self
             .health
             .as_ref()
@@ -174,5 +257,44 @@ impl Backends {
         }
         candidates.reverse();
         candidates
+    }
+
+    /// 按主用、备用、备份角色和优先级排列候选目标。
+    fn order_candidates(&self, route: &Route, candidates: &mut [usize]) {
+        candidates.sort_by_key(|&index| {
+            let (provider, target) = if index == 0 {
+                (
+                    route.mapping.provider.as_str(),
+                    route.mapping.target.parse().ok(),
+                )
+            } else {
+                let member = &self.extra[index - 1];
+                (member.provider.as_str(), Some(member.target))
+            };
+            let policy = self
+                .policy
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            let member = target.and_then(|target| policy.member(provider, target));
+            let role = member.map_or(0_u8, |item| match item.role {
+                FailoverRole::Primary => 0,
+                FailoverRole::Standby => 1,
+                FailoverRole::Backup => 2,
+            });
+            let priority = member.map_or(100, |item| item.priority);
+            let weight = member.map_or(1, |item| item.weight.max(1));
+            (role, priority, std::cmp::Reverse(weight), index)
+        });
+    }
+
+    pub(super) fn refresh_policy(&self, policy: NativeFailoverPolicy) {
+        self.threshold
+            .store(policy.threshold.max(1).min(100), Ordering::Relaxed);
+        self.cooldown_secs
+            .store(u64::from(policy.cooldown_secs.max(1)), Ordering::Relaxed);
+        *self
+            .policy
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = policy;
     }
 }

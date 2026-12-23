@@ -72,6 +72,7 @@ async fn upgrade(
         relax_route_providers(session).await?;
         rebuild_policies(session).await?;
     }
+    super::proxy_protocol::run(session, Backend::Sqlite).await?;
     super::install_new(session, Backend::Sqlite).await?;
     super::finish(session, Backend::Sqlite, source_signature, step).await?;
 

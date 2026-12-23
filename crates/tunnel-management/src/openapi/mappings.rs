@@ -114,6 +114,10 @@ pub(super) fn register(document: &mut Value) {
         "get":Access::Read.operation("mappingQuota","查看映射流量限额和已预留字节",&path,None,reference("MappingQuota")),
         "put":Access::Write.operation("setMappingQuota","按版本调整映射流量限额",&path,Some(reference("MappingQuotaInput")),reference("MappingQuota"))
     });
+    paths["/mapping-connection-quotas/{path}"] = json!({
+        "get":Access::Read.operation("mappingConnectionQuota","查看映射并发连接和来源配额",&path,None,reference("ConnectionQuotaPolicy")),
+        "put":Access::Write.operation("setMappingConnectionQuota","按版本调整映射并发连接和来源配额",&path,Some(reference("ConnectionQuotaPolicy")),reference("ConnectionQuotaPolicy"))
+    });
     paths["/native-route-backends/{path}"] = json!({
         "get":Access::Read.operation("nativeRouteBackends","查看原生映射后端和健康检查",&path,None,reference("NativeRouteBackends")),
         "put":Access::Write.operation("setNativeRouteBackends","调整原生映射后端和健康检查",&path,Some(object(
@@ -122,6 +126,10 @@ pub(super) fn register(document: &mut Value) {
                 "health_check":{"anyOf":[reference("RouteHealthCheck"),{"type":"null"}],"description":"省略则保留现有检查，显式 null 移除"}
             })
         )),reference("NativeRouteBackends"))
+    });
+    paths["/native-route-failover/{path}"] = json!({
+        "get":Access::Read.operation("nativeRouteFailover","查看原生映射主备故障转移策略",&path,None,reference("NativeRouteFailover")),
+        "put":Access::Write.operation("setNativeRouteFailover","设置原生映射主备故障转移策略",&path,Some(reference("NativeRouteFailoverInput")),reference("NativeRouteFailover"))
     });
 
     let schemas = &mut document["components"]["schemas"];
@@ -214,6 +222,25 @@ fn version_schemas(schemas: &mut Value) {
             "configuration_state":{"enum":["platform_applied","failed"]}
         }),
     );
+    schemas["NativeRouteFailoverInput"] = object(
+        &["threshold", "cooldown_secs", "members", "revision"],
+        json!({
+            "threshold":{"type":"integer","minimum":1,"maximum":100},
+            "cooldown_secs":{"type":"integer","minimum":1,"maximum":86400},
+            "members":{"type":"array","maxItems":8,"items":reference("RouteFailoverMember")},
+            "revision":reference("Decimal")
+        }),
+    );
+    schemas["NativeRouteFailover"] = reference("NativeRouteFailoverInput");
+    schemas["RouteFailoverMember"] = object(
+        &["provider", "target", "role", "priority", "weight"],
+        json!({
+            "provider":{"type":"string"},"target":{"type":"string"},
+            "role":{"enum":["primary","standby","backup"]},
+            "priority":{"type":"integer","minimum":0,"maximum":65535},
+            "weight":{"type":"integer","minimum":1,"maximum":65535}
+        }),
+    );
 }
 
 fn limits_schemas(schemas: &mut Value) {
@@ -242,4 +269,18 @@ fn limits_schemas(schemas: &mut Value) {
             "relay_after_ms":{"type":"integer","format":"int64","minimum":0}
         })
     )]});
+    schemas["ConnectionQuotaPolicy"] = object(
+        &[
+            "max_connections",
+            "max_sources",
+            "aggregate_ipv6_64",
+            "revision",
+        ],
+        json!({
+            "max_connections":{"type":"integer","minimum":1,"maximum":1000000},
+            "max_sources":{"type":"integer","minimum":1,"maximum":1000000},
+            "aggregate_ipv6_64":{"type":"boolean"},
+            "revision":reference("Decimal")
+        }),
+    );
 }

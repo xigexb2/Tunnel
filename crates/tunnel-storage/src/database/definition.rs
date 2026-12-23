@@ -2,10 +2,10 @@
 
 use crate::{
     database::{indexes, maintenance, managed_bootstrap, runtime_state, schema},
-    device_rotation, gateway_rotation, history,
+    ddns, ddns_credentials, device_rotation, gateway_rotation, history,
     mappings::{lifecycle::versions as mapping_versions, route_quota},
-    material_rotation, native_backends, notifications, private_access, protocol_catalog,
-    public_ingress, resources,
+    material_rotation, native_backends, native_failover, notifications, private_access,
+    protocol_catalog, public_ingress, resources,
     resources::bandwidth,
     visitor_operations,
 };
@@ -28,6 +28,7 @@ pub(super) const TABLES: &[&str] = &[
     material_rotation::SCHEMA,
     private_access::grants::SCHEMA,
     route_quota::SCHEMA,
+    crate::mappings::connection_quota::SCHEMA,
     crate::mappings::lifecycle::SCHEMA,
     crate::mappings::relay_protocol::SCHEMA,
     crate::native_backends::HEALTH_SCHEMA,
@@ -69,6 +70,9 @@ pub(super) const TABLES: &[&str] = &[
     crate::target_presets::SCHEMA,
     public_ingress::web_ports::SCHEMA,
     runtime_state::SCHEMA,
+    ddns::SCHEMA,
+    ddns_credentials::SCHEMA,
+    native_failover::SCHEMA,
 ];
 
 pub(super) const INDEXES: &[&str] = &[

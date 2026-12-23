@@ -5,6 +5,7 @@ use crate::{Database, Mapping, validate_mapping};
 use anyhow::{Result, ensure};
 use tunnel_protocol::proxy_protocol::Version;
 
+pub(crate) mod connection_quota;
 mod declarative;
 pub(crate) mod lifecycle;
 pub(crate) mod native_ports;
@@ -15,6 +16,7 @@ pub(crate) mod relay_compression;
 pub(crate) mod relay_protocol;
 pub(crate) mod route_quota;
 pub(crate) mod target;
+pub mod validation;
 
 impl Database {
     /// 创建原生监听映射，在同一事务保存端口占用与配置版本
@@ -149,7 +151,7 @@ impl Database {
         tx: &mut NativeTransaction,
         owner: &str,
         path: &str,
-        Version::V2: Version,
+        version: Version,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -157,7 +159,10 @@ impl Database {
             )))
             .bind(owner)
             .bind(path)
-            .bind(2_i64)
+            .bind(match version {
+                Version::V1 => 1_i64,
+                Version::V2 => 2_i64,
+            })
             .execute(connection)
             .await?;
         });

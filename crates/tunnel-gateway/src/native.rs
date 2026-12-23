@@ -1,7 +1,6 @@
 //! 原生业务入口负责端口预留、运行快照和监听回收。
 
 use crate::ServerHooks;
-use anyhow::Result;
 use backends::Backends;
 use std::{
     collections::{HashMap, HashSet},
@@ -15,13 +14,17 @@ use tokio::{
     sync::{Mutex, Semaphore, oneshot, watch},
     task::JoinHandle,
 };
+use tunnel_firewall::SourceQuota;
 use tunnel_protocol::Kind;
 use tunnel_session::{State, Traffic};
-use tunnel_storage::{AccessPolicy, Mapping, NativeBackend, PublicHealthCheck, SecurityProtocol};
+use tunnel_storage::{
+    AccessPolicy, Mapping, NativeBackend, NativeFailoverPolicy, PublicHealthCheck,
+};
 use tunnel_transport as wire;
 
 mod backends;
 mod compat_ports;
+mod connection_quota;
 use compat_ports::CompatPorts;
 pub use compat_ports::{CompatPort, CompatPortError, CompatPortPolicy};
 mod configuration;
@@ -31,6 +34,7 @@ mod health;
 mod lifecycle;
 mod port;
 mod receipts;
+mod route;
 mod tcp;
 mod traffic;
 mod udp;
@@ -86,6 +90,7 @@ struct Route {
     account_traffic: Arc<Traffic>,
     traffic: Arc<Traffic>,
     bandwidth: Arc<wire::bandwidth::BandwidthLimiter>,
+    connection_quota: Arc<SourceQuota>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -249,20 +254,49 @@ impl NativeIngress {
         }
         let revision = row.applied_revision;
         let key = (owner.to_owned(), row.path.clone());
+        let connection_policy = match state.db.connection_quota(owner, &row.path).await {
+            Ok(policy) => policy,
+            Err(error) => {
+                tracing::warn!(%owner, path = %row.path, %error, "无法读取原生连接配额");
+                self.remove(owner, row.path).await;
+                receipts::finish(state, owner, &path, revision, false).await;
+                return;
+            }
+        };
         let (signals, traffic) = state.watch_route_use(owner, &row.path).await;
         let bandwidth = state.route_bandwidth(owner, &row.path).await;
+        let failover = state
+            .db
+            .native_failover_policy(owner, &row.path)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, path = %row.path, "读取故障转移策略失败，使用默认策略");
+                NativeFailoverPolicy::default()
+            });
         let route = Arc::new(Route {
             state: state.clone(),
             hooks: self.hooks.clone(),
             owner: Arc::from(owner),
             mapping: row,
-            backends: Arc::new(Backends::new(change.backends, change.health_check)),
+            backends: Arc::new(Backends::new(
+                change.backends,
+                change.health_check,
+                failover,
+            )),
             access: change.access,
             revoked: signals.revoked,
             admission: signals.admission,
             account_traffic: state.traffic(owner).await,
             traffic,
             bandwidth,
+            connection_quota: Arc::new(
+                SourceQuota::new(
+                    connection_policy.max_connections as usize,
+                    connection_policy.max_sources as usize,
+                    connection_policy.aggregate_ipv6_64,
+                )
+                .expect("已校验的连接配额策略有效"),
+            ),
         });
         let mut listeners = self.listeners.lock().await;
         let Some(Reserved {
@@ -323,27 +357,5 @@ impl NativeIngress {
             self.listening(owner, &path).await,
         )
         .await;
-    }
-}
-
-impl Route {
-    async fn admit_user(&self, source: IpAddr) -> Result<()> {
-        self.hooks
-            .admit_user(
-                &self.state,
-                &self.owner,
-                (&self.mapping).into(),
-                source,
-                None,
-            )
-            .await
-    }
-
-    /// 返回来源准入结果及命中的安全组规则索引。
-    fn access_decision(&self, ip: IpAddr, protocol: SecurityProtocol) -> (bool, Option<usize>) {
-        self.access.as_ref().map_or((true, None), |access| {
-            let (action, rule) = access.decision_for(ip, Some(protocol), self.mapping.port);
-            (action == tunnel_storage::AccessAction::Allow, rule)
-        })
     }
 }

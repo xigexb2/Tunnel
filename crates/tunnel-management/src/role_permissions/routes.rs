@@ -173,6 +173,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         }
         "mapping-bandwidth/{*path}"
         | "mapping-quotas/{*path}"
+        | "mapping-connection-quotas/{*path}"
+        | "native-route-failover/{*path}"
         | "native-route-backends/{*path}"
             if read =>
         {
@@ -180,6 +182,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         }
         "mapping-bandwidth/{*path}"
         | "mapping-quotas/{*path}"
+        | "mapping-connection-quotas/{*path}"
+        | "native-route-failover/{*path}"
         | "native-route-backends/{*path}" => Any(&["mappings.configure"]),
         "mapping-visitors/{path}" if read => Any(&["page.mappings"]),
         "mapping-visitors/{path}/{device}" => Any(&["mappings.configureVisitors"]),

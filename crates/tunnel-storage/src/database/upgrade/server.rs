@@ -48,6 +48,7 @@ pub(super) async fn run(
                 mysql_policies(session).await?;
             }
             super::install_new(session, backend).await?;
+            super::proxy_protocol::run(session, backend).await?;
         }
         _ => bail!("服务端数据库升级连接与驱动不匹配"),
     }
@@ -59,6 +60,9 @@ pub(super) async fn run(
     }
     if matches!(backend, Backend::Postgres) {
         super::install_new(session, backend).await?;
+    }
+    if matches!(backend, Backend::Postgres) {
+        super::proxy_protocol::run(session, backend).await?;
     }
     // 业务数据回填、结构复核和切换最终签名必须共同提交。
     super::finish(session, backend, source_signature, step).await?;

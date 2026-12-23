@@ -87,7 +87,7 @@ async fn forward(
         _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         _ = revoked.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         result = async {
-            let (bound, member, quota, source, security_rule) = tokio::select! {
+            let (bound, member, quota, source, security_rule, connection_lease) = tokio::select! {
                 biased;
                 _ = admission.changed() => return Ok(()),
                 result = async {
@@ -113,6 +113,10 @@ async fn forward(
                         return Ok(None);
                     }
                     route.admit_user(source.ip()).await?;
+                    let connection_lease = route
+                        .connection_quota
+                        .try_acquire(source.ip())
+                        .ok_or_else(|| anyhow::anyhow!("映射连接或来源配额已满"))?;
                     let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
                     if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
                         bail!(reason);
@@ -121,10 +125,11 @@ async fn forward(
                     let addresses = Some((source, destination));
                     let (bound, member) = route.backends.dial::<TcpStream>(&route, addresses, None).await
                         .inspect_err(|_| route.traffic.record_failed_attempt())?;
-                    Ok(Some((bound, member, quota, source, rule)))
+                    Ok(Some((bound, member, quota, source, rule, connection_lease)))
                 } => match result? { Some(accepted) => accepted, None => return Ok(()) },
             };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
+            let _connection_lease = connection_lease;
             let provider = route.backends.provider(&route, member);
             let attribution = route.relay_traffic(member, bound.generation()).await;
             let defaults = route.provider_limits(member).await;

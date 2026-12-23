@@ -1,6 +1,7 @@
 //! 只在网关启动互斥区执行已发布格式的单向升级。
 
 mod plans;
+mod proxy_protocol;
 mod routes;
 mod server;
 mod source;
@@ -79,7 +80,7 @@ const MIGRATIONS: &[MigrationPlan] = &[
     },
 ];
 /// 当前版本相对于已发布历史版本新增的全部表。安装时按 IF NOT EXISTS 重入创建。
-const TARGET_NEW_TABLES: [&str; 10] = [
+const TARGET_NEW_TABLES: [&str; 13] = [
     "public_domain_certificate_history",
     "public_domain_acme_members",
     "public_domain_acme_logs",
@@ -89,6 +90,38 @@ const TARGET_NEW_TABLES: [&str; 10] = [
     "public_certificates",
     "public_certificate_domains",
     "public_certificate_history",
+    "ddns_tasks",
+    "native_route_connection_quota",
+    "ddns_provider_credentials",
+    "native_route_failover",
+];
+/// v0.0.6 已有证书资源表，当前版本只需补建这些运行能力表。
+pub(super) const V006_NEW_TABLES: [&str; 4] = [
+    "ddns_tasks",
+    "native_route_connection_quota",
+    "ddns_provider_credentials",
+    "native_route_failover",
+];
+/// v0.0.5 已有活动日志，证书资源和当前运行能力表仍需补建。
+pub(super) const V005_NEW_TABLES: [&str; 7] = [
+    "public_certificates",
+    "public_certificate_domains",
+    "public_certificate_history",
+    "ddns_tasks",
+    "native_route_connection_quota",
+    "ddns_provider_credentials",
+    "native_route_failover",
+];
+/// v0.0.4 还没有连接活动日志，其余新增表与 v0.0.5 相同。
+pub(super) const V004_NEW_TABLES: [&str; 8] = [
+    "connection_activity",
+    "public_certificates",
+    "public_certificate_domains",
+    "public_certificate_history",
+    "ddns_tasks",
+    "native_route_connection_quota",
+    "ddns_provider_credentials",
+    "native_route_failover",
 ];
 
 static GATEWAY: OnceLock<Option<u16>> = OnceLock::new();

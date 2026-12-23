@@ -1,8 +1,8 @@
 //! 通过正式版签名与真实目录双重确认源结构，拒绝未知库和未登记的中间格式。
 
 use super::{
-    Catalog, MaintenanceSession, MigrationStep, TARGET_NEW_TABLES, format, indexes,
-    table_definition,
+    Catalog, MaintenanceSession, MigrationStep, TARGET_NEW_TABLES, V004_NEW_TABLES,
+    V005_NEW_TABLES, V006_NEW_TABLES, format, indexes, table_definition,
 };
 use crate::{Backend, database::runtime_state};
 use anyhow::{Context, Result, ensure};
@@ -81,17 +81,9 @@ pub(super) async fn validate(
 fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
     match step {
         MigrationStep::LegacyToCurrent => &TARGET_NEW_TABLES,
-        MigrationStep::V004ToCurrent => &[
-            "connection_activity",
-            "public_certificates",
-            "public_certificate_domains",
-            "public_certificate_history",
-        ],
-        MigrationStep::V005ToCurrent | MigrationStep::V006ToCurrent => &[
-            "public_certificates",
-            "public_certificate_domains",
-            "public_certificate_history",
-        ],
+        MigrationStep::V004ToCurrent => V004_NEW_TABLES.as_slice(),
+        MigrationStep::V005ToCurrent => V005_NEW_TABLES.as_slice(),
+        MigrationStep::V006ToCurrent => V006_NEW_TABLES.as_slice(),
     }
 }
 

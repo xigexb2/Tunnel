@@ -195,6 +195,8 @@ pub fn router(
         .merge(mappings::lifecycle::router())
         .merge(bandwidth::router())
         .merge(mappings::quota::router())
+        .merge(mappings::connection_quota::router())
+        .merge(mappings::failover::router())
         .merge(native_backends::router())
         .route("/api/v1/password", post(change_password))
         .merge(resources::router())

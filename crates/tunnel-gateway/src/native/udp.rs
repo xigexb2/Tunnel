@@ -161,6 +161,12 @@ async fn forward(
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
     let mut revoked = route.revoked.clone();
+    // 租约必须覆盖整个 UDP 来源会话，不能只覆盖首个报文的接纳阶段。
+    // 否则来源配额在会话启动后立即释放，持续发送的来源可以绕过上限。
+    let _connection_lease = route
+        .connection_quota
+        .try_acquire(flow.peer.ip())
+        .ok_or_else(|| anyhow::anyhow!("映射连接或来源配额已满"))?;
     tokio::select! {
         biased;
         _ = revoked.changed() => Ok(()),

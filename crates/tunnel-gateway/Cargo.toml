@@ -45,6 +45,7 @@ tunnel-transport = { path = "../tunnel-transport" }
 tunnel-mqtt = { path = "../tunnel-mqtt" }
 tunnel-session = { path = "../tunnel-session" }
 tunnel-storage = { path = "../tunnel-storage" }
+tunnel-firewall = { path = "../tunnel-firewall" }
 tunnel-ddns = { path = "../tunnel-ddns" }
 
 [target.'cfg(unix)'.dependencies]
