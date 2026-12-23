@@ -180,6 +180,7 @@ async fn probe(assignment: &Assignment, dial: &DialConfig) -> Result<IpAddr> {
 }
 
 async fn probe_url(url: &str, dial: &DialConfig) -> Result<IpAddr> {
+    tunnel_ddns::validate_probe_url(url)?;
     let uri: Uri = url.parse().context("DDNS 探测地址无效")?;
     ensure!(uri.scheme_str() == Some("https"), "DDNS 探测必须使用 HTTPS");
     let authority = uri
@@ -199,7 +200,7 @@ async fn probe_url(url: &str, dial: &DialConfig) -> Result<IpAddr> {
         .unwrap_or(443);
     let tcp = timeout(
         Duration::from_secs(10),
-        dial.connect_tcp(host.as_str(), port),
+        dial.connect_public_tcp(host.as_str(), port),
     )
     .await??;
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

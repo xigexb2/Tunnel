@@ -71,6 +71,23 @@ impl DialConfig {
     pub async fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
         Dialer::new(self)?.connect_tcp(host, port).await
     }
+
+    /// 连接公网目标并固定使用本次解析结果，防止直连路径被 DNS 重绑定到内网。
+    ///
+    /// 通过显式上行代理时，目标解析发生在代理侧，安全边界由代理的出口 ACL
+    /// 承担。直连路径会拒绝所有非公网地址，并在同一组地址上完成拨号。
+    pub async fn connect_public_tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
+        let dialer = Dialer::new(self)?;
+        if dialer.proxy.select(host, port).is_some() {
+            return dialer.connect_tcp(host, port).await;
+        }
+        let addresses = dialer.resolve(host, port).await?;
+        ensure!(
+            addresses.iter().all(|address| is_public_ip(address.ip())),
+            "公网探测目标解析到了非公网地址"
+        );
+        dialer.connect_resolved(addresses).await
+    }
 }
 
 #[derive(Clone)]
@@ -201,6 +218,10 @@ impl Dialer {
             return TcpStream::connect((host, port)).await.context("连接服务器");
         }
         let addresses = self.resolve(host, port).await?;
+        self.connect_resolved(addresses).await
+    }
+
+    async fn connect_resolved(&self, addresses: Vec<SocketAddr>) -> Result<TcpStream> {
         let mut last_error = anyhow!("入口无可用地址");
         for address in addresses {
             let socket = if address.is_ipv4() {
@@ -220,6 +241,48 @@ impl Dialer {
             }
         }
         Err(last_error)
+    }
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [first, second, third, _] = ip.octets();
+            !(first == 0
+                || first == 10
+                || first == 127
+                || (first == 100 && (64..=127).contains(&second))
+                || (first == 169 && second == 254)
+                || (first == 172 && (16..=31).contains(&second))
+                || (first == 192 && second == 0)
+                || (first == 192 && second == 168)
+                || (first == 192 && second == 88 && third == 99)
+                || (first == 198 && (18..=19).contains(&second))
+                || (first >= 224)
+                || ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || ip.is_documentation())
+        }
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(mapped));
+            }
+            let segments = ip.segments();
+            let first = segments[0];
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_unique_local()
+                && !ip.is_unicast_link_local()
+                && !ip.is_multicast()
+                && !(first == 0x2001 && segments[1] == 0x0db8)
+                && !(first == 0x2001 && segments[1] == 0x0002 && segments[2] == 0x0000)
+                && !(first == 0x2001 && segments[1] == 0x0020)
+                && first != 0x3fff
+        }
     }
 }
 

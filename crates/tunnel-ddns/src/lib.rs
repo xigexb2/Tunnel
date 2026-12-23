@@ -19,7 +19,7 @@ pub use model::{
     DdnsMode, DdnsState, DdnsTask, DdnsTaskState, ProbeId, ProbeObservation, UpdateDecision,
     compact_samples, decide_update,
 };
-pub use probe::{EchoResponse, ProbePlan, consensus};
+pub use probe::{EchoResponse, ProbePlan, consensus, validate_probe_url};
 pub use provider::{
     DdnsProvider, DdnsProviderKind, ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult,
     apply_update,

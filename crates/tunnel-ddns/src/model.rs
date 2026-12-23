@@ -1,6 +1,6 @@
 //! DDNS 任务、观测结果和服务端更新决策。
 
-use crate::{AddressFamily, ObservedAddress};
+use crate::{AddressFamily, ObservedAddress, validate_probe_url};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::IpAddr};
@@ -120,10 +120,7 @@ impl DdnsTask {
             "DDNS 探测地址无效"
         );
         for url in &self.probe_urls {
-            ensure!(
-                url.starts_with("https://") && url.len() <= 512,
-                "DDNS 探测地址必须使用 HTTPS"
-            );
+            validate_probe_url(url)?;
         }
         ensure!((30..=86_400).contains(&self.ttl), "DDNS TTL 无效");
         if self.mode == DdnsMode::ServerManaged {
