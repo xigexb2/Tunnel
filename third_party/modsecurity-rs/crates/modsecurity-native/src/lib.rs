@@ -7,11 +7,11 @@
 pub mod posix;
 pub mod regex;
 
-#[cfg(not(feature = "libxml2"))]
+#[cfg(any(not(feature = "libxml2"), windows))]
 mod disabled;
-#[cfg(not(feature = "libxml2"))]
+#[cfg(any(not(feature = "libxml2"), windows))]
 pub use disabled::libxml2;
-#[cfg(feature = "libxml2")]
+#[cfg(all(feature = "libxml2", not(windows)))]
 pub mod libxml2;
 #[cfg(feature = "lmdb")]
 pub mod lmdb;

@@ -33,7 +33,7 @@ pub fn resources() -> Vec<&'static str> {
     if cfg!(feature = "lua") {
         r.push("lua");
     }
-    if cfg!(feature = "libxml2") {
+    if cfg!(all(feature = "libxml2", not(windows))) {
         r.push("libxml2");
     }
     if cfg!(feature = "openapi") {

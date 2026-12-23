@@ -5,7 +5,7 @@
 //! each try is a process of its own, and there are enough of them that the
 //! race would show: without the fix, 30 to 40% of such processes failed a
 //! load (libxml2 2.14).
-#![cfg(feature = "libxml2")]
+#![cfg(all(feature = "libxml2", not(windows)))]
 
 use modsecurity_native::libxml2::Schema;
 

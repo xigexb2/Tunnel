@@ -249,7 +249,7 @@ fn bodies() {
 
 /// An argument of an XML body is hidden wherever its value is in the
 /// body (the parser does not say where it found it).
-#[cfg(feature = "libxml2")]
+#[cfg(all(feature = "libxml2", not(windows)))]
 #[test]
 fn xml_body() {
     let conf = r#"

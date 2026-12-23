@@ -2,14 +2,14 @@
 //! XML request body processor parsed. Without the `libxml2` feature they
 //! always match.
 
-#[cfg(not(feature = "libxml2"))]
+#[cfg(any(not(feature = "libxml2"), windows))]
 mod disabled;
-#[cfg(feature = "libxml2")]
+#[cfg(all(feature = "libxml2", not(windows)))]
 mod dtd;
-#[cfg(feature = "libxml2")]
+#[cfg(all(feature = "libxml2", not(windows)))]
 mod schema;
 
-#[cfg(not(feature = "libxml2"))]
+#[cfg(any(not(feature = "libxml2"), windows))]
 pub(crate) use self::disabled::{ValidateDTD, ValidateSchema};
-#[cfg(feature = "libxml2")]
+#[cfg(all(feature = "libxml2", not(windows)))]
 pub(crate) use self::{dtd::ValidateDTD, schema::ValidateSchema};

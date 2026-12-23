@@ -1,6 +1,6 @@
 /// Without the `libxml2` feature an XML body is an error, also an empty
 /// one, and the operators that validate a document match.
-#[cfg(not(feature = "libxml2"))]
+#[cfg(any(not(feature = "libxml2"), windows))]
 #[test]
 fn an_xml_body_without_libxml2() {
     use super::multipart::test_support::{new_rules, run};
@@ -26,7 +26,7 @@ fn an_xml_body_without_libxml2() {
     }
 }
 
-#[cfg(feature = "libxml2")]
+#[cfg(all(feature = "libxml2", not(windows)))]
 mod tests {
     use crate::actions::rule_action::RuleAction;
     use crate::actions::xmlns::XmlNs;
