@@ -38,6 +38,8 @@
 
 进程内引擎使用 ModSecurity SecLang 编译和事务阶段。Tunnel 负责策略生命周期、上下文转换、请求/响应体有界缓冲和故障策略。持久集合由引擎在主进程内管理，支持 `initcol`、`expirevar` 以及 IP、SESSION、USER、GLOBAL、RESOURCE 集合的 TTL 清理。Lua `exec` 和 `SecRuleScript` 在策略加载时编译，匹配时执行脚本的 `main` 函数，语法或运行错误会写入 ModSecurity 调试日志而不会使主进程崩溃。脚本路径按 ModSecurity 规则中的路径解析，部署时应把脚本文件置于受保护的服务目录。策略编译失败时保留旧的有效引擎，不会静默启用不完整规则。
 
+管理 API 的 `PUT /api/v1/waf/policy` 接受完整 SecLang 文本、检测或阻断模式和资源预算，同时提供 `enabled` 与 `management_enabled` 两个入口开关。`enabled` 是公网 HTTP/HTTPS 终止路由的默认值，单条 `PublicRouteConfig.waf_enabled` 可以省略以继承默认值、设为 `true` 强制启用或设为 `false` 强制关闭。`management_enabled` 控制 Tunnel 自身管理 TCP 和 HTTP/3 Web。关闭入口只跳过检查，规则仍然保留并可随时重新启用。HTTPS 透传、TCPMUX、WS/WSS 和原生 TCP/UDP 不会被 HTTP WAF 检查，因为这些入口没有在 Tunnel 内终止可解析的 HTTP 消息。
+
 ## Web 终端
 
 `tunnel-webterminal` 提供短期一次性票据、Origin 白名单、二进制帧预算、会话撤销和 SFTP 路径规范化。当前 WebSocket 会在票据、来源、映射归属、启用状态、TCP 类型全部通过后桥接到原生 TCP 映射。它不会启动管理服务进程 Shell，SSH 网关和本机 Shell 仍按显式授权边界处理。

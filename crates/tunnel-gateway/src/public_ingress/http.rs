@@ -9,7 +9,11 @@ use hyper::{
     header::{ALT_SVC, AUTHORIZATION, CONNECTION, EXPECT, HeaderValue, LOCATION, WWW_AUTHENTICATE},
     upgrade,
 };
-use std::{error::Error, sync::Mutex, time::Duration};
+use std::{
+    error::Error,
+    sync::{Mutex, atomic::Ordering},
+    time::Duration,
+};
 use tunnel_storage::{PublicKind, normalize_public_host};
 
 pub mod acme_http;
@@ -189,7 +193,15 @@ where
         )
         .await;
     }
-    let waf = routing.state.waf.read().await.clone();
+    let waf_enabled = route
+        .config
+        .waf_enabled
+        .unwrap_or_else(|| routing.state.waf_enabled.load(Ordering::Acquire));
+    let waf = if waf_enabled {
+        routing.state.waf.read().await.clone()
+    } else {
+        None
+    };
     if routing.endpoints.health(&route).status == "unhealthy" {
         return unavailable();
     }

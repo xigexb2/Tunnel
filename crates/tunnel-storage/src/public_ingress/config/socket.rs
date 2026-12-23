@@ -48,6 +48,7 @@ impl PublicRouteConfig {
             web_proxy: None,
             targets,
             enabled,
+            waf_enabled: None,
             path,
             username: None,
             route_user: None,

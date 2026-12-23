@@ -275,8 +275,13 @@ pub(super) async fn run(
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()));
-    let enrollment_router = super::enrollment::router(state.clone(), token.clone());
+    let enrollment_router = tunnel_management::apply_management_layer(
+        super::enrollment::router(state.clone(), token.clone()),
+        state.clone(),
+    );
     let management_router = management::apply_settings(management_router, &state).await?;
+    let management_router =
+        tunnel_management::apply_management_layer(management_router, state.clone());
     ingress.report(management.local_addr()?)?;
     let (stop_metrics, metrics_shutdown) = oneshot::channel();
     let mut metrics = std::pin::pin!(

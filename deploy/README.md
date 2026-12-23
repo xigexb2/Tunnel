@@ -76,7 +76,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 Tunnel 以实际 TCP 对端作为管理请求来源，使用 TCP 管理会话策略。
 
-WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，同时保存到数据库运行状态并在重启时恢复。策略损坏或重新编译失败会阻止服务启动，不会静默关闭 WAF。不需要 Unix Socket、Named Pipe 或独立 worker。使用持久集合时，服务端会自动在数据目录下创建受控的 `waf/` 子目录，不需要单独部署 WAF 进程。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
+WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，同时保存到数据库运行状态并在重启时恢复。策略损坏或重新编译失败会阻止服务启动，不会静默关闭 WAF。不需要 Unix Socket、Named Pipe 或独立 worker。管理 API 的 `PUT /api/v1/waf/policy` 可提交完整 SecLang 规则、模式、预算和入口开关。`enabled` 控制公网 HTTP/HTTPS 终止路由的默认行为，每条路由的 `waf_enabled` 可以继承、强制开启或强制关闭；`management_enabled` 独立控制 Tunnel 管理 Web。HTTPS 透传、TCPMUX、WS/WSS、原生 TCP/UDP 不会进入 HTTP WAF。使用持久集合时，服务端会自动在数据目录下创建受控的 `waf/` 子目录，不需要单独部署 WAF 进程。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
 管理浏览器直连 `9650/TCP` 时使用 HTTP。公网 HTTPS 由 Nginx 使用站点证书终止，例如 Let’s Encrypt 签发的证书。通过防火墙将管理 TCP 访问限定到本机、反代或受信管理网络，同时为设备开放所需的 UDP 端口。
 

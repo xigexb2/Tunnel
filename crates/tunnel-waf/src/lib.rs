@@ -74,6 +74,25 @@ pub struct WafPolicy {
     pub seclang: String,
 }
 
+/// WAF 策略的持久运行开关。
+///
+/// `enabled` 控制未设置路由覆盖的公网 HTTP 路由，
+/// `management_enabled` 控制服务端管理台。规则本身仍由 `policy` 共享，
+/// 这样可以在不重新编译规则的情况下切换两个入口范围。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct WafRuntimePolicy {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub management_enabled: bool,
+    #[serde(flatten)]
+    pub policy: WafPolicy,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
 /// HTTP 头部字段。保留重复字段，避免破坏 Cookie 和安全策略语义。
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Header {
