@@ -209,6 +209,10 @@ pub async fn serve_monitored_with_mqtt(
     phase: watch::Sender<ConnectionPhase>,
     mut prepared: Option<PreparedControl>,
 ) -> Result<()> {
+    crate::p2p::validate_environment_aliases()?;
+    if mqtt.is_none() {
+        crate::p2p::validate_environment()?;
+    }
     let mut jobs = JoinSet::new();
     let mut reports = mqtt
         .is_none()

@@ -42,6 +42,7 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `quic_relay` | Same as `relay` | Override the QUIC relay UDP address. |
 | `tcp_relay` / `ws_tls_relay` | — | Dedicated TCP/TLS work relay, or WebSocket work relay with mutual TLS inside. |
 | `public_trusted_proxy_ip` / `native_trusted_proxy_ip` | `[]` | Lists of trusted upstream proxy IPs for public and native TCP ingress respectively. |
+| `TUNNEL_SERVER_P2P_ASSISTED_FILE` | — | Server gateway JSON policy file for authorized XTCP assisted addresses. The old `TUNNEL_P2P_ASSISTED_FILE` name remains a compatibility alias, and both names cannot be set together. |
 | `native_max_ports_per_provider` | `0` | Maximum active native mappings per provider. Use `0` for no per-provider limit. |
 | `relay_handshake_timeout_ms` / `relay_ticket_timeout_ms` | `5000` / `8000` | Dedicated relay handshake and work-ticket binding deadlines, each 100–30,000 ms. |
 | `relay_tcp_keepalive_secs` | `0` | TCP idle seconds before keepalive. `0` disables it or set 5–600. |
@@ -306,6 +307,10 @@ The client also accepts these environment variables. Docker Compose uses them to
 | `TUNNEL_SERVER_RELAY_ENDPOINT` | Optional server work relay address, corresponding to `tunnel_server_relay_endpoint`. |
 | `TUNNEL_SERVER_RELAY_ENDPOINTS` | Comma-separated additional server work relay URLs, corresponding to `tunnel_server_relay_endpoints`. |
 | `TUNNEL_SERVER_WEB_ENDPOINT` | Gateway HTTPS origin for direct HTTP/3, corresponding to `tunnel_server_web_endpoint`. |
+| `TUNNEL_CLIENT_P2P_STUN_SERVER` | Client XTCP STUN candidates as a comma-separated list of `host:port` values, up to four entries. |
+| `TUNNEL_CLIENT_P2P_ASSISTED_ADDRESS` | Authorized assisted IPv4 or IPv6 address used by client XTCP. |
+| `TUNNEL_CLIENT_XTCP_PREWARM` | Enables client XTCP prewarming after authorization when set to `1`. |
+| `TUNNEL_P2P_STUN_SERVER`, `TUNNEL_P2P_ASSISTED_ADDRESS`, `TUNNEL_XTCP_PREWARM` | Legacy client-local policy variables kept as compatibility aliases. Do not set them together with their `TUNNEL_CLIENT_*` counterparts. |
 | `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, `TUNNEL_CLIENT_RELAY_ENDPOINT(S)` | Compatibility aliases for v0.0.6 deployments. Use `TUNNEL_SERVER_*` for new deployments. |
 
 The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. If a canonical endpoint key or environment variable appears together with its v0.0.6 compatibility alias, startup rejects the ambiguity instead of hiding it behind precedence. Remote server endpoints use `TUNNEL_SERVER_*`. Client identity, keys, certificates, and local policies remain under `TUNNEL_CLIENT_*`. Both binaries use the directory variables below. Configure mappings and access in the console. The client receives its authorized configuration after connecting.

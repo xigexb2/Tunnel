@@ -42,6 +42,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `quic_relay` | 跟随 `relay` | 覆盖 QUIC 中继 UDP 地址。 |
 | `tcp_relay` / `ws_tls_relay` | — | 独立 TCP/TLS 或外层 WebSocket、内层双向 TLS 的工作中继。 |
 | `public_trusted_proxy_ip` / `native_trusted_proxy_ip` | `[]` | 公网及原生 TCP 接入分别使用的可信上游代理 IP 列表。 |
+| `TUNNEL_SERVER_P2P_ASSISTED_FILE` | — | 服务端网关读取的 XTCP 辅助地址授权 JSON 文件。旧名 `TUNNEL_P2P_ASSISTED_FILE` 仅作为兼容别名，不能同时设置。 |
 | `native_max_ports_per_provider` | `0` | 单个提供端同时启用的原生映射数上限，`0` 表示不限。 |
 | `relay_handshake_timeout_ms` / `relay_ticket_timeout_ms` | `5000` / `8000` | 专用中继握手和工作票据绑定时限，各 100–30000 毫秒。 |
 | `relay_tcp_keepalive_secs` | `0` | TCP 保活启动前的空闲秒数。`0` 关闭，启用时 5–600。 |
@@ -306,6 +307,10 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `TUNNEL_SERVER_RELAY_ENDPOINT` | 可选的服务端工作中继地址，对应 `tunnel_server_relay_endpoint`。 |
 | `TUNNEL_SERVER_RELAY_ENDPOINTS` | 逗号分隔的额外服务端工作中继地址，对应 `tunnel_server_relay_endpoints`。 |
 | `TUNNEL_SERVER_WEB_ENDPOINT` | 网关直连 HTTP/3 的 HTTPS 地址，对应 `tunnel_server_web_endpoint`。 |
+| `TUNNEL_CLIENT_P2P_STUN_SERVER` | 客户端 XTCP 的 STUN 候选列表，格式为逗号分隔的 `主机:端口`，最多四项。 |
+| `TUNNEL_CLIENT_P2P_ASSISTED_ADDRESS` | 客户端 XTCP 使用的已授权辅助 IPv4 或 IPv6 地址。 |
+| `TUNNEL_CLIENT_XTCP_PREWARM` | 客户端是否在授权生效后预热 XTCP，设置为 `1` 开启。 |
+| `TUNNEL_P2P_STUN_SERVER`、`TUNNEL_P2P_ASSISTED_ADDRESS`、`TUNNEL_XTCP_PREWARM` | 旧版本客户端本地策略变量，仅作为兼容别名保留，不能与对应的 `TUNNEL_CLIENT_*` 同时设置。 |
 | `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINT(S)` | v0.0.6 兼容别名，仅用于旧部署。新部署请使用 `TUNNEL_SERVER_*`。 |
 
 服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。同一端点的 canonical 键和 v0.0.6 兼容键或环境变量同时出现时会直接拒绝，避免优先级掩盖配置错误。客户端连接的远端服务端入口统一使用 `TUNNEL_SERVER_*`，客户端自身的身份、密钥、证书和本地策略继续使用 `TUNNEL_CLIENT_*`。两端共用下表中的目录变量。映射和访问权限通过管理台配置。客户端连接后接收授权配置。

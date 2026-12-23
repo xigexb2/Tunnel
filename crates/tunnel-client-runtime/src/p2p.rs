@@ -2,6 +2,7 @@
 
 mod backoff;
 mod bandwidth;
+mod environment;
 mod handshake;
 mod identity;
 mod lease;
@@ -32,6 +33,11 @@ const STREAM_REQUEST: u8 = 1;
 const STREAM_READY: u8 = 2;
 const STREAM_ACTIVATE: u8 = 3;
 pub(super) use backoff::Backoff;
+pub(crate) use environment::{
+    assisted_address as configured_assisted_address, prewarm_enabled,
+    stun_servers as configured_stun_servers, validate as validate_environment,
+    validate_aliases as validate_environment_aliases,
+};
 type StreamAcknowledged = std::pin::Pin<
     Box<dyn Future<Output = Result<Option<quinn::VarInt>, quinn::StoppedError>> + Send>,
 >;

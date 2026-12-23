@@ -4,7 +4,6 @@ use super::{identity::Identity, stun};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::future::join_all;
 use std::{
-    env,
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -25,7 +24,6 @@ use zeroize::Zeroizing;
 
 const RETRY: Duration = Duration::from_millis(70);
 const PUNCH: &[u8] = b"XP02";
-const ASSISTED_ADDRESS: &str = "TUNNEL_P2P_ASSISTED_ADDRESS";
 const MAX_OBSERVED_PORT_STEP: u16 = 8;
 const PREDICTION_COUNT: u16 = 12;
 
@@ -230,7 +228,9 @@ async fn receive_peer(
 }
 
 fn assisted_address(port: u16, ipv4: bool) -> Option<SocketAddr> {
-    let ip = env::var(ASSISTED_ADDRESS).ok()?.parse::<IpAddr>().ok()?;
+    let ip = super::configured_assisted_address()?
+        .parse::<IpAddr>()
+        .ok()?;
     let address = SocketAddr::new(ip, port);
     (address.is_ipv4() == ipv4 && usable_alternate(address)).then_some(address)
 }

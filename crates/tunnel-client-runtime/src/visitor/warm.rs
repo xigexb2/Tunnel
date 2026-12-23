@@ -5,7 +5,7 @@ use crate::p2p::{
     self, Backoff,
     reusable::{MAX_PATHS, Pool},
 };
-use std::{env, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{RwLockReadGuard, RwLockWriteGuard, Semaphore, watch},
     task::JoinHandle,
@@ -14,7 +14,6 @@ use tokio::{
 use tunnel_device_identity::{ActiveIdentity, Config};
 use tunnel_protocol::managed_visitors::Kind;
 
-const ENABLE_ENV: &str = "TUNNEL_XTCP_PREWARM";
 // 留出设备接收配置回执后由网关写入访问租约的时间。
 const START_DELAY: Duration = Duration::from_secs(1);
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
@@ -97,7 +96,7 @@ async fn run(
     backoff: Arc<Backoff>,
 ) {
     let original = route.borrow().clone();
-    if !env::var_os(ENABLE_ENV).is_some_and(|value| value == "1") {
+    if !crate::p2p::prewarm_enabled() {
         pool.recovery.notified().await;
     }
     let mut clock = time::interval_at(time::Instant::now() + START_DELAY, CHECK_INTERVAL);

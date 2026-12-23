@@ -19,11 +19,15 @@ services:
       # TUNNEL_CERT_PATH: /app/cert
       # ROOT_CA_PEM_PATH: /app/cert/root.pem
       # ROOT_CA_KEY_PATH: /app/cert/root.key
+      # 可选。服务端 XTCP 辅助地址授权 JSON 文件，使用只读挂载。
+      # TUNNEL_SERVER_P2P_ASSISTED_FILE: /app/p2p-assisted.json
     volumes:
       # 首次启动用 root.pem 和 root.key 自动签发 Tunnel CA，容器用户 10001 需可读。
       - ./cert:/app/cert:ro
       # 重建容器时保留 SQLite 数据，宿主机目录须允许 UID 10001 读写。
       - ./data:/app/data
+      # 配置 TUNNEL_SERVER_P2P_ASSISTED_FILE 时取消注释并准备对应文件。
+      # - ./p2p-assisted.json:/app/p2p-assisted.json:ro
 
   # 仅在首次部署时手动执行 docker compose run --rm init-ca。
   init-ca:

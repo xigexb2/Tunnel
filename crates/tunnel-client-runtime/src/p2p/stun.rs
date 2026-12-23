@@ -3,7 +3,6 @@
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
-    env,
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     time::Duration,
@@ -14,7 +13,6 @@ use tokio::{
 };
 use tunnel_protocol::p2p::usable_alternate;
 
-const STUN_SERVER: &str = "TUNNEL_P2P_STUN_SERVER";
 const BINDING_REQUEST: u16 = 0x0001;
 const BINDING_SUCCESS: u16 = 0x0101;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
@@ -26,7 +24,7 @@ const MAX_SERVERS: usize = 4;
 const MAX_ENDPOINTS_PER_SERVER: usize = 2;
 
 pub(super) async fn discover(socket: &UdpSocket, ipv4: bool) -> Option<SocketAddr> {
-    let server = env::var(STUN_SERVER).ok()?;
+    let server = super::configured_stun_servers()?;
     if server.len() > 512 {
         return None;
     }

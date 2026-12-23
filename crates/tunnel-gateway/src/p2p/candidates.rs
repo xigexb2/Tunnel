@@ -16,7 +16,8 @@ use tunnel_protocol::{
 use tunnel_transport as wire;
 use uuid::Uuid;
 
-const POLICY_FILE: &str = "TUNNEL_P2P_ASSISTED_FILE";
+const POLICY_FILE: &str = "TUNNEL_SERVER_P2P_ASSISTED_FILE";
+const POLICY_FILE_LEGACY: &str = "TUNNEL_P2P_ASSISTED_FILE";
 const MAX_POLICY_BYTES: usize = 64 * 1024;
 const MAX_DEVICE_ADDRESSES: usize = 8;
 
@@ -25,7 +26,7 @@ pub(super) struct CandidatePolicy(HashMap<Uuid, Vec<IpAddr>>);
 
 impl CandidatePolicy {
     pub(super) async fn load() -> Result<Self> {
-        let Some(path) = env::var_os(POLICY_FILE) else {
+        let Some(path) = policy_path()? else {
             return Ok(Self::default());
         };
         let file = File::open(PathBuf::from(path))
@@ -95,6 +96,16 @@ impl CandidatePolicy {
         }
         accepted
     }
+}
+
+fn policy_path() -> Result<Option<std::ffi::OsString>> {
+    let canonical = env::var_os(POLICY_FILE);
+    let legacy = env::var_os(POLICY_FILE_LEGACY);
+    ensure!(
+        canonical.is_none() || legacy.is_none(),
+        "{POLICY_FILE} 与 {POLICY_FILE_LEGACY} 不能同时设置"
+    );
+    Ok(canonical.or(legacy))
 }
 
 pub(super) async fn request(peer: &mut Peer, endpoint: SocketAddr, ticket: Uuid) -> Result<()> {

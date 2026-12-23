@@ -214,7 +214,7 @@ tunnel:
 
 按上一节创建 TCP 到 TCP 的访问者映射，访问方式选择「优先直连（XTCP）」。以 IPv4 部署为例，服务端 `host` 解析到网关 IPv4，放行 `9653/UDP` 探测。若另设 `p2p_probe`，放行所设的 UDP 端口。两端打洞后用 PQC 证书建立 QUIC 双向认证，直连失败时业务走网关中继。路由使用 HTTP(S) 网关地址或访问端使用上游代理时走中继。
 
-如需辅助候选，在两端客户端设置 `TUNNEL_P2P_STUN_SERVER`，填写最多四个用逗号分隔的可达 STUN `主机:端口`。访问端设置 `TUNNEL_XTCP_PREWARM=1` 可在授权生效后提前协商。NAT 改变源端口时，仅对网关已验证的 IPv4 地址尝试重新匹配，QUIC Retry 和对端证书指纹检查仍适用。由中继恢复到直连后，新连接优先使用直连，已断开的连接由应用重建。 [客户端配置](reference.md#客户端配置)
+如需辅助候选，在两端客户端设置 `TUNNEL_CLIENT_P2P_STUN_SERVER`，填写最多四个用逗号分隔的可达 STUN `主机:端口`。旧部署仍兼容 `TUNNEL_P2P_STUN_SERVER`，同一进程不能同时设置两种名称。访问端设置 `TUNNEL_CLIENT_XTCP_PREWARM=1` 可在授权生效后提前协商，旧部署仍兼容 `TUNNEL_XTCP_PREWARM`。NAT 改变源端口时，仅对网关已验证的 IPv4 地址尝试重新匹配，QUIC Retry 和对端证书指纹检查仍适用。由中继恢复到直连后，新连接优先使用直连，已断开的连接由应用重建。 [客户端配置](reference.md#客户端配置)
 
 ## 通过静态文件插件发布本地目录
 
