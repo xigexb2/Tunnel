@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS native_routes (
 );
 CREATE TABLE IF NOT EXISTS native_route_proxy_protocol (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL,
-    version BIGINT NOT NULL CHECK(version=2),
+    version BIGINT NOT NULL CHECK(version IN (1,2)),
     PRIMARY KEY(owner,path),
     FOREIGN KEY(owner,path) REFERENCES native_routes(owner,path) ON DELETE CASCADE
 );

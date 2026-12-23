@@ -12,7 +12,7 @@ use tunnel_protocol::{
     control_auth,
     frame::Frame,
     managed_visitors::Kind,
-    p2p::{self, CandidateReport, lease},
+    p2p::{self, CandidateReport},
     proxy_protocol, relay_auth,
     relay_protocol::{RelayProtocol, RelayWork, RelayWorkMode},
     snapshot, visitor_auth,
@@ -24,8 +24,11 @@ const EPOCH: Uuid = Uuid::from_u128(0xfedcba98_7654_3210_fedc_ba9876543210);
 const TEST_AUTHORIZATION: &str = "Bearer wire-fixture";
 const V1_FIXTURES: &str = include_str!("fixtures/v1.hex");
 
+#[path = "v1_wire/signed_lease.rs"]
+mod signed_lease;
+
 #[test]
-fn forwards_proxy_headers_only_as_v2() -> Result<()> {
+fn forwards_proxy_headers_support_v1_and_v2() -> Result<()> {
     let fields = |version| {
         std::collections::BTreeMap::from([
             ("op", "open_proxy_tcp"),
@@ -36,7 +39,20 @@ fn forwards_proxy_headers_only_as_v2() -> Result<()> {
             ("destination", "198.51.100.2:443"),
         ])
     };
-    assert!(binary::decode::<Response>(&binary::encode(&fields("v1"))?).is_err());
+    let Response::OpenProxyTcp {
+        version,
+        source,
+        destination,
+        ..
+    } = binary::decode(&binary::encode(&fields("v1"))?)?
+    else {
+        anyhow::bail!("PROXY v1 工作命令未识别");
+    };
+    assert_eq!(version, proxy_protocol::Version::V1);
+    assert_eq!(
+        proxy_protocol::encode(version, tunnel_protocol::Kind::Tcp, source, destination)?.as_ref(),
+        b"PROXY TCP4 192.0.2.1 198.51.100.2 1234 443\r\n"
+    );
     let Response::OpenProxyTcp {
         version,
         source,
@@ -47,11 +63,26 @@ fn forwards_proxy_headers_only_as_v2() -> Result<()> {
         anyhow::bail!("PROXY v2 工作命令未识别");
     };
     assert_eq!(version, proxy_protocol::Version::V2);
-    assert!(binary::decode::<proxy_protocol::Version>(&binary::encode(&"v1")?).is_err());
+    assert_eq!(
+        binary::decode::<proxy_protocol::Version>(&binary::encode(&"v1")?)?,
+        proxy_protocol::Version::V1
+    );
     assert_eq!(
         proxy_protocol::encode(version, tunnel_protocol::Kind::Tcp, source, destination)?.as_ref(),
         b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c\xc0\0\x02\x01\xc6\x33\x64\x02\x04\xd2\x01\xbb"
     );
+    Ok(())
+}
+
+#[test]
+fn proxy_v1_uses_unknown_for_probe_without_source() -> Result<()> {
+    let header = proxy_protocol::encode(
+        proxy_protocol::Version::V1,
+        tunnel_protocol::Kind::Tcp,
+        "0.0.0.0:0".parse()?,
+        "198.51.100.2:443".parse()?,
+    )?;
+    assert_eq!(header.as_ref(), b"PROXY UNKNOWN\r\n");
     Ok(())
 }
 
@@ -310,49 +341,4 @@ fn keeps_v1_raw_frames_and_xtcp_probe_compatible() -> Result<()> {
     assert_eq!(p2p::probe_packet(TICKET, EPOCH).as_slice(), known);
     assert_eq!(p2p::parse_probe(&known), Some((TICKET, EPOCH)));
     Ok(())
-}
-
-#[test]
-fn preserves_signed_xtcp_lease_frame_with_pqc_signing_domain() -> Result<()> {
-    let offer = lease::Offer {
-        scope: lease::Scope {
-            issuer: "issuer".into(),
-            access_id: TICKET,
-            owner: "owner".into(),
-            path: "fixture".into(),
-            revision: 257,
-            peers: [
-                lease::Endpoint {
-                    device: "visitor".into(),
-                    control_certificate: "visitor-control".into(),
-                    control_epoch: EPOCH,
-                    direct_certificate: "visitor-direct".into(),
-                },
-                lease::Endpoint {
-                    device: "provider".into(),
-                    control_certificate: "provider-control".into(),
-                    control_epoch: TICKET,
-                    direct_certificate: "provider-direct".into(),
-                },
-            ],
-        },
-        audience: lease::Audience::Provider,
-        key: vec![],
-    };
-    let lease = lease::Lease {
-        sequence: 5,
-        issued_at: 1_800_000_000,
-        expires_at: 1_800_000_030,
-        signature: vec![0, 255],
-    };
-    assert_eq!(
-        offer.scope.signing_bytes(offer.audience, &lease),
-        fixture("xtcp_signing_bytes")?
-    );
-    check_message(
-        "p2p_signed_lease",
-        Protocol::Visitor,
-        3,
-        Response::P2pSignedLease { lease },
-    )
 }

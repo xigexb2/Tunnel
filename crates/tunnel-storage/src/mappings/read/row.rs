@@ -104,6 +104,7 @@ macro_rules! native_mapping_rows {
                 };
                 let proxy_protocol = match row.try_get("proxy_version")? {
                     0_i64 => None,
+                    1 => Some(Version::V1),
                     2 => Some(Version::V2),
                     _ => {
                         return Err(sqlx::Error::Protocol(
