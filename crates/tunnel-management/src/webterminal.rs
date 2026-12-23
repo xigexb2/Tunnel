@@ -30,6 +30,7 @@ use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_webterminal::{TerminalPolicy, TerminalTicket, TicketAuthority, normalize_origin};
+use url::Url;
 use uuid::Uuid;
 
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -263,22 +264,51 @@ fn origin_allowed(policy: &TerminalPolicy, origin: &str, headers: &HeaderMap) ->
     if !policy.allowed_origins.is_empty() {
         return policy.origin_allowed(origin);
     }
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
+    let Some(host) = headers
+        .get(header::HOST)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| matches!(*value, "http" | "https"))
-        .unwrap_or("http");
-    host.and_then(|host| normalize_origin(&format!("{scheme}://{host}")).ok())
-        .is_some_and(|expected| expected == origin)
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    same_host_origin(origin, host)
+}
+
+/// 空白终端策略下只允许当前管理请求的 Host 对应来源。
+///
+/// Host 由管理入口或受控反向代理设置，不能信任客户端可伪造的
+/// `X-Forwarded-Host` 和 `X-Forwarded-Proto`。不比较协议，兼容 TLS
+/// 在反向代理终止后回源到本地 HTTP 的部署方式。
+fn same_host_origin(origin: &str, host_header: &str) -> bool {
+    let Ok(origin) = Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(origin.scheme(), "http" | "https") {
+        return false;
+    }
+    let Ok(host_url) = Url::parse(&format!("http://{host_header}")) else {
+        return false;
+    };
+    if !host_url.username().is_empty()
+        || host_url.password().is_some()
+        || host_url.path() != "/"
+        || host_url.query().is_some()
+        || host_url.fragment().is_some()
+    {
+        return false;
+    }
+    if !origin
+        .host_str()
+        .zip(host_url.host_str())
+        .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
+    {
+        return false;
+    }
+    match host_url.port() {
+        Some(port) => origin.port_or_known_default() == Some(port),
+        None => matches!(origin.port_or_known_default(), Some(80 | 443)),
+    }
 }
 
 async fn connect_native(ip: IpAddr, port: u16) -> Result<TcpStream, ApiError> {

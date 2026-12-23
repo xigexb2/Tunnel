@@ -20,7 +20,7 @@ pub(super) fn register(document: &mut Value) {
         "post": Access::Write.operation("issueFirewallKnock", "签发一次性 SPA 敲门票据", &[], None, reference("FirewallKnock"))
     });
     document["paths"]["/firewall/knock/verify"] = json!({
-        "post": operation("verifyFirewallKnock", "验证一次性 SPA 敲门票据", &[], Some(reference("FirewallKnock")), object(&["allowed"], json!({"allowed":{"type":"boolean"},"lease_ms":{"type":"integer"}})))
+        "post": operation("verifyFirewallKnock", "验证一次性 SPA 敲门票据并返回外部规则落地信息", &[], Some(reference("FirewallKnock")), object(&["allowed", "enforcement", "source", "expires_at", "lease_ms"], json!({"allowed":{"type":"boolean"},"enforcement":{"type":"string","enum":["external_nftables"]},"source":{"type":"string"},"expires_at":{"type":"integer"},"lease_ms":{"type":"integer"}})))
     });
     document["paths"]["/firewall/guard"] = json!({
         "post": Access::Write.operation("inspectGuard", "执行 Guard 来源决策", &[], Some(reference("GuardRequest")), json!({"type":"object"}))

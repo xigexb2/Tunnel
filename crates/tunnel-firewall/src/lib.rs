@@ -203,7 +203,7 @@ pub struct KnockConfig {
 
 pub struct KnockService {
     config: KnockConfig,
-    used: Mutex<HashMap<String, Instant>>,
+    used: Mutex<HashMap<String, (Instant, IpAddr)>>,
 }
 
 impl KnockService {
@@ -217,18 +217,18 @@ impl KnockService {
             used: Mutex::new(HashMap::new()),
         })
     }
-    pub fn issue(&self, now: Instant, unix_seconds: i64) -> Result<KnockRequest> {
+    pub fn issue(&self, now: Instant, unix_seconds: i64, source: IpAddr) -> Result<KnockRequest> {
         let mut nonce_bytes = [0u8; 18];
         rand::rng().fill_bytes(&mut nonce_bytes);
         let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
         let proof = self.sign(&nonce, unix_seconds);
         let mut used = self.used.lock().unwrap_or_else(|error| error.into_inner());
-        used.retain(|_, created| *created + self.config.window > now);
+        used.retain(|_, (created, _)| *created + self.config.window > now);
         ensure!(
             used.len() < MAX_KNOCK_NONCES,
             "SPA nonce 缓存已满，请稍后重试"
         );
-        used.insert(nonce.clone(), now);
+        used.insert(nonce.clone(), (now, source));
         Ok(KnockRequest {
             service: self.config.service.clone(),
             issued_at: unix_seconds,
@@ -241,10 +241,11 @@ impl KnockService {
         request: &KnockRequest,
         now: Instant,
         unix_seconds: i64,
+        source: IpAddr,
     ) -> Result<Instant> {
         ensure!(request.service == self.config.service, "SPA 服务不匹配");
         ensure!(
-            (unix_seconds - request.issued_at).unsigned_abs() <= self.config.window.as_secs(),
+            unix_seconds.abs_diff(request.issued_at) <= self.config.window.as_secs(),
             "SPA 请求已过期"
         );
         let proof = URL_SAFE_NO_PAD
@@ -254,11 +255,13 @@ impl KnockService {
         mac.verify_slice(&proof)
             .map_err(|_| anyhow::anyhow!("SPA 签名无效"))?;
         let mut used = self.used.lock().unwrap_or_else(|error| error.into_inner());
-        used.retain(|_, created| *created + self.config.window > now);
+        used.retain(|_, (created, _)| *created + self.config.window > now);
         ensure!(
-            used.remove(&request.nonce).is_some(),
-            "SPA nonce 已使用或不存在"
+            used.get(&request.nonce)
+                .is_some_and(|(_, expected)| *expected == source),
+            "SPA nonce 已使用、不存在或来源不匹配"
         );
+        used.remove(&request.nonce);
         Ok(now + self.config.lease)
     }
     fn mac(&self, nonce: &str, issued_at: i64) -> Result<HmacSha256> {

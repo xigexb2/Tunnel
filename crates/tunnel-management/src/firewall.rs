@@ -2,7 +2,7 @@
 
 use crate::{Api, ApiError, auth, write_guard};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::State as AppState,
     http::{HeaderMap, StatusCode},
     routing::post,
@@ -49,22 +49,35 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/firewall/nftables/render", post(render_nft))
 }
 
-async fn issue(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+async fn issue(
+    AppState(state): AppState<Arc<State>>,
+    Extension(crate::ClientIp(source)): Extension<crate::ClientIp>,
+    headers: HeaderMap,
+) -> Api {
     write_guard(&headers)?;
     let _account = auth(&state, &headers, Permission::Configure).await?;
     let request = KNOCK
-        .issue(Instant::now(), tunnel_pki::now())
+        .issue(Instant::now(), tunnel_pki::now(), source)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "SPA nonce 暂不可用"))?;
     Ok(Json(json!(request)))
 }
 
-async fn verify(Json(request): Json<KnockRequest>) -> Api {
+async fn verify(
+    Extension(crate::ClientIp(source)): Extension<crate::ClientIp>,
+    Json(request): Json<KnockRequest>,
+) -> Api {
     let lease = KNOCK
-        .verify(&request, Instant::now(), tunnel_pki::now())
+        .verify(&request, Instant::now(), tunnel_pki::now(), source)
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "SPA 敲门无效或已使用"))?;
-    Ok(Json(
-        json!({"allowed":true,"lease_ms":lease.saturating_duration_since(Instant::now()).as_millis()}),
-    ))
+    let lease_ms = lease.saturating_duration_since(Instant::now()).as_millis();
+    let expires_at = tunnel_pki::now().saturating_add((lease_ms / 1_000) as i64);
+    Ok(Json(json!({
+        "allowed": true,
+        "enforcement": "external_nftables",
+        "source": source,
+        "expires_at": expires_at,
+        "lease_ms": lease_ms,
+    })))
 }
 
 async fn inspect_guard(
