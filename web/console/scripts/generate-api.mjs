@@ -2,13 +2,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const sourceSchemas = [
-  'Account', 'AccountRole', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
+  'Account', 'AccountRole', 'ConnectionQuotaPolicy', 'ConsoleSnapshot', 'CredentialChallenge', 'CredentialEnvelope',
   'Client', 'ClientAccessInput', 'ClientKey', 'ClientPage',
   'CompatFrpMaterials', 'CompatFrpSettings', 'CompatFrpSettingsInput',
   'CompatNeutrinoMaterials', 'CompatNeutrinoSettings', 'CompatNeutrinoSettingsInput',
-  'CompatNeutrinoTruststoreInput', 'CompatTlsCertificateInput', 'Error', 'Mapping', 'MqttProfileSummary',
+  'CompatNeutrinoTruststoreInput', 'CompatTlsCertificateInput', 'DdnsAddressFamily', 'DdnsMode',
+  'DdnsObservation', 'DdnsTask', 'DdnsTaskInput', 'Error', 'Mapping', 'MqttProfileSummary',
   'MappingConfigVersion', 'MappingInput', 'MappingRelay', 'RelayProtocol',
-  'RouteMetrics', 'Status', 'VisitorMappingInput',
+  'RouteMetrics', 'Status', 'VisitorMappingInput', 'WafPolicy', 'WebTerminalSessionInput',
+  'WebTerminalTicket', 'WebTerminalTicketInput', 'WebTerminalTicketResponse',
 ]
 const generatedDirectory = new URL('../src/generated/', import.meta.url)
 const outputPath = fileURLToPath(new URL('openapi.ts', generatedDirectory))
@@ -48,17 +50,22 @@ function generate(definitions) {
       const key = identifier.test(name) ? name : JSON.stringify(name)
       return `${depth}${key}${required.has(name) ? '' : '?'}: ${render(properties[name], depth)}`
     })
+    // 每行保留两个字段，避免生成的单个类型文件超过项目的行数约束。
+    const fieldLines = []
+    for (let index = 0; index < fields.length; index += 2) {
+      fieldLines.push(fields.slice(index, index + 2).join('; '))
+    }
     const extra = schema.additionalProperties
     if (extra !== undefined && extra !== false) {
       const value = render(extra, indent)
       const index = `Record<string, ${value}>`
-      if (fields.length === 0) return index
-      return `{\n${fields.join('\n')}\n${indent}} & ${index}`
+      if (fieldLines.length === 0) return index
+      return `{\n${fieldLines.join('\n')}\n${indent}} & ${index}`
     }
     if (fields.length === 0) {
       return extra === false ? 'Record<string, never>' : 'Record<string, unknown>'
     }
-    return `{\n${fields.join('\n')}\n${indent}}`
+    return `{\n${fieldLines.join('\n')}\n${indent}}`
   }
 
   function renderArray(schema, indent) {

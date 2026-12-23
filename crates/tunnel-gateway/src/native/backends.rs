@@ -21,8 +21,10 @@ use tokio::{
 };
 use tunnel_protocol::{Kind, proxy_protocol};
 use tunnel_storage::{
-    FailoverRole, Mapping, NativeBackend, NativeFailoverPolicy, PublicHealthCheck, SERVER_PROVIDER,
+    Mapping, NativeBackend, NativeFailoverPolicy, PublicHealthCheck, SERVER_PROVIDER,
 };
+
+mod weighted;
 
 const GROUP_DIAL_BUDGET: Duration = Duration::from_secs(8);
 const GROUP_ATTEMPT_CAP: Duration = Duration::from_secs(2);
@@ -234,7 +236,11 @@ impl Backends {
                 .filter(|&index| controls.contains_key(self.provider(route, index)))
                 .collect::<Vec<_>>()
         };
-        self.order_candidates(route, &mut candidates);
+        let policy = self
+            .policy
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        self.order_candidates(route, &mut candidates, &policy);
         let boundary = self
             .health
             .as_ref()
@@ -246,45 +252,17 @@ impl Backends {
             let member = candidates.remove(position);
             candidates.insert(0, member);
         } else if !candidates.is_empty() {
-            // 各优先级独立轮询，避免故障成员的份额集中落到紧邻的健康成员。
+            // 各健康状态独立执行加权轮询，避免故障成员的份额集中落到紧邻的健康成员。
             let cursor = self.cursor.fetch_add(1, Ordering::Relaxed);
             let (healthy, pending) = candidates.split_at_mut(boundary);
             for group in [healthy, pending] {
                 if !group.is_empty() {
-                    group.rotate_left(cursor % group.len());
+                    self.order_weighted(route, group, cursor, &policy);
                 }
             }
         }
         candidates.reverse();
         candidates
-    }
-
-    /// 按主用、备用、备份角色和优先级排列候选目标。
-    fn order_candidates(&self, route: &Route, candidates: &mut [usize]) {
-        candidates.sort_by_key(|&index| {
-            let (provider, target) = if index == 0 {
-                (
-                    route.mapping.provider.as_str(),
-                    route.mapping.target.parse().ok(),
-                )
-            } else {
-                let member = &self.extra[index - 1];
-                (member.provider.as_str(), Some(member.target))
-            };
-            let policy = self
-                .policy
-                .read()
-                .unwrap_or_else(|error| error.into_inner());
-            let member = target.and_then(|target| policy.member(provider, target));
-            let role = member.map_or(0_u8, |item| match item.role {
-                FailoverRole::Primary => 0,
-                FailoverRole::Standby => 1,
-                FailoverRole::Backup => 2,
-            });
-            let priority = member.map_or(100, |item| item.priority);
-            let weight = member.map_or(1, |item| item.weight.max(1));
-            (role, priority, std::cmp::Reverse(weight), index)
-        });
     }
 
     pub(super) fn refresh_policy(&self, policy: NativeFailoverPolicy) {

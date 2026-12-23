@@ -12,6 +12,7 @@ import { mappingCompressionText, mappingRelayText } from '../mapping-fields'
 
 const MappingBandwidth = defineAsyncComponent(() => import('../MappingBandwidth.vue'))
 const MappingQuota = defineAsyncComponent(() => import('../MappingQuota.vue'))
+const MappingConnectionQuota = defineAsyncComponent(() => import('../MappingConnectionQuota.vue'))
 const MappingVisitorAccess = defineAsyncComponent(() => import('../MappingVisitorAccess.vue'))
 const NativeRouteBackends = defineAsyncComponent(() => import('../NativeRouteBackends.vue'))
 const ConfigurationHistory = defineAsyncComponent(() => import('../../history/configuration/ConfigurationHistory.vue'))
@@ -107,6 +108,8 @@ const traffic = computed(() => {
       <a-tab-pane key="traffic" tab="限速与配额">
         <MappingBandwidth :key="editorKey + ':bandwidth'" :mapping="mapping" :can-configure="canConfigure" />
         <MappingQuota :key="editorKey + ':quota'" :mapping="mapping" :can-configure="canConfigure" />
+        <MappingConnectionQuota v-if="mapping.port != null && (mapping.kind === 'tcp' || mapping.kind === 'udp')"
+          :key="editorKey + ':connection-quota'" :mapping="mapping" :can-configure="canConfigure" />
       </a-tab-pane>
       <a-tab-pane v-if="state.can('page.configurationHistory')" key="changes" tab="配置记录">
         <ConfigurationHistory :locked-filters="{ kind: 'mapping', resource: mapping.path }" />

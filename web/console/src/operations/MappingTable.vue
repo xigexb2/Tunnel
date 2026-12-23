@@ -119,7 +119,8 @@ function activating(row: Mapping) {
       <a-select v-model:value="kind" aria-label="按协议筛选映射" placeholder="全部协议" :options="kinds" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选映射" placeholder="全部状态" :options="statuses" allow-clear />
       <a-select v-model:value="providerTypeFilter" aria-label="按提供端类型筛选映射" placeholder="全部提供端类型" :options="providerTypes" allow-clear />
-      <a-select v-model:value="providerFilter" aria-label="按提供端筛选映射" placeholder="全部提供端" :options="providerOptions" show-search option-filter-prop="label" allow-clear />
+      <a-select v-model:value="providerFilter" aria-label="按提供端筛选映射" placeholder="全部提供端" :options="providerOptions" show-search option-filter-prop="label" allow-clear
+        :dropdown-match-select-width="false" dropdown-class-name="mapping-provider-filter-dropdown" />
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
       <slot name="tools" :matching="matching" />
     </div>
@@ -206,8 +207,19 @@ function activating(row: Mapping) {
 .mapping-row-actions { display: flex; align-items: center; gap: 4px; }
 .mapping-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
 .mapping-compact { display: flex; flex-wrap: wrap; align-items: start; gap: 3px 6px; color: var(--console-muted); margin-block-start: 4px; }
+:global(.mapping-provider-filter-dropdown) {
+  inline-size: max-content;
+  min-inline-size: 320px;
+  max-inline-size: min(520px, calc(100vw - 24px));
+}
+:global(.mapping-provider-filter-dropdown .ant-select-item-option-content) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @media (max-width: 767px) {
   .mapping-row-actions { flex-direction: column; align-items: stretch; gap: 2px; }
   .mapping-row-actions :deep(.ant-btn) { min-block-size: 30px; padding-inline: 2px; }
+  :global(.mapping-provider-filter-dropdown) { min-inline-size: min(300px, calc(100vw - 24px)); }
 }
 </style>

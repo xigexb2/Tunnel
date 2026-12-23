@@ -3,6 +3,7 @@ import type { Error as ApiErrorResponse } from './generated/openapi'
 export type {
   Account,
   AccountRole,
+  ConnectionQuotaPolicy,
   ConsoleSnapshot,
   Client,
   ClientKey,

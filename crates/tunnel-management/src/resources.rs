@@ -14,7 +14,7 @@ use tunnel_authorization::Permission;
 use tunnel_gateway::{ListenerProbe, NativeIngress, PublicEndpoints};
 use tunnel_protocol::Kind;
 use tunnel_session::State;
-use tunnel_storage::{PortGroupDeletion, PortGroupInput};
+use tunnel_storage::{PortGroupDeletion, PortGroupInput, PortPoolFilter};
 
 mod port_page;
 pub(crate) mod port_probe;
@@ -69,18 +69,30 @@ async fn list_ports(
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
     let _guard = state.mapping_gate.read().await;
-    let (groups, entries, providers) = tokio::try_join!(
+    let (groups, page, providers) = tokio::try_join!(
         state.db.port_groups(),
-        state.db.port_pool_entries(),
+        state.db.port_pool_page(
+            1,
+            100,
+            PortPoolFilter {
+                group_id: "",
+                port: "",
+                keyword: "",
+                status: "",
+                occupation: "",
+            },
+        ),
         state.db.port_providers(),
     )
     .map_err(failure)?;
+    let (_, total, entries) = page;
     let entries = monitor
         .checks(&native, &endpoints, entries)
         .await
         .map_err(failure)?;
     Ok(Json(json!({
-        "groups": groups, "entries": entries, "required": true, "providers": providers,
+        "groups": groups, "entries": entries, "page": 1, "page_size": 100, "total": total,
+        "required": true, "providers": providers,
         "probe_interval_seconds": port_probe::INTERVAL_SECONDS,
         "allowed_ranges": allowed_ranges(&native),
     })))
