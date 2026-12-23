@@ -289,6 +289,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         ]),
         "activity/settings" => Any(&["page.traffic"]),
         "history/audit" => Any(&["page.audit"]),
+        "availability/{*path}" => Any(&["page.monitoring", "page.mappings"]),
         // DDNS 任务属于客户端资源。公网回显端点由客户端探测使用，不要求管理会话。
         "ddns/echo" => Baseline,
         "ddns" | "ddns/credentials" if read => Any(&["page.clients"]),

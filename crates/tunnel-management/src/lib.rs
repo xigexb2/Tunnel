@@ -22,6 +22,7 @@ mod accounts;
 pub mod acme;
 mod activity;
 mod appearance;
+mod availability;
 pub use appearance::Appearance;
 pub mod backup;
 mod bandwidth;
@@ -209,6 +210,7 @@ pub fn router(
         .merge(public_ingress::router())
         .merge(operation_history::routes())
         .merge(activity::router())
+        .merge(availability::router())
         .merge(ssh_grants::router())
         .merge(system_logs::router())
         .merge(ddns::router());

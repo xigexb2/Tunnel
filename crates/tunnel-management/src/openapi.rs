@@ -3,6 +3,7 @@
 mod access;
 mod acme;
 mod appearance;
+mod availability;
 mod backup;
 mod client_deployment;
 mod compat_clients;
@@ -186,6 +187,7 @@ pub fn openapi_document() -> Value {
     ports::register(&mut document);
     ingress::register(&mut document);
     acme::register(&mut document);
+    availability::register(&mut document);
     route_ingress::register(&mut document);
     ddns::register(&mut document);
     mappings::register(&mut document);
