@@ -17,7 +17,11 @@ pub const QUIC_CRYPTO_BUFFER_BYTES: usize = 64 * 1024;
 static PQC_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     let mut provider = aws_lc_rs::default_provider();
     provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
-    provider.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
+    // QUIC Initial 按 RFC 9001 固定使用 AES-128，握手仍优先协商 AES-256。
+    provider.cipher_suites = vec![
+        aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+        aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+    ];
     let mapping = provider.signature_verification_algorithms.mapping;
     let index = mapping
         .iter()
@@ -47,7 +51,7 @@ impl KeyProvider for PqcKeyProvider {
     }
 }
 
-/// 仅协商 ML-KEM-1024 密钥交换、ML-DSA-87 身份认证和 AES-256-GCM。
+/// 优先协商 ML-KEM-1024 密钥交换、ML-DSA-87 身份认证和 AES-256-GCM。
 pub fn pqc_provider() -> Arc<CryptoProvider> {
     PQC_PROVIDER.clone()
 }
