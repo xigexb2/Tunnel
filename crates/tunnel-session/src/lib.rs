@@ -119,6 +119,8 @@ pub struct State {
     pub notification_metrics: notification_metrics::NotificationMetrics,
     /// 已终止公网 HTTP 入口共享的 WAF 策略，修改通过管理 API 原子替换。
     pub waf: Arc<RwLock<Option<Arc<tunnel_waf::Engine>>>>,
+    /// WAF 持久集合目录，生产服务端将其绑定到数据目录下的 waf 子目录。
+    pub waf_data_dir: Option<std::path::PathBuf>,
     device_uses: device_uses::DeviceUses,
     provider_bandwidth:
         RwLock<HashMap<String, Arc<tunnel_transport::bandwidth::ProviderBandwidth>>>,
@@ -158,11 +160,23 @@ impl State {
             history: history::History::default(),
             notification_metrics: notification_metrics::NotificationMetrics::default(),
             waf: Arc::new(RwLock::new(None)),
+            waf_data_dir: None,
             device_uses: device_uses::DeviceUses::default(),
             provider_bandwidth: RwLock::default(),
             routes: Mutex::default(),
             route_quotas: RwLock::default(),
         }
+    }
+
+    /// 使用指定的数据目录初始化运行状态和 WAF 持久集合目录。
+    pub fn new_with_waf_data_dir(
+        db: Database,
+        issuer: Arc<Issuer>,
+        data_dir: std::path::PathBuf,
+    ) -> Self {
+        let mut state = Self::new(db, issuer);
+        state.waf_data_dir = Some(data_dir.join("waf"));
+        state
     }
 
     /// 票据锁只保护内存索引，不跨异步等待。

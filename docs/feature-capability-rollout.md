@@ -34,7 +34,7 @@
 
 ## WAF
 
-`tunnel-waf` 只处理已终止的 HTTP/HTTPS 入口。引擎提供检测和阻断两种模式，限制请求头、请求体和处理超时，策略输入是 ModSecurity SecLang 文本。核心使用固定 revision 的 Rust `modsecurity-rs`，没有集成 Go、cgo、libmodsecurity 或独立 Coraza worker。`modsecurity-rs` 的 `modsecurity-native` 会按功能使用 PCRE2、Lua、LMDB 和 libxml2 等系统原生库，属于 Rust 引擎的底层依赖，不能表述为零 C FFI。WAF 引擎、持久集合和策略重载全部运行在 server 主进程内，每个请求直接创建事务并执行请求头、请求体、响应头和响应体阶段，不使用 Unix Socket、Named Pipe 或独立 worker。
+`tunnel-waf` 只处理已终止的 HTTP/HTTPS 入口。引擎提供检测和阻断两种模式，限制请求头、请求体和处理超时，策略输入是 ModSecurity SecLang 文本。核心使用固定 revision 的 Rust `modsecurity-rs`，没有集成 Go、cgo、libmodsecurity 或独立 Coraza worker。`modsecurity-rs` 的 `modsecurity-native` 会按功能使用 PCRE2、Lua、LMDB 和 libxml2 等系统原生库，属于 Rust 引擎的底层依赖，不能表述为零 C FFI。WAF 引擎、持久集合和策略重载全部运行在 server 主进程内，每个请求直接创建事务并执行请求头、请求体、响应头和响应体阶段，不使用 Unix Socket、Named Pipe 或独立 worker。服务端会把持久集合固定到数据目录下的 `waf/` 子目录。
 
 进程内引擎使用 ModSecurity SecLang 编译和事务阶段。Tunnel 负责策略生命周期、上下文转换、请求/响应体有界缓冲和故障策略。持久集合由引擎在主进程内管理，支持 `initcol`、`expirevar` 以及 IP、SESSION、USER、GLOBAL、RESOURCE 集合的 TTL 清理。Lua `exec` 和 `SecRuleScript` 在策略加载时编译，匹配时执行脚本的 `main` 函数，语法或运行错误会写入 ModSecurity 调试日志而不会使主进程崩溃。脚本路径按 ModSecurity 规则中的路径解析，部署时应把脚本文件置于受保护的服务目录。策略编译失败时保留旧的有效引擎，不会静默启用不完整规则。
 

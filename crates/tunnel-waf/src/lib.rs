@@ -11,7 +11,7 @@ use modsecurity::{ModSecurity, RuleMessage, Rules, RulesBuilder};
 use pcre2_sys as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 mod transaction;
 pub use transaction::Session;
@@ -137,6 +137,41 @@ const MAX_EVIDENCE_CHARS: usize = 512;
 impl Engine {
     /// 编译安全基线和调用方提供的完整 SecLang 规则。
     pub fn new(mode: WafMode, limits: Limits, seclang: String) -> Result<Self> {
+        Self::new_inner(mode, limits, seclang, None)
+    }
+
+    /// 将持久集合绑定到服务端数据目录后编译策略。
+    ///
+    /// ModSecurity 的 `SecDataDir` 由规则属性传递给事务，首次使用
+    /// `initcol` 时会在该目录创建共享集合文件。目录由服务端预先创建，
+    /// 因此策略重载不会把集合写入进程当前工作目录。
+    pub fn new_with_data_dir(
+        mode: WafMode,
+        limits: Limits,
+        seclang: String,
+        data_dir: &Path,
+    ) -> Result<Self> {
+        std::fs::create_dir_all(data_dir)
+            .with_context(|| format!("创建 WAF 持久集合目录 {}", data_dir.display()))?;
+        let data_dir = data_dir
+            .canonicalize()
+            .with_context(|| format!("解析 WAF 持久集合目录 {}", data_dir.display()))?;
+        let path = data_dir
+            .to_str()
+            .context("WAF 持久集合目录必须使用 UTF-8 路径")?;
+        ensure!(
+            !path.contains(['\r', '\n', '"']),
+            "WAF 持久集合目录包含 SecLang 不允许的字符"
+        );
+        Self::new_inner(mode, limits, seclang, Some(&data_dir))
+    }
+
+    fn new_inner(
+        mode: WafMode,
+        limits: Limits,
+        seclang: String,
+        data_dir: Option<&Path>,
+    ) -> Result<Self> {
         limits.validate()?;
         ensure!(seclang.len() <= MAX_POLICY_BYTES, "WAF SecLang 策略过大");
         let mut builder = RulesBuilder::new();
@@ -151,7 +186,7 @@ impl Engine {
         // 管理策略的模式和资源预算必须覆盖 SecLang 中可能存在的旧设置。
         builder
             .load_with_ref(
-                &enforced_settings(mode, &limits),
+                &enforced_settings(mode, &limits, data_dir),
                 "tunnel-waf-enforced.conf",
             )
             .context("应用 WAF 运行时限制失败")?;
@@ -238,15 +273,22 @@ fn baseline(limits: &Limits) -> String {
     )
 }
 
-fn enforced_settings(mode: WafMode, limits: &Limits) -> String {
+fn enforced_settings(mode: WafMode, limits: &Limits, data_dir: Option<&Path>) -> String {
     let engine = match mode {
         WafMode::Detect => "DetectionOnly",
         WafMode::Block => "On",
     };
-    format!(
+    let mut settings = format!(
         "SecRuleEngine {engine}\nSecRequestBodyAccess On\nSecResponseBodyAccess On\nSecRequestBodyLimit {}\nSecRequestBodyLimitAction ProcessPartial\nSecResponseBodyLimit {}\nSecResponseBodyLimitAction ProcessPartial\n",
         limits.max_body_bytes, limits.max_body_bytes
-    )
+    );
+    if let Some(data_dir) = data_dir {
+        let path = data_dir.to_string_lossy();
+        settings.push_str("SecDataDir ");
+        settings.push_str(&path);
+        settings.push('\n');
+    }
+    settings
 }
 
 fn http_version(protocol: &str) -> &str {

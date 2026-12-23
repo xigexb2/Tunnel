@@ -45,8 +45,13 @@ async fn update(
     let mode = input.mode;
     let limits = input.limits.clone();
     let seclang = input.seclang.clone();
-    let engine = Engine::new(mode, limits.clone(), seclang.clone())
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "WAF 策略无效"))?;
+    let engine = match state.waf_data_dir.as_deref() {
+        Some(data_dir) => {
+            Engine::new_with_data_dir(mode, limits.clone(), seclang.clone(), data_dir)
+        }
+        None => Engine::new(mode, limits.clone(), seclang.clone()),
+    }
+    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "WAF 策略无效"))?;
     *state.waf.write().await = Some(Arc::new(engine));
     state
         .history

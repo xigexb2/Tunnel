@@ -146,7 +146,7 @@ pub(super) async fn run(
         &relay_tls,
         (p2p_probe.is_none() && p2p.enabled()).then_some(p2p.as_ref()),
     )?;
-    let mut state = state::State::new(db, issuer.clone());
+    let mut state = state::State::new_with_waf_data_dir(db, issuer.clone(), disk_path.clone());
     state.sessions = sessions;
     state.domain_key_cipher = Some(device_key_cipher.clone());
     relay_tuning.apply(&mut state);
@@ -244,8 +244,14 @@ pub(super) async fn run(
     let public_endpoints = public.endpoints.clone();
     admin::recover_public_configuration(&state, &public_endpoints).await?;
     let visitor_gateway = management::visitor_gateway(&host, gateway_addr.port());
-    let client_public_endpoints =
-        advertised.resolve(&host, control.port(), admin_addr.port(), kcp_relay.port());
+    let client_public_endpoints = advertised.resolve(
+        &host,
+        control.port(),
+        admin_addr.port(),
+        relay.port(),
+        quic_relay.port(),
+        kcp_relay.port(),
+    );
     let port_probe = admin::PortPoolProbe::default();
     let management_router =
         admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
@@ -317,6 +323,7 @@ pub(super) async fn run(
         result = visitor_quic.run(state.clone(), rx.clone(), p2p.clone(), token.clone(), hooks.clone()) => result,
         result = relay_listeners.run_with_hooks(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         result = native.run_health() => result,
+        _ = admin::run_timeline_sampler(native.clone()) => Ok(()),
         result = stream_relays.run(state.clone(), rx.clone(), token.clone(), hooks.clone()) => result,
         // 即使通知通道异常关闭，也要先回收会话并刷新本代次统计。
         changed = compat_updates.changed() => changed

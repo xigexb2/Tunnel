@@ -8,7 +8,6 @@ pub(super) fn schemas(schemas: &mut Value) {
         &["mode", "limits", "seclang"],
         json!({
             "enabled":{"type":"boolean"},
-            "worker":{"type":"boolean"},
             "mode":{"enum":["Detect","Block"]},
             "limits":{"type":"object"},
             "seclang":{"type":"string","maxLength":16777216}
