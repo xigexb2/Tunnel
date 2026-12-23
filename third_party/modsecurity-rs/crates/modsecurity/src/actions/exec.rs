@@ -13,7 +13,12 @@ pub struct Exec {
 impl Exec {
     /// Finds and loads the script named by the payload.
     pub fn new(payload: &str) -> Result<Self, String> {
-        let lookup = find_resource(payload, "");
+        Self::new_with_config(payload, "")
+    }
+
+    /// 按规则文件所在目录解析相对脚本路径。
+    pub fn new_with_config(payload: &str, config: &str) -> Result<Self, String> {
+        let lookup = find_resource(payload, config);
         let Some(script) = lookup.path else {
             return Err(format!("exec: Script not found: {}", lookup.looked_at));
         };

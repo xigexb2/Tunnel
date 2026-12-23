@@ -170,10 +170,12 @@ fn unsupported(value: Value<'_>, name: &str) -> Result<ParsedAction, Refused> {
 
 /// `t:NAME` or `t:lua:SCRIPT`; `text` is the whole action, the name the
 /// transformation keeps.
-fn transformation(value: Value<'_>, text: &str) -> Result<Transformation, Refused> {
+fn transformation(value: Value<'_>, text: &str, config: &str) -> Result<Transformation, Refused> {
     let value = value.text.ok_or(Refused::Unexpected)?;
     match value.split_at_checked(4) {
-        Some((lua, script)) if lua.eq_ignore_ascii_case("lua:") => Ok(Transformation::lua(script, text)?),
+        Some((lua, script)) if lua.eq_ignore_ascii_case("lua:") => {
+            Ok(Transformation::lua_with_config(script, text, config)?)
+        }
         _ => {
             let kind = TransformationKind::from_name(value).ok_or(Refused::Unexpected)?;
             Ok(Transformation::new(kind, text))
@@ -183,7 +185,7 @@ fn transformation(value: Value<'_>, text: &str) -> Result<Transformation, Refuse
 
 /// The action `name` (lower case) with `value`; `whole` is `name:value`.
 /// Each action says how its value is written and reads it, once.
-fn build(name: &str, value: Value<'_>, whole: &str) -> Result<ParsedAction, Refused> {
+fn build(name: &str, value: Value<'_>, whole: &str, config: &str) -> Result<ParsedAction, Refused> {
     use ParsedAction::Property;
     Ok(match name {
         "accuracy" => Property(RuleProperty::accuracy(value.text()?)?),
@@ -198,7 +200,7 @@ fn build(name: &str, value: Value<'_>, whole: &str) -> Result<ParsedAction, Refu
         "deny" => bare(value, disruptive::deny::Deny)?,
         "deprecatevar" => unsupported(value, "DeprecateVar")?,
         "drop" => bare(value, disruptive::drop::Drop)?,
-        "exec" => other(actions::exec::Exec::new(value.quoted().or_else(|_| value.word())?)?),
+        "exec" => other(actions::exec::Exec::new_with_config(value.quoted().or_else(|_| value.word())?, config)?),
         "id" => Property(RuleProperty::id(value.text()?)?),
         "log" => bare(value, Logging::Log)?,
         "maturity" => Property(RuleProperty::maturity(value.text()?)?),
@@ -230,7 +232,7 @@ fn build(name: &str, value: Value<'_>, whole: &str) -> Result<ParsedAction, Refu
         "skip" => other(actions::skip::Skip::new(value.number()?)?),
         "skipafter" => other(actions::skip_after::SkipAfter::new(value.word()?)),
         "status" => other(actions::status::Status::new(value.number()?)?),
-        "t" => ParsedAction::Transformation(transformation(value, whole)?),
+        "t" => ParsedAction::Transformation(transformation(value, whole, config)?),
         "ver" => Property(RuleProperty::Ver(value.quoted()?.to_string())),
         "xmlns" => other(actions::xmlns::XmlNs::new(value.word()?)?),
         _ => return Err(Refused::Unexpected),
@@ -240,20 +242,32 @@ fn build(name: &str, value: Value<'_>, whole: &str) -> Result<ParsedAction, Refu
 /// An action other than `setvar`, `initcol` and the actions with macros:
 /// `text` is the whole action as written (`name` or `name:value`). The
 /// error is the message to report.
+#[cfg(test)]
 pub(crate) fn plain(name: &str, text: &str) -> Result<ParsedAction, String> {
+    plain_with_config(name, text, "")
+}
+
+/// 按规则文件路径构建动作，使资源型动作可以解析相对文件。
+pub(crate) fn plain_with_config(name: &str, text: &str, config: &str) -> Result<ParsedAction, String> {
     let value = Value { text: text.split_once(':').map(|(_, v)| v), written: true };
-    built(build(&name.to_ascii_lowercase(), value, text), text)
+    built(build(&name.to_ascii_lowercase(), value, text, config), text)
 }
 
 /// The same action from its name and its value as it is, without the
 /// quotes of SecLang (`ver` and `OWASP_CRS/4.8`, `status` and `403`,
 /// `deny` and no value).
+#[cfg(test)]
 pub(crate) fn with_value(name: &str, value: Option<&str>) -> Result<ParsedAction, String> {
+    with_value_with_config(name, value, "")
+}
+
+/// 构建 JSON 配置动作，并按其配置文件解析资源路径。
+pub(crate) fn with_value_with_config(name: &str, value: Option<&str>, config: &str) -> Result<ParsedAction, String> {
     let whole = match value {
         Some(value) => format!("{name}:{value}"),
         None => name.to_string(),
     };
-    built(build(&name.to_ascii_lowercase(), Value { text: value, written: false }, &whole), &whole)
+    built(build(&name.to_ascii_lowercase(), Value { text: value, written: false }, &whole, config), &whole)
 }
 
 /// What [`build`] gave for the action `whole`, or the message to report.

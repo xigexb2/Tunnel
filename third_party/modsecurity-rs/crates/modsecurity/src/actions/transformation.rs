@@ -41,7 +41,12 @@ impl Transformation {
     /// named `name` as the rule wrote it. The script is looked for as
     /// `exec` looks for its own, and must define `main`.
     pub fn lua(script: &str, name: &str) -> Result<Self, String> {
-        let lookup = find_resource(script, "");
+        Self::lua_with_config(script, name, "")
+    }
+
+    /// 按规则文件所在目录解析 Lua 转换脚本的相对路径。
+    pub fn lua_with_config(script: &str, name: &str, config: &str) -> Result<Self, String> {
+        let lookup = find_resource(script, config);
         let Some(script) = lookup.path.filter(|_| !script.is_empty()) else {
             return Err(format!("t:lua: Script not found: {}", lookup.looked_at));
         };

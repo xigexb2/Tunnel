@@ -28,6 +28,7 @@ use crate::rule::sec_rule::SecRule;
 use crate::rule::{Rule, RuleKind, RuleProperty};
 use crate::rules_set::properties::PhaseDefaults;
 use crate::run_time_string::RunTimeString;
+use crate::utils::system::find_resource;
 use crate::variables::variable::{Targets, Variable};
 use crate::variables::{VariableError, WrittenKey, new_variable};
 use modsecurity_operators::{OperatorSpec, SecLangOperator, seclang_operator};
@@ -201,7 +202,11 @@ impl Builder<'_, '_> {
     /// `SecRuleScript`
     pub(super) fn sec_rule_script(&mut self, path: &str, actions: Vec<ParsedAction>) -> Res<()> {
         self.uses(&actions);
-        let script = match Lua::compile(path) {
+        let lookup = find_resource(path, &self.file_name());
+        let Some(script_path) = lookup.path else {
+            return self.fail(&format!("Failed to load script: Script not found: {}", lookup.looked_at));
+        };
+        let script = match Lua::compile(&script_path) {
             Ok(script) => RuleKind::SecRuleScript(script),
             Err(err) => return self.fail(&format!("Failed to load script: {}", err)),
         };
@@ -365,7 +370,9 @@ impl Builder<'_, '_> {
         for a in list {
             self.at = a.span.start;
             let built = match &a.kind {
-                ActionKind::Plain { name, text } => actions::seclang::plain(name, &string(*text)),
+                ActionKind::Plain { name, text } => {
+                    actions::seclang::plain_with_config(name, &string(*text), &self.file_name())
+                }
                 ActionKind::Macro { name, value } => {
                     let z = self.run_time_string(value)?;
                     match actions::seclang::with_macros(name) {

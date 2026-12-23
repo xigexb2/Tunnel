@@ -304,13 +304,13 @@ fn read(mut entry: Entry, file_name: &str) -> Built<Directive> {
         "secrule" => Directive::Rule(chain(entry, file_name)?),
         "secaction" | "secdefaultaction" => {
             entry.only(&name, &["actions"])?;
-            let actions = actions(needed(&name, "actions", entry.actions)?)?;
+            let actions = actions(needed(&name, "actions", entry.actions)?, file_name)?;
             if lower == "secaction" { Directive::Action(actions) } else { Directive::DefaultAction(actions) }
         }
         "secrulescript" => {
             entry.only(&name, &["value", "actions"])?;
             let path = needed(&name, "value", plain(entry.value)?)?;
-            Directive::Script(path, actions(needed(&name, "actions", entry.actions)?)?)
+            Directive::Script(path, actions(needed(&name, "actions", entry.actions)?, file_name)?)
         }
         "secruleupdatetargetbyid" | "secruleupdatetargetbytag" | "secruleupdatetargetbymsg" => {
             entry.only(&name, &["value", "variables"])?;
@@ -325,7 +325,7 @@ fn read(mut entry: Entry, file_name: &str) -> Built<Directive> {
         "secruleupdateactionbyid" => {
             entry.only(&name, &["value", "actions"])?;
             let id = needed(&name, "value", plain(entry.value)?)?;
-            Directive::UpdateActions(id, actions(needed(&name, "actions", entry.actions)?)?)
+            Directive::UpdateActions(id, actions(needed(&name, "actions", entry.actions)?, file_name)?)
         }
         _ => {
             entry.only(&name, &["value"])?;
@@ -396,7 +396,7 @@ fn chain(first: Entry, file_name: &str) -> Built<Vec<RuleParts>> {
             rule.only(name, &["variables", "operator", "actions", "chain"])?;
             let variables = targets(needed(name, "variables", rule.variables)?)?.of_rule();
             let operator = within("operator", operator(needed(name, "operator", rule.operator)?, file_name))?;
-            let mut actions = actions(rule.actions.unwrap_or_default())?;
+            let mut actions = actions(rule.actions.unwrap_or_default(), file_name)?;
             if rule.chain.is_some() {
                 actions.push(ParsedAction::Property(RuleProperty::Chain));
             }
@@ -480,15 +480,15 @@ fn operator(o: JsonOperator, file_name: &str) -> Built<RuleOperator> {
 }
 
 /// The actions of a directive.
-fn actions(list: Vec<JsonAction>) -> Built<Vec<ParsedAction>> {
+fn actions(list: Vec<JsonAction>, file_name: &str) -> Built<Vec<ParsedAction>> {
     let mut out = Vec::with_capacity(list.len() + 1);
     for (index, a) in list.into_iter().enumerate() {
-        out.push(within(format_args!("actions[{index}]"), action(a))?);
+        out.push(within(format_args!("actions[{index}]"), action(a, file_name))?);
     }
     Ok(out)
 }
 
-fn action(a: JsonAction) -> Built<ParsedAction> {
+fn action(a: JsonAction, file_name: &str) -> Built<ParsedAction> {
     let name = a.name.to_ascii_lowercase();
     if name == "setvar" {
         return setvar(a);
@@ -509,7 +509,7 @@ fn action(a: JsonAction) -> Built<ParsedAction> {
     }
     match seclang::with_macros(&name) {
         Some(new) => Ok(other(new(run_time_string(a.value)?))),
-        None => seclang::with_value(&a.name, plain(a.value)?.as_deref()),
+        None => seclang::with_value_with_config(&a.name, plain(a.value)?.as_deref(), file_name),
     }
 }
 

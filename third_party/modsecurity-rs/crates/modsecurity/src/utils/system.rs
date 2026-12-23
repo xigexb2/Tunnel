@@ -22,8 +22,16 @@ pub struct ResourceLookup {
 /// the directory of `config`.
 pub fn find_resource(resource: &str, config: &str) -> ResourceLookup {
     let relative = format!("{}/{}", parent_dir(config), resource);
-    // Each name is tried as a file, then through shell expansion.
-    let attempts = [(resource, false), (resource, true), (relative.as_str(), false), (relative.as_str(), true)];
+    // 相对资源优先从规则文件目录查找，避免进程工作目录中的同名文件覆盖规则附带资源。
+    // 绝对路径和没有配置文件上下文时保持原有查找顺序。
+    let relative_first = !config.is_empty() && !std::path::Path::new(resource).is_absolute();
+    let attempts: Vec<(&str, bool)> = if relative_first {
+        vec![(relative.as_str(), false), (relative.as_str(), true), (resource, false), (resource, true)]
+    } else if config.is_empty() {
+        vec![(resource, false), (resource, true)]
+    } else {
+        vec![(resource, false), (resource, true), (relative.as_str(), false), (relative.as_str(), true)]
+    };
     let mut looked_at = "Looking at: ".to_string();
     for (i, &(candidate, expand)) in attempts.iter().enumerate() {
         let found = if expand { !expand_env(candidate).is_empty() } else { std::fs::File::open(candidate).is_ok() };
@@ -178,10 +186,10 @@ mod tests {
         assert_eq!(find_resource(&a, "").path.as_deref(), Some(a.as_str()));
         assert_eq!(find_resource(&a, "").looked_at, "Looking at: ");
 
-        // Found relative to the configuration file.
+        // Relative resources are searched beside the configuration first.
         let r = find_resource("a.conf", &config);
         assert_eq!(r.path, Some(format!("{dir}/a.conf")));
-        assert_eq!(r.looked_at, "Looking at: 'a.conf', 'a.conf', ");
+        assert_eq!(r.looked_at, "Looking at: ");
 
         // Found through shell expansion: returned unexpanded.
         let glob = format!("{dir}/*.conf");
@@ -194,7 +202,7 @@ mod tests {
         assert_eq!(r.path, None);
         assert_eq!(
             r.looked_at,
-            format!("Looking at: 'missing.txt', 'missing.txt', '{dir}/missing.txt', '{dir}/missing.txt'.")
+            format!("Looking at: '{dir}/missing.txt', '{dir}/missing.txt', 'missing.txt', 'missing.txt'.")
         );
         std::fs::remove_dir_all(&d).unwrap();
     }
