@@ -17,6 +17,8 @@ pub const ACTIVITY_RETENTION_KEY: &str = "retention_days";
 pub const DEFAULT_ACTIVITY_RETENTION_DAYS: u16 = 30;
 pub const MIN_ACTIVITY_RETENTION_DAYS: u16 = 1;
 pub const MAX_ACTIVITY_RETENTION_DAYS: u16 = 3650;
+/// CIDR 过滤采用小批量键集分页，避免一次性加载整张活动日志表。
+const CIDR_SCAN_BATCH_SIZE: i64 = 256;
 
 impl Database {
     pub async fn activity_retention_days(&self) -> Result<u16> {
@@ -160,7 +162,7 @@ impl Database {
     ) -> Result<ActivityPage> {
         ensure!((1..=1000).contains(&page_size), "活动日志分页大小无效");
         let page = page.max(1);
-        let mut sql = String::from("SELECT * FROM connection_activity WHERE 1=1");
+        let mut conditions = String::new();
         enum FilterValue {
             Text(String),
             Number(i64),
@@ -176,48 +178,107 @@ impl Database {
             ("security_group_id", filter.security_group_id.as_deref()),
         ] {
             if let Some(value) = value {
-                sql.push_str(" AND ");
-                sql.push_str(field);
-                sql.push_str("=?");
+                conditions.push_str(" AND ");
+                conditions.push_str(field);
+                conditions.push_str("=?");
                 values.push(FilterValue::Text(value.to_owned()));
             }
         }
         if let Some(value) = filter.from_ms {
-            sql.push_str(" AND started_at>=?");
+            conditions.push_str(" AND started_at>=?");
             values.push(FilterValue::Number(value));
         }
         if let Some(value) = filter.to_ms {
-            sql.push_str(" AND started_at<?");
+            conditions.push_str(" AND started_at<?");
             values.push(FilterValue::Number(value));
         }
-        sql.push_str(" ORDER BY started_at DESC,id DESC");
-        let sql = self.adapt_sql(&sql);
-        let rows: Vec<ActivityLog> = native_read!(self, pool, {
-            let mut query = sqlx::query_as::<_, ActivityLog>(sqlx::AssertSqlSafe(&*sql));
-            for value in &values {
-                query = match value {
-                    FilterValue::Text(value) => query.bind(value),
-                    FilterValue::Number(value) => query.bind(value),
-                };
+        let base = format!("FROM connection_activity WHERE 1=1{conditions}");
+        if filter.source_cidr.is_none() {
+            let count_source = format!("SELECT COUNT(*) {base}");
+            let count_sql = self.adapt_sql(&count_source);
+            let total: i64 = native_read!(self, pool, {
+                let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count_sql));
+                for value in &values {
+                    query = match value {
+                        FilterValue::Text(value) => query.bind(value),
+                        FilterValue::Number(value) => query.bind(value),
+                    };
+                }
+                query.fetch_one(pool).await?
+            });
+            let offset = (page - 1).saturating_mul(page_size);
+            let page_source =
+                format!("SELECT * {base} ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?");
+            let page_sql = self.adapt_sql(&page_source);
+            let rows = native_read!(self, pool, {
+                let mut query = sqlx::query_as::<_, ActivityLog>(sqlx::AssertSqlSafe(&*page_sql));
+                for value in &values {
+                    query = match value {
+                        FilterValue::Text(value) => query.bind(value),
+                        FilterValue::Number(value) => query.bind(value),
+                    };
+                }
+                query.bind(page_size).bind(offset).fetch_all(pool).await?
+            });
+            return Ok(ActivityPage {
+                items: rows,
+                total,
+                page,
+                page_size,
+            });
+        }
+        let cidr = filter
+            .source_cidr
+            .as_deref()
+            .expect("CIDR 分支必须带有已规范化的 CIDR");
+        let offset = (page - 1).saturating_mul(page_size);
+        let end = offset.saturating_add(page_size);
+        let mut cursor: Option<(i64, String)> = None;
+        let mut total = 0_i64;
+        let mut items = Vec::with_capacity(usize::try_from(page_size).unwrap_or(1000));
+        loop {
+            let (cursor_clause, cursor_values) = match &cursor {
+                Some((started_at, id)) => (
+                    " AND (started_at<? OR (started_at=? AND id<?))",
+                    Some((*started_at, id.as_str())),
+                ),
+                None => ("", None),
+            };
+            let source =
+                format!("SELECT * {base}{cursor_clause} ORDER BY started_at DESC,id DESC LIMIT ?");
+            let sql = self.adapt_sql(&source);
+            let batch: Vec<ActivityLog> = native_read!(self, pool, {
+                let mut query = sqlx::query_as::<_, ActivityLog>(sqlx::AssertSqlSafe(&*sql));
+                for value in &values {
+                    query = match value {
+                        FilterValue::Text(value) => query.bind(value),
+                        FilterValue::Number(value) => query.bind(value),
+                    };
+                }
+                if let Some((started_at, id)) = cursor_values {
+                    query = query.bind(started_at).bind(started_at).bind(id);
+                }
+                query.bind(CIDR_SCAN_BATCH_SIZE).fetch_all(pool).await?
+            });
+            if batch.is_empty() {
+                break;
             }
-            query.fetch_all(pool).await?
-        });
-        let rows = rows
-            .into_iter()
-            .filter(|row| {
-                filter
-                    .source_cidr
-                    .as_deref()
-                    .is_none_or(|cidr| cidr_contains(cidr, &row.source_ip))
-            })
-            .collect::<Vec<_>>();
-        let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-        let start = usize::try_from((page - 1).saturating_mul(page_size)).unwrap_or(usize::MAX);
-        let items = rows
-            .into_iter()
-            .skip(start)
-            .take(usize::try_from(page_size).unwrap_or(1000))
-            .collect();
+            let exhausted = batch.len() < usize::try_from(CIDR_SCAN_BATCH_SIZE).unwrap_or(256);
+            let last = batch.last().expect("活动日志批次非空");
+            cursor = Some((last.started_at, last.id.clone()));
+            for row in batch {
+                if !cidr_contains(cidr, &row.source_ip) {
+                    continue;
+                }
+                if total >= offset && total < end {
+                    items.push(row);
+                }
+                total = total.saturating_add(1);
+            }
+            if exhausted {
+                break;
+            }
+        }
         Ok(ActivityPage {
             items,
             total,

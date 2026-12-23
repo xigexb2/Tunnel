@@ -27,7 +27,9 @@ use sqlx::{
 use std::time::Duration;
 
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(8);
-const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+// 避免五秒级回收导致 MySQL 连接频繁重建，并给慢查询留出完整的回收窗口。
+const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const MYSQL_MAX_LIFETIME: Duration = Duration::from_secs(10 * 60);
 pub(super) const EXTERNAL_CONNECTIONS: u32 = 8;
 const SQLITE_READ_CONNECTIONS: u32 = 4;
 
@@ -165,6 +167,7 @@ fn mysql_pool(options: MySqlConnectOptions, owner: Option<GatewayOwner>) -> MySq
         .max_connections(EXTERNAL_CONNECTIONS)
         .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(RUNTIME_IDLE_TIMEOUT)
+        .max_lifetime(MYSQL_MAX_LIFETIME)
         .after_connect(move |connection, _| {
             let owner = owner.clone();
             Box::pin(
