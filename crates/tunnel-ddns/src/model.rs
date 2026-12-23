@@ -156,7 +156,7 @@ impl ProbeObservation {
         ensure!(self.config_revision == task.revision, "DDNS 配置版本不匹配");
         ensure!(self.sequence > 0, "DDNS 序列号无效");
         ensure!(
-            (now - self.observed_at).abs() <= 300,
+            now.abs_diff(self.observed_at) <= 300,
             "DDNS 观测时间超出窗口"
         );
         ensure!(

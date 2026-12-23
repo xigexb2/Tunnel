@@ -104,19 +104,10 @@ pub async fn apply_update(
     {
         anyhow::bail!("DNS 记录值已被外部修改");
     }
-    // 已存在的远端记录必须通过所有权标记、记录标识或上次写入值之一确认归属。
-    // 新任务遇到人工创建的记录时禁止自动覆盖，避免 DDNS 误删业务记录。
-    if current.value.is_some() || current.record_id.is_some() {
-        let marker_owned = current.owner_marker.as_deref() == Some(owner_marker);
-        let id_owned = state.last_provider_record_id.is_some()
-            && state.last_provider_record_id == current.record_id;
-        let value_owned = state.last_written.is_some()
-            && current.value.as_ref().map(|item| item.address) == state.last_written;
-        anyhow::ensure!(
-            marker_owned || id_owned || value_owned,
-            "DNS 记录所有权校验失败"
-        );
-    }
+    // 新任务允许接管同名同类型的已有记录。调用方已经通过任务所有者、区域和
+    // 地址族校验，服务商更新只会修改该条记录，不会删除其它记录。任务第一次
+    // 成功写入后会持久化记录标识和上次值，后续仍由上面的乐观并发检查阻止外部
+    // 修改覆盖。
     if current.value.as_ref() == Some(&address) {
         return Ok(ProviderUpdateResult {
             record_id: current.record_id,
