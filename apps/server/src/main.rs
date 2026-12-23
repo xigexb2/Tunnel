@@ -6,6 +6,7 @@ mod acme;
 mod backup;
 mod config;
 mod database_maintenance;
+mod ddns;
 mod device_key_secret;
 mod log_path;
 mod metrics;

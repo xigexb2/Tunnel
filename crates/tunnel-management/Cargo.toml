@@ -48,3 +48,4 @@ tunnel-pki = { path = "../tunnel-pki" }
 tunnel-protocol = { path = "../tunnel-protocol" }
 tunnel-session = { path = "../tunnel-session" }
 tunnel-storage = { path = "../tunnel-storage" }
+tunnel-ddns = { path = "../tunnel-ddns" }

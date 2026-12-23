@@ -7,7 +7,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::interval};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL_WS_PROTOCOL, Request, Response};
-use tunnel_session::{Control, DeviceUse, SnapshotExchange, State};
+use tunnel_session::{Control, DevicePresence, DeviceUse, SnapshotExchange, State};
 use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
@@ -51,6 +51,10 @@ pub(super) async fn control(
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
+    let was_online = matches!(
+        state.device_presence(&device.id).await,
+        DevicePresence::Connected(_)
+    );
     // 控制队列可容纳同一批并发工作请求。
     let (tx, mut rx) = mpsc::channel(256);
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
@@ -135,11 +139,19 @@ pub(super) async fn control(
         let _mapping_sync = mapping_updates.map(|updates| {
             mapping_assignments::Task::start(state.clone(), owner.clone(), device.id.clone(), generation, updates)
         });
-        tracing::info!(
-            device = %device.id,
-            peer_generation = capabilities.peer_generation,
-            "已确认设备控制协议代次"
-        );
+        if was_online {
+            tracing::debug!(
+                device = %device.id,
+                peer_generation = capabilities.peer_generation,
+                "设备控制连接已重建并确认协议代次"
+            );
+        } else {
+            tracing::info!(
+                device = %device.id,
+                peer_generation = capabilities.peer_generation,
+                "设备控制连接已确认协议代次"
+            );
+        }
         let mut tick = interval(Duration::from_secs(3));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -306,7 +318,9 @@ async fn handle_peer(
             if visitor => {}
         request @ (Request::DeviceRuntimeApplied { .. }
         | Request::DeviceLogs { .. }
-        | Request::DeviceResources { .. }) => {
+        | Request::DeviceResources { .. }
+        | Request::DdnsObservation { .. }
+        | Request::DdnsClientUpdateResult { .. }) => {
             let runtime = runtime.context("主控制连接未启用设备运行消息")?;
             ensure!(
                 runtime.handle_request(state, socket, &request).await?,

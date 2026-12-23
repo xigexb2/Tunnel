@@ -32,6 +32,8 @@ pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
 pub use mappings::provider::SERVER_PROVIDER;
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 pub use resources::source_rule::{SourceLookup, SourceRule};
+mod ddns;
+mod ddns_credentials;
 mod database;
 pub mod ssh_grants;
 mod visitor_operations;
@@ -44,6 +46,8 @@ pub use accounts::{
 pub use database::enable_gateway_upgrade;
 pub use database::gateway_owner::GatewayDatabaseGuard;
 pub use database::maintenance;
+pub use ddns::DdnsTaskRow;
+pub use ddns_credentials::{DdnsCredentialRow, DdnsCredentialSecret};
 pub use device_key::{
     ClientCertificateBundle, ClientKeyUpdate, DeviceKeyCipher, Issued, authorize, authorize_control,
 };

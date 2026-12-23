@@ -1,0 +1,175 @@
+//! 服务端 DDNS 调度器与服务商 HTTP 适配器。
+
+mod providers;
+
+use anyhow::{Context, Result};
+use std::{sync::Arc, time::Duration};
+use tokio::time::{MissedTickBehavior, interval};
+use tunnel_ddns::{DdnsMode, DdnsProviderKind, RetryClass, RetryPolicy, apply_update};
+use tunnel_session::State;
+use tunnel_storage::DeviceKeyCipher;
+
+const TICK: Duration = Duration::from_secs(15);
+const MAX_JOBS: usize = 8;
+
+/// 周期扫描处于 Updating 状态的任务并执行 DNS 服务商更新。
+pub(crate) async fn run(state: Arc<State>, cipher: Arc<DeviceKeyCipher>) {
+    let mut tick = interval(TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_JOBS));
+    loop {
+        tick.tick().await;
+        let rows = match state.db.ddns_tasks_all().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, "读取 DDNS 调度任务失败");
+                continue;
+            }
+        };
+        for row in rows {
+            if !row.task.enabled || matches!(row.task.mode, DdnsMode::ClientManaged) {
+                continue;
+            }
+            if row.task.mode == DdnsMode::Hybrid
+                && row.task.client_fallback
+                && client_takeover(&row.state)
+            {
+                continue;
+            }
+            if !matches!(
+                row.state.state,
+                tunnel_ddns::DdnsState::Updating | tunnel_ddns::DdnsState::Backoff
+            ) || row
+                .state
+                .next_attempt_at
+                .is_some_and(|at| at > tunnel_pki::now())
+                || row.state.last_confirmed.is_none()
+            {
+                continue;
+            }
+            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                break;
+            };
+            let state = state.clone();
+            let cipher = cipher.clone();
+            tokio::spawn(async move {
+                let _slot = slot;
+                if let Err(error) = update_one(&state, &cipher, row).await {
+                    tracing::warn!(%error, "DDNS 服务商更新失败");
+                }
+            });
+        }
+    }
+}
+
+async fn update_one(
+    state: &State,
+    cipher: &DeviceKeyCipher,
+    row: tunnel_storage::DdnsTaskRow,
+) -> Result<()> {
+    let task = row.task;
+    let address = row
+        .state
+        .last_confirmed
+        .clone()
+        .context("DDNS 更新缺少确认地址")?;
+    let credential_id = task
+        .credential_id
+        .as_deref()
+        .context("DDNS 任务未配置服务商凭据")?;
+    let credential = state
+        .db
+        .ddns_credential(&task.owner, credential_id)
+        .await?
+        .context("DDNS 服务商凭据不存在")?;
+    let provider_kind = DdnsProviderKind::parse(&credential.provider)?;
+    let plaintext =
+        cipher.open_ddns_credentials(&task.owner, &credential.credential_id, &credential.sealed)?;
+    let provider = providers::build(provider_kind, &plaintext)?;
+    let marker = format!("xigexb-tunnel:{}", task.id);
+    let result = apply_update(provider.as_ref(), &task, &row.state, address, &marker).await;
+    let now = tunnel_pki::now();
+    let mut next = row.state;
+    match result {
+        Ok(result) => {
+            next.state = tunnel_ddns::DdnsState::Healthy;
+            next.server_record = Some(result.value.address);
+            next.last_written = Some(result.value.address);
+            next.last_provider_record_id = result.record_id;
+            next.last_success_at = Some(now);
+            next.next_attempt_at = None;
+            next.failure_code = None;
+        }
+        Err(error) => {
+            let class = classify(&error);
+            let attempt = next
+                .failure_code
+                .as_deref()
+                .and_then(|value| value.strip_prefix("retry:"))
+                .and_then(|value| value.parse::<u16>().ok())
+                .unwrap_or(0)
+                .saturating_add(1);
+            let decision = RetryPolicy::default().decide(class, attempt);
+            next.state = if decision.retry {
+                tunnel_ddns::DdnsState::Backoff
+            } else {
+                tunnel_ddns::DdnsState::Conflict
+            };
+            next.next_attempt_at = decision.retry.then_some(now + decision.delay_secs as i64);
+            next.failure_code = Some(if decision.retry {
+                format!("retry:{attempt}")
+            } else {
+                class_name(class).to_owned()
+            });
+            state
+                .db
+                .update_ddns_state(&task.owner, task.id, &next, now)
+                .await?;
+            return Err(error);
+        }
+    }
+    state
+        .db
+        .update_ddns_state(&task.owner, task.id, &next, now)
+        .await?;
+    Ok(())
+}
+
+fn client_takeover(state: &tunnel_ddns::DdnsTaskState) -> bool {
+    if state.state == tunnel_ddns::DdnsState::Conflict {
+        return true;
+    }
+    state.state == tunnel_ddns::DdnsState::Backoff
+        && state
+            .failure_code
+            .as_deref()
+            .and_then(|value| value.strip_prefix("retry:"))
+            .and_then(|value| value.parse::<u16>().ok())
+            .is_some_and(|attempt| attempt >= 3)
+}
+
+fn classify(error: &anyhow::Error) -> RetryClass {
+    let message = error.to_string().to_ascii_lowercase();
+    if message.contains("429") || message.contains("rate") {
+        RetryClass::RateLimited
+    } else if message.contains("conflict") || message.contains("被外部修改") {
+        RetryClass::Conflict
+    } else if message.contains("401") || message.contains("403") || message.contains("credential") {
+        RetryClass::InvalidCredentials
+    } else if message.contains("timeout") || message.contains("tempor") || message.contains("503") {
+        RetryClass::Temporary
+    } else {
+        RetryClass::Permanent
+    }
+}
+
+fn class_name(class: RetryClass) -> &'static str {
+    match class {
+        RetryClass::Success => "success",
+        RetryClass::Temporary => "temporary_failure",
+        RetryClass::RateLimited => "rate_limited",
+        RetryClass::Conflict => "remote_record_conflict",
+        RetryClass::InvalidCredentials => "invalid_credentials",
+        RetryClass::Permanent => "permanent_failure",
+    }
+}

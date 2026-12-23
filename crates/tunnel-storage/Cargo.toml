@@ -25,3 +25,4 @@ zeroize = "1"
 tunnel-pki = { path = "../tunnel-pki" }
 tunnel-protocol = { path = "../tunnel-protocol" }
 tunnel-geox = { path = "../tunnel-geox" }
+tunnel-ddns = { path = "../tunnel-ddns" }

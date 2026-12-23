@@ -28,7 +28,7 @@ percent-encoding.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
 reed-solomon-erasure = "6"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query"] }
 x509-parser.workspace = true
 russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 rustls = { workspace = true, features = ["tls12"] }
@@ -45,6 +45,7 @@ tar = "0.4"
 tower = { version = "0.5", features = ["util"] }
 tracing.workspace = true
 tunnel-config = { path = "../../crates/tunnel-config" }
+tunnel-ddns = { path = "../../crates/tunnel-ddns" }
 tunnel-gateway = { path = "../../crates/tunnel-gateway" }
 tunnel-geox = { path = "../../crates/tunnel-geox" }
 tunnel-logging = { path = "../../crates/tunnel-logging" }

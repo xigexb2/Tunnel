@@ -35,6 +35,8 @@ pub struct Config {
     pub visitor_grant: Option<uuid::Uuid>,
     pub visitor_routes: Vec<crate::managed_visitors::Route>,
     pub profile: Profile,
+    #[serde(default)]
+    pub ddns: Vec<crate::ddns::Assignment>,
 }
 
 /// 提供端监听本机地址，访问端通过已授权的网关路径接入

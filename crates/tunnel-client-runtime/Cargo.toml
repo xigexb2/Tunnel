@@ -16,6 +16,7 @@ cap-fs-ext = "3.4.5"
 cap-std = "3.4.5"
 futures-util.workspace = true
 httpdate = "1"
+http-body-util = "0.1.5"
 hyper = { version = "1.13", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 mime_guess = "2"
@@ -42,6 +43,7 @@ tunnel-protocol = { path = "../tunnel-protocol" }
 tunnel-transport = { path = "../tunnel-transport" }
 tunnel-mqtt = { path = "../tunnel-mqtt" }
 tunnel-device-identity = { path = "../tunnel-device-identity" }
+tunnel-ddns = { path = "../tunnel-ddns" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

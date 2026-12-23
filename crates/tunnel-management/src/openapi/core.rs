@@ -27,6 +27,7 @@ pub(super) fn schemas() -> Value {
     client_schemas(&mut schemas);
     mapping_schemas(&mut schemas);
     status_schemas(&mut schemas);
+    super::ddns::schemas(&mut schemas);
     schemas
 }
 

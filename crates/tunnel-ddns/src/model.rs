@@ -1,0 +1,256 @@
+//! DDNS 任务、观测结果和服务端更新决策。
+
+use crate::{AddressFamily, ObservedAddress};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, net::IpAddr};
+use uuid::Uuid;
+
+/// DDNS 的执行归属。
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DdnsMode {
+    #[default]
+    ServerManaged,
+    ClientManaged,
+    Hybrid,
+}
+
+/// DDNS 任务的当前状态。
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DdnsState {
+    #[default]
+    Pending,
+    Observing,
+    Unchanged,
+    WaitingConfirmation,
+    Updating,
+    Healthy,
+    Conflict,
+    Backoff,
+    Disabled,
+}
+
+/// 服务端分配给客户端的探测任务标识。
+pub type ProbeId = String;
+
+/// 服务端保存的 DDNS 任务定义。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DdnsTask {
+    pub id: Uuid,
+    pub owner: String,
+    pub client_id: Uuid,
+    pub name: String,
+    pub mode: DdnsMode,
+    pub provider: String,
+    /// 服务端凭据编号，明文凭据只存在独立加密表中。
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    pub zone: String,
+    pub record_name: String,
+    pub record_type: AddressFamily,
+    pub enabled: bool,
+    pub interval_secs: u32,
+    pub min_change_interval_secs: u32,
+    pub confirm_samples: u16,
+    pub revision: i64,
+    /// 服务端下发给客户端的 HTTPS 探测地址，首项通常是 Tunnel 自身回显端点。
+    #[serde(default)]
+    pub probe_urls: Vec<String>,
+    /// 失败时是否允许客户端直连 DNS 服务商，默认关闭避免双写。
+    #[serde(default)]
+    pub client_fallback: bool,
+    #[serde(default = "default_ttl")]
+    pub ttl: u32,
+}
+
+fn default_ttl() -> u32 {
+    120
+}
+
+impl DdnsTask {
+    /// 校验任务边界，避免把无效任务交给调度器。
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.owner.is_empty() && self.owner.len() <= 64,
+            "DDNS 归属无效"
+        );
+        ensure!(
+            !self.name.is_empty() && self.name.len() <= 120,
+            "DDNS 名称无效"
+        );
+        ensure!(
+            !self.provider.is_empty() && self.provider.len() <= 64,
+            "DNS 服务商无效"
+        );
+        if let Some(credential_id) = &self.credential_id {
+            ensure!(
+                !credential_id.is_empty()
+                    && credential_id.len() <= 96
+                    && credential_id
+                        .bytes()
+                        .all(|byte| { byte.is_ascii_alphanumeric() || b"-_".contains(&byte) }),
+                "DNS 服务商凭据编号无效"
+            );
+        }
+        ensure!(
+            !self.zone.is_empty() && self.zone.len() <= 253,
+            "DNS 区域无效"
+        );
+        ensure!(
+            !self.record_name.is_empty() && self.record_name.len() <= 253,
+            "DNS 记录名无效"
+        );
+        ensure!(
+            (30..=86_400).contains(&self.interval_secs),
+            "DDNS 周期超出范围"
+        );
+        ensure!(
+            self.min_change_interval_secs <= 604_800,
+            "DDNS 最小变更间隔超出范围"
+        );
+        ensure!(
+            (1..=10).contains(&self.confirm_samples),
+            "DDNS 确认次数超出范围"
+        );
+        ensure!(self.revision >= 0, "DDNS 版本无效");
+        ensure!(
+            !self.probe_urls.is_empty() && self.probe_urls.len() <= 8,
+            "DDNS 探测地址无效"
+        );
+        for url in &self.probe_urls {
+            ensure!(
+                url.starts_with("https://") && url.len() <= 512,
+                "DDNS 探测地址必须使用 HTTPS"
+            );
+        }
+        ensure!((30..=86_400).contains(&self.ttl), "DDNS TTL 无效");
+        if self.mode == DdnsMode::ServerManaged {
+            ensure!(!self.client_fallback, "服务端托管模式不能开启客户端灾备");
+        }
+        if self.mode == DdnsMode::Hybrid {
+            ensure!(self.client_fallback, "混合托管模式必须开启客户端灾备");
+        }
+        Ok(())
+    }
+}
+
+/// 客户端一次公网地址探测结果。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ProbeObservation {
+    pub task_id: Uuid,
+    pub client_id: Uuid,
+    pub probe_id: ProbeId,
+    pub observed: ObservedAddress,
+    pub observed_at: i64,
+    pub sequence: u64,
+    pub config_revision: i64,
+}
+
+impl ProbeObservation {
+    /// 校验观测结果与任务身份和时间窗口。
+    pub fn validate(&self, task: &DdnsTask, now: i64) -> Result<()> {
+        ensure!(self.task_id == task.id, "DDNS 任务不匹配");
+        ensure!(self.client_id == task.client_id, "DDNS 客户端不匹配");
+        ensure!(self.config_revision == task.revision, "DDNS 配置版本不匹配");
+        ensure!(self.sequence > 0, "DDNS 序列号无效");
+        ensure!(
+            (now - self.observed_at).abs() <= 300,
+            "DDNS 观测时间超出窗口"
+        );
+        ensure!(
+            self.observed.family == task.record_type,
+            "DDNS 地址族不匹配"
+        );
+        Ok(())
+    }
+}
+
+/// 任务运行态，调用方负责持久化。
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct DdnsTaskState {
+    pub state: DdnsState,
+    pub last_sequence: u64,
+    pub last_observed: Option<ObservedAddress>,
+    pub last_confirmed: Option<ObservedAddress>,
+    pub pending_samples: Vec<ObservedAddress>,
+    pub last_success_at: Option<i64>,
+    pub next_attempt_at: Option<i64>,
+    pub failure_code: Option<String>,
+    pub server_record: Option<IpAddr>,
+    pub last_written: Option<IpAddr>,
+    pub last_provider_record_id: Option<String>,
+}
+
+/// 服务端收到观测后的动作。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateDecision {
+    IgnoreDuplicate,
+    IgnoreUnchanged,
+    WaitForConfirmation {
+        samples: usize,
+    },
+    Update {
+        address: ObservedAddress,
+    },
+    Conflict {
+        current: Option<IpAddr>,
+        observed: ObservedAddress,
+    },
+}
+
+/// 根据观测结果决定是否发起 DNS 更新。
+pub fn decide_update(
+    task: &DdnsTask,
+    state: &DdnsTaskState,
+    observation: &ProbeObservation,
+    now: i64,
+) -> Result<UpdateDecision> {
+    task.validate()?;
+    observation.validate(task, now)?;
+    if observation.sequence <= state.last_sequence {
+        return Ok(UpdateDecision::IgnoreDuplicate);
+    }
+    if state.last_confirmed.as_ref() == Some(&observation.observed) {
+        return Ok(UpdateDecision::IgnoreUnchanged);
+    }
+    if let Some(last_success) = state.last_success_at {
+        let elapsed = now.saturating_sub(last_success);
+        if elapsed < i64::from(task.min_change_interval_secs) {
+            return Ok(UpdateDecision::WaitForConfirmation {
+                samples: state.pending_samples.len(),
+            });
+        }
+    }
+    let samples = state
+        .pending_samples
+        .iter()
+        .filter(|item| *item == &observation.observed)
+        .count()
+        .saturating_add(1);
+    if samples < usize::from(task.confirm_samples) {
+        return Ok(UpdateDecision::WaitForConfirmation { samples });
+    }
+    if let Some(current) = state.server_record
+        && state.last_written.is_some_and(|last| last != current)
+        && Some(current) != state.last_confirmed.as_ref().map(|value| value.address)
+    {
+        return Ok(UpdateDecision::Conflict {
+            current: Some(current),
+            observed: observation.observed.clone(),
+        });
+    }
+    Ok(UpdateDecision::Update {
+        address: observation.observed.clone(),
+    })
+}
+
+/// 将待确认样本按地址聚合，限制状态大小。
+pub fn compact_samples(samples: &[ObservedAddress], maximum: usize) -> HashMap<IpAddr, usize> {
+    let mut counts = HashMap::new();
+    for item in samples.iter().rev().take(maximum) {
+        *counts.entry(item.address).or_insert(0) += 1;
+    }
+    counts
+}

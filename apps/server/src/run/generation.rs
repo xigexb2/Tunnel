@@ -262,7 +262,7 @@ pub(super) async fn run(
             .layer(axum::Extension(acme.availability()))
             .layer(axum::Extension(hooks.clone()))
             .layer(axum::Extension(notification_cipher))
-            .layer(axum::Extension(device_key_cipher))
+            .layer(axum::Extension(device_key_cipher.clone()))
             .layer(axum::Extension(rotation.clone()))
             .layer(axum::Extension(compat_clients))
             .layer(axum::Extension(public_endpoints.clone()))
@@ -334,6 +334,7 @@ pub(super) async fn run(
         _ = port_probe.run(&state, &native, &public_endpoints) => Ok(()),
         _ = state.db.run_sqlite_checkpoint() => Ok(()),
         _ = admin::run_mapping_changes(state.clone(), native.clone()) => Ok(()),
+        _ = crate::ddns::run(state.clone(), device_key_cipher.clone()) => Ok(()),
         _ = geo.run(Arc::new(proxies)) => Ok(()),
         _ = acme.run(state.clone()) => Ok(()),
         _ = NotificationWorker::run_optional(notification_worker, state.clone(), native.clone(), &public_endpoints, &disk_path) => Ok(()),

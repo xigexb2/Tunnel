@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub mod bandwidth;
 pub mod binary;
 pub mod control_auth;
+pub mod ddns;
 pub mod device_extensions;
 pub mod device_key;
 pub mod device_logs;
@@ -158,6 +159,23 @@ pub enum Request {
         session: Uuid,
         revision: String,
         applied: bool,
+    },
+    /// 客户端通过已认证控制连接上报公网地址探测结果。
+    DdnsObservation {
+        task_id: Uuid,
+        observed_address: String,
+        family: ddns::AddressFamily,
+        observed_at: i64,
+        sequence: u64,
+        config_revision: i64,
+    },
+    /// 客户端完成自助 DNS 更新后的受控回执，不携带服务商错误详情。
+    DdnsClientUpdateResult {
+        task_id: Uuid,
+        address: String,
+        family: ddns::AddressFamily,
+        record_id: Option<String>,
+        success: bool,
     },
     VisitorConfigApplied {
         grant: Uuid,

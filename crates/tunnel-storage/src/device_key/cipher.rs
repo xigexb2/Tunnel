@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 mod acme;
 mod compat_clients;
+mod ddns;
 mod download_proxy;
 mod mqtt;
 mod totp;

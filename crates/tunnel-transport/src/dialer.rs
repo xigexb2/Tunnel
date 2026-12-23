@@ -63,6 +63,14 @@ impl DialConfig {
     pub fn validate_relay(&self, endpoint: &str) -> Result<()> {
         self.proxy_policy()?.validate_relay(endpoint)
     }
+
+    /// 按与控制连接相同的代理和 DNS 策略建立 TCP 连接。
+    ///
+    /// DDNS 公网探测和控制连接共享拨号边界。调用方仍负责在连接上执行
+    /// TLS 证书校验，代理只转发 TCP 字节，不会改变目标主机名。
+    pub async fn connect_tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
+        Dialer::new(self)?.connect_tcp(host, port).await
+    }
 }
 
 #[derive(Clone)]

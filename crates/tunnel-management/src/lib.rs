@@ -71,6 +71,7 @@ mod role_permissions;
 #[path = "monitoring/runtime/mod.rs"]
 mod runtime_monitor;
 pub use role_permissions::RolePermissions;
+mod ddns;
 mod security_policy;
 mod system_logs;
 pub use accounts::{AdminCookiePolicy, hash};
@@ -207,7 +208,8 @@ pub fn router(
         .merge(operation_history::routes())
         .merge(activity::router())
         .merge(ssh_grants::router())
-        .merge(system_logs::router());
+        .merge(system_logs::router())
+        .merge(ddns::router());
     let router = role_permissions::attach(router, state.clone());
     runtime_monitor::attach(router, &state)
         .fallback(move |method: Method, uri: Uri| async move {

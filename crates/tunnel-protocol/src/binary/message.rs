@@ -53,6 +53,8 @@ impl WireMessage for Request {
             Self::VisitManagedSource { .. } => 0x25,
             Self::P2pLinkBandwidthApplied { .. } => 0x26,
             Self::DeviceResources { .. } => 0x27,
+            Self::DdnsObservation { .. } => 0x28,
+            Self::DdnsClientUpdateResult { .. } => 0x29,
         }
     }
 }
