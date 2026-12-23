@@ -4,9 +4,10 @@
 
 use anyhow::{Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv6Addr},
@@ -14,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+type HmacSha256 = Hmac<Sha256>;
 
 mod quota;
 pub use quota::SourceQuota;
@@ -49,6 +52,9 @@ impl GuardRule {
             "Guard 时间窗口无效"
         );
         ensure!(self.ban_seconds <= 7 * 86_400, "Guard 封禁时间过长");
+        if self.action == GuardAction::Ban {
+            ensure!(self.ban_seconds > 0, "Guard 封禁时间必须大于零");
+        }
         Ok(())
     }
 }
@@ -126,10 +132,8 @@ impl Guard {
             hits: 0,
             banned_until: None,
         });
-        if counter.banned_until.is_some_and(|until| until > now) {
-            return Ok(GuardDecision::Ban {
-                until: counter.banned_until.expect("封禁时间存在"),
-            });
+        if let Some(until) = counter.banned_until.filter(|until| *until > now) {
+            return Ok(GuardDecision::Ban { until });
         }
         if counter.started + Duration::from_secs(rule.window_seconds) <= now {
             counter.started = now;
@@ -213,21 +217,24 @@ impl KnockService {
             used: Mutex::new(HashMap::new()),
         })
     }
-    pub fn issue(&self, now: Instant, unix_seconds: i64) -> KnockRequest {
+    pub fn issue(&self, now: Instant, unix_seconds: i64) -> Result<KnockRequest> {
         let mut nonce_bytes = [0u8; 18];
         rand::rng().fill_bytes(&mut nonce_bytes);
         let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
         let proof = self.sign(&nonce, unix_seconds);
-        self.used
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(nonce.clone(), now);
-        KnockRequest {
+        let mut used = self.used.lock().unwrap_or_else(|error| error.into_inner());
+        used.retain(|_, created| *created + self.config.window > now);
+        ensure!(
+            used.len() < MAX_KNOCK_NONCES,
+            "SPA nonce 缓存已满，请稍后重试"
+        );
+        used.insert(nonce.clone(), now);
+        Ok(KnockRequest {
             service: self.config.service.clone(),
             issued_at: unix_seconds,
             nonce,
             proof,
-        }
+        })
     }
     pub fn verify(
         &self,
@@ -240,10 +247,12 @@ impl KnockService {
             (unix_seconds - request.issued_at).unsigned_abs() <= self.config.window.as_secs(),
             "SPA 请求已过期"
         );
-        ensure!(
-            self.sign(&request.nonce, request.issued_at) == request.proof,
-            "SPA 签名无效"
-        );
+        let proof = URL_SAFE_NO_PAD
+            .decode(&request.proof)
+            .map_err(|_| anyhow::anyhow!("SPA 签名编码无效"))?;
+        let mac = self.mac(&request.nonce, request.issued_at)?;
+        mac.verify_slice(&proof)
+            .map_err(|_| anyhow::anyhow!("SPA 签名无效"))?;
         let mut used = self.used.lock().unwrap_or_else(|error| error.into_inner());
         used.retain(|_, created| *created + self.config.window > now);
         ensure!(
@@ -252,15 +261,28 @@ impl KnockService {
         );
         Ok(now + self.config.lease)
     }
+    fn mac(&self, nonce: &str, issued_at: i64) -> Result<HmacSha256> {
+        let mut mac = HmacSha256::new_from_slice(&self.config.secret)
+            .map_err(|_| anyhow::anyhow!("SPA 密钥无效"))?;
+        mac.update(self.config.service.as_bytes());
+        mac.update(&[0]);
+        mac.update(nonce.as_bytes());
+        mac.update(&[0]);
+        mac.update(&issued_at.to_be_bytes());
+        Ok(mac)
+    }
+
     fn sign(&self, nonce: &str, issued_at: i64) -> String {
-        let mut hash = Sha256::new();
-        hash.update(&self.config.secret);
-        hash.update(self.config.service.as_bytes());
-        hash.update(nonce.as_bytes());
-        hash.update(issued_at.to_be_bytes());
-        URL_SAFE_NO_PAD.encode(hash.finalize())
+        URL_SAFE_NO_PAD.encode(
+            self.mac(nonce, issued_at)
+                .expect("已由构造函数校验 SPA 密钥")
+                .finalize()
+                .into_bytes(),
+        )
     }
 }
+
+const MAX_KNOCK_NONCES: usize = 65_536;
 
 #[derive(Clone, Debug)]
 pub struct BanLease {

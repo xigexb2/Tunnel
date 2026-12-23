@@ -4,9 +4,10 @@
 
 use anyhow::{Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -14,6 +15,8 @@ use std::{
 };
 use url::Url;
 use uuid::Uuid;
+
+type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TerminalPolicy {
@@ -115,7 +118,11 @@ impl TicketAuthority {
         rand::rng().fill_bytes(&mut bytes);
         let nonce = URL_SAFE_NO_PAD.encode(bytes);
         let expires_at = unix_seconds + self.ttl.as_secs() as i64;
-        let mac = self.mac(id, subject, mapping, origin, expires_at, &nonce);
+        let mac = URL_SAFE_NO_PAD.encode(
+            self.mac_bytes(id, subject, mapping, origin, expires_at, &nonce)
+                .finalize()
+                .into_bytes(),
+        );
         let ticket = TerminalTicket {
             id,
             subject: subject.into(),
@@ -156,18 +163,24 @@ impl TicketAuthority {
         now: Instant,
         unix_seconds: i64,
     ) -> Result<(String, String)> {
-        ensure!(unix_seconds <= ticket.expires_at, "终端票据已过期");
         ensure!(
-            self.mac(
-                ticket.id,
-                &ticket.subject,
-                &ticket.mapping,
-                &ticket.origin,
-                ticket.expires_at,
-                &ticket.nonce
-            ) == ticket.mac,
-            "终端票据签名无效"
+            unix_seconds >= ticket.expires_at - self.ttl.as_secs() as i64,
+            "终端票据尚未生效"
         );
+        ensure!(unix_seconds <= ticket.expires_at, "终端票据已过期");
+        let mac = URL_SAFE_NO_PAD
+            .decode(&ticket.mac)
+            .map_err(|_| anyhow::anyhow!("终端票据签名编码无效"))?;
+        self.mac_bytes(
+            ticket.id,
+            &ticket.subject,
+            &ticket.mapping,
+            &ticket.origin,
+            ticket.expires_at,
+            &ticket.nonce,
+        )
+        .verify_slice(&mac)
+        .map_err(|_| anyhow::anyhow!("终端票据签名无效"))?;
         let mut tickets = self
             .tickets
             .lock()
@@ -205,7 +218,7 @@ impl TicketAuthority {
             .remove(&id)
             .is_some()
     }
-    fn mac(
+    fn mac_bytes(
         &self,
         id: Uuid,
         subject: &str,
@@ -213,16 +226,21 @@ impl TicketAuthority {
         origin: &str,
         expires: i64,
         nonce: &str,
-    ) -> String {
-        let mut digest = Sha256::new();
-        digest.update(&self.secret);
-        digest.update(id.as_bytes());
-        digest.update(subject.as_bytes());
-        digest.update(mapping.as_bytes());
-        digest.update(origin.as_bytes());
-        digest.update(expires.to_be_bytes());
-        digest.update(nonce.as_bytes());
-        URL_SAFE_NO_PAD.encode(digest.finalize())
+    ) -> HmacSha256 {
+        let mut mac =
+            HmacSha256::new_from_slice(&self.secret).expect("已由构造函数校验终端票据密钥");
+        for part in [
+            id.as_bytes(),
+            subject.as_bytes(),
+            mapping.as_bytes(),
+            origin.as_bytes(),
+            &expires.to_be_bytes(),
+            nonce.as_bytes(),
+        ] {
+            mac.update(part);
+            mac.update(&[0]);
+        }
+        mac
     }
 }
 

@@ -86,6 +86,16 @@ async fn issue(
             "浏览器来源必须是有效 HTTP(S) Origin",
         )
     })?;
+    let policy = TerminalPolicy::default();
+    policy
+        .validate()
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "终端策略无效"))?;
+    if !origin_allowed(&policy, &origin, &headers) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "浏览器来源未被终端策略允许",
+        ));
+    }
     let request_origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -115,7 +125,7 @@ async fn issue(
     Ok(Json(json!({
         "ticket": ticket,
         "expires_at": ticket.expires_at,
-        "frame_bytes": TerminalPolicy::default().max_frame_bytes,
+        "frame_bytes": policy.max_frame_bytes,
         "sftp": false,
     })))
 }
@@ -140,7 +150,15 @@ async fn session(
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    normalize_origin(origin).map_err(|_| ApiError(StatusCode::FORBIDDEN, "浏览器来源无效"))?;
+    let origin =
+        normalize_origin(origin).map_err(|_| ApiError(StatusCode::FORBIDDEN, "浏览器来源无效"))?;
+    let policy = TerminalPolicy::default();
+    if !origin_allowed(&policy, &origin, &headers) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "浏览器来源未被终端策略允许",
+        ));
+    }
     if input.ticket.origin != origin {
         return Err(ApiError(StatusCode::FORBIDDEN, "终端来源与票据不匹配"));
     }
@@ -181,7 +199,15 @@ async fn websocket(
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .ok_or(ApiError(StatusCode::FORBIDDEN, "缺少浏览器来源"))?;
-    normalize_origin(origin).map_err(|_| ApiError(StatusCode::FORBIDDEN, "浏览器来源无效"))?;
+    let origin =
+        normalize_origin(origin).map_err(|_| ApiError(StatusCode::FORBIDDEN, "浏览器来源无效"))?;
+    let policy = TerminalPolicy::default();
+    if !origin_allowed(&policy, &origin, &headers) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "浏览器来源未被终端策略允许",
+        ));
+    }
     let ticket: TerminalTicket = serde_json::from_str(&query.ticket)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "终端票据格式无效"))?;
     if ticket.origin != origin || ticket.subject != account.username {
@@ -209,12 +235,50 @@ async fn websocket(
             "原生映射端口当前不可用",
         ));
     }
-    let stream = connect_native(config.ip, port).await?;
-    AUTHORITY
-        .consume(&ticket, Instant::now(), tunnel_pki::now())
-        .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "终端票据无效或已使用"))?;
-    let policy = TerminalPolicy::default();
-    Ok(ws.on_upgrade(move |socket| bridge(socket, stream, policy)))
+    // 票据消费和原生连接放到升级回调中。只有浏览器已经完成 WebSocket
+    // 协商后才会占用一次性票据，失败的 HTTP 升级不会消耗票据。
+    let native_ip = config.ip;
+    Ok(ws.on_upgrade(move |socket| async move {
+        if AUTHORITY
+            .consume(&ticket, Instant::now(), tunnel_pki::now())
+            .is_err()
+        {
+            tracing::debug!("Web 终端票据无效或已使用");
+            let mut socket = socket;
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+        match connect_native(native_ip, port).await {
+            Ok(stream) => bridge(socket, stream, policy).await,
+            Err(error) => {
+                tracing::debug!(status = ?error.0, reason = error.1, port, "Web 终端无法连接原生映射");
+                let mut socket = socket;
+                let _ = socket.send(Message::Close(None)).await;
+            }
+        }
+    }))
+}
+
+fn origin_allowed(policy: &TerminalPolicy, origin: &str, headers: &HeaderMap) -> bool {
+    if !policy.allowed_origins.is_empty() {
+        return policy.origin_allowed(origin);
+    }
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| matches!(*value, "http" | "https"))
+        .unwrap_or("http");
+    host.and_then(|host| normalize_origin(&format!("{scheme}://{host}")).ok())
+        .is_some_and(|expected| expected == origin)
 }
 
 async fn connect_native(ip: IpAddr, port: u16) -> Result<TcpStream, ApiError> {

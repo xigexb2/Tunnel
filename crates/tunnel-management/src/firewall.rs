@@ -52,7 +52,10 @@ pub(super) fn router() -> Router<Arc<State>> {
 async fn issue(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     write_guard(&headers)?;
     let _account = auth(&state, &headers, Permission::Configure).await?;
-    Ok(Json(json!(KNOCK.issue(Instant::now(), tunnel_pki::now()))))
+    let request = KNOCK
+        .issue(Instant::now(), tunnel_pki::now())
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "SPA nonce 暂不可用"))?;
+    Ok(Json(json!(request)))
 }
 
 async fn verify(Json(request): Json<KnockRequest>) -> Api {
