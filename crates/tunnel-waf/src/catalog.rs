@@ -107,6 +107,7 @@ impl WafCatalog {
                 !rule.name.trim().is_empty() && rule.name.len() <= 160,
                 "WAF 规则名称无效"
             );
+            ensure!(!rule.seclang.trim().is_empty(), "WAF 规则文本不能为空");
             ensure!(rule.seclang.len() <= MAX_RULE_BYTES, "WAF 单条规则过大");
             total_rule_bytes = total_rule_bytes
                 .checked_add(rule.seclang.len())

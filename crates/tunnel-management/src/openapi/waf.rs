@@ -38,7 +38,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "id":{"type":"string","minLength":1,"maxLength":128},
             "name":{"type":"string","minLength":1,"maxLength":160},
             "enabled":{"type":"boolean","default":true},
-            "seclang":{"type":"string","maxLength":4194304}
+            "seclang":{"type":"string","minLength":1,"maxLength":4194304,"description":"不能为空的 SecLang 规则文本。"}
         }),
     );
     schemas["WafBinding"] = object(
