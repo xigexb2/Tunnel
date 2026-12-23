@@ -11,6 +11,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 use tunnel_authorization::Permission;
 use tunnel_availability::{AvailabilityStatus, ProbeSample, Timeline, availability_percent};
@@ -20,10 +21,16 @@ use tunnel_session::State;
 struct StoredTimeline {
     timeline: Timeline,
     last_checked_ms: Option<i64>,
+    last_access: Instant,
 }
 
 static TIMELINES: LazyLock<Mutex<HashMap<(String, String), StoredTimeline>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 时间线只保留在管理进程内存中，限制租户不断创建路径时的状态增长。
+const MAX_TIMELINES: usize = 1024;
+/// 长时间没有查询的路径不再占用时间线缓存，下一次查询会从当前健康快照重新开始。
+const TIMELINE_IDLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new().route("/api/v1/availability/{*path}", get(read))
@@ -45,12 +52,27 @@ async fn read(
         .ok_or(ApiError(StatusCode::NOT_FOUND, "映射不存在"))?;
     let snapshots = native.backend_health(&account.username, &path).await;
     let mut store = TIMELINES.lock().unwrap_or_else(|error| error.into_inner());
-    let item = store
-        .entry((account.username.clone(), path.clone()))
-        .or_insert_with(|| StoredTimeline {
-            timeline: Timeline::new(512, 128),
-            last_checked_ms: None,
-        });
+    let now = Instant::now();
+    store.retain(|_, item| now.saturating_duration_since(item.last_access) < TIMELINE_IDLE_TTL);
+    let key = (account.username.clone(), path.clone());
+    if !store.contains_key(&key) {
+        while store.len() >= MAX_TIMELINES {
+            let Some(oldest) = store
+                .iter()
+                .min_by_key(|(_, item)| item.last_access)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            store.remove(&oldest);
+        }
+    }
+    let item = store.entry(key).or_insert_with(|| StoredTimeline {
+        timeline: Timeline::new(512, 128),
+        last_checked_ms: None,
+        last_access: now,
+    });
+    item.last_access = now;
     for snapshot in snapshots {
         record_snapshot(item, snapshot);
     }
