@@ -38,6 +38,7 @@ pub use client_ip::ClientIp;
 pub use console_static::ConsoleAsset;
 mod download_proxy;
 mod events;
+mod firewall;
 #[path = "client_registry/frp_proxies.rs"]
 mod frp_proxies;
 mod gateway_rotation;
@@ -214,6 +215,7 @@ pub fn router(
         .merge(ssh_grants::router())
         .merge(system_logs::router())
         .merge(ddns::router());
+    let router = router.merge(firewall::router());
     let router = role_permissions::attach(router, state.clone());
     runtime_monitor::attach(router, &state)
         .fallback(move |method: Method, uri: Uri| async move {

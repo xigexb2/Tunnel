@@ -10,6 +10,7 @@ mod compat_clients;
 mod core;
 mod credentials;
 mod ddns;
+mod firewall;
 mod download_proxy;
 mod geox;
 mod history;
@@ -190,6 +191,7 @@ pub fn openapi_document() -> Value {
     availability::register(&mut document);
     route_ingress::register(&mut document);
     ddns::register(&mut document);
+    firewall::register(&mut document);
     mappings::register(&mut document);
     operations::register(&mut document);
     monitor_runtime::register(&mut document);

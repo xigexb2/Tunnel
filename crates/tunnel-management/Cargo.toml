@@ -50,3 +50,4 @@ tunnel-session = { path = "../tunnel-session" }
 tunnel-storage = { path = "../tunnel-storage" }
 tunnel-ddns = { path = "../tunnel-ddns" }
 tunnel-availability = { path = "../tunnel-availability" }
+tunnel-firewall = { path = "../tunnel-firewall" }

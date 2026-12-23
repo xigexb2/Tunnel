@@ -299,6 +299,10 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "ddns/credentials"
         | "ddns/credentials/{id}" => Any(&["clients.configure"]),
         "history/configuration" => Any(&["page.configurationHistory"]),
+        "firewall/knock/verify" => Baseline,
+        "firewall/knock/issue" | "firewall/guard" | "firewall/nftables/render" => {
+            Any(&["security.manage"])
+        }
         "jobs" | "jobs/runs" => Any(&["page.jobs"]),
         "jobs/preview" | "jobs/{id}" | "jobs/{id}/run" => Any(&["jobs.manage"]),
         "clients/{id}/rotation"
