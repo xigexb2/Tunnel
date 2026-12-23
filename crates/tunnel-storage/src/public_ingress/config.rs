@@ -66,7 +66,7 @@ pub struct PublicRouteConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<PublicSocketTarget>,
     pub enabled: bool,
-    /// 公网 HTTP 路由的 WAF 覆盖。缺省时继承服务端全局开关。
+    /// 公网 HTTP 路由的 WAF 覆盖。缺省时继承所属客户端 WAF 开关。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waf_enabled: Option<bool>,
     #[serde(default = "root_path")]
