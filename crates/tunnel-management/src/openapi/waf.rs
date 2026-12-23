@@ -1,6 +1,6 @@
 //! WAF 规则库接口的 OpenAPI 描述。
 
-use super::{Access, object, operation, reference};
+use super::{Access, object, reference};
 use serde_json::{Value, json};
 
 pub(super) fn schemas(schemas: &mut Value) {
