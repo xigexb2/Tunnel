@@ -76,6 +76,7 @@ pub use role_permissions::RolePermissions;
 mod ddns;
 mod security_policy;
 mod system_logs;
+mod webterminal;
 pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{
     accounts, auth, change_password, create_account, credential_input, login, logout, profile,
@@ -216,6 +217,7 @@ pub fn router(
         .merge(system_logs::router())
         .merge(ddns::router());
     let router = router.merge(firewall::router());
+    let router = router.merge(webterminal::router());
     let router = role_permissions::attach(router, state.clone());
     runtime_monitor::attach(router, &state)
         .fallback(move |method: Method, uri: Uri| async move {

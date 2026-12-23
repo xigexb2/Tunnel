@@ -303,6 +303,11 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "firewall/knock/issue" | "firewall/guard" | "firewall/nftables/render" => {
             Any(&["security.manage"])
         }
+        // 浏览器终端只允许访问当前账号拥有的原生 TCP 映射，映射页面权限作为
+        // 管理层的最小授权边界，处理器继续校验具体映射归属和票据归属。
+        "web-terminal/tickets" | "web-terminal/tickets/{id}" | "web-terminal/session" => {
+            Any(&["page.mappings"])
+        }
         "jobs" | "jobs/runs" => Any(&["page.jobs"]),
         "jobs/preview" | "jobs/{id}" | "jobs/{id}/run" => Any(&["jobs.manage"]),
         "clients/{id}/rotation"

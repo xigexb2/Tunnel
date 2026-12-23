@@ -9,7 +9,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 argon2.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 crc32fast = "1.5"
@@ -51,3 +51,4 @@ tunnel-storage = { path = "../tunnel-storage" }
 tunnel-ddns = { path = "../tunnel-ddns" }
 tunnel-availability = { path = "../tunnel-availability" }
 tunnel-firewall = { path = "../tunnel-firewall" }
+tunnel-webterminal = { path = "../tunnel-webterminal" }

@@ -28,6 +28,7 @@ mod rotation;
 mod route_ingress;
 mod security;
 mod system_logs;
+mod webterminal;
 
 use axum::Json;
 use serde_json::{Value, json};
@@ -192,6 +193,7 @@ pub fn openapi_document() -> Value {
     route_ingress::register(&mut document);
     ddns::register(&mut document);
     firewall::register(&mut document);
+    webterminal::register(&mut document);
     mappings::register(&mut document);
     operations::register(&mut document);
     monitor_runtime::register(&mut document);
