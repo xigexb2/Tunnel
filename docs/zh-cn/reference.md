@@ -132,7 +132,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 同域同路径可以分别配置 HTTP 与 HTTPS 反向代理。启用强制跳转时，HTTPS 路由也要处理明文请求，因此不能同时配置匹配条件相同的 HTTP 路由。
 
-[正式版 v0.0.1-v0.0.5 单向升级](setup.md#从正式版-v001-v005-升级)时，HTTP 和 TCPMUX 沿用 `listen_port`，WS/WSS 沿用 `port`，HTTPS 透传从旧 `--https-proxy` 读取端口。网关重建 TLS Web 和透传路由的匹配键，保留路由 ID、认证、目标和安全组。按原业务归属补充端口授权，多账号共享入口仅为原账号补充授权。TCP 和 UDP 分开校验。同端口 TLS 终止与透传的域名范围冲突时拒绝升级。
+[正式版 v0.0.1-v0.0.6 单向升级](setup.md#从正式版-v001-v006-升级)时，HTTP 和 TCPMUX 沿用 `listen_port`，WS/WSS 沿用 `port`，HTTPS 透传从旧 `--https-proxy` 读取端口。网关重建 TLS Web 和透传路由的匹配键，保留路由 ID、认证、目标和安全组。按原业务归属补充端口授权，多账号共享入口仅为原账号补充授权。TCP 和 UDP 分开校验。同端口 TLS 终止与透传的域名范围冲突时拒绝升级。
 
 原部署暂可保留 `--http-proxy`、`--https-proxy`、`--https-terminate`、`--public-listen-always` 及对应 YAML 或环境变量。升级后改由 `native_bind` 和已启用的路由动态监听。已安装库保留原身份和管理员，旧 `--managed-pki-seed`、`TUNNEL_MANAGED_PKI_SEED`、`--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 和 YAML 中的 `admin_password`、`admin_password_file` 不会重新初始化身份或读取旧密码文件。验收后移除旧参数和首次初始化密码，保留数据库配置、证书和数据卷。
 

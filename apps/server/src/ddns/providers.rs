@@ -20,7 +20,7 @@ pub(super) fn build(kind: DdnsProviderKind, plaintext: &str) -> Result<Box<dyn D
         credentials,
         client: Client::builder()
             .timeout(Duration::from_secs(15))
-            .user_agent("xigexb-tunnel-ddns/0.0.6")
+            .user_agent("xigexb-tunnel-ddns/0.0.7")
             .build()?,
     };
     Ok(Box::new(provider))
