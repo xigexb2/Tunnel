@@ -10,14 +10,19 @@ use modsecurity::{ModSecurity, RuleMessage, Rules, RulesBuilder};
 // 直接声明 PCRE2 依赖，确保最终 server 链接时保留正则引擎的原生库。
 use pcre2_sys as _;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::{path::Path, sync::Arc, time::Duration};
 
 mod catalog;
 mod policy;
 mod transaction;
+mod validation;
 pub use catalog::{WafBinding, WafCatalog, WafRule, WafScope};
 use policy::{baseline, digest_policy, enforced_settings};
 pub use transaction::Session;
+pub(crate) use validation::{http_version, response_protocol, validate_headers};
+use validation::{validate_method, validate_request_target};
 
 /// WAF 的运行模式。
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -93,6 +98,10 @@ pub struct WafRuntimePolicy {
 }
 
 /// HTTP 头部字段。保留重复字段，避免破坏 Cookie 和安全策略语义。
+///
+/// 名称必须是 RFC 9110 `token`，值允许可见字符、空格、制表符和
+/// `obs-text`，不允许控制字符。调用方不能把未经校验的原始头部直接构造
+/// 成本类型，否则可能改变 SecLang 的字段边界。
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Header {
     pub name: String,
@@ -171,9 +180,25 @@ impl Engine {
     ) -> Result<Self> {
         std::fs::create_dir_all(data_dir)
             .with_context(|| format!("创建 WAF 持久集合目录 {}", data_dir.display()))?;
-        let data_dir = data_dir
+        let mut data_dir = data_dir
             .canonicalize()
             .with_context(|| format!("解析 WAF 持久集合目录 {}", data_dir.display()))?;
+        #[cfg(windows)]
+        {
+            // Windows canonicalize 可能返回设备路径，SecLang 路径解析器不接受
+            // `\\?\` 前缀。转换后仍使用 canonicalize 得到的实际目录。
+            let path = data_dir
+                .to_str()
+                .context("WAF 持久集合目录必须使用 UTF-8 路径")?;
+            let normalized = if let Some(rest) = path.strip_prefix("\\\\?\\UNC\\") {
+                format!("\\\\{rest}")
+            } else if let Some(rest) = path.strip_prefix("\\\\?\\") {
+                rest.to_owned()
+            } else {
+                path.to_owned()
+            };
+            data_dir = PathBuf::from(normalized);
+        }
         let path = data_dir
             .to_str()
             .context("WAF 持久集合目录必须使用 UTF-8 路径")?;
@@ -226,7 +251,7 @@ impl Engine {
     /// 在主进程内执行连接、请求头、请求体、响应头和响应体阶段。
     pub fn inspect(&self, request: Request<'_>) -> Result<Decision> {
         self.validate_request(&request)?;
-        let mut session = self.begin_unchecked(&request);
+        let mut session = self.begin_unchecked(&request)?;
         if let Some(response) = request.response {
             session.inspect_response(response)
         } else {
@@ -237,29 +262,45 @@ impl Engine {
     /// 创建一个跨请求和响应阶段共享的事务。
     pub fn begin(&self, request: &Request<'_>) -> Result<Session<'_>> {
         self.validate_request(request)?;
-        Ok(self.begin_unchecked(request))
+        self.begin_unchecked(request)
     }
 
-    fn begin_unchecked(&self, request: &Request<'_>) -> Session<'_> {
+    fn begin_unchecked(&self, request: &Request<'_>) -> Result<Session<'_>> {
         Session::new(self, request)
     }
 
     fn validate_request(&self, request: &Request<'_>) -> Result<()> {
+        validate_method(request.method)?;
+        validate_request_target(request.path)?;
+        let protocol = http_version(request.protocol)?;
+        let request_line_bytes = request
+            .method
+            .len()
+            .checked_add(request.path.len())
+            .and_then(|size| size.checked_add(protocol.len()))
+            .and_then(|size| size.checked_add(7))
+            .ok_or_else(|| anyhow::anyhow!("WAF 请求行预算计算溢出"))?;
+        ensure!(
+            request_line_bytes <= self.policy.limits.max_header_bytes,
+            "WAF 请求行超过预算"
+        );
         ensure!(
             request.body.len() <= self.policy.limits.max_body_bytes,
             "WAF 请求体超过预算"
         );
         ensure!(
-            header_bytes(request.headers)? <= self.policy.limits.max_header_bytes,
+            validate_headers(request.headers, "请求")? <= self.policy.limits.max_header_bytes,
             "WAF 请求头超过预算"
         );
         if let Some(response) = &request.response {
+            ensure!((100..=999).contains(&response.status), "WAF 响应状态码无效");
+            response_protocol(response.protocol)?;
             ensure!(
                 response.body.len() <= self.policy.limits.max_body_bytes,
                 "WAF 响应体超过预算"
             );
             ensure!(
-                header_bytes(response.headers)? <= self.policy.limits.max_header_bytes,
+                validate_headers(response.headers, "响应")? <= self.policy.limits.max_header_bytes,
                 "WAF 响应头超过预算"
             );
         }
@@ -281,11 +322,6 @@ impl Engine {
     pub fn policy(&self) -> WafPolicy {
         self.policy.clone()
     }
-}
-
-fn http_version(protocol: &str) -> &str {
-    let version = protocol.strip_prefix("HTTP/").unwrap_or(protocol);
-    if version.is_empty() { "1.1" } else { version }
 }
 
 /// 对外保持三个级别，避免把 ModSecurity 的内部数值暴露到管理协议。
@@ -327,16 +363,4 @@ fn cap_bytes(value: &[u8]) -> String {
         .chars()
         .take(MAX_EVIDENCE_CHARS)
         .collect()
-}
-
-fn header_bytes(headers: &[Header]) -> Result<usize> {
-    headers
-        .iter()
-        .try_fold(0usize, |total, header| {
-            total
-                .checked_add(header.name.len())
-                .and_then(|value| value.checked_add(header.value.len()))
-                .and_then(|value| value.checked_add(4))
-        })
-        .ok_or_else(|| anyhow::anyhow!("WAF 请求头预算计算溢出"))
 }

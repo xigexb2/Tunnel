@@ -18,11 +18,13 @@ pub struct Session<'a> {
     timed_out: bool,
     interrupted: bool,
     logged: bool,
+    aborted: bool,
 }
 
 impl<'a> Session<'a> {
     /// 创建事务并完整执行连接、URI、请求头和请求体阶段。
-    pub(crate) fn new(engine: &'a Engine, request: &Request<'_>) -> Self {
+    pub(crate) fn new(engine: &'a Engine, request: &Request<'_>) -> Result<Self> {
+        let version = super::http_version(request.protocol)?;
         let mut transaction = ModSecurityTransaction::new(&engine.modsecurity, &engine.rules, None);
         transaction.process_connection(
             request.remote_addr.unwrap_or("0.0.0.0"),
@@ -40,13 +42,13 @@ impl<'a> Session<'a> {
             timed_out: false,
             interrupted: false,
             logged: false,
+            aborted: false,
         };
         session.interrupted = session.transaction.intervention().is_some();
         session.update_timeout();
         if session.interrupted || session.timed_out {
-            return session;
+            return Ok(session);
         }
-        let version = super::http_version(request.protocol);
         session.transaction.process_uri(
             request.path.as_bytes(),
             request.method.as_bytes(),
@@ -61,63 +63,100 @@ impl<'a> Session<'a> {
         session.interrupted = session.transaction.intervention().is_some();
         session.update_timeout();
         if session.interrupted || session.timed_out {
-            return session;
+            return Ok(session);
         }
         session.transaction.append_request_body(request.body);
         session.transaction.process_request_body();
         session.interrupted = session.transaction.intervention().is_some();
         session.update_timeout();
-        session
+        Ok(session)
     }
 
     /// 读取请求阶段的当前结果，响应阶段仍可继续执行。
     pub fn request_decision(&mut self) -> Result<Decision> {
-        self.ensure_within_budget()?;
+        if let Err(error) = self.ensure_within_budget() {
+            self.aborted = true;
+            return Err(error);
+        }
         Ok(self.decision())
     }
 
     /// 在同一个事务中执行响应头、响应体和日志阶段。
+    ///
+    /// 响应体必须已经由调用方按预算完整收集。此接口不会把响应体拆成
+    /// 多个异步块，也不会在 ModSecurity 同步执行期间取消事务。
     pub fn inspect_response(&mut self, response: Response<'_>) -> Result<Decision> {
-        self.ensure_within_budget()?;
+        if let Err(error) = self.ensure_within_budget() {
+            self.aborted = true;
+            return Err(error);
+        }
         // `Engine::begin` 已校验请求阶段。响应阶段也必须在事务入口复核预算，
         // 防止直接调用 `Session::inspect_response` 绕过公共引擎接口的限制。
-        ensure!(
-            super::header_bytes(response.headers)? <= self.max_header_bytes,
-            "WAF 响应头超过预算"
-        );
-        ensure!(
-            response.body.len() <= self.max_body_bytes,
-            "WAF 响应体超过预算"
-        );
+        if let Err(error) = self.validate_response(&response) {
+            self.aborted = true;
+            return Err(error);
+        }
         if !self.interrupted {
+            let protocol = match super::response_protocol(response.protocol) {
+                Ok(protocol) => protocol,
+                Err(error) => {
+                    self.aborted = true;
+                    return Err(error);
+                }
+            };
             for header in response.headers {
                 self.transaction
                     .add_response_header(header.name.as_bytes(), header.value.as_bytes());
             }
             self.transaction
-                .process_response_headers(response.status, response.protocol);
+                .process_response_headers(response.status, protocol);
             self.interrupted = self.transaction.intervention().is_some();
             self.update_timeout();
-            self.ensure_within_budget()?;
+            if let Err(error) = self.ensure_within_budget() {
+                self.aborted = true;
+                return Err(error);
+            }
             if !self.interrupted {
                 self.transaction.append_response_body(response.body);
                 self.transaction.process_response_body();
                 self.interrupted = self.transaction.intervention().is_some();
                 self.update_timeout();
-                self.ensure_within_budget()?;
+                if let Err(error) = self.ensure_within_budget() {
+                    self.aborted = true;
+                    return Err(error);
+                }
             }
         }
         Ok(self.finish())
     }
 
     /// 执行日志阶段并返回当前事务的最终决定。
+    ///
+    /// 该方法会同步执行 SecLang 日志阶段。异步调用方必须把它放在
+    /// `block_in_place` 或专用阻塞线程中执行。事务析构不会隐式调用本方法，
+    /// 这样取消或回源失败时不会阻塞 Tokio 工作线程。
     pub fn finish(&mut self) -> Decision {
         if !self.logged {
-            self.transaction.process_logging();
-            self.interrupted |= self.transaction.intervention().is_some();
+            self.update_timeout();
+            // 超时后不再启动新的同步规则阶段，避免错误路径在异步执行器线程
+            // 上追加不可取消的日志计算。事务析构仍会清理上传文件和集合句柄。
+            if !self.timed_out && !self.aborted {
+                self.transaction.process_logging();
+                self.interrupted |= self.transaction.intervention().is_some();
+                self.update_timeout();
+            }
             self.logged = true;
         }
         self.decision()
+    }
+
+    /// 放弃事务并跳过日志阶段。
+    ///
+    /// 用于请求取消、回源失败等不应再启动同步规则阶段的路径。调用方仍
+    /// 需要让事务自然析构，以释放 ModSecurity 的临时文件和集合句柄。
+    pub fn abort(&mut self) {
+        self.aborted = true;
+        self.logged = true;
     }
 
     fn decision(&self) -> Decision {
@@ -151,11 +190,27 @@ impl<'a> Session<'a> {
         }
         Ok(())
     }
+
+    fn validate_response(&self, response: &Response<'_>) -> Result<()> {
+        ensure!((100..=999).contains(&response.status), "WAF 响应状态码无效");
+        super::response_protocol(response.protocol)?;
+        ensure!(
+            super::validate_headers(response.headers, "响应")? <= self.max_header_bytes,
+            "WAF 响应头超过预算"
+        );
+        ensure!(
+            response.body.len() <= self.max_body_bytes,
+            "WAF 响应体超过预算"
+        );
+        Ok(())
+    }
 }
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
-        // 错误或请求取消时仍执行日志阶段，避免丢失审计记录和集合清理。
-        let _ = self.finish();
+        // 事务析构只释放 ModSecurity 资源，不再隐式执行同步日志阶段。
+        // 调用方应在可阻塞上下文显式调用 finish，需要放弃事务时可调用 abort。
+        self.aborted = true;
+        self.logged = true;
     }
 }
