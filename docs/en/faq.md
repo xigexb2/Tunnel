@@ -8,7 +8,7 @@ Port `9650/TCP` provides direct console and management API access over HTTP/1.1 
 
 ## What should I check when a client won't connect?
 
-For first enrollment, check the provisioned `root`, the device enrollment key, and `web_endpoint`. The enrollment endpoint must reach the gateway's UDP listener directly, `9650/UDP` by default, and its hostname or IP must match the gateway certificate SAN. For a certificate ZIP deployment, check the three PEM files, certificate validity, and the trust configured by `web_ca` or the default Tunnel CA. For an existing identity, check the `9651/TCP` control endpoint and then the work relay address. Use `client --config client.yml verify` to check the local identity and configuration, and `client --config client.yml status` to query a running client. [Configuration reference](reference.md)
+For first enrollment, check the provisioned `root`, the device enrollment key, and the Web endpoint derived from `tunnel_server_endpoint`. The enrollment endpoint must reach the gateway's UDP listener directly, `9650/UDP` by default, and its hostname or IP must match the gateway certificate SAN. For a certificate ZIP deployment, check the three PEM files, certificate validity, and the trust configured by `web_ca` or the default Tunnel CA. For an existing identity, check the `9651/TCP` control endpoint and then the work relay address. Use `client --config client.yml verify` to check the local identity and configuration, and `client --config client.yml status` to query a running client. [Configuration reference](reference.md)
 
 ## Why can't I reach a mapping when the client is online?
 

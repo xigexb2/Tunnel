@@ -18,7 +18,7 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `root_ca_key_path` | Root private key file, default `cert/root.key`. Use `ROOT_CA_KEY_PATH` or `--root-ca-key-path`. |
 | `native_bind` | Local IP address for native TCP/UDP mappings and dynamic route listeners. Defaults to `0.0.0.0`. Each mapping or route selects its port from the pool. |
 | `advertised_control_port`, `advertised_web_port` | External control and HTTP/3 enrollment ports for client configuration exports. For NAT or Docker port mappings, use the public port numbers. The hostname comes from `host`. |
-| `advertised_quic_port`, `advertised_kcp_port` | Public UDP ports for QUIC and KCP in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
+| `advertised_relay_port`, `advertised_quic_port`, `advertised_kcp_port` | Public TLS, QUIC, and KCP ports in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
 | `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
@@ -253,28 +253,27 @@ Once both peers confirm resource reporting through ALPN `xigexb-control/msgpack/
 
 The native client reads `app.yml` or `client.yml` from the current directory, in that order. Set `--config` or `TUNNEL_CLIENT_CONFIG` to select the file. The container starts with the bundled `/app/app.yml`. Use `includes` to load separate files. Each relative path resolves from the file that declares it. Declare each key once across all files. [Native client template](../../deploy/client.yml) · [Container deployment](../../deploy/README.en.md#client)
 
-Native client files, environment variables, and CLI options use the same port rules. Keep the scheme. An explicit port overrides the defaults below. For a reverse proxy on port 443, use `wss://api.tunnel.example.com:443` or `https://api.tunnel.example.com:443`.
+Native client files, environment variables, and CLI options use the same port rules. Use the `tunnel_server_*` keys and `TUNNEL_SERVER_*` variables for remote server endpoints. The primary endpoint may be a bare hostname. The client adds `tls://` and `9651/TCP`, then derives the Web and relay defaults from that host. IPv6 addresses must use the `[2001:db8::1]` or `[2001:db8::1]:9651` form. An explicit port overrides the defaults below. For a reverse proxy on port 443, use `https://api.tunnel.example.com:443`.
 
 | Key | Scheme | Default port |
 | --- | --- | --- |
-| `endpoint` | `tls://`, `tcp://`, `ws://`, `wss://` | `9651/TCP` |
-| `web_endpoint` | `https://` (HTTP/3) | `9650/UDP` |
-| `relay_endpoint`, `relay_endpoints` | `tls://`, `ws://`, `wss://` | `9652/TCP` |
-| `relay_endpoint`, `relay_endpoints` | `quic://` | `9652/UDP` |
-| `relay_endpoint`, `relay_endpoints` | `kcp://` | `9654/UDP` |
+| `tunnel_server_endpoint` | `tls://`, `tcp://`, `ws://`, `wss://`, or a bare hostname | `9651/TCP` |
+| `tunnel_server_web_endpoint` | `https://` (HTTP/3) | `9650/UDP` |
+| `tunnel_server_relay_endpoint`, `tunnel_server_relay_endpoints` | `tls://`, `ws://`, `wss://`, or `quic://` | `9652/TCP` or `9652/UDP` |
+| `tunnel_server_relay_endpoint`, `tunnel_server_relay_endpoints` | `kcp://` | `9654/UDP` |
 
 | Key | Purpose |
 | --- | --- |
-| `endpoint` | Device control endpoint, for example `tls://api.tunnel.example.com`. The hostname or IP address must match the server's `host` setting for TLS certificate verification. |
+| `tunnel_server_endpoint` | Server primary endpoint, for example `api.tunnel.example.com`. A bare hostname defaults to `tls://` on `9651/TCP`. The hostname or IP address must match the server's `host` setting for TLS certificate verification. The old `endpoint` key remains compatible. |
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
 | `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
-| `web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com`. Use the scheme, hostname, and optional port. The implicit port is `9650/UDP`. The client uses this origin to obtain the transport token and update certificate trust. You can also set it with `--web-endpoint` or `TUNNEL_CLIENT_WEB_ENDPOINT`. |
+| `tunnel_server_web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com`. You can set it with `--web-endpoint` or `TUNNEL_SERVER_WEB_ENDPOINT`. When omitted, the client derives `9650/UDP` from the primary endpoint. The old `web_endpoint` key and environment variable remain compatible. |
 | `web_ca` | Optional PEM file for the CA used to verify the gateway certificate. When set, this file determines trust for enrollment. Otherwise, the client trusts both its stored Tunnel CA and the certificate at its configured `tunnel_ca` path. On first launch, the client uses `tunnel-ca.pem` from the ZIP. You can also set `--web-ca`. |
-| `relay_endpoint` / `relay_endpoints` | Primary and additional provider work relay addresses. With neither set, the client prefers KCP on the control host at `9654/UDP`. If KCP is unavailable, it can switch to an authenticated relay on `9652/TCP`. A different primary relay adds the default KCP address on its own host. Explicit addresses take precedence. |
+| `tunnel_server_relay_endpoint` / `tunnel_server_relay_endpoints` | Primary and additional server work relay addresses. When only the primary endpoint is set, the client derives the Web and relay defaults from its host. An unqualified `tunnel_server_relay_endpoint` host uses TLS as the primary, adds a same-port QUIC candidate, and uses the default `9654` KCP candidate. The server's KCP listener is independent of TLS/QUIC, so provide an explicit `kcp://` address when its port is customized. When the primary relay includes a scheme or additional relay addresses are supplied, the client prefers the listed schemes and ports and does not add another candidate for a listed protocol. When no primary relay is supplied, it still selects the primary using the default rules. The old `relay_endpoint` and `relay_endpoints` keys remain compatible. |
 | `control_heartbeat_secs` | Client control heartbeat interval. Defaults to 10 seconds and accepts 1–300 seconds. |
 | `source_ip`, `dns_server` | Optional outbound source IP or DNS server. |
 | `log_level` | Log level. Both binaries also accept `TUNNEL_LOG_LEVEL`. |
@@ -297,20 +296,21 @@ The client also accepts these environment variables. Docker Compose uses them to
 
 | Environment variable | Purpose |
 | --- | --- |
-| `TUNNEL_CLIENT_ENDPOINT` | Control address, corresponding to `endpoint`. Its hostname or IP address must match the configured gateway address. |
+| `TUNNEL_SERVER_ENDPOINT` | Server control address, corresponding to `tunnel_server_endpoint`. A bare host defaults to `tls://HOST:9651`. |
 | `TUNNEL_CLIENT_ROOT` | Published root CA PEM path for native enrollment, corresponding to `root`. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
 | `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |
 | `TUNNEL_CLIENT_TUNNEL_CA` | Path to the Tunnel CA certificate, corresponding to `tunnel_ca`. |
 | `TUNNEL_CLIENT_WEB_CA` | Gateway CA PEM path used for certificate verification, corresponding to `web_ca`. |
-| `TUNNEL_CLIENT_RELAY_ENDPOINT` | Optional work relay address, corresponding to `relay_endpoint`. |
-| `TUNNEL_CLIENT_RELAY_ENDPOINTS` | Comma-separated additional work relay URLs, corresponding to `relay_endpoints`. |
-| `TUNNEL_CLIENT_WEB_ENDPOINT` | Gateway HTTPS origin for direct HTTP/3, corresponding to `web_endpoint`. |
+| `TUNNEL_SERVER_RELAY_ENDPOINT` | Optional server work relay address, corresponding to `tunnel_server_relay_endpoint`. |
+| `TUNNEL_SERVER_RELAY_ENDPOINTS` | Comma-separated additional server work relay URLs, corresponding to `tunnel_server_relay_endpoints`. |
+| `TUNNEL_SERVER_WEB_ENDPOINT` | Gateway HTTPS origin for direct HTTP/3, corresponding to `tunnel_server_web_endpoint`. |
+| `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, `TUNNEL_CLIENT_RELAY_ENDPOINT(S)` | Compatibility aliases for v0.0.6 deployments. Use `TUNNEL_SERVER_*` for new deployments. |
 
-The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. Environment variables generally use `TUNNEL_<KEY>` for the server and `TUNNEL_CLIENT_<KEY>` for the client, with the key in uppercase. Both binaries use the directory variables below. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
+The server and client use explicit CLI flags first, then environment variables, the configuration file, and built-in defaults. If a canonical endpoint key or environment variable appears together with its v0.0.6 compatibility alias, startup rejects the ambiguity instead of hiding it behind precedence. Remote server endpoints use `TUNNEL_SERVER_*`. Client identity, keys, certificates, and local policies remain under `TUNNEL_CLIENT_*`. Both binaries use the directory variables below. Configure mappings and access in the console. The client receives its authorized configuration after connecting.
 
-Use `server run --help`, `client --help`, and `client run --help` from the same build to inspect its options. The client file parser handles `includes` and `mqtt`. The file key `relay_endpoints` maps to the repeatable `--relay-alternate-endpoint` option.
+Use `server run --help`, `client --help`, and `client run --help` from the same build to inspect its options. The client file parser handles `includes` and `mqtt`. The file key `tunnel_server_relay_endpoints` maps to the repeatable `--relay-alternate-endpoint` option. The old `relay_endpoints` key remains compatible.
 
 ## Data and log directories
 

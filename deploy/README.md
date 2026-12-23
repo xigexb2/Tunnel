@@ -66,7 +66,7 @@
 
 FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端」开启对应协议并配置网关证书，随后在「客户端 → 列表」添加实例。打开实例详情即可取得配置和证书。FRP 使用该实例的客户端 ID、密钥和独立证书，中微子使用该实例的密钥及协议共享的 JKS 信任库。FRP QUIC 需要单独启用 UDP 监听。 [FRP 接入](../docs/zh-cn/frp.md) · [中微子 Proxy 接入](../docs/zh-cn/neutrino.md)
 
-放行实际使用的控制端口和业务端口。使用桥接网络时发布对应端口。外部端口经 NAT 转换时，可在服务端 Compose 的 `environment` 中分别设置 `TUNNEL_ADVERTISED_CONTROL_PORT`、`TUNNEL_ADVERTISED_WEB_PORT`、`TUNNEL_ADVERTISED_QUIC_PORT` 和 `TUNNEL_ADVERTISED_KCP_PORT`，使导出的客户端配置使用可达的端口号。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
+放行实际使用的控制端口和业务端口。使用桥接网络时发布对应端口。外部端口经 NAT 转换时，可在服务端 Compose 的 `environment` 中分别设置 `TUNNEL_ADVERTISED_CONTROL_PORT`、`TUNNEL_ADVERTISED_WEB_PORT`、`TUNNEL_ADVERTISED_RELAY_PORT`、`TUNNEL_ADVERTISED_QUIC_PORT` 和 `TUNNEL_ADVERTISED_KCP_PORT`，使导出的客户端配置使用可达的端口号。 [服务端配置](../docs/zh-cn/reference.md#服务端配置)
 
 业务控制、工作中继和访问者连接使用三套独立的 v1 协议，结构化消息统一使用 MessagePack。原始业务负载按字节流或数据报转发。原生设备的 TLS 1.3 和 QUIC 入口采用 ML-DSA-87 证书、`MLKEM1024` 密钥交换和 `TLS_AES_256_GCM_SHA384` 套件。管理 API 与设备领证接口使用 HTTP JSON。 [协议协商标识](../docs/zh-cn/reference.md#二进制隧道协议)
 
@@ -76,11 +76,11 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 Tunnel 以实际 TCP 对端作为管理请求来源，使用 TCP 管理会话策略。
 
-WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，不需要 Unix Socket、Named Pipe、独立 worker 或额外运行目录。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
+WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，不需要 Unix Socket、Named Pipe 或独立 worker。使用持久集合时，服务端会自动在数据目录下创建受控的 `waf/` 子目录，不需要单独部署 WAF 进程。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
 管理浏览器直连 `9650/TCP` 时使用 HTTP。公网 HTTPS 由 Nginx 使用站点证书终止，例如 Let’s Encrypt 签发的证书。通过防火墙将管理 TCP 访问限定到本机、反代或受信管理网络，同时为设备开放所需的 UDP 端口。
 
-设备领证使用网关的 PQC HTTP/3。将 `web_endpoint` 设为 `https://网关域名`，并让客户端能访问对应 UDP 端口。省略端口时使用 `9650/UDP`。服务端的 `admin` 设置同时决定管理 TCP 和领证 UDP 的监听地址及端口，自定义时在客户端填写实际可达的 UDP 端口。客户端先验证服务端证书。首次根证书领证还需要登记密钥和 CSR 持钥证明。后续使用设备身份领取传输口令及适用的 Tunnel CA 证书。
+设备领证使用网关的 PQC HTTP/3。客户端只需设置 `tunnel_server_endpoint` 或 `TUNNEL_SERVER_ENDPOINT`，程序会从主端点推导 `https://网关域名:9650`。自定义领证端口或反向代理时，显式设置 `tunnel_server_web_endpoint` 或 `TUNNEL_SERVER_WEB_ENDPOINT`。服务端的 `admin` 设置同时决定管理 TCP 和领证 UDP 的监听地址及端口，自定义时在客户端填写实际可达的 UDP 端口。客户端先验证服务端证书。首次根证书领证还需要登记密钥和 CSR 持钥证明。后续使用设备身份领取传输口令及适用的 Tunnel CA 证书。
 
 业务域名使用从端口池选择的 Web 反向代理端口。同一端口可按域名与路径分流多个网页、API 和 WebSocket 服务。使用 Nginx 时，将业务站点转发到所选业务端口，将管理站点转发到 Tunnel 的 `9650/TCP`。 [业务配置示例](../docs/zh-cn/examples.md#用-web-反向代理发布内网应用)
 
@@ -130,14 +130,13 @@ location ^~ /.well-known/acme-challenge/ {
 2. 将控制地址、网关直连 HTTP/3 地址和登记密钥写入客户端部署目录的 `.env`，替换示例值并将文件权限设为 `0600`。地址主机名须与服务端的 `TUNNEL_HOST` 一致。
 
    ```dotenv
-   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com
-   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com
+   TUNNEL_SERVER_ENDPOINT=api.tunnel.example.com
    TUNNEL_CLIENT_KEY='REPLACE_WITH_CLIENT_KEY'
    ```
 
-   保留协议前缀。上例的控制地址使用 `9651/TCP`，HTTP/3 领证使用 `9650/UDP`。如反向代理在 443 上接收 WSS，填写 `wss://api.tunnel.example.com:443`。中继地址可选，例如 `TUNNEL_CLIENT_RELAY_ENDPOINT=kcp://api.tunnel.example.com`，额外中继用 `TUNNEL_CLIENT_RELAY_ENDPOINTS` 设置，多个地址用逗号分隔。
+   只填写一个服务端主端点即可。裸主机默认使用 `tls://api.tunnel.example.com:9651`，HTTP/3 领证默认使用 `https://api.tunnel.example.com:9650`，中继自动尝试 TLS、QUIC 和 KCP。反向代理或自定义端口时，显式设置 `TUNNEL_SERVER_WEB_ENDPOINT`、`TUNNEL_SERVER_RELAY_ENDPOINT` 或 `TUNNEL_SERVER_RELAY_ENDPOINTS`。中继主地址只写裸主机时仍会补充 QUIC 和 KCP，带协议主地址或额外中继列表会按显式协议和端口优先连接。客户端登记密钥、根证书和证书材料仍使用 `TUNNEL_CLIENT_*`。旧的 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT` 和 `TUNNEL_CLIENT_RELAY_ENDPOINT(S)` 只作为兼容别名保留。
 
-3. 执行 `docker compose up -d client`。运行 `docker compose exec -T client /app/xtc status`，并在管理台确认客户端在线。客户端默认使用网关的 `9654/UDP` KCP 工作中继。
+3. 执行 `docker compose up -d client`。运行 `docker compose exec -T client /app/xtc status`，并在管理台确认客户端在线。客户端会自动尝试服务端提供的 TLS、QUIC 和 KCP 工作中继。
 
 使用根证书直接领证时，客户端仅复制公开根证书到 `./cert/root.pem`，并在 Compose 的客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。切勿分发根私钥或挂载服务端证书目录。自定义 YAML 时，增加 `./app.yml:/app/app.yml:ro` 并使用容器内的路径。 [客户端配置](../docs/zh-cn/reference.md#客户端配置) · [MQTT 部署](../docs/zh-cn/examples.md#通过-mqtt-broker-接入内网客户端) · [证书轮换](../docs/zh-cn/operations.md#证书轮换)
 
@@ -170,12 +169,13 @@ docker run -d --restart always --name tunnel-server --network host \
   xigexb/xigexb-tunnels:latest
 ```
 
-在客户端部署目录准备证书 ZIP 中的 PEM 文件和数据目录，导出 `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`。
+在客户端部署目录准备证书 ZIP 中的 PEM 文件和数据目录，导出 `TUNNEL_SERVER_ENDPOINT` 和 `TUNNEL_CLIENT_KEY`。需要自定义 Web 或中继入口时，再导出相应的 `TUNNEL_SERVER_WEB_ENDPOINT` 或 `TUNNEL_SERVER_RELAY_ENDPOINT`。
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_SERVER_ENDPOINT -e TUNNEL_SERVER_WEB_ENDPOINT \
+  -e TUNNEL_SERVER_RELAY_ENDPOINT -e TUNNEL_SERVER_RELAY_ENDPOINTS -e TUNNEL_CLIENT_KEY \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" \
   xigexb/xigexb-tunnelc:latest
 ```

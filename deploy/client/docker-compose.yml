@@ -8,15 +8,16 @@ services:
     security_opt:
       - "no-new-privileges:true"
     environment:
-      # 在 .env 中保留协议前缀，例如 tls://api.tunnel.example.com 和 https://api.tunnel.example.com。
-      TUNNEL_CLIENT_ENDPOINT:
-      TUNNEL_CLIENT_WEB_ENDPOINT:
+      # 只需配置服务端主端点，裸主机默认使用 tls://主机:9651。
+      TUNNEL_SERVER_ENDPOINT:
+      # 可选覆盖。未设置时 Web 使用 9650/UDP，中继自动尝试 TLS、QUIC 和 KCP。
+      TUNNEL_SERVER_WEB_ENDPOINT:
+      TUNNEL_SERVER_RELAY_ENDPOINT:
+      TUNNEL_SERVER_RELAY_ENDPOINTS:
+      # 客户端自身登记密钥和身份材料仍使用 TUNNEL_CLIENT_*。
       TUNNEL_CLIENT_KEY:
       # 根证书领证模式必填，指向只读挂载的公开根证书。
       TUNNEL_CLIENT_ROOT: /app/cert/root.pem
-      # 可选。额外中继使用逗号分隔。反向代理使用 443 时须显式填写 :443。
-      TUNNEL_CLIENT_RELAY_ENDPOINT:
-      TUNNEL_CLIENT_RELAY_ENDPOINTS:
     volumes:
       # 用根证书领证时只复制公开的 root.pem，禁止挂载服务端根私钥。
       - ./cert:/app/cert:ro

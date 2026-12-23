@@ -66,7 +66,7 @@ Changing databases does not migrate existing data. On redeployment, keep the ori
 
 FRP and Neutrino Proxy are disabled by default. Enable the protocol and configure its gateway certificate under **System → Compatibility Clients**. Create each instance under **Clients → List** and open its details to obtain its configuration and certificate files. FRP uses the instance's client ID, key, and individual certificate. Neutrino uses the instance's key and the protocol's shared JKS truststore. FRP QUIC requires a dedicated UDP listener. [FRP setup](../docs/en/frp.md) · [Neutrino Proxy setup](../docs/en/neutrino.md)
 
-Allow access to the control and business ports in use. With bridge networking, publish those ports. If NAT translates port numbers, set the corresponding `TUNNEL_ADVERTISED_CONTROL_PORT`, `TUNNEL_ADVERTISED_WEB_PORT`, `TUNNEL_ADVERTISED_QUIC_PORT`, and `TUNNEL_ADVERTISED_KCP_PORT` variables in the server service’s Compose `environment` so exported client configurations use the reachable ports. [Server settings](../docs/en/reference.md#server-configuration)
+Allow access to the control and business ports in use. With bridge networking, publish those ports. If NAT translates port numbers, set the corresponding `TUNNEL_ADVERTISED_CONTROL_PORT`, `TUNNEL_ADVERTISED_WEB_PORT`, `TUNNEL_ADVERTISED_RELAY_PORT`, `TUNNEL_ADVERTISED_QUIC_PORT`, and `TUNNEL_ADVERTISED_KCP_PORT` variables in the server service’s Compose `environment` so exported client configurations use the reachable ports. [Server settings](../docs/en/reference.md#server-configuration)
 
 Control, work relay, and visitor sessions use separate v1 protocols and MessagePack for structured messages. Business payloads are forwarded as bytes or datagrams. Native device TLS 1.3 and QUIC listeners use ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. The management API and device enrollment exchange HTTP JSON. [Protocol identifiers](../docs/en/reference.md#binary-tunnel-protocols)
 
@@ -76,11 +76,11 @@ Run Nginx and Tunnel on the same Linux host. Configure the site hostname and cer
 
 Tunnel uses the actual TCP peer as the management request source and applies the TCP management session policy.
 
-The WAF is embedded in the Tunnel server process. Policies are compiled and atomically replaced in server memory, and requests and responses are inspected in-process. Unix sockets, named pipes, a separate worker, and an extra runtime directory are not required. With bridge networking, publish `9650/TCP` to the host and proxy Nginx to the host address. With `network_mode: host`, Nginx can proxy to `127.0.0.1:9650`. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
+The WAF is embedded in the Tunnel server process. Policies are compiled and atomically replaced in server memory, and requests and responses are inspected in-process. Unix sockets, named pipes, and a separate worker are not required. When persistent collections are used, the server creates a controlled `waf/` subdirectory under its data directory automatically, so no separate WAF process is needed. With bridge networking, publish `9650/TCP` to the host and proxy Nginx to the host address. With `network_mode: host`, Nginx can proxy to `127.0.0.1:9650`. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
 Browsers can reach `9650/TCP` directly over HTTP. Nginx terminates public HTTPS with a site certificate such as one issued by Let’s Encrypt. Restrict the management TCP port to the host, reverse proxy, or trusted management network at the firewall. Allow the UDP port needed by devices.
 
-Device enrollment uses the gateway's PQC HTTP/3 listener. Set `web_endpoint` to `https://GATEWAY_HOST` and make the corresponding UDP port reachable from clients. The implicit port is `9650/UDP`. The server's `admin` setting determines both the TCP management and UDP enrollment listeners. Specify the reachable UDP port in the client for a custom listener. Clients first verify the gateway certificate. Initial root-based enrollment requires a registration key and proof of possession via the CSR. Later requests use the device identity to obtain a transport token and applicable Tunnel CA certificate.
+Device enrollment uses the gateway's PQC HTTP/3 listener. Set only `tunnel_server_endpoint` or `TUNNEL_SERVER_ENDPOINT` and the client derives `https://GATEWAY_HOST:9650`. Set `tunnel_server_web_endpoint` or `TUNNEL_SERVER_WEB_ENDPOINT` when a reverse proxy or custom enrollment port is used. The server's `admin` setting determines both the TCP management and UDP enrollment listeners. Specify the reachable UDP port in the client for a custom listener. Clients first verify the gateway certificate. Initial root-based enrollment requires a registration key and proof of possession via the CSR. Later requests use the device identity to obtain a transport token and applicable Tunnel CA certificate.
 
 Business domains use a Web Reverse Proxy port selected from the pool. A port can serve several pages, APIs, and WebSocket services by domain and path. With Nginx, forward the business site to the selected business port and the management site to Tunnel's `9650/TCP` listener. [Business routing example](../docs/en/examples.md#publish-an-internal-application-with-web-reverse-proxy)
 
@@ -130,14 +130,13 @@ Use `--acme-staging` or `TUNNEL_ACME_STAGING=true` in an isolated test deploymen
 2. Put the control address, direct HTTP/3 enrollment address, and registration key in the client deployment directory's `.env`. Replace the example values and set file mode to `0600`. The address hostnames must match the server's `TUNNEL_HOST`.
 
    ```dotenv
-   TUNNEL_CLIENT_ENDPOINT=tls://api.tunnel.example.com
-   TUNNEL_CLIENT_WEB_ENDPOINT=https://api.tunnel.example.com
+   TUNNEL_SERVER_ENDPOINT=api.tunnel.example.com
    TUNNEL_CLIENT_KEY='REPLACE_WITH_CLIENT_KEY'
    ```
 
-   Keep the scheme. These addresses use `9651/TCP` for control and `9650/UDP` for HTTP/3 enrollment. For a WSS reverse proxy on port 443, use `wss://api.tunnel.example.com:443`. To select a relay, set `TUNNEL_CLIENT_RELAY_ENDPOINT=kcp://api.tunnel.example.com`. Use `TUNNEL_CLIENT_RELAY_ENDPOINTS` for a comma-separated list of additional relays.
+   A single server endpoint is enough. A bare host derives `tls://api.tunnel.example.com:9651` for control, `https://api.tunnel.example.com:9650` for enrollment, and automatic TLS, QUIC, and KCP relay candidates. Set `TUNNEL_SERVER_WEB_ENDPOINT`, `TUNNEL_SERVER_RELAY_ENDPOINT`, or `TUNNEL_SERVER_RELAY_ENDPOINTS` for a reverse proxy or custom ports. An unqualified relay host still adds QUIC and KCP candidates, while a schemed primary relay or an additional relay list takes precedence by its explicit schemes and ports. Client registration keys, roots, and certificate materials remain under `TUNNEL_CLIENT_*`. The old `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, and `TUNNEL_CLIENT_RELAY_ENDPOINT(S)` names remain compatibility aliases only.
 
-3. Run `docker compose up -d client`. Run `docker compose exec -T client /app/xtc status` and confirm the client is online in the console. The default KCP work relay connects to the gateway over `9654/UDP`.
+3. Run `docker compose up -d client`. Run `docker compose exec -T client /app/xtc status` and confirm the client is online in the console. The client automatically tries the server's TLS, QUIC, and KCP work relay candidates.
 
 For direct enrollment, place only the public root certificate at `./cert/root.pem` and add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` under the client service's `environment`. Never distribute the root key or mount the server certificate directory on a client. To use custom YAML, add `./app.yml:/app/app.yml:ro` and use paths from inside the container. [Client settings](../docs/en/reference.md#client-configuration) · [MQTT deployment](../docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) · [Certificate rotation](../docs/en/operations.md#certificate-rotation)
 
@@ -170,12 +169,13 @@ docker run -d --restart always --name tunnel-server --network host \
   xigexb/xigexb-tunnels:latest
 ```
 
-In the client deployment directory, prepare the PEM files from the certificate ZIP and the data directory. Export `TUNNEL_CLIENT_ENDPOINT`, `TUNNEL_CLIENT_WEB_ENDPOINT`, and `TUNNEL_CLIENT_KEY`.
+In the client deployment directory, prepare the PEM files from the certificate ZIP and the data directory. Export `TUNNEL_SERVER_ENDPOINT` and `TUNNEL_CLIENT_KEY`. Export the `TUNNEL_SERVER_WEB_ENDPOINT` or `TUNNEL_SERVER_RELAY_ENDPOINT` overrides only when required.
 
 ```sh
 docker run -d --restart always --name tunnel-client --network host \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  -e TUNNEL_CLIENT_ENDPOINT -e TUNNEL_CLIENT_WEB_ENDPOINT -e TUNNEL_CLIENT_KEY \
+  -e TUNNEL_SERVER_ENDPOINT -e TUNNEL_SERVER_WEB_ENDPOINT \
+  -e TUNNEL_SERVER_RELAY_ENDPOINT -e TUNNEL_SERVER_RELAY_ENDPOINTS -e TUNNEL_CLIENT_KEY \
   -v "$PWD/cert:/app/cert:ro" -v "$PWD/data:/app/data" \
   xigexb/xigexb-tunnelc:latest
 ```

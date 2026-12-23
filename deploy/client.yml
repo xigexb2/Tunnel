@@ -1,10 +1,10 @@
-# 保留协议前缀，主机名须匹配网关证书。控制入口默认使用 9651/TCP。
-endpoint: "tls://api.tunnel.example.com"
-# HTTP/3 领证默认使用 9650/UDP。使用 443 等其他端口时须显式填写端口号。
-web_endpoint: "https://api.tunnel.example.com"
-# 可选。KCP 默认使用 9654，TLS、WS、WSS 和 QUIC 默认使用 9652。
-# relay_endpoint: "kcp://api.tunnel.example.com"
-# relay_endpoints: ["quic://api.tunnel.example.com"]
+# 只需填写服务端主端点。省略协议时使用 tls，省略端口时使用 9651/TCP。
+# 主机名须匹配网关证书。服务端 Web 和中继入口会从此端点自动推导。
+tunnel_server_endpoint: "api.tunnel.example.com"
+# 可选。显式值优先于自动推导，反向代理或自定义端口时再填写。
+# tunnel_server_web_endpoint: "https://api.tunnel.example.com:443"
+# tunnel_server_relay_endpoint: "api.tunnel.example.com"
+# tunnel_server_relay_endpoints: ["api.tunnel.example.com:9652"]
 # 使用根证书领证时，将下列三个证书配置替换为 root: cert/root.pem。只分发公开根证书。
 certificate: cert/client.pem
 certificate_key: cert/client.key

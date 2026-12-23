@@ -39,6 +39,8 @@ macro_rules! settings {
 }
 
 settings! {
+    #[serde(alias = "server_endpoint")]
+    tunnel_server_endpoint: String,
     endpoint: String,
     mqtt: super::forward::MqttOptions,
     control_heartbeat_secs: u16,
@@ -51,13 +53,19 @@ settings! {
     log_level: String,
     log_path: PathBuf,
     client_key: String,
+    #[serde(alias = "server_web_endpoint")]
+    tunnel_server_web_endpoint: String,
     web_endpoint: String,
     source_ip: IpAddr,
     dns_server: SocketAddr,
     upstream_proxy: String,
     upstream_proxy_file: PathBuf,
     use_environment_proxy: bool,
+    #[serde(alias = "server_relay_endpoint")]
+    tunnel_server_relay_endpoint: String,
     relay_endpoint: String,
+    #[serde(alias = "server_relay_endpoints")]
+    tunnel_server_relay_endpoints: Vec<String>,
     relay_endpoints: Vec<String>,
     relay_pool_size: u8,
     relay_multiplex: bool,
@@ -165,7 +173,14 @@ impl Settings {
                 }
             };
         }
-        option!(cli.endpoint, matches, endpoint);
+        let endpoint = choose_alias(
+            self.tunnel_server_endpoint,
+            self.endpoint,
+            "tunnel_server_endpoint 和 endpoint",
+        )?;
+        if !explicit(matches, "server_endpoint") && !explicit(matches, "legacy_endpoint") {
+            cli.server_endpoint = endpoint;
+        }
         cli.mqtt = self.mqtt;
         value!(cli.control_heartbeat_secs, matches, control_heartbeat_secs);
         ensure!(
@@ -182,7 +197,14 @@ impl Settings {
         option!(cli.web_ca, matches, web_ca);
         option!(cli.data_path, matches, data_path);
         option!(cli.client_key, matches, client_key);
-        option!(cli.web_endpoint, matches, web_endpoint);
+        let web_endpoint = choose_alias(
+            self.tunnel_server_web_endpoint,
+            self.web_endpoint,
+            "tunnel_server_web_endpoint 和 web_endpoint",
+        )?;
+        if !explicit(matches, "server_web_endpoint") && !explicit(matches, "legacy_web_endpoint") {
+            cli.server_web_endpoint = web_endpoint;
+        }
         option!(cli.source_ip, matches, source_ip);
         option!(cli.dns_server, matches, dns_server);
         if !explicit(matches, "upstream_proxy") && !explicit(matches, "upstream_proxy_file") {
@@ -197,8 +219,22 @@ impl Settings {
             }
         };
         let sub = matches.subcommand().context("缺少客户端命令")?.1;
-        option!(relay.relay_endpoint, sub, relay_endpoint);
-        value!(relay.relay_endpoints, sub, relay_endpoints);
+        let relay_endpoint = choose_alias(
+            self.tunnel_server_relay_endpoint,
+            self.relay_endpoint,
+            "tunnel_server_relay_endpoint 和 relay_endpoint",
+        )?;
+        if !explicit(sub, "server_relay_endpoint") && !explicit(sub, "legacy_relay_endpoint") {
+            relay.server_relay_endpoint = relay_endpoint;
+        }
+        let relay_endpoints = choose_vec_alias(
+            self.tunnel_server_relay_endpoints,
+            self.relay_endpoints,
+            "tunnel_server_relay_endpoints 和 relay_endpoints",
+        )?;
+        if !explicit(sub, "server_relay_endpoints") && !explicit(sub, "legacy_relay_endpoints") {
+            relay.server_relay_endpoints = relay_endpoints;
+        }
         value!(relay.relay_pool_size, sub, relay_pool_size);
         value!(relay.relay_multiplex, sub, relay_multiplex);
         value!(relay.relay_compression, sub, relay_compression);
@@ -244,6 +280,46 @@ impl Settings {
             relay_kcp_idle_timeout_secs
         );
         Ok(())
+    }
+}
+
+pub(crate) fn choose_alias<T>(
+    primary: Option<T>,
+    legacy: Option<T>,
+    label: &str,
+) -> Result<Option<T>> {
+    ensure!(primary.is_none() || legacy.is_none(), "{label}不能同时配置");
+    Ok(primary.or(legacy))
+}
+
+pub(crate) fn choose_vec_alias<T>(
+    primary: Option<Vec<T>>,
+    legacy: Option<Vec<T>>,
+    label: &str,
+) -> Result<Vec<T>> {
+    ensure!(primary.is_none() || legacy.is_none(), "{label}不能同时配置");
+    Ok(primary.or(legacy).unwrap_or_default())
+}
+
+/// 合并新旧服务端控制端点，并执行统一的地址规范化。
+pub(crate) fn control_endpoint_alias(
+    primary: Option<&str>,
+    legacy: Option<&str>,
+) -> Result<String> {
+    let endpoint = choose_alias(primary, legacy, "服务端端点")?.context("请设置服务端端点")?;
+    super::endpoints::control_endpoint(endpoint)
+}
+
+/// 合并新旧领证端点。未配置时从控制端点推导默认的 9650/UDP 地址。
+pub(crate) fn web_endpoint_alias(
+    primary: Option<&str>,
+    legacy: Option<&str>,
+    control: &str,
+) -> Result<String> {
+    let endpoint = choose_alias(primary, legacy, "服务端领证地址")?;
+    match endpoint {
+        Some(endpoint) => super::identity::normalize_web_endpoint(endpoint),
+        None => super::endpoints::web_endpoint(control),
     }
 }
 

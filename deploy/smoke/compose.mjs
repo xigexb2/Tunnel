@@ -126,8 +126,8 @@ async function provision(run, session, label) {
   const { id } = ok(await session.request('/clients', 'POST', { label }), '创建隔离客户端')
   const { client_key } = ok(await session.request(`/clients/${id}/key`, 'POST', {}), '签发隔离登记凭据')
   writeOwned(run.clientFile, JSON.stringify({
-    endpoint: 'tls://' + loopback(control), web_endpoint: 'https://' + loopback(web),
-    relay_endpoint: 'tls://' + loopback(relay), root: '/app/cert/root.pem', client_key,
+    tunnel_server_endpoint: 'tls://' + loopback(control), tunnel_server_web_endpoint: 'https://' + loopback(web),
+    tunnel_server_relay_endpoint: 'tls://' + loopback(relay), root: '/app/cert/root.pem', client_key,
   }))
   const { id: group } = ok(await session.request('/port-resources/groups', 'POST', {
     name: 'Compose smoke', enabled: true, scope: 'global',

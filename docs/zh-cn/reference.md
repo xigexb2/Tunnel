@@ -18,7 +18,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `root_ca_key_path` | 根私钥文件，默认 `cert/root.key`。环境变量 `ROOT_CA_KEY_PATH`，命令行 `--root-ca-key-path`。 |
 | `native_bind` | 原生 TCP/UDP 映射与路由穿透动态监听共用的本地绑定 IP，默认为 `0.0.0.0`。端口由各业务从端口池选择。 |
 | `advertised_control_port`、`advertised_web_port` | 配置导出使用的对外控制端口和 HTTP/3 领证端口。网关外有 NAT 或 Docker 端口转发时填外部端口，域名使用 `host`。 |
-| `advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 QUIC 和 KCP 公网 UDP 端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
+| `advertised_relay_port`、`advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 TLS、QUIC 和 KCP 公网端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
 | `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
@@ -253,28 +253,27 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 原生客户端优先读取当前目录的 `app.yml`，其次读取 `client.yml`。用 `--config` 或 `TUNNEL_CLIENT_CONFIG` 可以指定文件。容器客户端的默认启动命令使用镜像内置的 `/app/app.yml`。`includes` 可加载独立文件，相对路径从各自所在的文件解析，同一个配置键只声明一次。 [原生客户端模板](../../deploy/client.yml) · [容器部署说明](../../deploy/README.md#客户端)
 
-原生客户端的配置文件、环境变量与命令行使用同一套端口规则。保留协议前缀。省略端口时使用下表的默认值，显式填写的端口保持不变。反向代理使用 443 时，请写成 `wss://api.tunnel.example.com:443` 或 `https://api.tunnel.example.com:443`。
+原生客户端的配置文件、环境变量与命令行使用同一套端口规则。服务端入口优先使用 `tunnel_server_*` 配置键和 `TUNNEL_SERVER_*` 环境变量。主端点可以只写主机名，程序会补充 `tls://` 和 `9651/TCP`，并从主机推导 Web 和中继默认入口。IPv6 地址必须使用 `[2001:db8::1]` 或 `[2001:db8::1]:9651` 形式。显式填写的端口保持不变。反向代理使用 443 时，请写成 `https://api.tunnel.example.com:443`。
 
 | 配置键 | 协议 | 默认端口 |
 | --- | --- | --- |
-| `endpoint` | `tls://`、`tcp://`、`ws://`、`wss://` | `9651/TCP` |
-| `web_endpoint` | `https://`（HTTP/3） | `9650/UDP` |
-| `relay_endpoint`、`relay_endpoints` | `tls://`、`ws://`、`wss://` | `9652/TCP` |
-| `relay_endpoint`、`relay_endpoints` | `quic://` | `9652/UDP` |
-| `relay_endpoint`、`relay_endpoints` | `kcp://` | `9654/UDP` |
+| `tunnel_server_endpoint` | `tls://`、`tcp://`、`ws://`、`wss://`，也可只写主机 | `9651/TCP` |
+| `tunnel_server_web_endpoint` | `https://`（HTTP/3） | `9650/UDP` |
+| `tunnel_server_relay_endpoint`、`tunnel_server_relay_endpoints` | `tls://`、`ws://`、`wss://`、`quic://` | `9652/TCP` 或 `9652/UDP` |
+| `tunnel_server_relay_endpoint`、`tunnel_server_relay_endpoints` | `kcp://` | `9654/UDP` |
 
 | 配置键 | 作用 |
 | --- | --- |
-| `endpoint` | 设备控制入口，例如 `tls://api.tunnel.example.com`。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。 |
+| `tunnel_server_endpoint` | 服务端主端点，例如 `api.tunnel.example.com`。裸主机默认使用 `tls://` 和 `9651/TCP`。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。旧键 `endpoint` 仍兼容。 |
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
 | `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
-| `web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_CLIENT_WEB_ENDPOINT` 设置。只填写协议、主机和可选端口。省略端口时使用 `9650/UDP`。客户端通过此地址获取传输口令和更新证书信任。 |
+| `tunnel_server_web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_SERVER_WEB_ENDPOINT` 设置。省略时从主端点推导 `9650/UDP`。旧键 `web_endpoint` 和旧环境变量仍兼容。客户端通过此地址获取传输口令和更新证书信任。 |
 | `web_ca` | 可选。用于验证网关证书的 CA PEM 文件，也可用 `--web-ca` 指定。显式设置时以该文件为准。未设置时，客户端信任已保存的 Tunnel CA 和本机 `tunnel_ca` 指向的证书。首次启动使用 ZIP 中的 `tunnel-ca.pem`。 |
-| `relay_endpoint` / `relay_endpoints` | 提供端的主中继和额外中继地址。全部省略时，优先使用控制地址主机的 KCP `9654/UDP`。KCP 不可用时，可切换到在 `9652/TCP` 通过认证的备用中继。设置其他主中继时，在其主机上补充默认 KCP 地址。显式指定的地址优先。 |
+| `tunnel_server_relay_endpoint` / `tunnel_server_relay_endpoints` | 服务端的主中继和额外中继地址。只填写主端点时，客户端从主端点主机推导 Web 和中继默认入口。`tunnel_server_relay_endpoint` 只写裸主机时，以 TLS 为主中继并自动补充同端口 QUIC 和默认 `9654` KCP 候选。服务端 KCP 监听独立于 TLS/QUIC，中继端口自定义时请显式提供 `kcp://` 地址。为主中继填写协议或提供额外中继地址后，优先按显式协议和端口连接，不会为已列出的地址再补同协议候选；未填写主中继时仍按默认规则选择主中继。旧键 `relay_endpoint` / `relay_endpoints` 仍兼容。 |
 | `control_heartbeat_secs` | 主动控制心跳间隔，默认 10 秒，范围 1–300 秒。 |
 | `source_ip`、`dns_server` | 按需设置出站源 IP 或 DNS 服务器。 |
 | `log_level` | 日志级别，也可用 `TUNNEL_LOG_LEVEL` 设置，两端共用。 |
@@ -297,20 +296,21 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `TUNNEL_CLIENT_ENDPOINT` | 控制地址，对应 `endpoint`。主机部分须与服务端配置的网关域名或 IP 一致。 |
+| `TUNNEL_SERVER_ENDPOINT` | 服务端控制地址，对应 `tunnel_server_endpoint`。可只写主机，默认 `tls://主机:9651`。 |
 | `TUNNEL_CLIENT_ROOT` | 对应 `root`，原生客户端首次领证使用的公开根证书 PEM 路径。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
 | `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |
 | `TUNNEL_CLIENT_TUNNEL_CA` | Tunnel CA 证书路径，对应 `tunnel_ca`。 |
 | `TUNNEL_CLIENT_WEB_CA` | 用于验证网关证书的 CA PEM 路径，对应 `web_ca`。 |
-| `TUNNEL_CLIENT_RELAY_ENDPOINT` | 可选的工作中继地址，对应 `relay_endpoint`。 |
-| `TUNNEL_CLIENT_RELAY_ENDPOINTS` | 逗号分隔的额外工作中继地址，对应 `relay_endpoints`。 |
-| `TUNNEL_CLIENT_WEB_ENDPOINT` | 网关直连 HTTP/3 的 HTTPS 地址，对应 `web_endpoint`。 |
+| `TUNNEL_SERVER_RELAY_ENDPOINT` | 可选的服务端工作中继地址，对应 `tunnel_server_relay_endpoint`。 |
+| `TUNNEL_SERVER_RELAY_ENDPOINTS` | 逗号分隔的额外服务端工作中继地址，对应 `tunnel_server_relay_endpoints`。 |
+| `TUNNEL_SERVER_WEB_ENDPOINT` | 网关直连 HTTP/3 的 HTTPS 地址，对应 `tunnel_server_web_endpoint`。 |
+| `TUNNEL_CLIENT_ENDPOINT`、`TUNNEL_CLIENT_WEB_ENDPOINT`、`TUNNEL_CLIENT_RELAY_ENDPOINT(S)` | v0.0.6 兼容别名，仅用于旧部署。新部署请使用 `TUNNEL_SERVER_*`。 |
 
-服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。服务端环境变量通常使用 `TUNNEL_<大写字段名>`，客户端通常使用 `TUNNEL_CLIENT_<大写字段名>`。两端共用下表中的目录变量。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
+服务端和客户端按显式 CLI 参数、环境变量、配置文件、程序默认值的顺序读取启动配置。同一端点的 canonical 键和 v0.0.6 兼容键或环境变量同时出现时会直接拒绝，避免优先级掩盖配置错误。客户端连接的远端服务端入口统一使用 `TUNNEL_SERVER_*`，客户端自身的身份、密钥、证书和本地策略继续使用 `TUNNEL_CLIENT_*`。两端共用下表中的目录变量。映射和访问权限通过管理台配置。客户端连接后接收授权配置。
 
-实际参数以同一制品的 `server run --help`、`client --help` 和 `client run --help` 为准。`includes` 和 `mqtt` 由客户端配置文件解析。`relay_endpoints` 是文件键，对应可重复的 `--relay-alternate-endpoint`。
+实际参数以同一制品的 `server run --help`、`client --help` 和 `client run --help` 为准。`includes` 和 `mqtt` 由客户端配置文件解析。`tunnel_server_relay_endpoints` 是文件键，对应可重复的 `--relay-alternate-endpoint`，旧键 `relay_endpoints` 仍兼容。
 
 ## 数据和日志目录
 

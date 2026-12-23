@@ -8,7 +8,7 @@
 
 ## 客户端连不上怎么排查？
 
-首次领证时核对本机预置的 `root`、登记密钥以及 `web_endpoint`。领证地址必须能直达网关 UDP 监听，默认为 `9650/UDP`，且域名或 IP 须与网关证书 SAN 一致。用证书 ZIP 部署时，核对三份 PEM 和有效期，以及 `web_ca` 或默认的 Tunnel CA 信任。已有身份时先检查 `9651/TCP` 控制地址，再检查工作中继地址。使用 `client --config client.yml verify` 校验本机身份和配置，使用 `client --config client.yml status` 查询正在运行的客户端。 [配置参考](reference.md)
+首次领证时核对本机预置的 `root`、登记密钥以及由 `tunnel_server_endpoint` 推导的 Web 地址。领证地址必须能直达网关 UDP 监听，默认为 `9650/UDP`，且域名或 IP 须与网关证书 SAN 一致。用证书 ZIP 部署时，核对三份 PEM 和有效期，以及 `web_ca` 或默认的 Tunnel CA 信任。已有身份时先检查 `9651/TCP` 控制地址，再检查工作中继地址。使用 `client --config client.yml verify` 校验本机身份和配置，使用 `client --config client.yml status` 查询正在运行的客户端。 [配置参考](reference.md)
 
 ## 客户端在线，映射为什么连不上？
 

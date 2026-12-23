@@ -118,7 +118,7 @@ try {
     const [target, ingress] = ports(node, 2, '127.0.0.1')
     node.write('root.pem', root + '\n')
     configure(node, 'client.yml', {
-      endpoint: `tls://${address(control)}`, web_endpoint: `https://${address(web)}`, relay_endpoint: `tls://${address(relay)}`,
+      tunnel_server_endpoint: `tls://${address(control)}`, tunnel_server_web_endpoint: `https://${address(web)}`, tunnel_server_relay_endpoint: `tls://${address(relay)}`,
       root: node.path('root.pem'), client_key, data_path: node.path('client-data'), log_path: node.path('client-logs'),
     })
     // 参数包含测试目录，以便远端清理只识别此夹具的进程。

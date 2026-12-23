@@ -145,13 +145,13 @@ export async function fixture(work, {
     const relayEndpoints = ['wss', 'ws', 'quic'].map(protocol => protocol + '://' + loopback(relay))
     if (testKcp) relayEndpoints.push('kcp://' + loopback(kcp))
     writeConfig(path, {
-      endpoint: 'tls://' + loopback(control),
-      web_endpoint: directWeb,
+      tunnel_server_endpoint: 'tls://' + loopback(control),
+      tunnel_server_web_endpoint: directWeb,
       ...(localKey ? { root: authorities.root } : {
         certificate: join(cert, 'client.pem'), certificate_key: join(cert, 'client.key'), tunnel_ca: join(cert, 'tunnel-ca.pem'),
       }),
       client_key,
-      ...(!automaticRelay && { relay_endpoint: 'tls://' + loopback(relay), relay_endpoints: relayEndpoints }),
+      ...(!automaticRelay && { tunnel_server_relay_endpoint: 'tls://' + loopback(relay), tunnel_server_relay_endpoints: relayEndpoints }),
       log_level: 'info',
       data_path: identity, log_path: join(directory, 'logs'),
     })

@@ -22,6 +22,9 @@ mod dial_args;
 mod endpoints;
 mod operation_runtime;
 mod relay_args;
+mod relay_config;
+
+pub(crate) use relay_config::RelayConfig;
 
 #[derive(Parser)]
 #[command(about = "xigexb-tunnel 客户端")]
@@ -31,9 +34,12 @@ struct Cli {
     config: Option<PathBuf>,
     #[command(flatten)]
     log: LogArgs,
-    /// 原生控制地址，例如 tls://gateway.example.com，省略端口时使用 9651。
-    #[arg(long, env = "TUNNEL_CLIENT_ENDPOINT")]
-    endpoint: Option<String>,
+    /// 服务端主端点，支持主机、主机:端口或带协议地址，默认协议为 tls。
+    #[arg(long = "server-endpoint", env = "TUNNEL_SERVER_ENDPOINT")]
+    server_endpoint: Option<String>,
+    /// 兼容 v0.0.6 的旧服务端端点变量和 --endpoint 参数。
+    #[arg(long = "endpoint", env = "TUNNEL_CLIENT_ENDPOINT", hide = true)]
+    legacy_endpoint: Option<String>,
     #[arg(skip)]
     mqtt: Option<forward::MqttOptions>,
     /// 客户端主动控制心跳间隔，默认 10 秒。
@@ -61,9 +67,16 @@ struct Cli {
     /// 申请设备证书和更新传输口令使用的客户端密钥。
     #[arg(long, env = "TUNNEL_CLIENT_KEY")]
     client_key: Option<String>,
-    /// 网关直连 HTTP/3 的 HTTPS 领证地址，省略端口时使用 9650/UDP。
-    #[arg(long, env = "TUNNEL_CLIENT_WEB_ENDPOINT")]
-    web_endpoint: Option<String>,
+    /// 服务端 HTTP/3 领证地址，省略时从服务端主端点推导 9650/UDP。
+    #[arg(long = "web-endpoint", env = "TUNNEL_SERVER_WEB_ENDPOINT")]
+    server_web_endpoint: Option<String>,
+    /// 兼容 v0.0.6 的旧领证地址变量。
+    #[arg(
+        long = "client-web-endpoint",
+        env = "TUNNEL_CLIENT_WEB_ENDPOINT",
+        hide = true
+    )]
+    legacy_web_endpoint: Option<String>,
     /// 为出站服务器连接绑定指定的本地源 IP
     #[arg(long)]
     source_ip: Option<IpAddr>,
@@ -95,78 +108,6 @@ enum Command {
     Reload,
     /// 停止设备进程，完成本地资源回收后返回
     Stop,
-}
-
-#[derive(clap::Args)]
-struct RelayConfig {
-    /// 工作中继地址，省略端口时 KCP 使用 9654，其他协议使用 9652。
-    #[arg(long, env = "TUNNEL_CLIENT_RELAY_ENDPOINT")]
-    relay_endpoint: Option<String>,
-    /// 额外工作中继地址，可按协议重复提供，默认端口规则与主中继相同。
-    #[arg(
-        long = "relay-alternate-endpoint",
-        env = "TUNNEL_CLIENT_RELAY_ENDPOINTS",
-        value_delimiter = ','
-    )]
-    relay_endpoints: Vec<String>,
-    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
-    relay_pool_size: u8,
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
-    relay_multiplex: bool,
-    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
-    relay_compression: bool,
-    #[command(flatten)]
-    relay_tuning: relay_args::ClientTuningArgs,
-}
-
-impl RelayConfig {
-    fn resolve(
-        self,
-        config: &identity::Config,
-        mqtt: bool,
-    ) -> Result<Option<forward::RelayOptions>> {
-        if mqtt {
-            ensure!(
-                self.relay_endpoint.is_none()
-                    && self.relay_endpoints.is_empty()
-                    && self.relay_pool_size == 0
-                    && !self.relay_multiplex
-                    && !self.relay_compression,
-                "MQTT 接入不能同时配置直连中继"
-            );
-            return Ok(None);
-        }
-        ensure!(
-            self.relay_pool_size <= forward::MAX_RELAY_POOL_SIZE,
-            "工作连接池不能超过 {} 条",
-            forward::MAX_RELAY_POOL_SIZE
-        );
-        let tuning: forward::RelayClientTuning = self.relay_tuning.into();
-        tuning.validate()?;
-        let relay_endpoints = endpoints::resolve_relay_endpoints(
-            &config.dial,
-            &config.endpoint,
-            None,
-            self.relay_endpoint,
-            self.relay_endpoints,
-        )?;
-        ensure!(
-            relay_endpoints.is_some()
-                || (self.relay_pool_size == 0 && !self.relay_multiplex && !self.relay_compression),
-            "中继连接池、复用和压缩需要配置中继地址"
-        );
-        Ok(relay_endpoints.map(|endpoints| forward::RelayOptions {
-            endpoint: endpoints.primary,
-            additional_endpoints: endpoints.additional,
-            automatic_fallback: endpoints.automatic_fallback,
-            pool_size: self.relay_pool_size,
-            tuning,
-            features: forward::RelayFeatures {
-                multiplex: self.relay_multiplex,
-                compression: self.relay_compression,
-            },
-        }))
-    }
 }
 
 /// 解析设备运行和本机运维命令，并在退出前封存进程日志
@@ -264,14 +205,16 @@ impl Cli {
                 control_heartbeat_secs: self.control_heartbeat_secs,
             });
         }
-        let endpoint =
-            endpoints::control_endpoint(self.endpoint.as_deref().context("请设置服务端地址")?)?;
+        let endpoint = config::control_endpoint_alias(
+            self.server_endpoint.as_deref(),
+            self.legacy_endpoint.as_deref(),
+        )?;
         let client_key = self.client_key.clone().context("请设置客户端密钥")?;
-        let web_endpoint = self
-            .web_endpoint
-            .as_ref()
-            .context("请通过 --web-endpoint、TUNNEL_CLIENT_WEB_ENDPOINT 或配置文件的 web_endpoint 设置网关 HTTP/3 领证地址，默认使用 9650/UDP")?;
-        let web_endpoint = identity::normalize_web_endpoint(web_endpoint)?;
+        let web_endpoint = config::web_endpoint_alias(
+            self.server_web_endpoint.as_deref(),
+            self.legacy_web_endpoint.as_deref(),
+            &endpoint,
+        )?;
         let web_ca = match &self.web_ca {
             Some(path) => Some(
                 tokio::fs::read_to_string(path)

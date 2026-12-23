@@ -231,11 +231,19 @@ async fn export(
             };
             let control = endpoint("tls", port, DEFAULT_CONTROL_PORT)?;
             let web = endpoint("https", web_port, DEFAULT_WEB_PORT)?;
+            let relay = endpoint("tls", endpoints.relay, tunnel_protocol::DEFAULT_RELAY_PORT)?;
+            let quic_port = endpoints.quic.unwrap_or(endpoints.relay);
+            let quic = endpoint("quic", quic_port, tunnel_protocol::DEFAULT_RELAY_PORT)?;
+            let kcp = endpoint(
+                "kcp",
+                endpoints.kcp,
+                tunnel_protocol::relay_protocol::DEFAULT_KCP_RELAY_PORT,
+            )?;
             let encoded_key = serde_json::to_string(key.as_str()).map_err(failure)?;
             let mut files = Files::new(
                 "client.yml",
                 format!(
-                    "endpoint: {control}\nweb_endpoint: {web}\nroot: \"cert/root.pem\"\nclient_key: {encoded_key}\n"
+                    "tunnel_server_endpoint: {control}\ntunnel_server_web_endpoint: {web}\ntunnel_server_relay_endpoint: {relay}\ntunnel_server_relay_endpoints: [{quic}, {kcp}]\nroot: \"cert/root.pem\"\nclient_key: {encoded_key}\n"
                 ),
             );
             files.register(

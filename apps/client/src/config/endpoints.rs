@@ -23,6 +23,10 @@ pub fn resolve_relay_endpoints(
     default: Option<String>,
     additional: Vec<String>,
 ) -> Result<Option<RelayEndpoints>> {
+    let automatic_protocols = default
+        .as_deref()
+        .is_none_or(|endpoint| !endpoint.contains("://"))
+        && additional.is_empty();
     // 自动回退与端口冲突检查必须使用与最终拨号相同的地址。
     let default = default.as_deref().map(relay_endpoint).transpose()?;
     let mut additional = additional
@@ -55,7 +59,10 @@ pub fn resolve_relay_endpoints(
         }
     };
     let Some(primary) = primary else {
-        ensure!(additional.is_empty(), "额外中继需要配置默认 relay_endpoint");
+        ensure!(
+            additional.is_empty(),
+            "额外中继需要配置 tunnel_server_relay_endpoint"
+        );
         return Ok(None);
     };
     let mut supported = RelayProtocols::new(RelayProtocol::from_endpoint(&primary)?);
@@ -69,16 +76,44 @@ pub fn resolve_relay_endpoints(
             ensure_separate_endpoints(gateway, endpoint)?;
         }
     }
-    if !supported.contains(RelayProtocol::Kcp)
-        && let Some(endpoint) = default_kcp_endpoint(dial, control, gateway, &primary)?
-    {
-        additional.push(endpoint);
+    if automatic_protocols {
+        if let Some(endpoint) = default_quic_endpoint(dial, control, gateway, &primary)? {
+            additional.push(endpoint);
+            supported.insert(RelayProtocol::Quic)?;
+        }
+        if !supported.contains(RelayProtocol::Kcp)
+            && let Some(endpoint) = default_kcp_endpoint(dial, control, gateway, &primary)?
+        {
+            additional.push(endpoint);
+            supported.insert(RelayProtocol::Kcp)?;
+        }
     }
     Ok(Some(RelayEndpoints {
         primary,
         additional,
         automatic_fallback,
     }))
+}
+
+fn default_quic_endpoint(
+    dial: &DialConfig,
+    control: &str,
+    gateway: Option<&str>,
+    source: &str,
+) -> Result<Option<String>> {
+    let uri: Uri = source.parse()?;
+    let host = uri.host().context("入口缺少主机")?;
+    // 裸主机带自定义端口时，TLS、QUIC 共用该端口；默认端口仍为 9652。
+    let port = match uri.scheme_str() {
+        Some("kcp") => DEFAULT_RELAY_PORT,
+        _ => uri.port_u16().unwrap_or(DEFAULT_RELAY_PORT),
+    };
+    Ok(automatic_endpoint(
+        dial,
+        control,
+        gateway,
+        endpoint_with_host("quic", host, port)?,
+    ))
 }
 
 fn default_kcp_endpoint(
@@ -89,11 +124,13 @@ fn default_kcp_endpoint(
 ) -> Result<Option<String>> {
     let uri: Uri = source.parse()?;
     let host = uri.host().context("入口缺少主机")?;
+    // 服务端的 KCP 监听独立于 TCP/QUIC 中继，不能根据自定义 relay 端口猜测。
+    let port = DEFAULT_KCP_RELAY_PORT;
     Ok(automatic_endpoint(
         dial,
         control,
         gateway,
-        format!("kcp://{host}:{DEFAULT_KCP_RELAY_PORT}"),
+        endpoint_with_host("kcp", host, port)?,
     ))
 }
 
@@ -113,8 +150,18 @@ fn default_stream_endpoint(
         dial,
         control,
         gateway,
-        format!("{scheme}://{host}:{DEFAULT_RELAY_PORT}"),
+        endpoint_with_host(scheme, host, DEFAULT_RELAY_PORT)?,
     ))
+}
+
+fn endpoint_with_host(scheme: &str, host: &str, port: u16) -> Result<String> {
+    let address = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let authority = server_authority(&address, port).context("中继入口主机无效")?;
+    Ok(format!("{scheme}://{authority}"))
 }
 
 fn automatic_endpoint(
@@ -132,9 +179,7 @@ fn automatic_endpoint(
 
 /// 原生控制入口的默认端口由网关角色决定，包括 WS 和 WSS。
 pub fn control_endpoint(endpoint: &str) -> Result<String> {
-    let (scheme, address) = endpoint
-        .split_once("://")
-        .context("控制入口必须包含协议和主机")?;
+    let (scheme, address) = endpoint.split_once("://").unwrap_or(("tls", endpoint));
     ensure!(
         matches!(scheme, "wss" | "tls" | "tcp" | "ws"),
         "控制入口支持 wss、tls（tcp）和 ws"
@@ -143,10 +188,17 @@ pub fn control_endpoint(endpoint: &str) -> Result<String> {
     Ok(format!("{scheme}://{authority}"))
 }
 
+/// 从控制入口推导默认 HTTP/3 领证地址，允许外部只配置一个服务端主端点。
+pub fn web_endpoint(control: &str) -> Result<String> {
+    let uri: Uri = control.parse().context("服务端控制端点无效")?;
+    let authority = uri.authority().context("服务端控制端点缺少主机")?;
+    let authority = server_authority(authority.host(), tunnel_protocol::DEFAULT_WEB_PORT)
+        .context("服务端领证端点无效")?;
+    Ok(format!("https://{authority}"))
+}
+
 fn relay_endpoint(endpoint: &str) -> Result<String> {
-    let (scheme, address) = endpoint
-        .split_once("://")
-        .context("工作中继必须包含协议和主机")?;
+    let (scheme, address) = endpoint.split_once("://").unwrap_or(("tls", endpoint));
     let default_port = match scheme {
         "kcp" => DEFAULT_KCP_RELAY_PORT,
         "wss" | "tls" | "ws" | "quic" => DEFAULT_RELAY_PORT,

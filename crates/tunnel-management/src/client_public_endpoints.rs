@@ -13,6 +13,8 @@ pub struct ClientPublicEndpoints {
     pub control: u16,
     /// 原生客户端通过 HTTP/3 领证的 UDP 端口。
     pub web: u16,
+    /// TLS 和 QUIC 工作中继共用的公网端口。
+    pub relay: u16,
     /// QUIC 的公网转发端口，未指定时使用所选协议实际启用的监听端口。
     pub quic: Option<u16>,
     /// KCP 工作连接的外部 UDP 端口。
