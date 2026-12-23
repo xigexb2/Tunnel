@@ -4,13 +4,11 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     extract::ConnectInfo,
-    http::{
-        HeaderMap, Request, StatusCode, Version,
-        header::{CONTENT_TYPE, HeaderValue},
-    },
+    http::{HeaderMap, Request, StatusCode, Version, header::HeaderValue},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use std::error::Error as StdError;
 use std::{net::SocketAddr, sync::Arc};
 use tunnel_session::State;
 use tunnel_waf::{Decision, Header, Request as WafRequest, Response as WafResponse};
@@ -47,14 +45,26 @@ async fn inspect_management_request(
     };
     let max_body = engine.limits().max_body_bytes;
     let (parts, body) = request.into_parts();
-    let body = match to_bytes(body, max_body).await {
-        Ok(body) => body,
-        Err(error) => {
-            tracing::debug!(%error, "管理 Web WAF 请求体超过预算");
-            return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response();
+    let body = match tokio::time::timeout(engine.limits().timeout(), to_bytes(body, max_body)).await
+    {
+        Err(_) => {
+            tracing::debug!("管理 Web WAF 请求体读取超时");
+            return StatusCode::REQUEST_TIMEOUT.into_response();
+        }
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => {
+            let status = body_error_status(&error, StatusCode::BAD_REQUEST);
+            tracing::debug!(%error, %status, "管理 Web WAF 请求体读取失败");
+            return status.into_response();
         }
     };
-    let context = RequestContext::new(&parts, body.clone());
+    let context = match RequestContext::new(&parts, body.clone()) {
+        Ok(context) => context,
+        Err(error) => {
+            tracing::debug!(%error, path = %parts.uri.path(), "WAF 请求头含有无法安全转换的字节");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    };
     let mut session = match tokio::task::block_in_place(|| engine.begin(&context.request(None))) {
         Ok(session) => session,
         Err(error) => {
@@ -65,7 +75,7 @@ async fn inspect_management_request(
     match tokio::task::block_in_place(|| session.request_decision()) {
         Ok(Decision::Block(findings)) => {
             tracing::warn!(findings = ?findings, path = %parts.uri.path(), "WAF 已阻断管理请求");
-            session.finish();
+            session.abort();
             return StatusCode::FORBIDDEN.into_response();
         }
         Ok(Decision::Detect(findings)) => {
@@ -79,50 +89,48 @@ async fn inspect_management_request(
     }
     let request = Request::from_parts(parts, Body::from(body));
     let response = next.run(request).await;
-    inspect_management_response(&mut session, max_body, response).await
+    inspect_management_response(
+        &mut session,
+        max_body,
+        engine.limits().timeout(),
+        &context.protocol,
+        response,
+    )
+    .await
 }
 
 async fn inspect_management_response(
     session: &mut tunnel_waf::Session<'_>,
     max_body: usize,
+    body_timeout: std::time::Duration,
+    protocol: &str,
     response: Response,
 ) -> Response {
     let (parts, body) = response.into_parts();
-    if is_streaming(&parts.headers) {
-        let response_headers = headers(&parts.headers);
-        let response_view = WafResponse {
-            status: parts.status.as_u16(),
-            protocol: "HTTP/1.1",
-            headers: &response_headers,
-            body: &[],
-        };
-        return match tokio::task::block_in_place(|| session.inspect_response(response_view)) {
-            Ok(Decision::Block(findings)) => {
-                tracing::warn!(findings = ?findings, "WAF 已阻断管理流式响应");
-                StatusCode::FORBIDDEN.into_response()
-            }
-            Ok(Decision::Detect(findings)) => {
-                tracing::info!(findings = ?findings, "WAF 检测到管理流式响应风险");
-                Response::from_parts(parts, body)
-            }
-            Ok(Decision::Allow) => Response::from_parts(parts, body),
-            Err(error) => {
-                tracing::error!(%error, "管理流式响应 WAF 检查失败");
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
-            }
-        };
-    }
-    let body = match to_bytes(body, max_body).await {
-        Ok(body) => body,
-        Err(error) => {
-            tracing::debug!(%error, "管理 Web WAF 响应体超过预算");
-            return (StatusCode::PAYLOAD_TOO_LARGE, "response body too large").into_response();
+    // 管理 Web 的流式响应也必须进入 response body phase，避免 SSE 等路径绕过规则。
+    // 读取设有总超时和大小上限，保证恶意长连接不会无限占用内存或请求任务。
+    let body = match tokio::time::timeout(body_timeout, to_bytes(body, max_body)).await {
+        Err(_) => {
+            tracing::debug!("管理 Web WAF 响应体读取超时");
+            return StatusCode::GATEWAY_TIMEOUT.into_response();
+        }
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => {
+            let status = body_error_status(&error, StatusCode::BAD_GATEWAY);
+            tracing::debug!(%error, %status, "管理 Web WAF 响应体读取失败");
+            return status.into_response();
         }
     };
-    let response_headers = headers(&parts.headers);
+    let response_headers = match headers(&parts.headers) {
+        Ok(headers) => headers,
+        Err(error) => {
+            tracing::error!(%error, "管理响应头含有无法安全转换的字节");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
     let response_view = WafResponse {
         status: parts.status.as_u16(),
-        protocol: "HTTP/1.1",
+        protocol,
         headers: &response_headers,
         body: &body,
     };
@@ -156,26 +164,26 @@ struct RequestContext {
 }
 
 impl RequestContext {
-    fn new(parts: &axum::http::request::Parts, body: Bytes) -> Self {
+    fn new(parts: &axum::http::request::Parts, body: Bytes) -> anyhow::Result<Self> {
         let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|value| value.0)
             .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
-        Self {
+        Ok(Self {
             method: parts.method.as_str().to_owned(),
             path: parts.uri.path_and_query().map_or_else(
                 || parts.uri.path().to_owned(),
                 |value| value.as_str().to_owned(),
             ),
             protocol: version(parts.version),
-            headers: headers(&parts.headers),
+            headers: headers(&parts.headers)?,
             body,
             remote_addr: peer.ip().to_string(),
             remote_port: peer.port(),
             server_addr: "0.0.0.0".to_owned(),
             server_port: 0,
-        }
+        })
     }
 
     fn request<'a>(&'a self, response: Option<WafResponse<'a>>) -> WafRequest<'a> {
@@ -194,26 +202,27 @@ impl RequestContext {
     }
 }
 
-fn headers(headers: &HeaderMap<HeaderValue>) -> Vec<Header> {
+fn headers(headers: &HeaderMap<HeaderValue>) -> anyhow::Result<Vec<Header>> {
     headers
         .iter()
-        .map(|(name, value)| Header {
-            name: name.as_str().to_owned(),
-            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        .map(|(name, value)| {
+            let value = std::str::from_utf8(value.as_bytes())
+                .map_err(|error| anyhow::anyhow!("HTTP 头部值不是 UTF-8: {error}"))?;
+            Ok(Header {
+                name: name.as_str().to_owned(),
+                value: value.to_owned(),
+            })
         })
         .collect()
 }
 
-fn is_streaming(headers: &HeaderMap<HeaderValue>) -> bool {
-    headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
-        })
+fn body_error_status(error: &axum::Error, read_failure: StatusCode) -> StatusCode {
+    if StdError::source(error).is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
+    {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        read_failure
+    }
 }
 
 fn version(value: Version) -> String {
