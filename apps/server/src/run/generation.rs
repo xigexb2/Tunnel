@@ -275,10 +275,8 @@ pub(super) async fn run(
             .layer(axum::Extension(public_endpoints.clone()))
             .layer(axum::Extension(token.status()))
             .layer(axum::Extension(material_rotation.clone()));
-    let enrollment_router = tunnel_management::apply_management_layer(
-        super::enrollment::router(state.clone(), token.clone()),
-        state.clone(),
-    );
+    // 设备初始领证不是管理 Web，不继承管理 Web WAF 规则，避免规则误伤新客户端入网。
+    let enrollment_router = super::enrollment::router(state.clone(), token.clone());
     let management_router = management::apply_settings(management_router, &state).await?;
     let management_router =
         tunnel_management::apply_management_layer(management_router, state.clone());

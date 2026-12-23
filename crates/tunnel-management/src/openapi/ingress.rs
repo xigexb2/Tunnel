@@ -233,7 +233,7 @@ fn public_schemas(schemas: &mut Value) {
         json!({
             "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
             "provider":reference("MappingProvider"),"target":target,"enabled":{"type":"boolean"},
-            "waf_enabled":{"anyOf":[{"type":"boolean"},{"type":"null"}],"description":"仅 HTTP/HTTPS 终止路由使用。省略时继承服务端 WAF 开关，true 强制开启，false 强制关闭。"},
+            "waf_enabled":{"anyOf":[{"type":"boolean"},{"type":"null"}],"description":"仅服务端终止的 HTTP 路由使用。省略时继承所属客户端 WAF 开关，true 强制开启，false 强制关闭。"},
             "ingress_id":uuid_schema(),
             "port":{"type":"integer","minimum":1,"maximum":65535,"description":"WS/WSS 路径使用所属入口的业务端口。"},
             "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理、HTTPS 透传和 TCPMUX 必须从端口池选择监听端口。可复用同一个 TCP 端口。"},

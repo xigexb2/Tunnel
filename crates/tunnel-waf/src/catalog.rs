@@ -1,0 +1,263 @@
+//! WAF 规则库及作用域关联模型。
+
+use crate::{Limits, WafMode};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_RULES: usize = 512;
+const MAX_BINDINGS: usize = 4096;
+const MAX_CLIENTS: usize = 2048;
+const MAX_RULE_BYTES: usize = 4 * 1024 * 1024;
+/// 规则库在任意作用域组合后都必须能由引擎一次性编译。
+const MAX_TOTAL_RULE_BYTES: usize = 16 * 1024 * 1024;
+
+/// 规则库中的一条独立 SecLang 规则。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WafRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    pub seclang: String,
+}
+
+/// 规则可关联的运行作用域。
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(tag = "kind", content = "target", rename_all = "snake_case")]
+pub enum WafScope {
+    Global,
+    Client(String),
+    Mapping(String),
+    Management,
+}
+
+/// 规则与作用域之间的可撤销关联。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WafBinding {
+    pub rule_id: String,
+    pub scope: WafScope,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+/// 持久化的 WAF 规则库和入口开关。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WafCatalog {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub management_enabled: bool,
+    #[serde(default)]
+    pub mode: WafMode,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub rules: Vec<WafRule>,
+    #[serde(default)]
+    pub bindings: Vec<WafBinding>,
+    /// 客户端开关。缺省为 false，业务默认继承所属客户端的关闭状态。
+    #[serde(default)]
+    pub clients: BTreeMap<String, bool>,
+    /// 仅用于从 0.0.6 旧全局策略迁移，显式新配置仍按客户端默认关闭。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_route_fallback: bool,
+}
+
+impl Default for WafCatalog {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            management_enabled: false,
+            mode: WafMode::Block,
+            limits: Limits::default(),
+            rules: Vec::new(),
+            bindings: Vec::new(),
+            clients: BTreeMap::new(),
+            legacy_route_fallback: false,
+        }
+    }
+}
+
+impl WafCatalog {
+    /// 校验规则库大小、标识唯一性及所有关联目标。
+    pub fn validate(&self) -> Result<()> {
+        self.limits.validate()?;
+        ensure!(self.rules.len() <= MAX_RULES, "WAF 规则数量超过上限");
+        ensure!(
+            self.bindings.len() <= MAX_BINDINGS,
+            "WAF 规则关联数量超过上限"
+        );
+        ensure!(
+            self.clients.len() <= MAX_CLIENTS,
+            "WAF 客户端开关数量超过上限"
+        );
+        let mut ids = BTreeSet::new();
+        let mut total_rule_bytes = 0usize;
+        for rule in &self.rules {
+            ensure!(valid_id(&rule.id), "WAF 规则标识无效");
+            ensure!(
+                !rule.name.trim().is_empty() && rule.name.len() <= 160,
+                "WAF 规则名称无效"
+            );
+            ensure!(rule.seclang.len() <= MAX_RULE_BYTES, "WAF 单条规则过大");
+            total_rule_bytes = total_rule_bytes
+                .checked_add(rule.seclang.len())
+                .and_then(|size| size.checked_add(1))
+                .ok_or_else(|| anyhow::anyhow!("WAF 规则总大小计算溢出"))?;
+            ensure!(ids.insert(rule.id.clone()), "WAF 规则标识重复");
+        }
+        ensure!(
+            total_rule_bytes <= MAX_TOTAL_RULE_BYTES,
+            "WAF 规则总大小超过上限"
+        );
+        let mut bindings = BTreeSet::new();
+        for binding in &self.bindings {
+            ensure!(ids.contains(&binding.rule_id), "WAF 规则关联引用不存在");
+            validate_scope(&binding.scope)?;
+            ensure!(
+                bindings.insert((binding.rule_id.clone(), binding.scope.clone())),
+                "WAF 规则与同一作用域的关联重复"
+            );
+        }
+        for client in self.clients.keys() {
+            ensure!(valid_id(client), "WAF 客户端标识无效");
+        }
+        Ok(())
+    }
+
+    /// 计算业务路由是否启用 WAF。映射覆盖优先，缺少客户端配置时默认关闭。
+    pub fn route_enabled(
+        &self,
+        provider: &str,
+        mapping: &str,
+        override_value: Option<bool>,
+    ) -> bool {
+        override_value.unwrap_or_else(|| {
+            self.clients
+                .get(provider)
+                .copied()
+                .unwrap_or(self.legacy_route_fallback && self.enabled)
+        }) && !mapping.is_empty()
+    }
+
+    /// 计算管理台应使用的规则文本。全局规则只有在全局作用域开启时才加入。
+    pub fn management_seclang(&self) -> Option<String> {
+        if !self.management_enabled {
+            return None;
+        }
+        let mut scopes = Vec::with_capacity(2);
+        if self.enabled {
+            scopes.push(WafScope::Global);
+        }
+        scopes.push(WafScope::Management);
+        Some(self.compose(scopes))
+    }
+
+    /// 计算业务路由应使用的规则文本。
+    pub fn route_seclang(
+        &self,
+        provider: &str,
+        mapping: &str,
+        override_value: Option<bool>,
+    ) -> Option<String> {
+        if !self.route_enabled(provider, mapping, override_value) {
+            return None;
+        }
+        let client_enabled = self.clients.get(provider).copied().unwrap_or(false);
+        let mut scopes = Vec::new();
+        if self.enabled {
+            scopes.push(WafScope::Global);
+        }
+        if client_enabled {
+            scopes.push(WafScope::Client(provider.to_owned()));
+        }
+        scopes.push(WafScope::Mapping(mapping.to_owned()));
+        Some(self.compose(scopes))
+    }
+
+    fn compose<I>(&self, scopes: I) -> String
+    where
+        I: IntoIterator<Item = WafScope>,
+    {
+        let mut used = BTreeSet::new();
+        let mut text = String::new();
+        // 作用域顺序固定为调用方传入的顺序，同一作用域内保留绑定数组顺序。
+        // SecLang 规则可能通过阶段和链式动作相互影响，不能用集合迭代顺序替代配置顺序。
+        for scope in scopes.into_iter().take(256) {
+            for binding in self
+                .bindings
+                .iter()
+                .filter(|binding| binding.enabled && binding.scope == scope)
+            {
+                if !used.insert(binding.rule_id.clone()) {
+                    continue;
+                }
+                if let Some(rule) = self
+                    .rules
+                    .iter()
+                    .find(|rule| rule.enabled && rule.id == binding.rule_id)
+                {
+                    text.push_str(&rule.seclang);
+                    text.push('\n');
+                }
+            }
+        }
+        text
+    }
+
+    /// 返回提交前需要预编译的代表性作用域组合。
+    pub fn validation_seclang(&self) -> Vec<String> {
+        let mut texts = Vec::new();
+        let all = self
+            .rules
+            .iter()
+            .filter(|rule| rule.enabled)
+            .map(|rule| rule.seclang.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !all.trim().is_empty() {
+            texts.push(all);
+        }
+        if self.enabled {
+            texts.push(self.compose([WafScope::Global]));
+        }
+        if self.management_enabled {
+            texts.push(self.management_seclang().unwrap_or_default());
+        }
+        let scopes = self
+            .bindings
+            .iter()
+            .map(|binding| binding.scope.clone())
+            .collect::<BTreeSet<_>>();
+        for scope in scopes {
+            let text = self.compose([scope]);
+            if !text.trim().is_empty() {
+                texts.push(text);
+            }
+        }
+        texts
+    }
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn validate_scope(scope: &WafScope) -> Result<()> {
+    if let WafScope::Client(value) | WafScope::Mapping(value) = scope {
+        ensure!(valid_id(value), "WAF 作用域标识无效");
+    }
+    Ok(())
+}

@@ -38,7 +38,7 @@
 
 进程内引擎使用 ModSecurity SecLang 编译和事务阶段。Tunnel 负责策略生命周期、上下文转换、请求/响应体有界缓冲和故障策略。持久集合由引擎在主进程内管理，支持 `initcol`、`expirevar` 以及 IP、SESSION、USER、GLOBAL、RESOURCE 集合的 TTL 清理。Lua `exec` 和 `SecRuleScript` 在策略加载时编译，匹配时执行脚本的 `main` 函数，语法或运行错误会写入 ModSecurity 调试日志而不会使主进程崩溃。脚本路径按 ModSecurity 规则中的路径解析，部署时应把脚本文件置于受保护的服务目录。策略编译失败时保留旧的有效引擎，不会静默启用不完整规则。
 
-管理 API 的 `PUT /api/v1/waf/policy` 接受完整 SecLang 文本、检测或阻断模式和资源预算，同时提供 `enabled` 与 `management_enabled` 两个入口开关。`enabled` 是公网 HTTP/HTTPS 终止路由的默认值，单条 `PublicRouteConfig.waf_enabled` 可以省略以继承默认值、设为 `true` 强制启用或设为 `false` 强制关闭。`management_enabled` 控制 Tunnel 自身管理 TCP 和 HTTP/3 Web。关闭入口只跳过检查，规则仍然保留并可随时重新启用。HTTPS 透传、TCPMUX、WS/WSS 和原生 TCP/UDP 不会被 HTTP WAF 检查，因为这些入口没有在 Tunnel 内终止可解析的 HTTP 消息。
+管理 API 的 `PUT /api/v1/waf/policy` 接受完整 SecLang 文本、检测或阻断模式和资源预算，同时提供 `enabled` 与 `management_enabled` 两个入口开关。新规则库的两个开关默认关闭。规则库接口 `PUT /api/v1/waf/catalog` 以全量对象替换独立规则文本和作用域绑定，规则可分别关联 `global`、`client`、`mapping` 或 `management`。客户端开关默认关闭，单条 `PublicRouteConfig.waf_enabled` 省略时继承所属客户端开关，显式值可以覆盖客户端默认。业务开启后，按全局、客户端、业务的稳定顺序组合规则。`management_enabled` 只控制 Tunnel 管理 TCP Web，设备初始领证 HTTP/3 不进入管理 WAF。读取 0.0.6 旧 `policy` 记录时，为保持升级前行为，缺失的旧 `enabled` 按已启用迁移，并设置兼容回退标记。关闭入口只跳过检查，规则仍然保留并可随时重新启用。规则库写入和 SecLang 编译仅允许管理员，失败时保留旧配置。HTTPS 透传、TCPMUX、WS/WSS 和原生 TCP/UDP 不会被 HTTP WAF 检查，因为这些入口没有在 Tunnel 内终止可解析的 HTTP 消息。
 
 ## Web 终端
 

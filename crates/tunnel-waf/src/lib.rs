@@ -10,18 +10,22 @@ use modsecurity::{ModSecurity, RuleMessage, Rules, RulesBuilder};
 // 直接声明 PCRE2 依赖，确保最终 server 链接时保留正则引擎的原生库。
 use pcre2_sys as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc, time::Duration};
 
+mod catalog;
+mod policy;
 mod transaction;
+pub use catalog::{WafBinding, WafCatalog, WafRule, WafScope};
+use policy::{baseline, digest_policy, enforced_settings};
 pub use transaction::Session;
 
 /// WAF 的运行模式。
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum WafMode {
     /// 记录匹配结果但不执行阻断动作。
     Detect,
     /// 执行 SecLang 的阻断动作。
+    #[default]
     Block,
 }
 
@@ -76,21 +80,16 @@ pub struct WafPolicy {
 
 /// WAF 策略的持久运行开关。
 ///
-/// `enabled` 控制未设置路由覆盖的公网 HTTP 路由，
-/// `management_enabled` 控制服务端管理台。规则本身仍由 `policy` 共享，
-/// 这样可以在不重新编译规则的情况下切换两个入口范围。
+/// 兼容旧版持久化记录的运行开关。新配置统一由 `WafCatalog` 管理，
+/// 业务路由还会继承客户端开关，缺失字段按全关闭恢复。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct WafRuntimePolicy {
-    #[serde(default = "default_enabled")]
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub management_enabled: bool,
     #[serde(flatten)]
     pub policy: WafPolicy,
-}
-
-fn default_enabled() -> bool {
-    true
 }
 
 /// HTTP 头部字段。保留重复字段，避免破坏 Cookie 和安全策略语义。
@@ -284,32 +283,6 @@ impl Engine {
     }
 }
 
-/// 固定主进程的请求和响应访问能力，避免策略缺少全阶段配置。
-fn baseline(limits: &Limits) -> String {
-    format!(
-        "SecRequestBodyAccess On\nSecResponseBodyAccess On\nSecRequestBodyLimit {}\nSecRequestBodyLimitAction ProcessPartial\nSecResponseBodyLimit {}\nSecResponseBodyLimitAction ProcessPartial\n",
-        limits.max_body_bytes, limits.max_body_bytes
-    )
-}
-
-fn enforced_settings(mode: WafMode, limits: &Limits, data_dir: Option<&Path>) -> String {
-    let engine = match mode {
-        WafMode::Detect => "DetectionOnly",
-        WafMode::Block => "On",
-    };
-    let mut settings = format!(
-        "SecRuleEngine {engine}\nSecRequestBodyAccess On\nSecResponseBodyAccess On\nSecRequestBodyLimit {}\nSecRequestBodyLimitAction ProcessPartial\nSecResponseBodyLimit {}\nSecResponseBodyLimitAction ProcessPartial\n",
-        limits.max_body_bytes, limits.max_body_bytes
-    );
-    if let Some(data_dir) = data_dir {
-        let path = data_dir.to_string_lossy();
-        settings.push_str("SecDataDir ");
-        settings.push_str(&path);
-        settings.push('\n');
-    }
-    settings
-}
-
 fn http_version(protocol: &str) -> &str {
     let version = protocol.strip_prefix("HTTP/").unwrap_or(protocol);
     if version.is_empty() { "1.1" } else { version }
@@ -366,10 +339,4 @@ fn header_bytes(headers: &[Header]) -> Result<usize> {
                 .and_then(|value| value.checked_add(4))
         })
         .ok_or_else(|| anyhow::anyhow!("WAF 请求头预算计算溢出"))
-}
-
-fn digest_policy(policy: &WafPolicy) -> Result<String> {
-    let bytes = serde_json::to_vec(policy).context("编码 WAF 策略摘要失败")?;
-    let digest = Sha256::digest(bytes);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }

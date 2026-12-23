@@ -30,6 +30,7 @@ pub mod metrics;
 pub mod mqtt_runtime;
 pub mod notification_metrics;
 mod visitor_ports;
+mod waf_runtime;
 pub use managed_visitors::{VisitorLease, VisitorLife};
 mod p2p;
 mod route_lifecycle;
@@ -50,6 +51,7 @@ pub use route_lifecycle::{RouteUse, VisitorRoute};
 pub use route_quota::RouteQuota;
 pub use snapshot::{SnapshotError, SnapshotExchange};
 pub use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
+use tunnel_waf::{Engine as WafEngine, WafCatalog};
 pub use visitor_ports::{VisitorPortError, VisitorPortExchange};
 pub use work::{Bound, Control, Pending, ResourceSample, ResourceWindow, matches_provider};
 
@@ -117,12 +119,16 @@ pub struct State {
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
     pub notification_metrics: notification_metrics::NotificationMetrics,
-    /// 已终止公网 HTTP 入口共享的 WAF 策略，修改通过管理 API 原子替换。
-    pub waf: Arc<RwLock<Option<Arc<tunnel_waf::Engine>>>>,
-    /// 公网 HTTP 路由在没有显式覆盖时是否执行 WAF。
-    pub waf_enabled: AtomicBool,
-    /// 管理台 TCP/HTTP3 入口是否执行同一套 WAF 规则。
-    pub management_waf_enabled: AtomicBool,
+    /// WAF 规则库及入口作用域开关。
+    pub waf_catalog: Arc<std::sync::RwLock<WafCatalog>>,
+    /// 按业务作用域缓存已编译的主进程内 WAF 引擎。
+    pub waf_engines: Arc<std::sync::RwLock<HashMap<String, Arc<WafEngine>>>>,
+    /// WAF 规则库的单调代次，防止旧编译任务回写新配置缓存。
+    pub waf_revision: AtomicU64,
+    /// 串行化 WAF 规则库的校验、持久化和内存替换。
+    pub waf_update_gate: Mutex<()>,
+    /// 限制规则编译任务并发，避免大量未缓存路由耗尽 blocking 线程。
+    pub waf_compile_gate: Arc<tokio::sync::Semaphore>,
     /// WAF 持久集合目录，生产服务端将其绑定到数据目录下的 waf 子目录。
     pub waf_data_dir: Option<std::path::PathBuf>,
     device_uses: device_uses::DeviceUses,
@@ -163,9 +169,11 @@ impl State {
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),
             notification_metrics: notification_metrics::NotificationMetrics::default(),
-            waf: Arc::new(RwLock::new(None)),
-            waf_enabled: AtomicBool::new(false),
-            management_waf_enabled: AtomicBool::new(false),
+            waf_catalog: Arc::new(std::sync::RwLock::new(WafCatalog::default())),
+            waf_engines: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            waf_revision: AtomicU64::new(0),
+            waf_update_gate: Mutex::new(()),
+            waf_compile_gate: Arc::new(tokio::sync::Semaphore::new(2)),
             waf_data_dir: None,
             device_uses: device_uses::DeviceUses::default(),
             provider_bandwidth: RwLock::default(),
@@ -183,6 +191,29 @@ impl State {
         let mut state = Self::new(db, issuer);
         state.waf_data_dir = Some(data_dir.join("waf"));
         state
+    }
+
+    /// 按公网路由的客户端和路由覆盖取得编译好的 WAF 引擎。
+    pub async fn waf_engine_for_route(
+        &self,
+        route: &tunnel_storage::PublicRoute,
+    ) -> anyhow::Result<Option<Arc<WafEngine>>> {
+        waf_runtime::engine_for_route(self, route).await
+    }
+
+    /// 取得管理 Web 的专用 WAF 引擎。
+    pub async fn waf_engine_for_management(&self) -> anyhow::Result<Option<Arc<WafEngine>>> {
+        waf_runtime::engine_for_management(self).await
+    }
+
+    /// 在写入数据库前校验规则库能由主进程引擎编译。
+    pub async fn validate_waf_catalog(&self, catalog: &WafCatalog) -> anyhow::Result<()> {
+        waf_runtime::validate_catalog(self, catalog).await
+    }
+
+    /// 原子替换规则库并清空旧作用域引擎缓存。
+    pub fn replace_waf_catalog(&self, catalog: WafCatalog) -> anyhow::Result<()> {
+        waf_runtime::replace_catalog(self, catalog)
     }
 
     /// 票据锁只保护内存索引，不跨异步等待。

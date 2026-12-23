@@ -1,35 +1,27 @@
-//! WAF 策略、入口开关和管理 Web 请求检查。
+//! WAF 规则库、作用域开关和运行状态持久化接口。
 
 use crate::{Api, ApiError, auth, write_guard};
 use anyhow::Context;
 use axum::{
     Json, Router,
-    body::{Body, Bytes, to_bytes},
-    extract::{ConnectInfo, State as AppState},
-    http::{HeaderMap, Request, StatusCode, Version, header::HeaderValue},
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::get,
+    extract::State as AppState,
+    http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{
-    net::SocketAddr,
-    sync::{Arc, atomic::Ordering},
-};
+use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_waf::{
-    Decision, Engine, Header, Limits, Request as WafRequest, Response as WafResponse, WafMode,
-    WafPolicy, WafRuntimePolicy,
-};
+use tunnel_storage::Account;
+use tunnel_waf::{Limits, WafBinding, WafCatalog, WafMode, WafRule};
 
 const WAF_RUNTIME_NAMESPACE: &str = "tunnel_waf";
 const WAF_POLICY_RUNTIME_KEY: &str = "policy";
+const LEGACY_RULE_ID: &str = "__legacy_global__";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+struct PolicyInput {
     mode: WafMode,
     limits: Limits,
     seclang: String,
@@ -39,301 +31,223 @@ struct Input {
     management_enabled: Option<bool>,
 }
 
-pub(super) fn router() -> Router<Arc<State>> {
-    Router::new().route("/api/v1/waf/policy", get(read).put(update))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogInput {
+    enabled: bool,
+    management_enabled: bool,
+    mode: WafMode,
+    limits: Limits,
+    rules: Vec<WafRule>,
+    bindings: Vec<WafBinding>,
+    clients: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    legacy_route_fallback: bool,
 }
 
-/// 在管理台 TCP 和 HTTP/3 路由前挂载 WAF。策略开关关闭时完全跳过读写体。
-pub fn apply_management_layer(router: Router, state: Arc<State>) -> Router {
-    router.layer(middleware::from_fn(
-        move |request: Request<Body>, next: Next| {
-            let state = Arc::clone(&state);
-            async move { inspect_management_request(state, request, next).await }
-        },
-    ))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyPolicyInput {
+    mode: WafMode,
+    limits: Limits,
+    seclang: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    management_enabled: Option<bool>,
+}
+
+impl From<CatalogInput> for WafCatalog {
+    fn from(input: CatalogInput) -> Self {
+        Self {
+            enabled: input.enabled,
+            management_enabled: input.management_enabled,
+            mode: input.mode,
+            limits: input.limits,
+            rules: input.rules,
+            bindings: input.bindings,
+            clients: input.clients,
+            legacy_route_fallback: input.legacy_route_fallback,
+        }
+    }
+}
+
+pub(super) fn router() -> Router<Arc<State>> {
+    Router::new()
+        .route("/api/v1/waf/policy", axum::routing::get(read).put(update))
+        .route(
+            "/api/v1/waf/catalog",
+            axum::routing::get(read_catalog).put(update_catalog),
+        )
 }
 
 async fn read(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let _account = auth(&state, &headers, Permission::Read).await?;
-    let enabled = state.waf_enabled.load(Ordering::Acquire);
-    let management_enabled = state.management_waf_enabled.load(Ordering::Acquire);
-    let policy = state.waf.read().await.clone();
-    Ok(Json(json_policy(policy, enabled, management_enabled)))
+    let catalog = current_catalog(&state);
+    Ok(Json(json_policy(&catalog)))
 }
 
 async fn update(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
-    Json(input): Json<Input>,
+    Json(input): Json<PolicyInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let _account = auth(&state, &headers, Permission::Configure).await?;
-    let has_policy = state.waf.read().await.is_some();
-    let enabled = input.enabled.unwrap_or(if has_policy {
-        state.waf_enabled.load(Ordering::Acquire)
-    } else {
-        true
-    });
-    let management_enabled = input
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    require_admin(&account)?;
+    let _guard = state.waf_update_gate.lock().await;
+    let mut catalog = current_catalog(&state);
+    catalog.enabled = input.enabled.unwrap_or(catalog.enabled);
+    catalog.management_enabled = input
         .management_enabled
-        .unwrap_or_else(|| state.management_waf_enabled.load(Ordering::Acquire));
-    let mode = input.mode;
-    let limits = input.limits.clone();
-    let seclang = input.seclang.clone();
-    let engine = match state.waf_data_dir.as_deref() {
-        Some(data_dir) => {
-            Engine::new_with_data_dir(mode, limits.clone(), seclang.clone(), data_dir)
-        }
-        None => Engine::new(mode, limits.clone(), seclang.clone()),
-    }
-    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "WAF 策略无效"))?;
-    let policy = WafRuntimePolicy {
-        enabled,
-        management_enabled,
-        policy: WafPolicy {
-            mode,
-            limits,
-            seclang,
-        },
-    };
-    let encoded = serde_json::to_vec(&policy).map_err(|error| {
-        tracing::error!(%error, "WAF 策略编码失败");
-        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 策略持久化失败")
-    })?;
-    // 持有同一把写锁串行化数据库和内存替换，避免并发更新后开关与规则代次不一致。
-    let mut current = state.waf.write().await;
-    state
-        .db
-        .set_runtime_value(WAF_RUNTIME_NAMESPACE, WAF_POLICY_RUNTIME_KEY, &encoded)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "WAF 策略写入运行状态失败");
-            ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 策略持久化失败")
-        })?;
-    *current = Some(Arc::new(engine));
-    state.waf_enabled.store(enabled, Ordering::Release);
-    state
-        .management_waf_enabled
-        .store(management_enabled, Ordering::Release);
-    state
-        .history
-        .operation("system", "/waf/policy", "waf_policy_saved", "success");
-    Ok(Json(json_policy(
-        current.clone(),
-        enabled,
-        management_enabled,
-    )))
+        .unwrap_or(catalog.management_enabled);
+    catalog.mode = input.mode;
+    catalog.limits = input.limits;
+    replace_legacy_global_rule(&mut catalog, input.seclang);
+    save_catalog(&state, catalog.clone(), "/waf/policy", "waf_policy_saved").await?;
+    Ok(Json(json_policy(&catalog)))
 }
 
-/// 从运行状态恢复已保存的 WAF 策略。
-///
-/// 旧版本只保存 mode、limits、seclang。缺失的 enabled 按旧行为恢复为 true，
-/// 管理台开关按安全默认值 false 处理。
-pub async fn restore_waf_policy(state: &Arc<State>) -> anyhow::Result<()> {
-    let Some(encoded) = state
-        .db
-        .runtime_value(WAF_RUNTIME_NAMESPACE, WAF_POLICY_RUNTIME_KEY)
-        .await?
-    else {
-        return Ok(());
-    };
-    let policy: WafRuntimePolicy =
-        serde_json::from_slice(&encoded).context("解析持久化 WAF 策略失败")?;
-    let engine = match state.waf_data_dir.as_deref() {
-        Some(data_dir) => Engine::new_with_data_dir(
-            policy.policy.mode,
-            policy.policy.limits.clone(),
-            policy.policy.seclang.clone(),
-            data_dir,
-        ),
-        None => Engine::new(
-            policy.policy.mode,
-            policy.policy.limits.clone(),
-            policy.policy.seclang.clone(),
-        ),
-    }
-    .context("重新编译持久化 WAF 策略失败")?;
-    *state.waf.write().await = Some(Arc::new(engine));
-    state.waf_enabled.store(policy.enabled, Ordering::Release);
+async fn read_catalog(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    require_admin(&account)?;
+    Ok(Json(json!(current_catalog(&state))))
+}
+
+async fn update_catalog(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Json(input): Json<CatalogInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
+    require_admin(&account)?;
+    let _guard = state.waf_update_gate.lock().await;
+    let catalog: WafCatalog = input.into();
+    save_catalog(&state, catalog.clone(), "/waf/catalog", "waf_catalog_saved").await?;
+    Ok(Json(json!(catalog)))
+}
+
+async fn save_catalog(
+    state: &Arc<State>,
+    catalog: WafCatalog,
+    operation_path: &str,
+    operation_name: &'static str,
+) -> Result<(), ApiError> {
     state
-        .management_waf_enabled
-        .store(policy.management_enabled, Ordering::Release);
+        .validate_waf_catalog(&catalog)
+        .await
+        .map_err(|error| {
+            tracing::debug!(%error, "WAF 规则库校验或编译失败");
+            ApiError(StatusCode::BAD_REQUEST, "WAF 规则库无效")
+        })?;
+    let encoded = serde_json::to_vec(&catalog).map_err(|error| {
+        tracing::error!(%error, "WAF 规则库编码失败");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库持久化失败")
+    })?;
+    state
+        .db
+        .set_runtime_value(WAF_RUNTIME_NAMESPACE, "catalog", &encoded)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "WAF 规则库写入运行状态失败");
+            ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库持久化失败")
+        })?;
+    state
+        .replace_waf_catalog(catalog.clone())
+        .map_err(|error| {
+            tracing::error!(%error, "WAF 规则库替换失败");
+            ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库替换失败")
+        })?;
+    state
+        .history
+        .operation("system", operation_path, operation_name, "success");
     Ok(())
 }
 
-fn json_policy(
-    engine: Option<Arc<Engine>>,
-    enabled: bool,
-    management_enabled: bool,
-) -> serde_json::Value {
-    engine.map_or_else(
-        || json!({"enabled": false, "management_enabled": false}),
-        |engine| {
-            json!({
-                "enabled": enabled,
-                "management_enabled": management_enabled,
-                "mode": engine.mode(),
-                "limits": engine.limits(),
-                "seclang": engine.seclang()
-            })
-        },
-    )
-}
-
-async fn inspect_management_request(
-    state: Arc<State>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    // 策略更新接口始终保留，避免一条误写规则把管理员锁在无法关闭 WAF 的状态。
-    if request.uri().path() == "/api/v1/waf/policy"
-        || !state.management_waf_enabled.load(Ordering::Acquire)
+/// 从运行状态恢复当前规则库，兼容上一版的单策略记录。
+pub async fn restore_waf_policy(state: &Arc<State>) -> anyhow::Result<()> {
+    let catalog = if let Some(encoded) = state
+        .db
+        .runtime_value(WAF_RUNTIME_NAMESPACE, "catalog")
+        .await?
     {
-        return next.run(request).await;
-    }
-    let Some(engine) = state.waf.read().await.clone() else {
-        return next.run(request).await;
+        serde_json::from_slice(&encoded).context("解析 WAF 规则库失败")?
+    } else if let Some(encoded) = state
+        .db
+        .runtime_value(WAF_RUNTIME_NAMESPACE, WAF_POLICY_RUNTIME_KEY)
+        .await?
+    {
+        let policy: LegacyPolicyInput =
+            serde_json::from_slice(&encoded).context("解析旧 WAF 策略失败")?;
+        let mut catalog = WafCatalog {
+            enabled: policy.enabled.unwrap_or(true),
+            management_enabled: policy.management_enabled.unwrap_or(false),
+            mode: policy.mode,
+            limits: policy.limits,
+            legacy_route_fallback: policy.enabled.unwrap_or(true),
+            ..WafCatalog::default()
+        };
+        replace_legacy_global_rule(&mut catalog, policy.seclang);
+        catalog
+    } else {
+        return Ok(());
     };
-    let max_body = engine.limits().max_body_bytes;
-    let (parts, body) = request.into_parts();
-    let body = match to_bytes(body, max_body).await {
-        Ok(body) => body,
-        Err(error) => {
-            tracing::debug!(%error, "管理 Web WAF 请求体超过预算");
-            return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response();
-        }
-    };
-    let context = RequestContext::new(&parts, body.clone());
-    match inspect_request(&engine, &context) {
-        Ok(Decision::Block(findings)) => {
-            tracing::warn!(findings = ?findings, path = %parts.uri.path(), "WAF 已阻断管理请求");
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        Ok(Decision::Detect(findings)) => {
-            tracing::info!(findings = ?findings, path = %parts.uri.path(), "WAF 检测到管理请求风险");
-        }
-        Ok(Decision::Allow) => {}
-        Err(error) => {
-            tracing::error!(%error, path = %parts.uri.path(), "管理请求 WAF 检查失败");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    }
-    let request = Request::from_parts(parts, Body::from(body));
-    let response = next.run(request).await;
-    inspect_management_response(&engine, &context, response).await
+    state.validate_waf_catalog(&catalog).await?;
+    state.replace_waf_catalog(catalog)?;
+    Ok(())
 }
 
-async fn inspect_management_response(
-    engine: &Engine,
-    context: &RequestContext,
-    response: Response,
-) -> Response {
-    let (parts, body) = response.into_parts();
-    let body = match to_bytes(body, engine.limits().max_body_bytes).await {
-        Ok(body) => body,
-        Err(error) => {
-            tracing::debug!(%error, "管理 Web WAF 响应体超过预算");
-            return (StatusCode::PAYLOAD_TOO_LARGE, "response body too large").into_response();
-        }
-    };
-    let response_headers = headers(&parts.headers);
-    let response_view = WafResponse {
-        status: parts.status.as_u16(),
-        protocol: "HTTP/1.1",
-        headers: &response_headers,
-        body: &body,
-    };
-    let request = context.request(Some(response_view));
-    match engine.inspect(request) {
-        Ok(Decision::Block(findings)) => {
-            tracing::warn!(findings = ?findings, "WAF 已阻断管理响应");
-            StatusCode::FORBIDDEN.into_response()
-        }
-        Ok(Decision::Detect(findings)) => {
-            tracing::info!(findings = ?findings, "WAF 检测到管理响应风险");
-            Response::from_parts(parts, Body::from(body))
-        }
-        Ok(Decision::Allow) => Response::from_parts(parts, Body::from(body)),
-        Err(error) => {
-            tracing::error!(%error, "管理响应 WAF 检查失败");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
+fn current_catalog(state: &State) -> WafCatalog {
+    state
+        .waf_catalog
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
-struct RequestContext {
-    method: String,
-    path: String,
-    protocol: String,
-    headers: Vec<Header>,
-    body: Bytes,
-    remote_addr: String,
-    remote_port: u16,
-    server_addr: String,
-    server_port: u16,
-}
-
-impl RequestContext {
-    fn new(parts: &axum::http::request::Parts, body: Bytes) -> Self {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|value| value.0)
-            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
-        Self {
-            method: parts.method.as_str().to_owned(),
-            path: parts.uri.path_and_query().map_or_else(
-                || parts.uri.path().to_owned(),
-                |value| value.as_str().to_owned(),
-            ),
-            protocol: version(parts.version),
-            headers: headers(&parts.headers),
-            body,
-            remote_addr: peer.ip().to_string(),
-            remote_port: peer.port(),
-            server_addr: "0.0.0.0".to_owned(),
-            server_port: 0,
-        }
-    }
-
-    fn request<'a>(&'a self, response: Option<WafResponse<'a>>) -> WafRequest<'a> {
-        WafRequest {
-            method: &self.method,
-            path: &self.path,
-            protocol: &self.protocol,
-            headers: &self.headers,
-            body: &self.body,
-            remote_addr: Some(&self.remote_addr),
-            remote_port: Some(self.remote_port),
-            server_addr: Some(&self.server_addr),
-            server_port: Some(self.server_port),
-            response,
-        }
-    }
-}
-
-fn inspect_request(engine: &Engine, context: &RequestContext) -> anyhow::Result<Decision> {
-    tokio::task::block_in_place(|| engine.inspect(context.request(None)))
-}
-
-fn headers(headers: &HeaderMap<HeaderValue>) -> Vec<Header> {
-    headers
+fn json_policy(catalog: &WafCatalog) -> serde_json::Value {
+    let seclang = catalog
+        .rules
         .iter()
-        .map(|(name, value)| Header {
-            name: name.as_str().to_owned(),
-            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
-        })
-        .collect()
+        .find(|rule| rule.id == LEGACY_RULE_ID)
+        .map_or_else(String::new, |rule| rule.seclang.clone());
+    json!({
+        "enabled": catalog.enabled,
+        "management_enabled": catalog.management_enabled,
+        "mode": catalog.mode,
+        "limits": catalog.limits,
+        "seclang": seclang
+    })
 }
 
-fn version(value: Version) -> String {
-    match value {
-        Version::HTTP_09 => "HTTP/0.9",
-        Version::HTTP_10 => "HTTP/1.0",
-        Version::HTTP_11 => "HTTP/1.1",
-        Version::HTTP_2 => "HTTP/2",
-        Version::HTTP_3 => "HTTP/3",
-        _ => "HTTP/1.1",
+fn replace_legacy_global_rule(catalog: &mut WafCatalog, seclang: String) {
+    catalog.rules.retain(|rule| rule.id != LEGACY_RULE_ID);
+    catalog
+        .bindings
+        .retain(|binding| binding.rule_id != LEGACY_RULE_ID);
+    if seclang.trim().is_empty() {
+        return;
     }
-    .to_owned()
+    catalog.rules.push(WafRule {
+        id: LEGACY_RULE_ID.to_owned(),
+        name: "Legacy global WAF policy".to_owned(),
+        enabled: true,
+        seclang,
+    });
+    catalog.bindings.push(WafBinding {
+        rule_id: LEGACY_RULE_ID.to_owned(),
+        scope: tunnel_waf::WafScope::Global,
+        enabled: true,
+    });
+}
+
+fn require_admin(account: &Account) -> Result<(), ApiError> {
+    if account.role == "admin" {
+        return Ok(());
+    }
+    Err(ApiError(
+        StatusCode::FORBIDDEN,
+        "只有管理员可以修改 WAF 规则库",
+    ))
 }

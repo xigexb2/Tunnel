@@ -17,7 +17,7 @@ use http_body_util::{Full, Limited};
 use hyper::{
     HeaderMap, Request, Response, StatusCode,
     body::{Body, Bytes},
-    header::{CONTENT_LENGTH, HeaderValue, TRANSFER_ENCODING, UPGRADE},
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, TRANSFER_ENCODING, UPGRADE},
     upgrade::OnUpgrade,
 };
 use pingora_core::protocols::http::v1::client::HttpSession;
@@ -244,7 +244,17 @@ where
         .registered_hook_headers
         .apply_response(response.headers_mut())?;
     hook_headers.apply_response(response.headers_mut())?;
-    let buffered_response = if pending_upgrade.is_none() && waf.is_some() {
+    let streaming_response = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
+        });
+    let buffered_response = if pending_upgrade.is_none() && waf.is_some() && !streaming_response {
         let max_body_bytes = waf
             .as_ref()
             .map(|engine| engine.limits().max_body_bytes)

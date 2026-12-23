@@ -78,7 +78,9 @@ mod ddns;
 mod security_policy;
 mod system_logs;
 mod waf;
-pub use waf::{apply_management_layer, restore_waf_policy};
+mod waf_middleware;
+pub use waf::restore_waf_policy;
+pub use waf_middleware::apply_management_layer;
 mod webterminal;
 pub use accounts::{AdminCookiePolicy, hash};
 use accounts::{

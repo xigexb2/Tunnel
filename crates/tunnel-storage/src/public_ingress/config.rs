@@ -154,6 +154,10 @@ impl PublicRouteConfig {
                 && (!self.force_https || self.web_tls),
             "HTTPS 仅适用于 Web 反向代理，HTTP/3 和 HTTPS 跳转需要启用 HTTPS"
         );
+        ensure!(
+            self.waf_enabled.is_none() || self.kind == PublicKind::Http,
+            "WAF 仅适用于服务端终止的 HTTP 公网业务"
+        );
         self.label = self.label.trim().to_owned();
         ensure!(
             !self.label.is_empty()
