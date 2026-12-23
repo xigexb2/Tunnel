@@ -275,7 +275,9 @@ impl RulesSetProperties {
             settings: Settings::default(),
             audit_log: AuditLog::new(),
             debug_log,
-            remote_rules_action_on_failed: None,
+            // 远程规则下载失败时必须中止策略加载，避免规则集合被静默删减。
+            // `Warn` 仍可由 SecRemoteRulesFailAction 显式选择。
+            remote_rules_action_on_failed: Some(OnFailedRemoteRulesAction::Abort),
             exceptions: RulesExceptions::new(),
             components: Vec::new(),
             response_body_mime_types: None,
@@ -428,7 +430,7 @@ mod tests {
         from.remote_rules_action_on_failed = Some(OnFailedRemoteRulesAction::Warn);
         let mut to = RulesSetProperties::new();
         to.merge(&from).unwrap();
-        assert!(to.remote_rules_action_on_failed.is_none());
+        assert_eq!(to.remote_rules_action_on_failed, Some(OnFailedRemoteRulesAction::Abort));
     }
 
     #[test]
