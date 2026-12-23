@@ -169,6 +169,7 @@ pub(super) async fn run(
         .set_recorder(super::activity::database_recorder(Arc::clone(&state.db)));
     let (mqtt_updates, mqtt_registrations) = tokio::sync::watch::channel(mqtt_peers);
     let state = Arc::new(state);
+    admin::restore_waf_policy(&state).await?;
     state.client_protocols.start(&state);
     let proxies = admin::DownloadProxies::open(&state, device_key_cipher.clone()).await?;
     admin::initialize_history(&state, flow_batch_devices).await?;
