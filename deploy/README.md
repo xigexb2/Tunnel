@@ -76,7 +76,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 Tunnel 以实际 TCP 对端作为管理请求来源，使用 TCP 管理会话策略。
 
-原生部署无需创建 Unix 运行目录。Compose 模板会为可选 WAF worker 创建名为 `waf-run` 的内部卷，并以容器用户 `10001` 运行权限保存 `0600` Unix Socket，宿主机无需手动创建目录。启用 worker 时，取消模板中的 `TUNNEL_WAF_WORKER_SOCKET` 和 `TUNNEL_WAF_WORKER_FAIL_OPEN` 注释，然后执行 `docker compose --profile waf-worker up -d server waf-worker`。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
+WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，不需要 Unix Socket、Named Pipe、独立 worker 或额外运行目录。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
 管理浏览器直连 `9650/TCP` 时使用 HTTP。公网 HTTPS 由 Nginx 使用站点证书终止，例如 Let’s Encrypt 签发的证书。通过防火墙将管理 TCP 访问限定到本机、反代或受信管理网络，同时为设备开放所需的 UDP 端口。
 
@@ -200,7 +200,7 @@ docker build -f deploy/Dockerfile --target server -t xigexb/xigexb-tunnels:lates
 docker build -f deploy/Dockerfile --target client -t xigexb/xigexb-tunnelc:latest .
 ```
 
-使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时同时提供 `server` 和 `coraza-worker` 二进制，并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，独立 worker 由 `coraza-worker` 文件提供。
+使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
 
 如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)
 

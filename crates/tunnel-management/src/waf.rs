@@ -29,10 +29,9 @@ pub(super) fn router() -> Router<Arc<State>> {
 async fn read(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let _account = auth(&state, &headers, Permission::Read).await?;
     let policy = state.waf.read().await.clone();
-    let worker = state.waf_worker.read().await.is_some();
     Ok(Json(json!(policy.as_ref().map_or_else(
-        || json!({"enabled":worker,"worker":worker}),
-        |engine| json!({"enabled":true,"worker":worker,"mode":engine.mode(),"limits":engine.limits(),"seclang":engine.seclang()})
+        || json!({"enabled":false}),
+        |engine| json!({"enabled":true,"mode":engine.mode(),"limits":engine.limits(),"seclang":engine.seclang()})
     ))))
 }
 
@@ -48,22 +47,6 @@ async fn update(
     let seclang = input.seclang.clone();
     let engine = Engine::new(mode, limits.clone(), seclang.clone())
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "WAF 策略无效"))?;
-    if let Some(worker) = state.waf_worker.read().await.clone()
-        && let Err(error) = worker.reload(mode, limits, seclang).await
-    {
-        worker.mark_stale();
-        if !worker.fail_open() {
-            tracing::error!(%error, "WAF worker 重新加载策略失败");
-            return Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "WAF worker 不可用，策略未更新",
-            ));
-        }
-        worker
-            .set_desired_policy(mode, input.limits.clone(), input.seclang.clone())
-            .await;
-        tracing::warn!(%error, "WAF worker 重新加载策略失败，继续使用本地引擎");
-    }
     *state.waf.write().await = Some(Arc::new(engine));
     state
         .history

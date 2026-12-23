@@ -1,0 +1,23 @@
+[package]
+name = "modsecurity-codec"
+version.workspace = true
+edition.workspace = true
+description = "Byte helpers shared by the engine, its body processors, operators and transformations: hexadecimal, URL (percent) and base64 coding, C's byte classes and number parsing, substring search"
+license.workspace = true
+publish = false
+
+[dependencies]
+# Base64 encoding (standard alphabet, `=` padding: what mbedtls_base64_encode
+# gives). Decoding is hand-written: mbedtls's acceptance rules differ.
+base64 = "0.23"
+# The search for the next escape or mark, and substring search
+# (`chars::find`, in place of a naive byte by byte comparison that is
+# quadratic on adversarial input: @contains, @within, @strmatch, the
+# multipart parser).
+memchr = "2"
+
+[dev-dependencies]
+# Seeded generated inputs for the tests (as in the other crates).
+rand = "0.9"
+# C's strtol and strerror, which `cnum` and `errno` are compared with.
+modsecurity-native = { path = "../modsecurity-native", features = ["testing"] }

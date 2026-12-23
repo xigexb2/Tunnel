@@ -1,0 +1,38 @@
+[package]
+name = "modsecurity-native"
+version.workspace = true
+edition.workspace = true
+description = "Safe wrappers of the C libraries the ModSecurity engine uses (PCRE2, libxml2, LMDB, Lua, libc)"
+license.workspace = true
+build = "build.rs"
+publish = false
+
+[features]
+# Enabled by the engine's features of the same names.
+libxml2 = []
+lua = ["dep:mlua"]
+lmdb = ["dep:lmdb-master-sys"]
+# The C functions the engine's tests compare with (`testing` module).
+testing = []
+# libfuzzy (ssdeep), in `testing`: the Rust ssdeep of the operators is
+# compared with it. Only their tests link it.
+libfuzzy = ["testing"]
+
+[dependencies]
+# PCRE2 is used through its C API (as the C++ code does) so that match
+# limits, JIT fallback and error codes behave identically.
+pcre2-sys = "0.2.10"
+jiff = "0.2"
+# The C functions of the system that the `testing` module calls for the
+# tests to compare with (`strtol`, `inet_pton`, ...).
+libc = "0.2"
+# Lua 5.4, built from the source the crate brings (no system Lua needed):
+# `exec`, `@inspectFile` and `SecRuleScript` scripts.
+mlua = { version = "0.12", features = ["lua54", "vendored"], optional = true }
+# LMDB through its C API, as the C++ library uses it, so that the file of
+# the persistent collections is opened with the same flags.
+lmdb-master-sys = { version = "0.2", optional = true }
+
+[dev-dependencies]
+# Seeded generated inputs for the tests (as in the other crates).
+rand = "0.9"

@@ -1,26 +1,20 @@
 #![forbid(unsafe_code)]
 
-//! 已终止 HTTP/HTTPS 入口使用的纯 Rust Coraza WAF。
+//! 进程内 OWASP ModSecurity/CRS WAF。
 //!
-//! 策略使用 ModSecurity SecLang 编写，规则编译和请求阶段执行均由
-//! `coraza-rs` 完成。worker 进程只负责隔离执行，不包含 Go、cgo 或 FFI。
+//! 规则、持久集合和事务都由同一个 Rust 主进程持有。每个请求只创建一个
+//! 短生命周期事务，策略替换通过上层的原子 `Arc` 完成，不依赖外部 worker。
 
 use anyhow::{Context, Result, ensure};
-use coraza::{
-    Waf,
-    audit_log::MatchedRule,
-    seclang::Parser,
-    types::{RuleEngineStatus, RuleSeverity},
-};
+use modsecurity::{ModSecurity, RuleMessage, Rules, RulesBuilder};
+// 直接声明 PCRE2 依赖，确保最终 server 链接时保留正则引擎的原生库。
+use pcre2_sys as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 
-mod worker;
-pub use worker::{
-    WorkerClient, WorkerCommand, WorkerDecision, WorkerReply, WorkerRequest, WorkerResponse,
-    WorkerServer,
-};
+mod transaction;
+pub use transaction::Session;
 
 /// WAF 的运行模式。
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -71,7 +65,7 @@ impl Limits {
     }
 }
 
-/// 通过管理接口和 worker 协议传输的 WAF 策略。
+/// 通过管理接口传输的 WAF 策略。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct WafPolicy {
     pub mode: WafMode,
@@ -96,7 +90,7 @@ pub struct Response<'a> {
     pub body: &'a [u8],
 }
 
-/// 供 WAF 检查的已终止 HTTP 请求。
+/// 供 WAF 检查的 HTTP 请求。
 #[derive(Clone, Debug)]
 pub struct Request<'a> {
     pub method: &'a str,
@@ -127,64 +121,41 @@ pub enum Decision {
     Block(Vec<Finding>),
 }
 
-/// 纯 Rust Coraza WAF 实例。
+/// 主进程内的 ModSecurity 引擎和不可变规则集。
 #[derive(Clone)]
 pub struct Engine {
     policy: WafPolicy,
     policy_digest: String,
-    waf: Arc<Waf>,
+    modsecurity: Arc<ModSecurity>,
+    rules: Arc<Rules>,
 }
 
-/// 单次策略文本的最大大小，防止通过管理接口放大编译资源占用。
 const MAX_POLICY_BYTES: usize = 16 * 1024 * 1024;
-/// 单个策略允许编译的最大规则数，覆盖 CRS 同时保持有界。
-const MAX_RULES: usize = 64 * 1024;
-/// 返回给网关和日志的最大匹配数量。
 const MAX_FINDINGS: usize = 256;
-/// 返回给调用方的单条证据最大字符数。
 const MAX_EVIDENCE_CHARS: usize = 512;
-/// 让已终止的 HTTP 入口在响应阶段始终检查有界响应体，不依赖 MIME 白名单。
-const FORCE_RESPONSE_BODY_RULE: &str =
-    r#"SecAction "id:2147483000,phase:3,pass,nolog,ctl:forceResponseBodyVariable=On""#;
 
 impl Engine {
-    /// 编译推荐安全基线和调用方提供的 SecLang 规则。
+    /// 编译安全基线和调用方提供的完整 SecLang 规则。
     pub fn new(mode: WafMode, limits: Limits, seclang: String) -> Result<Self> {
         limits.validate()?;
         ensure!(seclang.len() <= MAX_POLICY_BYTES, "WAF SecLang 策略过大");
-        let mut parser = Parser::new().with_rule_limit(MAX_RULES);
-        parser
-            .from_string(coraza::seclang::RECOMMENDED_CONF)
-            .context("编译 Coraza 推荐安全基线失败")?;
+        let mut builder = RulesBuilder::new();
+        builder
+            .load_with_ref(&baseline(&limits), "tunnel-waf-baseline.conf")
+            .context("编译 WAF 安全基线失败")?;
         if !seclang.trim().is_empty() {
-            parser
-                .from_string(&seclang)
+            builder
+                .load_with_ref(&seclang, "tunnel-waf-policy.conf")
                 .context("编译 WAF SecLang 策略失败")?;
         }
-        parser
-            .from_string(FORCE_RESPONSE_BODY_RULE)
-            .context("编译 WAF 响应体保护规则失败")?;
-        validate_parser(&parser)?;
-        let config = parser.config_mut();
-        config.rule_engine = match mode {
-            WafMode::Detect => RuleEngineStatus::DetectionOnly,
-            WafMode::Block => RuleEngineStatus::On,
-        };
-        config.request_body_access = true;
-        config.request_body_limit =
-            i64::try_from(limits.max_body_bytes).context("WAF 请求体预算超出 Coraza 支持范围")?;
-        config.max_request_body_limit = config.request_body_limit;
-        let configured_memory_limit = config.request_body_in_memory_limit;
-        config.request_body_in_memory_limit = if configured_memory_limit > 0 {
-            configured_memory_limit.min(config.request_body_limit)
-        } else {
-            config.request_body_limit
-        };
-        config.response_body_access = true;
-        config.response_body_limit =
-            i64::try_from(limits.max_body_bytes).context("WAF 响应体预算超出 Coraza 支持范围")?;
-        config.max_response_body_limit = config.response_body_limit;
-        let waf = parser.into_waf().context("构造 Coraza WAF 失败")?;
+        // 管理策略的模式和资源预算必须覆盖 SecLang 中可能存在的旧设置。
+        builder
+            .load_with_ref(
+                &enforced_settings(mode, &limits),
+                "tunnel-waf-enforced.conf",
+            )
+            .context("应用 WAF 运行时限制失败")?;
+        let rules = Arc::new(builder.build());
         let policy = WafPolicy {
             mode,
             limits,
@@ -194,60 +165,30 @@ impl Engine {
         Ok(Self {
             policy,
             policy_digest,
-            waf: Arc::new(waf),
+            modsecurity: Arc::new(ModSecurity::new()),
+            rules,
         })
     }
 
-    /// 检查一条请求。事务在返回前完成清理，避免上传临时文件和 body 缓冲泄漏。
+    /// 在主进程内执行连接、请求头、请求体、响应头和响应体阶段。
     pub fn inspect(&self, request: Request<'_>) -> Result<Decision> {
         self.validate_request(&request)?;
-        let mut transaction = self.waf.new_transaction();
-        transaction.process_uri(request.path.as_bytes(), request.method, request.protocol);
-        if let Some(value) = request.remote_addr {
-            transaction.set_remote_addr(value);
-        }
-        if let Some(value) = request.remote_port {
-            transaction.set_remote_port(value);
-        }
-        if let Some(value) = request.server_addr {
-            transaction.set_server_addr(value);
-        }
-        if let Some(value) = request.server_port {
-            transaction.set_server_port(value);
-        }
-        for header in request.headers {
-            transaction.add_request_header(&header.name, header.value.as_bytes());
-        }
-        let mut interruption = transaction.process_request_headers();
-        if interruption.is_none() {
-            interruption = transaction.process_request_body(request.body);
-        }
-        if interruption.is_none()
-            && let Some(response) = request.response
-        {
-            for header in response.headers {
-                transaction.add_response_header(&header.name, header.value.as_bytes());
-            }
-            interruption = transaction.process_response_headers(response.status, response.protocol);
-            if interruption.is_none() {
-                interruption = transaction.process_response_body(response.body);
-            }
-        }
-        let findings = transaction
-            .matched_rules()
-            .iter()
-            .take(MAX_FINDINGS)
-            .map(finding)
-            .collect::<Vec<_>>();
-        transaction.finish().context("Coraza WAF 事务清理失败")?;
-        if findings.is_empty() {
-            return Ok(Decision::Allow);
-        }
-        if self.policy.mode == WafMode::Block && interruption.is_some() {
-            Ok(Decision::Block(findings))
+        let mut session = self.begin_unchecked(&request);
+        if let Some(response) = request.response {
+            session.inspect_response(response)
         } else {
-            Ok(Decision::Detect(findings))
+            Ok(session.finish())
         }
+    }
+
+    /// 创建一个跨请求和响应阶段共享的事务。
+    pub fn begin(&self, request: &Request<'_>) -> Result<Session<'_>> {
+        self.validate_request(request)?;
+        Ok(self.begin_unchecked(request))
+    }
+
+    fn begin_unchecked(&self, request: &Request<'_>) -> Session<'_> {
+        Session::new(self, request)
     }
 
     fn validate_request(&self, request: &Request<'_>) -> Result<()> {
@@ -255,9 +196,8 @@ impl Engine {
             request.body.len() <= self.policy.limits.max_body_bytes,
             "WAF 请求体超过预算"
         );
-        let request_header_bytes = header_bytes(request.headers)?;
         ensure!(
-            request_header_bytes <= self.policy.limits.max_header_bytes,
+            header_bytes(request.headers)? <= self.policy.limits.max_header_bytes,
             "WAF 请求头超过预算"
         );
         if let Some(response) = &request.response {
@@ -265,9 +205,8 @@ impl Engine {
                 response.body.len() <= self.policy.limits.max_body_bytes,
                 "WAF 响应体超过预算"
             );
-            let response_header_bytes = header_bytes(response.headers)?;
             ensure!(
-                response_header_bytes <= self.policy.limits.max_header_bytes,
+                header_bytes(response.headers)? <= self.policy.limits.max_header_bytes,
                 "WAF 响应头超过预算"
             );
         }
@@ -277,25 +216,45 @@ impl Engine {
     pub fn mode(&self) -> WafMode {
         self.policy.mode
     }
-
     pub fn limits(&self) -> &Limits {
         &self.policy.limits
     }
-
     pub fn seclang(&self) -> &str {
         &self.policy.seclang
     }
-
     pub fn policy_digest(&self) -> &str {
         &self.policy_digest
     }
-
     pub fn policy(&self) -> WafPolicy {
         self.policy.clone()
     }
 }
 
-/// 对外保持三个级别，避免把 Coraza 的内部数值暴露到管理协议。
+/// 固定主进程的请求和响应访问能力，避免策略缺少全阶段配置。
+fn baseline(limits: &Limits) -> String {
+    format!(
+        "SecRequestBodyAccess On\nSecResponseBodyAccess On\nSecRequestBodyLimit {}\nSecRequestBodyLimitAction ProcessPartial\nSecResponseBodyLimit {}\nSecResponseBodyLimitAction ProcessPartial\n",
+        limits.max_body_bytes, limits.max_body_bytes
+    )
+}
+
+fn enforced_settings(mode: WafMode, limits: &Limits) -> String {
+    let engine = match mode {
+        WafMode::Detect => "DetectionOnly",
+        WafMode::Block => "On",
+    };
+    format!(
+        "SecRuleEngine {engine}\nSecRequestBodyAccess On\nSecResponseBodyAccess On\nSecRequestBodyLimit {}\nSecRequestBodyLimitAction ProcessPartial\nSecResponseBodyLimit {}\nSecResponseBodyLimitAction ProcessPartial\n",
+        limits.max_body_bytes, limits.max_body_bytes
+    )
+}
+
+fn http_version(protocol: &str) -> &str {
+    let version = protocol.strip_prefix("HTTP/").unwrap_or(protocol);
+    if version.is_empty() { "1.1" } else { version }
+}
+
+/// 对外保持三个级别，避免把 ModSecurity 的内部数值暴露到管理协议。
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Notice,
@@ -303,36 +262,37 @@ pub enum Severity {
     Critical,
 }
 
-fn finding(rule: &MatchedRule) -> Finding {
-    let evidence = match (rule.message(), rule.data()) {
+fn finding(message: &RuleMessage<'_>) -> Finding {
+    let evidence = match (message.message(), message.data()) {
         (message, data) if !message.is_empty() && !data.is_empty() => {
-            format!("{}: {}", cap(message), cap(data))
+            format!("{}: {}", cap_bytes(message), cap_bytes(data))
         }
-        (message, _) if !message.is_empty() => cap(message),
-        (_, data) if !data.is_empty() => cap(data),
+        (message, _) if !message.is_empty() => cap_bytes(message),
+        (_, data) if !data.is_empty() => cap_bytes(data),
         _ => "matched SecLang rule".to_owned(),
     };
     Finding {
-        rule_id: rule.rule_id().to_string(),
-        severity: severity(rule.severity()),
+        rule_id: message
+            .rule_id()
+            .map_or_else(|| "unknown".to_owned(), |id| id.to_string()),
+        severity: severity(message.severity()),
         evidence,
     }
 }
 
-fn severity(value: Option<RuleSeverity>) -> Severity {
+fn severity(value: Option<u8>) -> Severity {
     match value {
-        Some(RuleSeverity::Emergency | RuleSeverity::Alert | RuleSeverity::Critical) => {
-            Severity::Critical
-        }
-        Some(RuleSeverity::Error | RuleSeverity::Warning) => Severity::Warning,
-        Some(RuleSeverity::Notice | RuleSeverity::Info | RuleSeverity::Debug) | None => {
-            Severity::Notice
-        }
+        Some(0..=2) => Severity::Critical,
+        Some(3..=4) => Severity::Warning,
+        Some(5..=u8::MAX) | None => Severity::Notice,
     }
 }
 
-fn cap(value: &str) -> String {
-    value.chars().take(MAX_EVIDENCE_CHARS).collect()
+fn cap_bytes(value: &[u8]) -> String {
+    String::from_utf8_lossy(value)
+        .chars()
+        .take(MAX_EVIDENCE_CHARS)
+        .collect()
 }
 
 fn header_bytes(headers: &[Header]) -> Result<usize> {
@@ -351,26 +311,4 @@ fn digest_policy(policy: &WafPolicy) -> Result<String> {
     let bytes = serde_json::to_vec(policy).context("编码 WAF 策略摘要失败")?;
     let digest = Sha256::digest(bytes);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-fn validate_parser(parser: &Parser) -> Result<()> {
-    ensure!(
-        parser.skipped().is_empty(),
-        "WAF SecLang 存在未加载指令：{:?}",
-        parser.skipped()
-    );
-    let unsupported = parser
-        .warnings()
-        .iter()
-        .filter(|warning| warning.contains("initcol") || warning.contains("expirevar"))
-        .collect::<Vec<_>>();
-    ensure!(
-        unsupported.is_empty(),
-        "WAF SecLang 使用了当前未实现的持久化动作：{:?}",
-        unsupported
-    );
-    for warning in parser.warnings() {
-        tracing::warn!(warning = %warning, "WAF SecLang 规则已加载但存在行为告警");
-    }
-    Ok(())
 }

@@ -1,0 +1,160 @@
+[
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "An action list missing its closing quote ends at the end of the line (rule 9505120 of the CRS google-oauth2 plugin 1.0.0): a callback is detected",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*"
+      },
+      "uri": "/cb?state=s&code=c&scope=email%20profile",
+      "method": "GET",
+      "body": [
+        ""
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "http_code": 403
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRule TX:google-oauth2-plugin_enabled \"@eq 0\" \"id:9505099,phase:1,pass,nolog,ctl:ruleRemoveById=9505100-9505999\"",
+      "",
+      "",
+      "SecRule &ARGS_GET:scope \"@eq 1\" \\",
+      "    \"id:9505110,\\",
+      "    phase:2,\\",
+      "    pass,\\",
+      "    t:none,\\",
+      "    nolog,\\",
+      "    ver:'google-oauth2-plugin/1.0.0',\\",
+      "    chain\"",
+      "    SecRule REQUEST_METHOD \"@streq GET\" \\",
+      "        \"chain\"",
+      "        SecRule &ARGS_GET:code \"@eq 1\" \\",
+      "            \"chain\"",
+      "            SecRule ARGS_GET:scope \"@rx ^(?:email|profile|openid)(?: email| profile| openid| https://www\\.googleapis\\.com/auth/(?:userinfo\\.email|userinfo\\.profile|userinfo\\.openid|drive\\.metadata\\.readonly|drive\\.file|drive\\.readonly))+$\" \\",
+      "                \"t:none,t:urlDecodeUni,t:lowercase,\\",
+      "                setvar:'tx.google-oauth2-plugin_callback_detected=1'\"",
+      "",
+      "SecRule TX:GOOGLE-OAUTH2-PLUGIN_CALLBACK_DETECTED \"@eq 1\" \\",
+      "    \"id:9505120,\\",
+      "    phase:2,\\",
+      "    pass,\\",
+      "    t:none,\\",
+      "    nolog,\\",
+      "    ver:'google-oauth2-plugin/1.0.0',\\",
+      "    chain",
+      "    SecRule ARGS_NAMES \"!@pm state code scope authuser hd prompt\" \\",
+      "        \"setvar:'tx.google-oauth2-plugin_callback_detected=0'\"",
+      "",
+      "SecRule TX:GOOGLE-OAUTH2-PLUGIN_CALLBACK_DETECTED \"@eq 1\" \\",
+      "    \"id:9505130,\\",
+      "    phase:2,\\",
+      "    pass,\\",
+      "    t:none,\\",
+      "    nolog,\\",
+      "    ver:'google-oauth2-plugin/1.0.0',\\",
+      "    ctl:ruleRemoveTargetById=930120;ARGS:scope\"",
+      "SecRule TX:google-oauth2-plugin_callback_detected \"@eq 1\" \"id:1,phase:2,deny,status:403\""
+    ]
+  },
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "An action list missing its closing quote ends at the end of the line (rule 9505120 of the CRS google-oauth2 plugin 1.0.0): the chained rule sees an extra argument",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*"
+      },
+      "uri": "/cb?state=s&code=c&scope=email&extra=1",
+      "method": "GET",
+      "body": [
+        ""
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "http_code": 200
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRule TX:google-oauth2-plugin_enabled \"@eq 0\" \"id:9505099,phase:1,pass,nolog,ctl:ruleRemoveById=9505100-9505999\"",
+      "",
+      "",
+      "SecRule &ARGS_GET:scope \"@eq 1\" \\",
+      "    \"id:9505110,\\",
+      "    phase:2,\\",
+      "    pass,\\",
+      "    t:none,\\",
+      "    nolog,\\",
+      "    ver:'google-oauth2-plugin/1.0.0',\\",
+      "    chain\"",
+      "    SecRule REQUEST_METHOD \"@streq GET\" \\",
+      "        \"chain\"",
+      "        SecRule &ARGS_GET:code \"@eq 1\" \\",
+      "            \"chain\"",
+      "            SecRule ARGS_GET:scope \"@rx ^(?:email|profile|openid)(?: email| profile| openid| https://www\\.googleapis\\.com/auth/(?:userinfo\\.email|userinfo\\.profile|userinfo\\.openid|drive\\.metadata\\.readonly|drive\\.file|drive\\.readonly))+$\" \\",
+      "                \"t:none,t:urlDecodeUni,t:lowercase,\\",
+      "                setvar:'tx.google-oauth2-plugin_callback_detected=1'\"",
+      "",
+      "SecRule TX:GOOGLE-OAUTH2-PLUGIN_CALLBACK_DETECTED \"@eq 1\" \\",
+      "    \"id:9505120,\\",
+      "    phase:2,\\",
+      "    pass,\\",
+      "    t:none,\\",
+      "    nolog,\\",
+      "    ver:'google-oauth2-plugin/1.0.0',\\",
+      "    chain",
+      "    SecRule ARGS_NAMES \"!@pm state code scope authuser hd prompt\" \\",
+      "        \"setvar:'tx.google-oauth2-plugin_callback_detected=0'\"",
+      "",
+      "SecRule TX:GOOGLE-OAUTH2-PLUGIN_CALLBACK_DETECTED \"@eq 1\" \\",
+      "    \"id:9505130,\\",
+      "    phase:2,\\",
+      "    pass,\\",
+      "    t:none,\\",
+      "    nolog,\\",
+      "    ver:'google-oauth2-plugin/1.0.0',\\",
+      "    ctl:ruleRemoveTargetById=930120;ARGS:scope\"",
+      "SecRule TX:google-oauth2-plugin_callback_detected \"@eq 1\" \"id:1,phase:2,deny,status:403\""
+    ]
+  }
+]

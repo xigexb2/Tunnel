@@ -1,0 +1,234 @@
+[
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "SecOpenApiSpec :: OPENAPI_OPERATION",
+    "resource": "openapi",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*",
+        "Content-Length": "0"
+      },
+      "uri": "/pets/7",
+      "method": "GET",
+      "body": [
+        ""
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "debug_log": "Target value: \"/pets/{petId}\" \\(Variable: OPENAPI_OPERATION\\)",
+      "http_code": 200
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRequestBodyAccess On",
+      "SecOpenApiSpec test-cases/data/openapi-pets.yaml",
+      "SecRule OPENAPI_OPERATION \"@streq /pets/{petId}\" \"id:1,phase:1,pass,log\""
+    ]
+  },
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "SecOpenApiSpec :: OPENAPI_UNMATCHED",
+    "resource": "openapi",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*",
+        "Content-Length": "0"
+      },
+      "uri": "/owners",
+      "method": "GET",
+      "body": [
+        ""
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "http_code": 404
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRequestBodyAccess On",
+      "SecOpenApiSpec test-cases/data/openapi-pets.yaml",
+      "SecRule OPENAPI_UNMATCHED \"@streq path\" \"id:1,phase:1,deny,status:404\""
+    ]
+  },
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "SecOpenApiSpec :: OPENAPI_VIOLATIONS (query)",
+    "resource": "openapi",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*",
+        "X-Api-Key": "k",
+        "Content-Length": "0"
+      },
+      "uri": "/pets?limit=many",
+      "method": "GET",
+      "body": [
+        ""
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "debug_log": "Target value: \"invalid_type:expected:integer\" \\(Variable: OPENAPI_VIOLATIONS:query:limit\\)",
+      "http_code": 400
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRequestBodyAccess On",
+      "SecOpenApiSpec test-cases/data/openapi-pets.yaml",
+      "SecRule OPENAPI_VIOLATIONS \"@rx ^invalid_type\" \"id:1,phase:1,deny,status:400\""
+    ]
+  },
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "SecOpenApiSpec :: OPENAPI_ERROR (body)",
+    "resource": "openapi",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+        "Content-Length": "16"
+      },
+      "uri": "/pets",
+      "method": "POST",
+      "body": [
+        "{\"age\": \"three\"}"
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "debug_log": "OpenAPI: body:/name: missing_required",
+      "http_code": 422
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRequestBodyAccess On",
+      "SecOpenApiSpec test-cases/data/openapi-pets.yaml",
+      "SecRule OPENAPI_ERROR \"@eq 1\" \"id:1,phase:2,deny,status:422,msg:'%{OPENAPI_ERROR_MSG}'\""
+    ]
+  },
+  {
+    "enabled": 1,
+    "version_min": 300000,
+    "title": "SecOpenApiSpec :: a conforming request",
+    "resource": "openapi",
+    "client": {
+      "ip": "200.249.12.31",
+      "port": 123
+    },
+    "server": {
+      "ip": "200.249.12.31",
+      "port": 80
+    },
+    "request": {
+      "headers": {
+        "Host": "localhost",
+        "User-Agent": "curl/7.38.0",
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+        "Content-Length": "15"
+      },
+      "uri": "/pets",
+      "method": "POST",
+      "body": [
+        "{\"name\": \"Rex\"}"
+      ]
+    },
+    "response": {
+      "headers": {
+        "Content-Type": "text/html",
+        "Content-Length": "8"
+      },
+      "body": [
+        "no need."
+      ]
+    },
+    "expected": {
+      "http_code": 200
+    },
+    "rules": [
+      "SecRuleEngine On",
+      "SecRequestBodyAccess On",
+      "SecOpenApiSpec test-cases/data/openapi-pets.yaml",
+      "SecRule OPENAPI_ERROR \"!@eq 0\" \"id:1,phase:2,deny,status:422\"",
+      "SecRule OPENAPI_UNMATCHED \"@rx .\" \"id:2,phase:2,deny,status:404\""
+    ]
+  }
+]

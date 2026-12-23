@@ -1,0 +1,16 @@
+[package]
+name = "nginx-common"
+version = "0.0.0"
+edition.workspace = true
+description = "What the nginx modules of this repository share: the log, panics in a handler, values in a pool"
+license.workspace = true
+publish = false
+
+[lib]
+# Its functions call nginx's: a test binary could not be linked.
+test = false
+doctest = false
+
+[dependencies]
+# nginx bindings (of ngx-rust); see connectors/nginx/Cargo.toml.
+nginx-sys = "0.5.0"

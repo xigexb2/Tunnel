@@ -1,0 +1,106 @@
+[package]
+name = "modsecurity-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: built with `cargo +nightly fuzz` only.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# Structured inputs for the transaction target.
+arbitrary = { version = "1", features = ["derive"] }
+
+# Without the features that reach outside the process: the collections
+# are in memory (LMDB writes its file next to the fuzzer), and there is no
+# HTTPS client. libxml2 is what the `body` target parses XML with, and
+# `openapi` is the validator of the `openapi` target (it reads its document
+# from `openapi/` and nothing else).
+[dependencies.modsecurity]
+path = "../crates/modsecurity"
+default-features = false
+features = ["libxml2", "openapi"]
+
+# The seclang_syntax target reads configurations with the grammar alone.
+[dependencies.modsecurity-seclang]
+path = "../crates/modsecurity-seclang"
+
+# The transformations target calls the crate directly, without a rule.
+[dependencies.modsecurity-transformations]
+path = "../crates/modsecurity-transformations"
+
+# The libinjection target calls the two detectors directly.
+[dependencies.libinjection]
+path = "../crates/libinjection"
+
+# The fingerprint target calls the readers of the nginx module directly.
+[dependencies.client-fingerprint]
+path = "../crates/client-fingerprint"
+
+[[bin]]
+name = "fingerprint"
+path = "fuzz_targets/fingerprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "libinjection"
+path = "fuzz_targets/libinjection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seclang"
+path = "fuzz_targets/seclang.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_config"
+path = "fuzz_targets/json_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seclang_syntax"
+path = "fuzz_targets/seclang_syntax.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transaction"
+path = "fuzz_targets/transaction.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openapi"
+path = "fuzz_targets/openapi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "body"
+path = "fuzz_targets/body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transformations"
+path = "fuzz_targets/transformations.rs"
+test = false
+doc = false
+bench = false

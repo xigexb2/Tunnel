@@ -1,0 +1,39 @@
+<!--# config timefmt="%Y-%m-%d %H:%M:%S UTC" -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<!--# if expr="$modsecurity_deny = 1" -->
+<title>Request blocked</title>
+<!--# else -->
+<title>Error <!--# echo var="status" --></title>
+<!--# endif -->
+<style>
+body { font: 16px/1.5 system-ui, sans-serif; color: #222; background: #fafafa; margin: 0; }
+main { max-width: 32em; margin: 20vh auto; padding: 0 1em; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25em 1em; font-size: 14px; color: #555; }
+dd { margin: 0; font-family: ui-monospace, monospace; word-break: break-all; }
+@media (prefers-color-scheme: dark) { body { color: #ddd; background: #181818; } dl { color: #aaa; } }
+</style>
+</head>
+<body>
+<main>
+<!--# if expr="$modsecurity_deny = 1" -->
+<h1>Request blocked</h1>
+<p>The security rules of this site blocked this request. If you think this
+is a mistake, contact the site's administrators and give them the details
+below.</p>
+<!--# else -->
+<h1>Error <!--# echo var="status" --></h1>
+<p>The request could not be served.</p>
+<!--# endif -->
+<dl>
+<dt>Reference</dt><dd><!--# echo var="request_id" --></dd>
+<dt>Your address</dt><dd><!--# echo var="remote_addr" --></dd>
+<dt>Time</dt><dd><!--# echo var="date_gmt" --></dd>
+</dl>
+</main>
+</body>
+</html>

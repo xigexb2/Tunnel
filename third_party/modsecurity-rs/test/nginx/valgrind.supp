@@ -1,0 +1,57 @@
+# For test/nginx/stress.sh with VALGRIND=1.
+
+# The code PCRE2's JIT compiler generates reads a subject in vectors, past
+# the bytes it then uses; the frames are in libpcre2 and in the generated
+# code, which has no name.
+{
+   pcre2_jit_reads_in_vectors
+   Memcheck:Cond
+   obj:*/libpcre2-8.so*
+}
+{
+   pcre2_jit_generated_code
+   Memcheck:Cond
+   obj:*
+   obj:*/libpcre2-8.so*
+}
+
+# nginx's copy of the environment, made once by a process that runs
+# without a master (`master_process off`).
+{
+   nginx_set_environment
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   fun:ngx_alloc
+   fun:ngx_set_environment
+}
+
+# An OpenSSL linked into nginx (the Docker image's build): its string
+# functions and its table of algorithm names, which is made of their
+# results. Reported for an OpenSSL not built for valgrind (-DPURIFY), at
+# start and in every handshake; the frame is OpenSSL's own.
+{
+   openssl_OPENSSL_strlcpy
+   Memcheck:Cond
+   fun:OPENSSL_strlcpy
+}
+{
+   openssl_OPENSSL_strlcat
+   Memcheck:Cond
+   fun:OPENSSL_strlcat
+}
+{
+   openssl_OPENSSL_strnlen
+   Memcheck:Cond
+   fun:OPENSSL_strnlen
+}
+{
+   openssl_namemap_add_name
+   Memcheck:Cond
+   fun:namemap_add_name
+}
+{
+   openssl_ossl_namemap_name2num
+   Memcheck:Cond
+   fun:ossl_namemap_name2num
+}

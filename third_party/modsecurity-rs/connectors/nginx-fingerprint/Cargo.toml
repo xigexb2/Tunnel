@@ -1,0 +1,25 @@
+[package]
+name = "nginx-fingerprint"
+version = "0.1.0"
+edition.workspace = true
+description = "nginx module: JA3, JA4 and HTTP/2 fingerprints of clients as variables, for an nginx and an OpenSSL without patches"
+license.workspace = true
+build = "build.rs"
+publish = false
+
+[lib]
+# Produces libngx_ssl_fingerprint_module.so, loaded with `load_module`.
+name = "ngx_ssl_fingerprint_module"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+# nginx and OpenSSL bindings (of ngx-rust); NGINX_SOURCE_DIR /
+# NGINX_BUILD_DIR select the nginx tree the module is built for.
+nginx-sys = "0.5.0"
+# What the nginx modules here share.
+nginx-common = { path = "../nginx-common" }
+# The fingerprints themselves.
+client-fingerprint = { path = "../../crates/client-fingerprint" }

@@ -1,6 +1,6 @@
 [workspace]
 members = ["apps/server", "apps/client", "crates/*"]
-exclude = ["third_party/h3"]
+exclude = ["third_party/h3", "third_party/modsecurity-rs"]
 resolver = "3"
 
 [patch.crates-io]
@@ -32,7 +32,8 @@ repository = "https://github.com/xigexb2/Tunnel"
 anyhow = "1"
 argon2 = "0.5"
 aws-lc-rs = "1.18"
-coraza = { git = "https://github.com/networking-incubator/coraza-rs.git", rev = "0e3bcd7020369ec2f7dbab07f853f18e58f5ca71", features = ["host-operators", "validate-schema", "https-audit"] }
+modsecurity = { path = "third_party/modsecurity-rs/crates/modsecurity", features = ["redb"] }
+pcre2-sys = "0.2.10"
 percent-encoding = "2"
 axum = "0.8"
 base64 = "0.22"

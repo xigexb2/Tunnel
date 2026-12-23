@@ -1,0 +1,244 @@
+---
+source: crates/modsecurity-seclang/tests/configurations.rs
+expression: trees(paths.iter().map(|p| p.as_path()))
+---
+## test/test-cases/data/big-file.conf
+@51..164 Rule
+  @59..76 target TX key "PARANOIA_LEVEL"
+  @77..84 operator @lt raw "@lt 1" (quoted) param ["1"]
+  @86..93 phase "phase:1"
+  @94..103 id "id:930011"
+  @104..109 nolog "nolog"
+  @110..114 pass "pass"
+  @115..163 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@166..279 Rule
+  @174..191 target TX key "PARANOIA_LEVEL"
+  @192..199 operator @lt raw "@lt 1" (quoted) param ["1"]
+  @201..208 phase "phase:2"
+  @209..218 id "id:930012"
+  @219..224 nolog "nolog"
+  @225..229 pass "pass"
+  @230..278 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@331..1673 Rule
+  @339..354 target REQUEST_URI_RAW
+  @355..367 target REQUEST_BODY
+  @368..383 target REQUEST_HEADERS
+  @384..408 target !REQUEST_HEADERS key "Referer"
+  @409..415 target XML key "/*"
+  @416..1024 operator (no name) raw "(?i)(?:\\x5c|(?:%(?:c(?:0%(?:[2aq]f|5c|9v)|1%(?:[19p]c|8s|af))|2(?:5(?:c(?:0%25af|1%259c)|2f|5c)|%46|f)|(?:(?:f(?:8%8)?0%8|e)0%80%a|bg%q)f|%3(?:2(?:%(?:%6|4)6|F)|5%%63)|u(?:221[56]|002f|EFC8|F025)|1u|5c)|0x(?:2f|5c)|\\/))(?:%(?:(?:f(?:(?:c%80|8)%8)?0%8|e)0%80%ae|2(?:(?:5(?:c0%25a|2))?e|%45)|u(?:(?:002|ff0)e|2024)|%32(?:%(?:%6|4)5|E)|c0(?:%[256aef]e|\\.))|\\.(?:%0[01]|\\?)?|\\?\\.?|0x2e){2}(?:\\x5c|(?:%(?:c(?:0%(?:[2aq]f|5c|9v)|1%(?:[19p]c|8s|af))|2(?:5(?:c(?:0%25af|1%259c)|2f|5c)|%46|f)|(?:(?:f(?:8%8)?0%8|e)0%80%a|bg%q)f|%3(?:2(?:%(?:%6|4)6|F)|5%%63)|u(?:221[56]|002f|EFC8|F025)|1u|5c)|0x(?:2f|5c)|\\/))|test1" (quoted) param ["(?i)(?:\\x5c|(?:%(?:c(?:0%(?:[2aq]f|5c|9v)|1%(?:[19p]c|8s|af))|2(?:5(?:c(?:0%25af|1%259c)|2f|5c)|%46|f)|(?:(?:f(?:8%8)?0%8|e)0%80%a|bg%q)f|%3(?:2(?:%(?:%6|4)6|F)|5%%63)|u(?:221[56]|002f|EFC8|F025)|1u|5c)|0x(?:2f|5c)|\\/))(?:%(?:(?:f(?:(?:c%80|8)%8)?0%8|e)0%80%ae|2(?:(?:5(?:c0%25a|2))?e|%45)|u(?:(?:002|ff0)e|2024)|%32(?:%(?:%6|4)5|E)|c0(?:%[256aef]e|\\.))|\\.(?:%0[01]|\\?)?|\\?\\.?|0x2e){2}(?:\\x5c|(?:%(?:c(?:0%(?:[2aq]f|5c|9v)|1%(?:[19p]c|8s|af))|2(?:5(?:c(?:0%25af|1%259c)|2f|5c)|%46|f)|(?:(?:f(?:8%8)?0%8|e)0%80%a|bg%q)f|%3(?:2(?:%(?:%6|4)6|F)|5%%63)|u(?:221[56]|002f|EFC8|F025)|1u|5c)|0x(?:2f|5c)|\\/))|test1"]
+  @1029..1042 phase "phase:request"
+  @1046..1080 msg: ["Path Traversal Attack (/../)"]
+  @1084..1093 id "id:930100"
+  @1097..1118 ver "ver:'OWASP_CRS/3.0.0'"
+  @1122..1129 rev "rev:'3'"
+  @1133..1145 maturity "maturity:'9'"
+  @1149..1161 accuracy "accuracy:'7'"
+  @1165..1171 t "t:none"
+  @1175..1180 block "block"
+  @1184..1201 severity "severity:CRITICAL"
+  @1205..1285 logdata: ["Matched Data: " %{TX key "0"}@1228..1235 " found within " %{MATCHED_VAR_NAME}@1249..1268 ": " %{MATCHED_VAR}@1270..1284]
+  @1289..1296 capture "capture"
+  @1300..1323 tag: ["application-multi"]
+  @1327..1347 tag: ["language-multi"]
+  @1351..1371 tag: ["platform-multi"]
+  @1375..1391 tag: ["attack-lfi"]
+  @1395..1435 tag: ["OWASP_CRS/WEB_ATTACK/DIR_TRAVERSAL"]
+  @1439..1466 setvar tx . ["msg"] = [%{rule key "msg"}@1454..1465]
+  @1470..1523 setvar tx . ["anomaly_score"] =+ [%{tx key "critical_anomaly_score"}@1495..1523]
+  @1527..1576 setvar tx . ["lfi_score"] =+ [%{tx key "critical_anomaly_score"}@1548..1576]
+  @1580..1672 setvar tx . [%{rule key "id"}@1591..1601 "-OWASP_CRS/WEB_ATTACK/DIR_TRAVERSAL-" %{matched_var_name}@1637..1656] = [%{matched_var}@1657..1671]
+@1690..2633 Rule
+  @1698..1709 target REQUEST_URI
+  @1710..1722 target REQUEST_BODY
+  @1723..1738 target REQUEST_HEADERS
+  @1739..1763 target !REQUEST_HEADERS key "Referer"
+  @1764..1770 target XML key "/*"
+  @1771..1782 operator @pm raw "@pm test2" (quoted) param ["test2"]
+  @1787..1800 phase "phase:request"
+  @1811..1845 msg: ["Path Traversal Attack (/../)"]
+  @1856..1865 id "id:930110"
+  @1876..1897 ver "ver:'OWASP_CRS/3.0.0'"
+  @1908..1915 rev "rev:'1'"
+  @1926..1938 maturity "maturity:'9'"
+  @1942..1954 accuracy "accuracy:'7'"
+  @1958..1968 multiMatch "multiMatch"
+  @1979..1985 t "t:none"
+  @1986..2001 t "t:utf8toUnicode"
+  @2002..2016 t "t:urlDecodeUni"
+  @2017..2030 t "t:removeNulls"
+  @2031..2040 t "t:cmdLine"
+  @2051..2056 block "block"
+  @2067..2084 severity "severity:CRITICAL"
+  @2095..2175 logdata: ["Matched Data: " %{TX key "0"}@2118..2125 " found within " %{MATCHED_VAR_NAME}@2139..2158 ": " %{MATCHED_VAR}@2160..2174]
+  @2186..2193 capture "capture"
+  @2204..2227 tag: ["application-multi"]
+  @2238..2258 tag: ["language-multi"]
+  @2269..2289 tag: ["platform-multi"]
+  @2300..2316 tag: ["attack-lfi"]
+  @2327..2367 tag: ["OWASP_CRS/WEB_ATTACK/DIR_TRAVERSAL"]
+  @2378..2405 setvar tx . ["msg"] = [%{rule key "msg"}@2393..2404]
+  @2416..2469 setvar tx . ["anomaly_score"] =+ [%{tx key "critical_anomaly_score"}@2441..2469]
+  @2480..2529 setvar tx . ["lfi_score"] =+ [%{tx key "critical_anomaly_score"}@2501..2529]
+  @2540..2632 setvar tx . [%{rule key "id"}@2551..2561 "-OWASP_CRS/WEB_ATTACK/DIR_TRAVERSAL-" %{matched_var_name}@2597..2616] = [%{matched_var}@2617..2631]
+@2660..3561 Rule
+  @2668..2683 target REQUEST_COOKIES
+  @2684..2708 target !REQUEST_COOKIES regex "__utm"
+  @2709..2730 target REQUEST_COOKIES_NAMES
+  @2731..2741 target ARGS_NAMES
+  @2742..2746 target ARGS
+  @2747..2753 target XML key "/*"
+  @2754..2765 operator @pm raw "@pm test3" (quoted) param ["test3"]
+  @2770..2783 phase "phase:request"
+  @2787..2815 msg: ["OS File Access Attempt"]
+  @2819..2826 rev "rev:'4'"
+  @2830..2851 ver "ver:'OWASP_CRS/3.0.0'"
+  @2855..2867 maturity "maturity:'9'"
+  @2871..2883 accuracy "accuracy:'9'"
+  @2887..2894 capture "capture"
+  @2898..2904 t "t:none"
+  @2905..2920 t "t:utf8toUnicode"
+  @2921..2935 t "t:urlDecodeUni"
+  @2936..2954 t "t:normalizePathWin"
+  @2955..2966 t "t:lowercase"
+  @2970..2975 block "block"
+  @2979..2988 id "id:930120"
+  @2999..3022 tag: ["application-multi"]
+  @3033..3053 tag: ["language-multi"]
+  @3064..3084 tag: ["platform-multi"]
+  @3095..3111 tag: ["attack-lfi"]
+  @3115..3156 tag: ["OWASP_CRS/WEB_ATTACK/FILE_INJECTION"]
+  @3160..3180 tag: ["WASCTC/WASC-33"]
+  @3184..3205 tag: ["OWASP_TOP_10/A4"]
+  @3209..3224 tag: ["PCI/6.5.4"]
+  @3228..3308 logdata: ["Matched Data: " %{TX key "0"}@3251..3258 " found within " %{MATCHED_VAR_NAME}@3272..3291 ": " %{MATCHED_VAR}@3293..3307]
+  @3312..3331 severity "severity:'CRITICAL'"
+  @3335..3362 setvar tx . ["msg"] = [%{rule key "msg"}@3350..3361]
+  @3366..3415 setvar tx . ["lfi_score"] =+ [%{tx key "critical_anomaly_score"}@3387..3415]
+  @3419..3472 setvar tx . ["anomaly_score"] =+ [%{tx key "critical_anomaly_score"}@3444..3472]
+  @3476..3560 setvar tx . [%{rule key "id"}@3486..3496 "-OWASP_CRS/WEB_ATTACK/FILE_INJECTION-" %{matched_var_name}@3533..3552] = [%{tx key "0"}@3553..3560]
+@3599..4416 Rule
+  @3607..3623 target REQUEST_FILENAME
+  @3624..3628 target ARGS
+  @3629..3640 operator @pm raw "@pm test4" (quoted) param ["test4"]
+  @3645..3658 phase "phase:request"
+  @3662..3698 msg: ["Restricted File Access Attempt"]
+  @3702..3709 rev "rev:'1'"
+  @3713..3734 ver "ver:'OWASP_CRS/3.0.0'"
+  @3738..3750 maturity "maturity:'7'"
+  @3754..3766 accuracy "accuracy:'8'"
+  @3770..3777 capture "capture"
+  @3781..3787 t "t:none"
+  @3788..3803 t "t:utf8toUnicode"
+  @3804..3818 t "t:urlDecodeUni"
+  @3819..3837 t "t:normalizePathWin"
+  @3838..3849 t "t:lowercase"
+  @3853..3858 block "block"
+  @3862..3871 id "id:930130"
+  @3875..3898 tag: ["application-multi"]
+  @3902..3922 tag: ["language-multi"]
+  @3926..3946 tag: ["platform-multi"]
+  @3950..3966 tag: ["attack-lfi"]
+  @3970..4011 tag: ["OWASP_CRS/WEB_ATTACK/FILE_INJECTION"]
+  @4015..4035 tag: ["WASCTC/WASC-33"]
+  @4039..4060 tag: ["OWASP_TOP_10/A4"]
+  @4064..4079 tag: ["PCI/6.5.4"]
+  @4083..4163 logdata: ["Matched Data: " %{TX key "0"}@4106..4113 " found within " %{MATCHED_VAR_NAME}@4127..4146 ": " %{MATCHED_VAR}@4148..4162]
+  @4167..4186 severity "severity:'CRITICAL'"
+  @4190..4217 setvar tx . ["msg"] = [%{rule key "msg"}@4205..4216]
+  @4221..4270 setvar tx . ["lfi_score"] =+ [%{tx key "critical_anomaly_score"}@4242..4270]
+  @4274..4327 setvar tx . ["anomaly_score"] =+ [%{tx key "critical_anomaly_score"}@4299..4327]
+  @4331..4415 setvar tx . [%{rule key "id"}@4341..4351 "-OWASP_CRS/WEB_ATTACK/FILE_INJECTION-" %{matched_var_name}@4388..4407] = [%{tx key "0"}@4408..4415]
+@4420..4533 Rule
+  @4428..4445 target TX key "PARANOIA_LEVEL"
+  @4446..4453 operator @lt raw "@lt 2" (quoted) param ["2"]
+  @4455..4462 phase "phase:1"
+  @4463..4472 id "id:930013"
+  @4473..4478 nolog "nolog"
+  @4479..4483 pass "pass"
+  @4484..4532 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@4534..4647 Rule
+  @4542..4559 target TX key "PARANOIA_LEVEL"
+  @4560..4567 operator @lt raw "@lt 2" (quoted) param ["2"]
+  @4569..4576 phase "phase:2"
+  @4577..4586 id "id:930014"
+  @4587..4592 nolog "nolog"
+  @4593..4597 pass "pass"
+  @4598..4646 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@4669..4782 Rule
+  @4677..4694 target TX key "PARANOIA_LEVEL"
+  @4695..4702 operator @lt raw "@lt 3" (quoted) param ["3"]
+  @4704..4711 phase "phase:1"
+  @4712..4721 id "id:930015"
+  @4722..4727 nolog "nolog"
+  @4728..4732 pass "pass"
+  @4733..4781 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@4783..4896 Rule
+  @4791..4808 target TX key "PARANOIA_LEVEL"
+  @4809..4816 operator @lt raw "@lt 3" (quoted) param ["3"]
+  @4818..4825 phase "phase:2"
+  @4826..4835 id "id:930016"
+  @4836..4841 nolog "nolog"
+  @4842..4846 pass "pass"
+  @4847..4895 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@4918..5031 Rule
+  @4926..4943 target TX key "PARANOIA_LEVEL"
+  @4944..4951 operator @lt raw "@lt 4" (quoted) param ["4"]
+  @4953..4960 phase "phase:1"
+  @4961..4970 id "id:930017"
+  @4971..4976 nolog "nolog"
+  @4977..4981 pass "pass"
+  @4982..5030 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@5032..5145 Rule
+  @5040..5057 target TX key "PARANOIA_LEVEL"
+  @5058..5065 operator @lt raw "@lt 4" (quoted) param ["4"]
+  @5067..5074 phase "phase:2"
+  @5075..5084 id "id:930018"
+  @5085..5090 nolog "nolog"
+  @5091..5095 pass "pass"
+  @5096..5144 skipAfter "skipAfter:END-REQUEST-930-APPLICATION-ATTACK-LFI"
+@5185..5235 Setting SecMarker rest " \"END-REQUEST-930-APPLICATION-ATTACK-LFI\"" value "END-REQUEST-930-APPLICATION-ATTACK-LFI" (form 0)
+@5243..6061 Rule
+  @5251..5267 target REQUEST_FILENAME
+  @5268..5272 target ARGS
+  @5273..5284 operator @pm raw "@pm test5" (quoted) param ["test5"]
+  @5289..5302 phase "phase:request"
+  @5306..5342 msg: ["Restricted File Access Attempt"]
+  @5346..5353 rev "rev:'1'"
+  @5357..5378 ver "ver:'OWASP_CRS/3.0.0'"
+  @5382..5394 maturity "maturity:'7'"
+  @5398..5410 accuracy "accuracy:'8'"
+  @5414..5421 capture "capture"
+  @5425..5431 t "t:none"
+  @5432..5447 t "t:utf8toUnicode"
+  @5448..5462 t "t:urlDecodeUni"
+  @5463..5481 t "t:normalizePathWin"
+  @5482..5493 t "t:lowercase"
+  @5497..5502 block "block"
+  @5506..5516 id "id:9304130"
+  @5520..5543 tag: ["application-multi"]
+  @5547..5567 tag: ["language-multi"]
+  @5571..5591 tag: ["platform-multi"]
+  @5595..5611 tag: ["attack-lfi"]
+  @5615..5656 tag: ["OWASP_CRS/WEB_ATTACK/FILE_INJECTION"]
+  @5660..5680 tag: ["WASCTC/WASC-33"]
+  @5684..5705 tag: ["OWASP_TOP_10/A4"]
+  @5709..5724 tag: ["PCI/6.5.4"]
+  @5728..5808 logdata: ["Matched Data: " %{TX key "0"}@5751..5758 " found within " %{MATCHED_VAR_NAME}@5772..5791 ": " %{MATCHED_VAR}@5793..5807]
+  @5812..5831 severity "severity:'CRITICAL'"
+  @5835..5862 setvar tx . ["msg"] = [%{rule key "msg"}@5850..5861]
+  @5866..5915 setvar tx . ["lfi_score"] =+ [%{tx key "critical_anomaly_score"}@5887..5915]
+  @5919..5972 setvar tx . ["anomaly_score"] =+ [%{tx key "critical_anomaly_score"}@5944..5972]
+  @5976..6060 setvar tx . [%{rule key "id"}@5986..5996 "-OWASP_CRS/WEB_ATTACK/FILE_INJECTION-" %{matched_var_name}@6033..6052] = [%{tx key "0"}@6053..6060]
+
+## test/test-cases/data/not-so-big-file.conf
+@49..72 Setting Include rest " \"big-file.conf\"" value "big-file.conf" (form 1)
+
+## test/modsecurity-regression-rules.txt
+@0..198 Rule
+  @8..24 target REQUEST_FILENAME
+  @25..163 operator @pmFromFile raw "@pmFromFile https://raw.githubusercontent.com/owasp-modsecurity/ModSecurity/refs/heads/v3/master/test/modsecurity-regression-ip-list.txt" (quoted) param ["https://raw.githubusercontent.com/owasp-modsecurity/ModSecurity/refs/heads/v3/master/test/modsecurity-regression-ip-list.txt"]
+  @165..173 id "id:'123'"
+  @174..181 phase "phase:2"
+  @182..185 log "log"
+  @186..190 pass "pass"
+  @191..197 t "t:none"

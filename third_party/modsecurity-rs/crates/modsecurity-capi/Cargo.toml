@@ -1,0 +1,35 @@
+[package]
+name = "modsecurity-capi"
+version.workspace = true
+edition.workspace = true
+description = "The libmodsecurity C API (msc_*) over the Rust engine: libmodsecurity.so.3 and libmodsecurity.a"
+license.workspace = true
+build = "build.rs"
+publish = false
+
+[lib]
+# libmodsecurity.so / libmodsecurity.a, as the C++ build names them.
+name = "modsecurity"
+path = "src/lib.rs"
+crate-type = ["cdylib", "staticlib"]
+
+[features]
+# The engine's features, forwarded (see the engine's Cargo.toml).
+default = ["libxml2", "lua", "maxmind", "lmdb", "ssdeep", "https-client", "audit-log-encryption", "openapi"]
+libxml2 = ["engine/libxml2"]
+lua = ["engine/lua"]
+maxmind = ["engine/maxmind"]
+lmdb = ["engine/lmdb"]
+redb = ["engine/redb"]
+ssdeep = ["engine/ssdeep"]
+https-client = ["engine/https-client"]
+regex-dollar-endonly = ["engine/regex-dollar-endonly"]
+audit-log-encryption = ["engine/audit-log-encryption"]
+openapi = ["engine/openapi"]
+
+[dependencies]
+# The engine, under another name: this crate's library is also called
+# `modsecurity` (for the output file names).
+engine = { package = "modsecurity", path = "../modsecurity", default-features = false }
+# malloc/free: the C API hands out strings the caller releases with free().
+libc = "0.2"

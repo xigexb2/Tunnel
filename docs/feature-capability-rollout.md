@@ -34,9 +34,9 @@
 
 ## WAF
 
-`tunnel-waf` 只处理已终止的 HTTP/HTTPS 入口。引擎提供检测和阻断两种模式，限制请求头、请求体和处理超时，策略输入是 ModSecurity SecLang 文本。核心使用固定 revision 的纯 Rust `networking-incubator/coraza-rs`，不链接 Go、cgo、libcoraza 或 C FFI。`coraza-worker` 是独立的纯 Rust 进程，通过 4 字节大端长度前缀的 JSON 帧接入。在 Linux 和 macOS 上使用权限为 0600 的 Unix Socket，Windows 使用 Named Pipe。两种管道都支持策略重载、请求并发上限、单帧上限和空闲超时。服务端设置 `TUNNEL_WAF_WORKER_SOCKET` 后优先调用 worker，worker 故障时按 `TUNNEL_WAF_WORKER_FAIL_OPEN` 决定回退本地引擎或返回 503。
+`tunnel-waf` 只处理已终止的 HTTP/HTTPS 入口。引擎提供检测和阻断两种模式，限制请求头、请求体和处理超时，策略输入是 ModSecurity SecLang 文本。核心使用固定 revision 的 Rust `modsecurity-rs`，没有集成 Go、cgo、libmodsecurity 或独立 Coraza worker。`modsecurity-rs` 的 `modsecurity-native` 会按功能使用 PCRE2、Lua、LMDB 和 libxml2 等系统原生库，属于 Rust 引擎的底层依赖，不能表述为零 C FFI。WAF 引擎、持久集合和策略重载全部运行在 server 主进程内，每个请求直接创建事务并执行请求头、请求体、响应头和响应体阶段，不使用 Unix Socket、Named Pipe 或独立 worker。
 
-进程内引擎与 worker 使用相同的 Coraza-rs SecLang 编译和事务阶段。Tunnel 负责策略生命周期、上下文转换、请求/响应体有界缓冲、worker 隔离和故障策略。Coraza-rs 当前 revision 对 `initcol`、`expirevar` 的持久集合语义仍未实现，`tunnel-waf` 会在编译时拒绝包含这些动作的策略，避免把未生效的规则静默当成已启用。其余解析告警会记录到服务日志。当前交付是可运行的纯 Rust Coraza 集成路径，持久集合动作仍需上游或后续实现后才能纳入完整兼容范围。
+进程内引擎使用 ModSecurity SecLang 编译和事务阶段。Tunnel 负责策略生命周期、上下文转换、请求/响应体有界缓冲和故障策略。持久集合由引擎在主进程内管理，支持 `initcol`、`expirevar` 以及 IP、SESSION、USER、GLOBAL、RESOURCE 集合的 TTL 清理。Lua `exec` 和 `SecRuleScript` 在策略加载时编译，匹配时执行脚本的 `main` 函数，语法或运行错误会写入 ModSecurity 调试日志而不会使主进程崩溃。脚本路径按 ModSecurity 规则中的路径解析，部署时应把脚本文件置于受保护的服务目录。策略编译失败时保留旧的有效引擎，不会静默启用不完整规则。
 
 ## Web 终端
 
@@ -56,5 +56,5 @@ DDNS 已接入任务表、任务列表、任务创建、任务删除、服务端
 - PROXY v1/v2、XTCP、WAF、Web 终端、可用性和存储升级 fixture 已通过。
 - 控制台 `pnpm build` 已通过。
 - 服务端托管 AliDNS 已在 41dev 通过真实新增、已有记录更新、权威 DNS 查询和删除清理验收。172dev 的 `client_managed` 客户端直连也已通过真实验收，使用 171dev HTTP 代理完成公网探测、AliDNS 新增、控制连接回执、权威 DNS 查询和清理。
-- WAF 已包含可选的独立纯 Rust Coraza worker，已验证 SecLang 编译、请求/响应阶段、帧协议、策略重载、超时、长度限制和故障回退。Linux/macOS 使用 Unix Socket，Windows 使用 Named Pipe。nftables 目前验证了规则渲染和 API 边界，实际内核规则恢复以及浏览器 SSH 端到端链路仍需在 41dev 的隔离环境继续验收。
+- WAF 已融合到 server 主进程，已验证 SecLang 编译、请求/响应阶段、持久集合、`exec`、策略原子重载、超时和长度限制。nftables 目前验证了规则渲染和 API 边界，实际内核规则恢复以及浏览器 SSH 端到端链路仍需在 41dev 的隔离环境继续验收。
 - 连接活动日志的 MySQL 真实慢查询和断线重连仍需在 41dev 的目标数据库版本上做现场压测，当前已完成代码级分页和连接生命周期修复。SQLite 现场重启后的日志区间未再出现 `slow statement`、`Packet empty` 或 `connection on-release`。

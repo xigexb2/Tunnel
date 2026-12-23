@@ -1,0 +1,17 @@
+[package]
+name = "modsecurity-types"
+version.workspace = true
+edition.workspace = true
+description = "The values ModSecurity resolves variables to (VariableValue, VariableOrigin) and the key exclusions of a variable, shared by the engine and the collections"
+license.workspace = true
+publish = false
+
+[dependencies]
+# A value's origins: almost every value has one, kept inline instead of in
+# an allocation of its own.
+smallvec = "1.13"
+# A value's header (origins, lengths) and its bytes in one allocation, with
+# a reference count and a thin (one word) pointer: the engine makes about
+# sixty values per request even without rules, and they took two allocations
+# each (the Arc and the bytes).
+triomphe = { version = "0.1.17", default-features = false, features = ["std"] }

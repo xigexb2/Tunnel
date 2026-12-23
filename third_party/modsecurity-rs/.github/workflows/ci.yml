@@ -1,0 +1,175 @@
+# The checks of CLAUDE.md that need nothing but this repository: formatting,
+# and clippy and the tests for the default, the minimal and the full
+# feature set. The differential test, the CRS suite, the fuzz targets and
+# the benchmarks need a C++ libmodsecurity build, nginx or a quiet machine,
+# and are run by hand (see CLAUDE.md).
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo fmt --all -- --check
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "--no-default-features", "--all-features"]
+    name: test ${{ matrix.features || '(default features)' }}
+    steps:
+      - uses: actions/checkout@v4
+      # The system libraries of the optional features: libxml2. PCRE2 too
+      # (pcre2-sys builds its own copy without it). Lua and LMDB are vendored
+      # by their crates; the HTTPS client and ssdeep are Rust (libfuzzy is
+      # what the tests compare ssdeep with).
+      # The package index is fetched again when a mirror fails (a job
+      # failed in `apt-get update` for nothing else, 2026-12-10); without
+      # an index the install fails.
+      - run: |
+          for attempt in 1 2 3; do sudo apt-get update && break; sleep 20; done
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpcre2-dev libxml2-dev libfuzzy-dev
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ matrix.features }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ matrix.features }}-
+      - run: cargo clippy --all-targets ${{ matrix.features }} -- -D warnings
+      - run: cargo test ${{ matrix.features }}
+
+  # The members outside default-members, and the fuzz targets (their own
+  # workspace): built and linted; the test of the axum example is run (it
+  # serves on a loopback port).
+  others:
+    runs-on: ubuntu-latest
+    name: nginx modules, axum example, fuzz targets
+    steps:
+      - uses: actions/checkout@v4
+      # The engine's libraries (as above), and what nginx-sys's `vendored`
+      # feature needs to configure and build the nginx it binds to.
+      # The package index is fetched again when a mirror fails (a job
+      # failed in `apt-get update` for nothing else, 2026-12-10); without
+      # an index the install fails.
+      - run: |
+          for attempt in 1 2 3; do sudo apt-get update && break; sleep 20; done
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpcre2-dev libxml2-dev libfuzzy-dev \
+            libssl-dev zlib1g-dev
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            fuzz/target
+          key: cargo-${{ runner.os }}-others-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-others-
+      # Without NGINX_SOURCE_DIR/NGINX_BUILD_DIR, `vendored` builds the nginx
+      # source that nginx-sys ships.
+      - name: clippy (nginx connector)
+        run: cargo clippy -p modsecurity-nginx --features nginx-sys/vendored --all-targets -- -D warnings
+      - name: clippy (nginx connector, all features)
+        run: cargo clippy -p modsecurity-nginx --features nginx-sys/vendored --all-features --all-targets -- -D warnings
+      - name: clippy (nginx fingerprint module)
+        run: cargo clippy -p nginx-fingerprint --features nginx-sys/vendored --all-targets -- -D warnings
+      - name: clippy (axum example)
+        run: cargo clippy -p modsecurity-axum-example --all-targets -- -D warnings
+      - name: test (axum example)
+        run: cargo test -p modsecurity-axum-example
+      # `cargo fuzz build` needs nightly (sanitizers); checking the targets
+      # does not.
+      - name: check (fuzz targets)
+        working-directory: fuzz
+        run: cargo check --bins
+
+  # The modules in an nginx: test/nginx/build.sh builds an nginx and the
+  # modules for it, test/nginx/smoke.sh checks one request at a time,
+  # test/nginx/bypass.sh that a denied request or response does not get
+  # through by another directive of nginx, test/nginx/stress.sh concurrent
+  # clients, abuse and reloads, test/nginx/block-page.sh the block page,
+  # test/nginx/http3.sh HTTP/3, and test/nginx/fingerprint.sh the
+  # fingerprint module. The logs of a test that failed are kept with the
+  # run.
+  nginx:
+    runs-on: ubuntu-latest
+    name: nginx modules in nginx (smoke, bypass, stress, HTTP/3 and fingerprint tests)
+    steps:
+      - uses: actions/checkout@v4
+      # The engine's libraries, and what nginx is built with.
+      - run: |
+          for attempt in 1 2 3; do sudo apt-get update && break; sleep 20; done
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpcre2-dev libxml2-dev libssl-dev zlib1g-dev python3-venv
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/nginx-test
+          key: cargo-${{ runner.os }}-nginx-${{ hashFiles('Cargo.lock', 'test/nginx/build.sh') }}
+          restore-keys: cargo-${{ runner.os }}-nginx-
+      - name: build nginx and the modules
+        run: sh test/nginx/build.sh | sed 's/^export //' >> "$GITHUB_ENV"
+      - name: smoke test
+        run: sh test/nginx/smoke.sh
+      - name: bypass test
+        run: sh test/nginx/bypass.sh
+      # The JavaScript challenge, with four workers.
+      - name: challenge test
+        run: sh test/nginx/challenge.sh
+      # A challenge provider, against a siteverify of the test's own.
+      - name: challenge provider test
+        run: sh test/nginx/challenge-provider.sh
+      # The block page, alone and with the challenge.
+      - name: block page test
+        run: sh test/nginx/block-page.sh
+      # Fewer clients than by hand: the runner has four processors for
+      # nginx, the backend and the clients.
+      - name: stress test
+        run: THREADS=8 bash test/nginx/stress.sh
+      # HTTP/3, with a client in Python (the runner's curl has none).
+      - name: HTTP/3 test
+        run: |
+          python3 -m venv target/http3-venv
+          target/http3-venv/bin/pip install --quiet aioquic
+          PYTHON=target/http3-venv/bin/python sh test/nginx/http3.sh
+      - name: fingerprint test
+        run: PYTHON=target/http3-venv/bin/python sh test/nginx/fingerprint.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-test-logs
+          path: |
+            target/nginx-smoke/logs
+            target/nginx-bypass/logs
+            target/nginx-challenge-provider/logs
+            target/nginx-block-page/logs
+            target/nginx-stress/logs
+            target/nginx-http3/logs
+            target/nginx-fingerprint/logs
+          if-no-files-found: ignore

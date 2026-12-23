@@ -1,0 +1,142 @@
+# The document of the `openapi` fuzz target, in the OpenAPI 3.1 dialect
+# (`v30.yaml` with the keywords of 3.0 in their JSON Schema form):
+# every parameter location and style, and JSON, form and XML bodies with
+# the schema keywords a hostile request can reach.
+openapi: 3.1.0
+info: {title: fuzz, version: "1"}
+paths:
+  /pets/{petId}:
+    parameters:
+      - {name: petId, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 99999}}
+    get:
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 0, maximum: 100}}
+        - {name: tags, in: query, style: form, explode: true, schema: {type: array, maxItems: 4, uniqueItems: true, items: {type: string, pattern: "^[a-z]{1,8}$"}}}
+        - {name: ids, in: query, style: form, explode: false, schema: {type: array, items: {type: integer}}}
+        - {name: sp, in: query, style: spaceDelimited, explode: false, schema: {type: array, items: {type: number}}}
+        - {name: pp, in: query, style: pipeDelimited, explode: false, schema: {type: array, items: {type: boolean}}}
+        - {name: filter, in: query, style: deepObject, explode: true, schema: {type: object, additionalProperties: false, properties: {name: {type: string, maxLength: 8}, age: {type: integer}}}}
+        - {name: point, in: query, style: form, explode: false, schema: {type: object, required: [x], properties: {x: {type: number}, y: {type: number}}}}
+        - {name: when, in: query, schema: {type: string, format: date-time}}
+        - {name: mail, in: query, schema: {type: [string, "null"], format: email}}
+        - {name: j, in: query, content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}
+        - {name: X-Trace, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-List, in: header, style: simple, explode: false, schema: {type: array, items: {type: integer}}}
+        - {name: X-Obj, in: header, style: simple, explode: true, schema: {type: object, properties: {a: {type: integer}, b: {type: boolean}}}}
+        - {name: sid, in: cookie, schema: {type: string, minLength: 4, maxLength: 16, enum: [aaaa, bbbb, "0000"]}}
+        - {name: prefs, in: cookie, style: form, explode: false, schema: {type: array, items: {type: string}}}
+      responses: {"200": {description: ok}}
+    delete:
+      responses: {"204": {description: gone}}
+  /m/{id}/l/{list}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, style: matrix, explode: true, schema: {type: object, properties: {a: {type: integer}, b: {type: string}}}}
+        - {name: list, in: path, required: true, style: label, explode: false, schema: {type: array, items: {type: integer}}}
+      responses: {"200": {description: ok}}
+  /files/{name}:
+    get:
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string, maxLength: 8, pattern: "^[a-z]+\\.(txt|json)$"}}
+      responses: {"200": {description: ok}}
+  /pets:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Pet"}
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name: {type: string, minLength: 1, maxLength: 16}
+                age: {type: integer, minimum: 0}
+                tags: {type: array, items: {type: string}}
+                pos: {type: object, properties: {x: {type: number}, y: {type: number}}}
+                meta: {$ref: "#/components/schemas/Node"}
+            encoding:
+              tags: {style: pipeDelimited, explode: false}
+              pos: {style: deepObject, explode: true}
+              meta: {contentType: application/json}
+          application/xml:
+            schema: {$ref: "#/components/schemas/XmlPet"}
+          text/plain:
+            schema: {type: string, maxLength: 32}
+      responses: {"201": {description: made}}
+  /any:
+    put:
+      requestBody:
+        content:
+          "application/*+json":
+            schema:
+              anyOf:
+                - {type: array, maxItems: 3, items: {$ref: "#/components/schemas/Pet"}}
+                - {type: object, minProperties: 1, maxProperties: 3, additionalProperties: {type: number, multipleOf: 0.5, exclusiveMinimum: 0}}
+                - {not: {type: object}}
+      responses: {"200": {description: ok}}
+components:
+  schemas:
+    Node:
+      type: object
+      properties:
+        value: {type: string, format: byte}
+        next: {$ref: "#/components/schemas/Node"}
+        kids: {type: array, items: {$ref: "#/components/schemas/Node"}}
+    Pet:
+      oneOf:
+        - {$ref: "#/components/schemas/Cat"}
+        - {$ref: "#/components/schemas/Dog"}
+      discriminator:
+        propertyName: kind
+        mapping: {cat: "#/components/schemas/Cat", dog: "#/components/schemas/Dog"}
+    Animal:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: {type: string}
+        name: {type: string, pattern: "^\\p{L}[\\p{L} ]{0,15}$"}
+        id: {type: integer, format: int64, readOnly: true}
+        secret: {type: string, writeOnly: true}
+        born: {type: [string, "null"], format: date}
+        site: {type: string, format: uri}
+        host: {type: string, format: hostname}
+        ip: {type: string, format: ipv4}
+        ip6: {type: string, format: ipv6}
+        weight: {type: number, format: double, minimum: 0, maximum: 1e3}
+    Cat:
+      allOf:
+        - {$ref: "#/components/schemas/Animal"}
+        - type: object
+          properties:
+            kind: {type: string, enum: [cat]}
+            lives: {type: integer, format: int32, minimum: 0, maximum: 9}
+            friends: {type: array, uniqueItems: true, maxItems: 5, items: {$ref: "#/components/schemas/Pet"}}
+    Dog:
+      allOf:
+        - {$ref: "#/components/schemas/Animal"}
+        - type: object
+          required: [breed]
+          properties:
+            kind: {type: string, enum: [dog]}
+            breed: {type: string, minLength: 1}
+            tree: {$ref: "#/components/schemas/Node"}
+    XmlPet:
+      type: object
+      xml: {name: pet}
+      required: [name]
+      properties:
+        id: {type: integer, xml: {attribute: true}}
+        name: {type: string, maxLength: 16}
+        tags:
+          type: array
+          xml: {wrapped: true}
+          items: {type: string, xml: {name: tag}}
+        owner:
+          type: object
+          xml: {prefix: o, namespace: "http://example.com/o"}
+          properties:
+            name: {type: string}
+            age: {type: integer}

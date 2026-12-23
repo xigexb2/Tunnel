@@ -1,4 +1,4 @@
-//! HTTP 入口按请求解析映射，并通过独立工作连接流式转发
+//! HTTP 入口按请求解析映射，并通过工作连接流式转发
 
 use super::{IngressPeer, PublicIngress, basic};
 use crate::server_hooks::AccessRejection;
@@ -190,7 +190,6 @@ where
         .await;
     }
     let waf = routing.state.waf.read().await.clone();
-    let waf_worker = routing.state.waf_worker.read().await.clone();
     if routing.endpoints.health(&route).status == "unhealthy" {
         return unavailable();
     }
@@ -274,7 +273,6 @@ where
         peer.source,
         peer.destination,
         waf,
-        waf_worker,
     )
     .await;
     let mut response = proxied.unwrap_or_else(|error| {

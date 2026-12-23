@@ -1,0 +1,69 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/modsecurity",
+    "crates/libinjection",
+    "crates/modsecurity-native",
+    "crates/modsecurity-codec",
+    "crates/modsecurity-transformations",
+    "crates/modsecurity-seclang",
+    "crates/modsecurity-types",
+    "crates/modsecurity-collections",
+    "crates/modsecurity-operators",
+    "crates/modsecurity-body",
+    "crates/modsecurity-capi",
+    "crates/modsecurity-openapi",
+    "crates/client-fingerprint",
+    "connectors/nginx",
+    "connectors/nginx-common",
+    "connectors/nginx-fingerprint",
+    "examples/axum",
+]
+# The members in connectors/ need an nginx source/build tree
+# (NGINX_SOURCE_DIR, NGINX_BUILD_DIR) to build, so plain `cargo
+# build`/`cargo test` skip them; build them with `cargo build --release -p
+# modsecurity-nginx -p nginx-fingerprint`. The axum example is skipped too
+# (it pulls in axum and tokio): `cargo test -p modsecurity-axum-example`.
+default-members = [
+    "crates/modsecurity",
+    "crates/libinjection",
+    "crates/modsecurity-native",
+    "crates/modsecurity-codec",
+    "crates/modsecurity-transformations",
+    "crates/modsecurity-seclang",
+    "crates/modsecurity-types",
+    "crates/modsecurity-collections",
+    "crates/modsecurity-operators",
+    "crates/modsecurity-body",
+    "crates/modsecurity-capi",
+    "crates/modsecurity-openapi",
+    "crates/client-fingerprint",
+]
+# The patched nginx-sys (below) is a vendored crate, not one of ours.
+exclude = ["connectors/nginx/nginx-sys"]
+
+# nginx-sys 0.5.0 with bindgen 0.73.2: 0.72 misplaces the flags of
+# ngx_http_request_t on nginx 1.29.3 and later (see
+# connectors/nginx/nginx-sys/PATCHED.md). Drop when a release has it.
+[patch.crates-io]
+nginx-sys = { path = "connectors/nginx/nginx-sys" }
+
+# What the crates of the engine share (`version.workspace = true`, ...).
+# The nginx connector and the vendored libinjection have their own
+# versions.
+[workspace.package]
+version = "3.0.18"
+edition = "2024"
+license = "Apache-2.0"
+
+[profile.release]
+# The engine is several crates. Whole-program optimization makes the crate
+# boundaries invisible to the optimizer: without LTO each split measured
+# about 1% of throughput, with thin LTO some of them still did; with this,
+# the build is about 2% faster than the single crate was (and takes about
+# 30 s from scratch instead of 20).
+lto = "fat"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1

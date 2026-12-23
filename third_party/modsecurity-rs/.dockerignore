@@ -1,0 +1,8 @@
+# Build outputs and local state: none of them belongs in an image's build
+# context (target/ alone can be very large).
+target/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+**/modsec-shared-collections*
+.git/

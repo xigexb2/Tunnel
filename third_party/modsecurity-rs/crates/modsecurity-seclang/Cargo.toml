@@ -1,0 +1,29 @@
+[package]
+name = "modsecurity-seclang"
+version.workspace = true
+edition.workspace = true
+description = "The SecLang configuration syntax: a pest grammar and the syntax tree it produces"
+license.workspace = true
+publish = false
+
+[dependencies]
+# The grammar (`src/seclang.pest`). Without `std`: pest's stack-overflow
+# guard probes the stack on every rule call (~10% of the parse), and this
+# grammar has no recursive rules.
+pest = { version = "2.9", default-features = false, features = ["memchr"] }
+pest_derive = { version = "2.9", default-features = false }
+# The line feeds of a configuration (`Source::position`), found at once
+# (pest's `memchr` feature already depends on it).
+memchr = "2"
+
+[dev-dependencies]
+# Snapshots of the syntax tree (`tests/snapshots/`).
+insta = "1"
+# The JSON files of the regression suite, whose rules the snapshots read.
+serde_json = "1"
+# benches/parse.rs (as the transformations' and libinjection's benches).
+criterion = "0.8"
+
+[[bench]]
+name = "parse"
+harness = false

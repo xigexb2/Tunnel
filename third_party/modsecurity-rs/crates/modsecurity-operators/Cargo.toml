@@ -1,0 +1,57 @@
+[package]
+name = "modsecurity-operators"
+version.workspace = true
+edition.workspace = true
+description = "The SecLang operators that only match (@rx, @pm, @contains, ...), against a small context interface"
+license.workspace = true
+publish = false
+
+[features]
+# Enabled by the engine's features of the same names.
+# @validateDTD and @validateSchema (without it they log that they are not
+# implemented and match).
+libxml2 = ["modsecurity-native/libxml2"]
+# @fuzzyHash (ssdeep, in Rust: the `ssdeep` module).
+ssdeep = []
+# The tests that compare the `ssdeep` module with libfuzzy, the C library
+# of ssdeep, which must be installed (`--all-features` turns them on, as
+# CI does). Without it the module is checked by the cases they gave.
+compare-libfuzzy = ["ssdeep", "modsecurity-native/libfuzzy"]
+regex-dollar-endonly = []
+# @geoLookup with MaxMind databases (without it no database opens).
+maxmind = ["dep:maxminddb"]
+
+[dependencies]
+# The debug log interface (DebugSink, ms_dbg).
+modsecurity-types = { path = "../modsecurity-types" }
+# PCRE2 (@rx, @verifyCC, ...).
+modsecurity-native = { path = "../modsecurity-native" }
+# The hexadecimal digits of a @pm phrase (`|41|`).
+modsecurity-codec = { path = "../modsecurity-codec" }
+# @detectSQLi and @detectXSS.
+libinjection = { path = "../libinjection" }
+# @pm, @pmFromFile and @pmf: the phrase matcher (Aho-Corasick).
+aho-corasick = "1"
+# @rx: the syntax tree of an expression, to tell at load time that it
+# cannot match a value of letters and digits only (PCRE2 does the matching).
+regex-syntax = { version = "0.8", default-features = false, features = ["std"] }
+# @contains, @containsWord and @strmatch: a substring searcher built once
+# for the parameter (and `find` of modsecurity-codec for @within).
+memchr = "2"
+# @rbl: the DNS lookup of the block list, with the platform getaddrinfo.
+dns-lookup = "4.0.2"
+# The networks of an @ipMatch list: a set with longest-prefix lookups.
+prefix-trie = { version = "0.10", default-features = false, features = ["ipnet"] }
+ipnet = "2"
+maxminddb = { version = "0.32", optional = true }
+
+[dev-dependencies]
+# inet_pton, which the address parsers of @ipMatch are compared with
+# (libfuzzy too, with `compare-libfuzzy`).
+modsecurity-native = { path = "../modsecurity-native", features = ["testing"] }
+# The address families of inet_pton.
+libc = "0.2"
+# Seeded generated inputs for the tests that compare two implementations.
+rand = "0.9"
+# The test vectors of the original project (`test/vectors/read.rs`).
+serde_json = "1"

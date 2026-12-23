@@ -1,0 +1,135 @@
+[
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "javascript&colon;alert(1)",
+    "ret": 1,
+    "output": "javascript:alert(1)"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "it&apos;s",
+    "ret": 1,
+    "output": "it's"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&num;&dollar;&percnt;&lpar;&rpar;&ast;&plus;&comma;&period;&sol;&semi;&equals;&quest;&commat;&excl;",
+    "ret": 1,
+    "output": "#$%()*+,./;=?@!"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&lbrack;&bsol;&rbrack;&lowbar;&grave;&lbrace;&verbar;&rbrace;&Hat;",
+    "ret": 1,
+    "output": "[\\]_`{|}^"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&lcub;&rcub;&lsqb;&rsqb;&vert;&VerticalLine;&midast;&UnderBar;&DiacriticalGrave;",
+    "ret": 1,
+    "output": "{}[]||*_`"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&NewLine;&Tab;&shy;&NonBreakingSpace;",
+    "ret": 1,
+    "output": "\n\t\\xad\\xa0"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&dollar;&lcub;jndi&colon;ldap&rcub;",
+    "ret": 1,
+    "output": "${jndi:ldap}"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&caret;&hyphen;&tilde;",
+    "ret": 0,
+    "output": "&caret;&hyphen;&tilde;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&ltest;&amped;&gtfoo;",
+    "ret": 1,
+    "output": "<est;&ed;>foo;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&COLON;&Apos;",
+    "ret": 1,
+    "output": ":'"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&ltest;",
+    "ret": 1,
+    "output": "<est;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&amped;",
+    "ret": 1,
+    "output": "&ed;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&gtfoo;",
+    "ret": 1,
+    "output": ">foo;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&ltimg src=&quotx&quotonerror=&QUOTalert(1)&quot&GT",
+    "ret": 1,
+    "output": "<img src=\"x\"onerror=\"alert(1)\">"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&lt1&nbspa&shyb&amplt;",
+    "ret": 1,
+    "output": "<1\\xa0a\\xadb&lt;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&colonx&lparx;&l&ltt",
+    "ret": 1,
+    "output": "&colonx&lparx;&l<t"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&unknown;",
+    "ret": 1,
+    "output": "&unknown;"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&Ltx&QUOTy",
+    "ret": 1,
+    "output": "<x\"y"
+  },
+  {
+    "type": "tfn",
+    "name": "htmlEntityDecode",
+    "input": "&lte=10&gte=5&ltimes;",
+    "ret": 1,
+    "output": "<e=10>e=5<imes;"
+  }
+]

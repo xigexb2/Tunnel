@@ -63,10 +63,6 @@ pub(super) async fn run(
         acme_staging,
         metrics,
         flow_batch_devices,
-        waf_worker_socket,
-        waf_worker_timeout_ms,
-        waf_worker_max_frame_bytes,
-        waf_worker_fail_open,
     } = args;
     let relay_transport = relay_tuning.transport();
     relay_transport.validate()?;
@@ -151,16 +147,6 @@ pub(super) async fn run(
         (p2p_probe.is_none() && p2p.enabled()).then_some(p2p.as_ref()),
     )?;
     let mut state = state::State::new(db, issuer.clone());
-    if let Some(socket) = waf_worker_socket {
-        let worker = tunnel_waf::WorkerClient::new(
-            socket,
-            std::time::Duration::from_millis(waf_worker_timeout_ms),
-            waf_worker_max_frame_bytes,
-            waf_worker_fail_open,
-        )?;
-        *state.waf_worker.write().await = Some(Arc::new(worker));
-        tracing::info!("已启用独立 WAF worker");
-    }
     state.sessions = sessions;
     state.domain_key_cipher = Some(device_key_cipher.clone());
     relay_tuning.apply(&mut state);

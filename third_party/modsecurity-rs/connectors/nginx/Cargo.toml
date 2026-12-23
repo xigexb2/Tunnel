@@ -1,0 +1,46 @@
+[package]
+name = "modsecurity-nginx"
+version = "1.0.4"
+edition.workspace = true
+description = "Rust port of ModSecurity-nginx: the nginx connector for libmodsecurity"
+license.workspace = true
+build = "build.rs"
+
+[lib]
+# Produces libngx_http_modsecurity_module.so, loaded with `load_module`.
+name = "ngx_http_modsecurity_module"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+default = ["export-modules"]
+# The `ngx_modules` table nginx looks up in a dynamic module built outside
+# its own build system.
+export-modules = []
+# C++ `MODSECURITY_SANITY_CHECKS`: verify that every response header sent to
+# the client was inspected.
+sanity-checks = []
+# C++ `MODSECURITY_DDEBUG`: dump the rule sets while merging configurations.
+ddebug = []
+
+[dependencies]
+# nginx bindings (of ngx-rust); NGINX_SOURCE_DIR / NGINX_BUILD_DIR select
+# the nginx tree the module is built for.
+nginx-sys = "0.5.0"
+# The module's allocator. The engine makes about a hundred small
+# allocations per request; mimalloc's free lists per thread and per page
+# make them roughly half as costly as glibc's malloc, whose small caches
+# they overflow. local_dynamic_tls: the module is loaded with dlopen, where
+# the initial-exec TLS model can find no room left. no_thp: no
+# MADV_HUGEPAGE on its memory, which made each process tens of MB larger.
+mimalloc = { version = "0.1.52", default-features = false, features = ["local_dynamic_tls", "no_thp"] }
+# dlsym, to find nginx's thread pool functions in the running nginx rather
+# than link them: an nginx built without --with-threads lacks them, and
+# would refuse to load a module that needs them (src/challenge.rs).
+libc = "0.2"
+# What the nginx modules here share.
+nginx-common = { path = "../nginx-common" }
+# The libmodsecurity Rust port, linked in directly.
+modsecurity = { path = "../../crates/modsecurity" }

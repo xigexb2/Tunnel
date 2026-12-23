@@ -1,0 +1,28 @@
+[package]
+name = "modsecurity-transformations"
+version.workspace = true
+edition.workspace = true
+description = "The SecLang transformations (t:lowercase, t:urlDecodeUni, ...) as functions on bytes"
+license.workspace = true
+publish = false
+
+[dependencies]
+# Hexadecimal, URL and base64 decoding, the in-place decoding loop, the C
+# locale classes and C strings, strtoll.
+modsecurity-codec = { path = "../modsecurity-codec" }
+# t:md5, t:sha1 and t:sha256.
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
+
+[dev-dependencies]
+# Seeded generated inputs for the tests (as in the other crates).
+rand = "0.9"
+# The JSON files of the secrules-language-tests vectors (tests/upstream.rs).
+serde_json = "1"
+# benches/apply.rs (already used by libinjection's benches).
+criterion = "0.8"
+
+[[bench]]
+name = "apply"
+harness = false

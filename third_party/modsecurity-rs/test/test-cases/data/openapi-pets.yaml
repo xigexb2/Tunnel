@@ -1,0 +1,44 @@
+# The OpenAPI document of the SecOpenApiSpec tests (the regression tests
+# openapi-*.json and crates/modsecurity/src/openapi/tests.rs).
+openapi: 3.0.3
+info:
+  title: Pets
+  version: "1"
+paths:
+  /pets:
+    get:
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, maximum: 100 }
+        - name: X-Api-Key
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: The pets }
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                age: { type: integer, minimum: 0 }
+      responses:
+        "201": { description: Added }
+  /pets/{petId}:
+    get:
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema: { type: integer }
+        - name: session
+          in: cookie
+          schema: { type: string, pattern: "^[a-f0-9]+$" }
+      responses:
+        "200": { description: The pet }

@@ -1,0 +1,168 @@
+# Builds the nginx image with the modules of this repository
+# (docker/nginx/Dockerfile) for amd64 and arm64, each on a runner of its
+# own architecture (no emulation), checks each image (nginx loads the
+# modules and ModSecurity blocks: docker/nginx/smoke-test.sh), and publishes them
+# under one multi-platform tag in the GitHub Container Registry as
+# ghcr.io/<owner>/nginx-modsecurity:
+#   - master: `latest`, `nginx-<nginx version>` and `sha-<commit>`;
+#   - a tag v1.2.3: `1.2.3` too;
+#   - a pull request: built and checked, not pushed;
+#   - by hand (Actions > nginx image > Run workflow), with another nginx
+#     version if wanted: pushed when run on master or a tag, only built
+#     and checked on another branch.
+name: nginx image
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/nginx-image.yml"
+      - "docker/**"
+      - "connectors/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "modsecurity.conf-recommended"
+  workflow_dispatch:
+    inputs:
+      nginx_version:
+        description: "nginx version (an official nginx image tag)"
+        default: "1.30.9"
+
+concurrency:
+  group: nginx-image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  NGINX_VERSION: ${{ inputs.nginx_version || '1.30.9' }}
+  # Pushed from master and from tags only.
+  PUSH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')) }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    name: build ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Registry names are lower case; the platform names a cache scope and
+      # an artifact.
+      - name: Names
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nginx-modsecurity" >> "$GITHUB_ENV"
+          platform='${{ matrix.platform }}'
+          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/nginx/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: NGINX_VERSION=${{ env.NGINX_VERSION }}
+          load: true
+          tags: nginx-modsecurity:test
+          cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
+          cache-to: type=gha,mode=max,scope=${{ env.PLATFORM_PAIR }}
+
+      - name: Check the image
+        run: docker/nginx/smoke-test.sh nginx-modsecurity:test
+
+      - name: Log in to the GitHub Container Registry
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image checked above (from the build cache), pushed without a tag:
+      # the merge job tags the images of both platforms together.
+      - name: Push by digest
+        id: push
+        if: env.PUSH == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/nginx/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: NGINX_VERSION=${{ env.NGINX_VERSION }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
+
+      - name: Record the digest
+        if: env.PUSH == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest='${{ steps.push.outputs.digest }}'
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        if: env.PUSH == 'true'
+        with:
+          name: digests-${{ env.PLATFORM_PAIR }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # One multi-platform image per tag, from the images the builds pushed.
+  merge:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nginx-modsecurity" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=nginx-${{ env.NGINX_VERSION }},enable={{is_default_branch}}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+
+      - name: Log in to the GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the images of both platforms
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "$IMAGE@sha256:%s " *)
+
+      - name: Inspect
+        run: docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"

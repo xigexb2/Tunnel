@@ -1,0 +1,12 @@
+[package]
+name = "client-fingerprint"
+version = "0.1.0"
+edition.workspace = true
+description = "Fingerprints of a network client: JA3 and JA4 of its TLS ClientHello, and the one of how it opens an HTTP/2 connection"
+license.workspace = true
+publish = false
+
+[dependencies]
+# The hashes JA3 (MD5) and JA4 (SHA-256) are defined with.
+md-5 = "0.11"
+sha2 = "0.11"

@@ -13,9 +13,6 @@ services:
       # 默认使用 SQLite。选用 postgres 或 mysql 时再填写对应的连接串。
       TUNNEL_DATABASE: "${TUNNEL_DATABASE:-sqlite}"
       TUNNEL_DATABASE_URL:
-      # 启用 waf-worker profile 时取消以下两行，再启动 server 和 worker。
-      # TUNNEL_WAF_WORKER_SOCKET: /app/run/waf.sock
-      # TUNNEL_WAF_WORKER_FAIL_OPEN: "false"
       # 仅用于空库安装时创建 admin，初始化成功后可移除。
       TUNNEL_INIT_ADMIN_PASSWORD:
       # 可选。更改容器内目录时设置 TUNNEL_CERT_PATH，或单独指定文件路径，两种方式任选其一。
@@ -27,23 +24,6 @@ services:
       - ./cert:/app/cert:ro
       # 重建容器时保留 SQLite 数据，宿主机目录须允许 UID 10001 读写。
       - ./data:/app/data
-      # 与可选 WAF worker 共享由镜像预设为 UID 10001 的 0600 Unix Socket 目录。
-      - waf-run:/app/run
-
-  # 可选的纯 Rust WAF worker。启用方式为 docker compose --profile waf-worker up -d。
-  waf-worker:
-    image: *server-image
-    profiles: ["waf-worker"]
-    entrypoint: ["/app/coraza-worker"]
-    command: ["--socket", "/app/run/waf.sock"]
-    network_mode: none
-    restart: always
-    cap_drop:
-      - ALL
-    security_opt:
-      - "no-new-privileges:true"
-    volumes:
-      - waf-run:/app/run
 
   # 仅在首次部署时手动执行 docker compose run --rm init-ca。
   init-ca:
@@ -55,6 +35,3 @@ services:
     command: ["init-ca"]
     volumes:
       - ./cert:/app/cert:rw
-
-volumes:
-  waf-run:

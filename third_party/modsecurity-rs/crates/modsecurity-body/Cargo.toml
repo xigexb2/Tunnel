@@ -1,0 +1,22 @@
+[package]
+name = "modsecurity-body"
+version.workspace = true
+edition.workspace = true
+description = "The request body processors of ModSecurity (multipart, JSON, XML), against small context interfaces"
+license.workspace = true
+publish = false
+
+[features]
+# The XML processor (the engine's feature of the same name).
+libxml2 = ["modsecurity-native/libxml2"]
+
+[dependencies]
+# The debug log interface (DebugSink, ms_dbg).
+modsecurity-types = { path = "../modsecurity-types" }
+# libxml2 (the XML processor).
+modsecurity-native = { path = "../modsecurity-native" }
+# URL decoding (multipart `filename*`), the byte helpers, C's byte classes
+# and the text of an error number.
+modsecurity-codec = { path = "../modsecurity-codec" }
+# The files of uploads: created with a name nobody else has, as mkstemp does.
+tempfile = "3"

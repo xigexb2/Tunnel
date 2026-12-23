@@ -1,0 +1,27 @@
+# This crate has no dependency and knows nothing of ModSecurity: it can be
+# used, and published, alone. So it has its own version, and does not take
+# the workspace's.
+[package]
+name = "libinjection"
+description = "Pure-Rust libinjection: SQL injection and XSS detection over raw bytes"
+version = "0.2.0"
+edition = "2024"
+# The code is this project's (Apache-2.0). The SQL keywords, the
+# fingerprints, the event handler names and the test corpora are
+# libinjection's (BSD-3-Clause, LICENSE-libinjection).
+license = "Apache-2.0 AND BSD-3-Clause"
+
+[features]
+# Exposes the corpus loader used by the tests and the bench.
+testdata = []
+
+[dependencies]
+
+[dev-dependencies]
+libinjection = { path = ".", features = ["testdata"] }
+# The detect bench.
+criterion = "0.8"
+
+[[bench]]
+name = "detect"
+harness = false

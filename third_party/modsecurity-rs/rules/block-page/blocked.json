@@ -1,0 +1,7 @@
+<!--# config timefmt="%Y-%m-%dT%H:%M:%SZ" -->{
+  "status": <!--# echo var="status" -->,
+  "error": "<!--# if expr="$modsecurity_deny = 1" -->blocked<!--# else -->error<!--# endif -->",
+  "reference": "<!--# echo var="request_id" encoding="url" -->",
+  "client_address": "<!--# echo var="remote_addr" encoding="url" -->",
+  "time": "<!--# echo var="date_gmt" -->"
+}

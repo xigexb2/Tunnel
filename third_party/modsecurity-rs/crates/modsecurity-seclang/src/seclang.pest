@@ -1,0 +1,277 @@
+// SecLang, the ModSecurity configuration language.
+//
+// A configuration is read whole (`file`). After a syntax error, it is read
+// again one `statement` at a time (`statements` in `lib.rs`), and the
+// engine applies each directive before it reads the next one: the
+// directives before the error are applied (an `Include`d file is loaded in
+// place) and may fail first.
+//
+// The grammar describes the shape of directives, variables, operators and
+// actions. What a name means (which directive, action or operator, and the
+// values it accepts) is decided when the engine applies the directive
+// (`src/parser/build.rs`).
+//
+// There is no implicit whitespace: every rule says where separators go.
+
+// ---------------------------------------------------------------------------
+// Separators
+// ---------------------------------------------------------------------------
+
+ws       = _{ " " | "\t" }
+nl       = _{ "\r"? ~ "\n" }
+// A backslash at the end of a line continues the directive on the next one.
+cont     = _{ ws* ~ "\\" ~ "\r"? ~ "\n" ~ ws* }
+// The space between the parts of a directive.
+gap      = _{ (cont | ws)+ }
+rest     = @{ (!"\n" ~ ANY)* }
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+// A whole configuration (read at once when it has no syntax error).
+file      = { SOI ~ directive_statement* ~ filler ~ EOI }
+directive_statement = { filler ~ directive ~ trailer }
+statement = { filler ~ (end | directive ~ trailer) }
+end       =  { EOI }
+filler    = _{ (ws | nl | "\r" | cont | comment)* }
+trailer   = _{ (ws | "\r")* ~ (nl | EOI) }
+
+// A comment runs to the end of the line. A commented out `SecRule` or
+// `SecAction` whose line ends with a backslash also comments out the lines
+// it continues on: up to the first line that does not end with a backslash
+// (right before the line feed).
+comment = _{
+    "#" ~ ws* ~ "SecRule" ~ !"\\" ~ comment_head ~ comment_gap ~ comment_cont* ~ rest ~ nl?
+  | "#" ~ ws* ~ "SecAction" ~ !"\\" ~ comment_head ~ ("\r" | "\n") ~ comment_cont* ~ rest ~ nl?
+  | "#" ~ rest
+}
+// The first line, up to its final backslash.
+comment_head = _{ (!nl ~ !(ws* ~ "\\" ~ ws* ~ nl) ~ ANY)* ~ ws* ~ "\\" ~ ws* }
+// The line feeds after the first line of a commented out `SecRule` (blank
+// lines included).
+comment_gap = _{ ("\r" | "\n")+ }
+comment_cont = _{ (!("\\"? ~ "\r"? ~ "\n") ~ ANY)* ~ "\\" ~ "\r"? ~ "\n" ~ ws* }
+
+directive = _{
+    sec_rule_script
+  | sec_rule
+  | sec_action
+  | sec_default_action
+  | update_target
+  | update_action
+  | setting
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+sec_rule           = { ^"SecRule" ~ &(gap) ~ gap ~ variables ~ gap ~ operator ~ rule_end }
+// After a rule without actions on its line, the next line may hold its
+// actions (as in C++), unless it is a directive or a comment.
+rule_end           = _{
+    gap ~ actions
+  | &"\"" ~ actions
+  | ws* ~ "\r"? ~ "\n" ~ ws* ~ !("#" | ^"Sec" | ^"Include") ~ actions
+  | &(ws* ~ ("\r"? ~ "\n" | EOI))
+}
+sec_rule_script    = { ^"SecRuleScript" ~ gap ~ value ~ (gap ~ actions)? }
+sec_action         = { ^"SecAction" ~ gap ~ actions }
+sec_default_action = { ^"SecDefaultAction" ~ gap ~ actions }
+
+// SecRuleUpdateTargetById 942100 "!ARGS:foo"
+update_target    = { ^"SecRuleUpdateTargetBy" ~ update_by ~ update_sep ~ update_value ~ gap ~ variables }
+update_by        = { ^"Id" ~ &ws | ^"Tag" ~ &ws | ^"Msg" ~ &ws }
+// SecRuleUpdateActionById 942100 "t:none,pass"
+update_action    = { ^"SecRuleUpdateActionById" ~ update_sep ~ update_value ~ gap ~ actions }
+// (Not a silent rule: pest reports a syntax error where the furthest named
+// rule failed.)
+update_sep       = { ws+ }
+update_value     = { quoted | single_quoted_word | update_word }
+update_word      = @{ (!update_end ~ ANY)+ }
+update_end       = _{ ws | nl | "\r" | "\"" | "," | EOI }
+// A word in single quotes: the value is inside them.
+single_quoted_word = ${ "'" ~ single_quoted_word_text ~ "'" ~ &update_end }
+single_quoted_word_text = @{ (!("'" ~ update_end) ~ !update_end ~ ANY)* }
+
+// ---------------------------------------------------------------------------
+// Other directives: a keyword and the rest of its line, e.g. `SecRuleEngine
+// On`, `SecAuditLogParts ABIJDEFHZ`, `Include rules/*.conf`. Which values a
+// directive accepts is checked when it is applied.
+// ---------------------------------------------------------------------------
+
+setting      = ${ !(structured ~ !(ASCII_ALPHANUMERIC | "_")) ~ keyword ~ setting_rest }
+// The directives with a grammar of their own: when one of them does not
+// parse, the error is reported where it stops, not as an unknown setting.
+structured   = _{
+    ^"SecRuleUpdateTargetById" | ^"SecRuleUpdateTargetByTag" | ^"SecRuleUpdateTargetByMsg"
+  | ^"SecRuleUpdateActionById" | ^"SecRuleScript" | ^"SecRule" | ^"SecAction" | ^"SecDefaultAction"
+}
+keyword      = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")* }
+// Up to the end of the line: the carriage returns before the line feed
+// are part of the line end.
+setting_rest = @{ (!line_end ~ ANY)* }
+line_end     = _{ "\r"* ~ ("\n" | EOI) }
+
+// A directive value: quoted, or a word.
+value       = { quoted | word }
+// The value is inside the quotes, and inside single quotes just inside
+// them (`"'a b'"` is `a b`).
+quoted      = ${ "\"" ~ ("'" ~ single_quoted_text ~ "'" ~ &"\"" | quoted_text) ~ "\"" }
+quoted_text = @{ (!("\"" | nl) ~ ANY)* }
+single_quoted_text = @{ (!"'\"" ~ !("\"" | nl) ~ ANY)* }
+word        = @{ (!(ws | nl | "\"") ~ ANY)+ }
+
+// ---------------------------------------------------------------------------
+// Variables: ARGS|!ARGS:foo|&TX:/^a/|REQUEST_HEADERS:User-Agent
+// ---------------------------------------------------------------------------
+
+variables = { "\"" ~ var_list ~ "\"" | var_list }
+var_list  = _{ target ~ (("|" | ",") ~ target)* }
+target    = { modifier? ~ var_ref }
+modifier  = { "!" | "&" }
+var_ref   = ${ var_name ~ (("." | ":") ~ selector)? }
+var_name  = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")* }
+selector  = _{ regex_quoted | key_quoted | regex | key }
+// A key in single quotes is inside them, and may hold spaces, `,` and `|`:
+// `ARGS:'a b'` is the argument `a b`. One that starts with `/` is a regular
+// expression, also when `regex_quoted` refused it (`'/a b/'`, `'/a'`): it
+// is then read as a `key` with its quote, which no configuration loads.
+key_quoted = ${ "'" ~ !"/" ~ key_quoted_text ~ "'" ~ &var_end }
+key_quoted_text = @{ (!("'" | "\"" | nl) ~ ANY)+ }
+// A key ends where the variable ends.
+key       = @{ (!("\"" | "|" | "," | ws | nl | "}") ~ ("\\\"" | ANY))+ }
+var_end   = _{ ws | nl | "|" | "," | "\"" | EOI }
+regex     = ${ "/" ~ regex_text ~ "/" ~ &var_end }
+regex_text = @{ (!("/" ~ var_end) ~ !(ws | "|" | "\"" | nl) ~ ANY)+ }
+// In quotes it may hold `|`, and ends at the first quote.
+regex_quoted = ${ "'/" ~ regex_text_q ~ "/'" ~ &var_end }
+regex_text_q = @{ (!("/'") ~ !("'" | ws | "\"" | nl) ~ ANY)+ }
+
+// ---------------------------------------------------------------------------
+// Operator: "@rx ^a", "!@streq x", "^a" (a regex), @detectSQLi
+// ---------------------------------------------------------------------------
+
+// Blanks after the `!` of a quoted operator are skipped: `"! @pm a b"` is
+// `"!@pm a b"`, and `"! ^a"` is a negated regular expression `^a`, not one
+// that starts with a blank (and matches nearly every value). A second `!`
+// after them is an error.
+operator        = { "\"" ~ (negation ~ op_raw_q | !"!" ~ op_raw_q) ~ "\"" | negated? ~ op_raw_s }
+negation        = _{ negated ~ (gap ~ !"!")? ~ !ws }
+// The operator as written (`Operator::raw`). An `@word` that is not followed
+// by white space, a double quote or the end of the line is not an operator
+// name: it starts a bare parameter (a regular expression), which the engine
+// rejects as an unknown operator.
+op_raw_q        = ${ operator_quoted }
+op_raw_s        = ${ operator_bare }
+operator_quoted = _{ op_name ~ (" " ~ param_q | " "*) ~ &"\"" | param_q }
+operator_bare   = _{ op_name ~ (" " ~ param_s | &(ws | nl | EOI)) | !"\\" ~ param_s }
+negated         = { "!" }
+op_name         = ${ "@" ~ op_word ~ &(" " | "\"" | ws | nl | EOI) }
+op_word         = @{ ASCII_ALPHA ~ ASCII_ALPHANUMERIC* }
+
+// Operator parameters, with %{VAR} macros.
+param_q = { (macro_ref | text_double)* }
+param_s = { (macro_ref | text_space)+ }
+
+// The texts between macros.
+//
+// They follow the C++ scanner classes. Each kind of text ends at its own
+// characters (and at `%` and `\`, which `lit` handles), and keeps some
+// escapes: `\"`, `\=`, `\ `, `\%{`, ..., with the backslash staying in the
+// text. Escapes other than quotes need a character before them, so a text
+// cannot start with one: the first part of each rule allows fewer escapes
+// than the rest.
+//
+// What every text may hold: a doubled backslash, a `%` that does not start
+// a macro, and a backslash that is not an escape.
+//
+// The `run_*` rules are the plain characters of each text. They are atomic
+// rules of their own written as `!stop ~ ANY ~ (!stop ~ ANY)*` on purpose:
+// that is the form pest turns into a fast skip to the next stop character.
+// As `(!stop ~ ANY)+`, or as silent rules, parsing CRS takes 60% more
+// instructions.
+lit = _{ "\\\\" | "%" ~ !"{" | "\\" }
+
+// Up to a double quote: operator parameters and `msg:"..."`.
+text_double = @{ ("\\\"" | lit | run_double) ~ ("\\\"" | "\\%{" | lit | run_double)* }
+run_double  = @{ !("\"" | "%" | "\\") ~ ANY ~ (!("\"" | "%" | "\\") ~ ANY)* }
+// Up to a single quote: `msg:'...'`.
+text_single = @{ ("\\'" | lit | run_single) ~ ("\\'" | "\\%{" | lit | run_single)* }
+run_single  = @{ !("'" | "%" | "\\") ~ ANY ~ (!("'" | "%" | "\\") ~ ANY)* }
+// Up to a space or the end of the line: an unquoted operator parameter.
+text_space  = @{ (lit | run_space) ~ ("\\ " | "\\%{" | lit | run_space)* }
+run_space   = @{ !(" " | "\n" | "\r\n" | "%" | "\\") ~ ANY ~ (!(" " | "\n" | "\r\n" | "%" | "\\") ~ ANY)* }
+// Up to a comma, a quote or the end of the line: `msg:abc`.
+text_unquoted = @{ ("\\\"" | lit | run_unquoted) ~ ("\\\"" | "\\%{" | lit | run_unquoted)* }
+run_unquoted  = @{ !("," | "\"" | "\n" | "\r\n" | "%" | "\\") ~ ANY ~ (!("," | "\"" | "\n" | "\r\n" | "%" | "\\") ~ ANY)* }
+// Up to `=`, a comma, a double quote or the end of the line: a `setvar`
+// key (`tx.a'b` is the key `a'b`, as in C++).
+key_text    = @{ (lit | run_key) ~ ("\\=" | "\\%{" | lit | run_key)* }
+run_key     = @{ !("=" | "," | "\"" | "\n" | "\r\n" | "%" | "\\") ~ ANY ~ (!("=" | "," | "\"" | "\n" | "\r\n" | "%" | "\\") ~ ANY)* }
+// The same up to a single quote too: the key of `setvar:'...'`.
+key_text_q  = @{ (lit | run_key_q) ~ ("\\=" | "\\%{" | lit | run_key_q)* }
+run_key_q   = @{ !("=" | "," | "\"" | "'" | "\n" | "\r\n" | "%" | "\\") ~ ANY ~ (!("=" | "," | "\"" | "'" | "\n" | "\r\n" | "%" | "\\") ~ ANY)* }
+// Up to `=`, a comma, a double quote or the end of the line: a `setvar`
+// value.
+text_setvar = @{ (lit | run_setvar) ~ ("\\=" | "\\%{" | lit | run_setvar)* }
+run_setvar  = @{ !("=" | "," | "\"" | "\n" | "\r\n" | "%" | "\\") ~ ANY ~ (!("=" | "," | "\"" | "\n" | "\r\n" | "%" | "\\") ~ ANY)* }
+// Up to a quote, a comma or `=`: the value of `setvar:'...'`.
+text_setvar_q = @{ ("\\'" | lit | run_setvar_q) ~ ("\\=" | "\\%{" | "\\'" | lit | run_setvar_q)* }
+run_setvar_q  = @{ !("'" | "\"" | "," | "=" | "%" | "\\") ~ ANY ~ (!("'" | "\"" | "," | "=" | "%" | "\\") ~ ANY)* }
+
+// `%{MATCHED_VAR}%` is the variable: a `%` right after a macro is part of
+// it (the C++ scanner reads it so, and the regression tests use the form).
+macro_ref   = ${ "%{" ~ macro_var ~ "}" ~ ("%" ~ !"{")? }
+macro_var   = ${ var_name ~ (("." | ":") ~ (macro_regex | macro_key))? }
+macro_regex = ${ "/" ~ macro_regex_text ~ "/" ~ &"}" }
+macro_regex_text = @{ (!("/" ~ "}") ~ !(ws | "=" | "|" | "\"" | nl) ~ ANY)+ }
+macro_key = @{ (!("}" | "\"" | "|" | "," | ws | nl) ~ ("\\\"" | ANY))+ }
+
+// ---------------------------------------------------------------------------
+// Actions: "id:1,phase:2,t:lowercase,msg:'%{MATCHED_VAR}',setvar:tx.a=+1"
+// ---------------------------------------------------------------------------
+
+// No space before the closing quote. A list missing its closing quote ends
+// at the end of the line, as in libmodsecurity (its scanner: `[ \t]*\n`
+// ends the quoted list): configurations rely on it (the regression tests
+// auditlog.json, issue-1831.json, issue-1960.json, rule-920200.json, and
+// version 1.0.0 of the CRS google-oauth2 plugin, rule 9505120 `chain`).
+actions     = { "\"" ~ (ws | cont)* ~ action_list? ~ cont* ~ ("\"" | ws* ~ &("\r"? ~ "\n" | EOI)) | action }
+action_list = _{ action ~ ((ws | cont)* ~ "," ~ (ws | cont)* ~ action)* }
+
+action = _{ setvar | initcol | macro_action | plain_action }
+
+// setvar:tx.score=+%{tx.critical}, setvar:'!tx.a', setvar:ip.x=1
+setvar        = ${ ^"setvar:" ~ ("'" ~ setvar_body_q ~ "'" | setvar_body) }
+setvar_body   = ${ unset ~ setvar_target | setvar_target ~ (setvar_op ~ rts_setvar)? }
+setvar_body_q = ${ unset ~ setvar_target_q | setvar_target_q ~ (setvar_op ~ rts_setvar_q)? }
+unset         = { "!" }
+setvar_op     = { "=+" | "=-" | "=" }
+setvar_target = ${ var_name ~ ("." | ":") ~ setvar_key }
+setvar_key    = { (macro_ref | key_text)+ }
+setvar_target_q = ${ var_name ~ ("." | ":") ~ setvar_key_q }
+setvar_key_q    = { (macro_ref | key_text_q)+ }
+// initcol:ip=%{REMOTE_ADDR}
+initcol    = ${ initcol_kw ~ col_name ~ "=" ~ macro_value }
+initcol_kw = @{ ^"initcol:" }
+col_name   = @{ ASCII_ALPHA+ }
+
+// Actions whose value is a string with macros.
+macro_action = ${ macro_name ~ ":" ~ macro_value }
+macro_name   = @{
+    ^"msg" | ^"logdata" | ^"tag" | ^"setenv" | ^"setrsc" | ^"setsid" | ^"setuid" | ^"expirevar" | ^"redirect"
+}
+macro_value  = _{ "'" ~ rts_single ~ "'" | "\"" ~ rts_double ~ "\"" | !"'" ~ rts_unquoted }
+rts_single   = { (macro_ref | text_single)+ }
+rts_double   = { (macro_ref | text_double)+ }
+rts_unquoted = { (macro_ref | text_unquoted)+ }
+// The value of a `setvar`, and of a quoted `setvar`.
+rts_setvar   = { (macro_ref | text_setvar)+ }
+rts_setvar_q = { (macro_ref | text_setvar_q)+ }
+// Every other action: a name with an optional plain value. The whole text
+// (`name:value`, quotes included) is what the action is built from.
+plain_action = ${ action_name ~ (":" ~ plain_value)? }
+action_name  = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")* }
+plain_value  = @{ "'" ~ (!("'" | "\n" | "\r\n") ~ ANY)* ~ "'" | (!("," | "\"" | "\n" | "\r\n" | " " | "\t") ~ ANY)* }

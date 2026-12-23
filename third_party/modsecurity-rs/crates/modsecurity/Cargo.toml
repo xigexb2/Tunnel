@@ -1,0 +1,140 @@
+[package]
+name = "modsecurity"
+version.workspace = true
+edition.workspace = true
+description = "Rust port of libmodsecurity v3 (ModSecurity web application firewall engine)"
+license.workspace = true
+# The C library (libmodsecurity.so.3, the msc_* API) is built by
+# crates/modsecurity-capi. The programs in src/bin are the runners of the
+# original ModSecurity's test suites and `modsec-rules-check`.
+
+[features]
+default = ["libxml2", "lua", "maxmind", "lmdb", "ssdeep", "https-client", "audit-log-encryption", "openapi"]
+# Each feature mirrors one of the optional dependencies of the C++ build
+# (WITH_LIBXML2, WITH_LUA, WITH_MAXMIND, WITH_LMDB, WITH_SSDEEP, WITH_CURL).
+libxml2 = ["modsecurity-native/libxml2", "modsecurity-body/libxml2", "modsecurity-operators/libxml2"]
+lua = ["dep:mlua", "modsecurity-native/lua"]
+maxmind = ["modsecurity-operators/maxmind"]
+lmdb = ["modsecurity-native/lmdb", "modsecurity-collections/lmdb"]
+ssdeep = ["modsecurity-operators/ssdeep"]
+# The HTTPS client (SecRemoteRules, the HTTPS audit log writer, remote
+# @pmFromFile/@ipMatchFromFile lists).
+https-client = ["dep:ureq"]
+# Not a C++ option (off by default): the persistent collections in a redb
+# file (`./modsec-shared-collections.redb`) instead of LMDB's; with both
+# features on, redb is used.
+redb = ["modsecurity-collections/redb"]
+# Mirrors the MODSEC_REGEX_DOLLAR_ENDONLY build option.
+regex-dollar-endonly = ["modsecurity-operators/regex-dollar-endonly"]
+# Not a C++ option (off by default): feed `http` crate requests and
+# responses into a transaction (`Transaction::process_request_head`, ...)
+# and turn an intervention into an `http::Response`.
+http = ["dep:http"]
+# Not a C++ option (off by default): a tower middleware that runs the
+# transaction phases around an HTTP service (`modsecurity::middleware`).
+tower = ["http", "dep:bytes", "dep:http-body", "dep:http-body-util", "dep:tower-layer", "dep:tower-service"]
+# Not a C++ option (on by default): audit log parts written encrypted to a
+# public key (SecAuditLogEncryptionKey, SecAuditLogEncryptedParts,
+# SecAuditLogEncryptionCipher), and `modsec-audit-decrypt`.
+audit-log-encryption = ["dep:hpke", "dep:pkcs8", "dep:sec1"]
+# Not a C++ option (on by default): validation of the requests against an
+# OpenAPI document (SecOpenApiSpec, the OPENAPI_* variables).
+openapi = ["dep:modsecurity-openapi"]
+
+[dependencies]
+# Decimal numbers without a heap string (ARGS_COMBINED_SIZE, once per
+# argument); already in the dependency tree through `http`.
+itoa = "1"
+# The C libraries (PCRE2, libxml2, LMDB, Lua, libc calls) behind safe
+# APIs: all the unsafe code.
+modsecurity-native = { path = "../modsecurity-native" }
+# The transformations (t:...).
+modsecurity-transformations = { path = "../modsecurity-transformations" }
+# URL and base64 decoding, hexadecimal digits.
+modsecurity-codec = { path = "../modsecurity-codec" }
+# Replace mbedtls' md5/sha1.
+md-5 = "0.11"
+sha1 = "0.11"
+mlua = { version = "0.12", features = ["lua54", "vendored"], optional = true }
+# The HTTPS client (SecRemoteRules, HTTPS audit log writer, remote pm/ip
+# files) in Rust, in place of libcurl: rustls, and the platform's trust store
+# (as libcurl uses it) through rustls-platform-verifier.
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
+# A typed flag set instead of an i32: the parts of an audit log entry
+# (audit_log::Parts).
+bitflags = "2.13"
+# Random numbers (transaction id suffix, audit log boundaries); replaces the
+# C++ <random> engine and libc rand()/srand().
+rand = "0.9"
+# Local time and strftime-style formatting (audit log timestamps and
+# directories, TIME* variables); replaces libc localtime_r/strftime.
+jiff = "0.2"
+# The system calls std does not have: uname (the name of the machine), and
+# the locks between processes on a log file (fcntl).
+rustix = { version = "1.1.6", features = ["system", "fs", "process"] }
+# The network interfaces (getifaddrs, for the id of the server), which
+# rustix does not have.
+nix = { version = "0.31.3", default-features = false, features = ["net"] }
+# VariableValue, VariableOrigin and the key exclusions, shared with the
+# collections.
+modsecurity-types = { path = "../modsecurity-types" }
+# The persistent collections and their backends, and the TX variables.
+modsecurity-collections = { path = "../modsecurity-collections" }
+# The request body processors (multipart, JSON, XML).
+modsecurity-body = { path = "../modsecurity-body" }
+# The operators that only match (@rx, @pm, ...).
+modsecurity-operators = { path = "../modsecurity-operators" }
+# The OpenAPI validator (the `openapi` feature).
+modsecurity-openapi = { path = "../modsecurity-openapi", optional = true }
+# The SecLang grammar and syntax tree.
+modsecurity-seclang = { path = "../modsecurity-seclang" }
+# The configurations written in JSON (`parser/json.rs`): their document,
+# read into its types; `raw_value` to read each directive on its own, for
+# its line in the file. Both are in the tree of the default build through
+# modsecurity-openapi.
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+# The `http` and `tower` features: the request/response types of the Rust
+# HTTP ecosystem (hyper, axum, tonic, ...) and its middleware interface
+# (`Service`/`Layer`), so that the engine embeds in those servers without
+# glue code. Bodies are buffered with `http-body-util`.
+http = { version = "1.4", optional = true }
+bytes = { version = "1.11", optional = true }
+http-body = { version = "1.0", optional = true }
+http-body-util = { version = "0.1.3", optional = true }
+tower-layer = { version = "0.3.3", optional = true }
+tower-service = { version = "0.3.3", optional = true }
+# Audit log encryption (feature `audit-log-encryption`): HPKE (RFC 9180)
+# in pure Rust, the X25519 and P-256 key exchanges, AES-GCM and
+# ChaCha20-Poly1305, the system's random numbers.
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "x25519", "nistp", "aes", "chacha"], optional = true }
+# The PEM key files of audit log encryption, as `openssl genpkey` writes
+# them: SubjectPublicKeyInfo and PKCS #8 (pkcs8, with spki), and the
+# ECPrivateKey inside a P-256 PKCS #8 key (sec1).
+pkcs8 = { version = "0.11", features = ["pem", "alloc"], optional = true }
+sec1 = { version = "0.8", features = ["der"], optional = true }
+# SHA-256: the id of an audit log encryption key (of its
+# SubjectPublicKeyInfo), and the proof of work and the HMAC of the challenge
+# tokens (`SecChallengeKey`, `@verifyChallenge`).
+sha2 = "0.11"
+# The HMAC-SHA256 of the challenge tokens, with a constant-time comparison;
+# already in the tree through hpke.
+hmac = "0.13"
+# The encrypted audit log data, in base64 in the JSON entry, and the mac of
+# a challenge token (base64url); already in the tree through
+# modsecurity-codec.
+base64 = "0.23"
+
+[dev-dependencies]
+# The C functions the tests compare with (inet_pton, snprintf, strftime).
+modsecurity-native = { path = "../modsecurity-native", features = ["testing"] }
+# The request body benchmark (`benches/request_body.rs`).
+criterion = "0.8"
+
+[[bench]]
+name = "request_body"
+harness = false
+
+[[bin]]
+name = "modsec-audit-decrypt"
+required-features = ["audit-log-encryption"]
