@@ -24,6 +24,7 @@ mod activity;
 mod appearance;
 mod availability;
 pub use appearance::Appearance;
+pub use availability::run_timeline_sampler;
 pub mod backup;
 mod bandwidth;
 mod client_deployment;

@@ -57,7 +57,14 @@ impl Timeline {
         let changed = sample.status != self.current;
         self.samples.push_back(sample.clone());
         if changed {
-            self.transition(sample);
+            if self.current == AvailabilityStatus::Unknown
+                && sample.status == AvailabilityStatus::Up
+            {
+                // 首次成功探测只是建立基线，不能生成一条虚假的故障事件。
+                self.current = sample.status;
+            } else {
+                self.transition(sample);
+            }
         } else if let Some(incident) = self
             .incidents
             .back_mut()
@@ -99,17 +106,23 @@ impl Timeline {
 }
 
 pub fn availability_percent(samples: &[ProbeSample], window: Duration) -> f64 {
-    if samples.len() < 2 {
+    if samples.len() < 2 || window.is_zero() {
         return 0.0;
     }
     let end = samples.last().map_or(0, |sample| sample.at_unix);
     let start = end.saturating_sub(window.as_secs() as i64);
     let mut total = 0u64;
     let mut up = 0u64;
-    for sample in samples.iter().filter(|sample| sample.at_unix >= start) {
-        total += 1;
-        if matches!(sample.status, AvailabilityStatus::Up) {
-            up += 1;
+    for pair in samples.windows(2) {
+        let left = pair[0].at_unix.max(start);
+        let right = pair[1].at_unix.min(end);
+        if right <= left {
+            continue;
+        }
+        let duration = (right - left) as u64;
+        total = total.saturating_add(duration);
+        if pair[0].status == AvailabilityStatus::Up {
+            up = up.saturating_add(duration);
         }
     }
     if total == 0 {

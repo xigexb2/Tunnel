@@ -85,6 +85,25 @@ impl NativeIngress {
             .unwrap_or_default()
     }
 
+    /// 返回当前所有原生监听的健康快照，供故障时间线后台采样使用。
+    pub async fn backend_health_routes(&self) -> Vec<(String, String, Vec<HealthSnapshot>)> {
+        let listeners = self.listeners.lock().await;
+        listeners
+            .values()
+            .filter(|entry| !entry.task.is_finished())
+            .filter_map(|entry| {
+                let route = entry.route.borrow();
+                let health = route.backends.health.as_ref()?;
+                let members = health.members();
+                Some((
+                    route.owner.to_string(),
+                    route.mapping.path.clone(),
+                    members.iter().map(|member| member.snapshot).collect(),
+                ))
+            })
+            .collect()
+    }
+
     pub async fn run_health(&self) -> Result<()> {
         if self.config.is_none() {
             return std::future::pending().await;
