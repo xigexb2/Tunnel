@@ -180,11 +180,11 @@ impl Engine {
     ) -> Result<Self> {
         std::fs::create_dir_all(data_dir)
             .with_context(|| format!("创建 WAF 持久集合目录 {}", data_dir.display()))?;
-        let mut data_dir = data_dir
+        let data_dir = data_dir
             .canonicalize()
             .with_context(|| format!("解析 WAF 持久集合目录 {}", data_dir.display()))?;
         #[cfg(windows)]
-        {
+        let data_dir = {
             // Windows canonicalize 可能返回设备路径，SecLang 路径解析器不接受
             // `\\?\` 前缀。转换后仍使用 canonicalize 得到的实际目录。
             let path = data_dir
@@ -197,8 +197,8 @@ impl Engine {
             } else {
                 path.to_owned()
             };
-            data_dir = PathBuf::from(normalized);
-        }
+            PathBuf::from(normalized)
+        };
         let path = data_dir
             .to_str()
             .context("WAF 持久集合目录必须使用 UTF-8 路径")?;
