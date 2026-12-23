@@ -1,14 +1,19 @@
 //! 在已授权的目标连接上通过 Pingora 双向流式传输，升级后保留预读数据。
 use super::{
     MAX_BUFFER, MAX_HEADERS, ProxyError, ProxyResponse, RouteAccess,
-    body::{BODY_IDLE_LIMIT, response_body},
+    body::{BODY_IDLE_LIMIT, collect_response_body, response_body},
     empty, error_response, headers, rules,
     upstream::Upstream,
+    waf::{
+        Context as WafContext, inspect_request, inspect_response,
+        response_headers as waf_response_headers,
+    },
     websocket::Switched,
 };
 use crate::public_ingress::{origin_tls, work::PublicStream};
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::BodyExt;
+use http_body_util::{Full, Limited};
 use hyper::{
     HeaderMap, Request, Response, StatusCode,
     body::{Body, Bytes},
@@ -17,9 +22,11 @@ use hyper::{
 };
 use pingora_core::protocols::http::v1::client::HttpSession;
 use pingora_http::{RequestHeader, ResponseHeader};
+use std::{net::SocketAddr, sync::Arc};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::{Instant, timeout, timeout_at};
 use tunnel_storage::PublicRouteConfig;
+use tunnel_waf::{Decision, Engine, WorkerClient};
 
 fn limit(config: &PublicRouteConfig) -> Option<u64> {
     config
@@ -65,6 +72,96 @@ pub(super) fn reject<B: Body>(
 }
 
 pub(super) async fn forward<B>(
+    work: PublicStream,
+    request: Request<B>,
+    config: &PublicRouteConfig,
+    response_headers: HeaderMap,
+    frontend_upgrade: Option<(OnUpgrade, String)>,
+    switched: Option<&Mutex<Option<Switched>>>,
+    deadline: Instant,
+    client_addr: SocketAddr,
+    server_addr: SocketAddr,
+    waf: Option<Arc<Engine>>,
+    waf_worker: Option<Arc<WorkerClient>>,
+) -> Result<ProxyResponse>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<ProxyError>,
+{
+    if waf.is_some() || waf_worker.is_some() {
+        let (parts, body) = request.into_parts();
+        let route_limit = limit(config).map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+        let max_body_bytes = [
+            route_limit,
+            waf.as_ref().map(|engine| engine.limits().max_body_bytes),
+            waf_worker.as_ref().map(|worker| worker.max_body_bytes()),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(64 * 1024 * 1024);
+        let collected =
+            match timeout_at(deadline, Limited::new(body, max_body_bytes).collect()).await {
+                Err(_) => return Ok(error_response(StatusCode::GATEWAY_TIMEOUT)),
+                Ok(Ok(collected)) => collected.to_bytes(),
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "WAF 请求体超过预算或读取失败");
+                    return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
+                }
+            };
+        let waf_context =
+            WafContext::from_parts(&parts, collected.clone(), client_addr, server_addr);
+        let decision =
+            match inspect_request(&waf_context, deadline, waf.clone(), waf_worker.clone()).await {
+                Ok(decision) => decision,
+                Err(error) => {
+                    tracing::error!(%error, path = %parts.uri.path(), "WAF 请求检查失败");
+                    return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
+                }
+            };
+        match decision {
+            Decision::Block(findings) => {
+                tracing::warn!(path = %parts.uri.path(), findings = ?findings, "WAF 已阻断公网请求");
+                return Ok(error_response(StatusCode::FORBIDDEN));
+            }
+            Decision::Detect(findings) => {
+                tracing::info!(path = %parts.uri.path(), findings = ?findings, "WAF 检测到公网请求风险");
+            }
+            Decision::Allow => {}
+        }
+        let body = Full::new(collected)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        return forward_inner(
+            work,
+            Request::from_parts(parts, body),
+            config,
+            response_headers,
+            frontend_upgrade,
+            switched,
+            deadline,
+            Some(waf_context),
+            waf,
+            waf_worker,
+        )
+        .await;
+    }
+    forward_inner(
+        work,
+        request,
+        config,
+        response_headers,
+        frontend_upgrade,
+        switched,
+        deadline,
+        None,
+        waf,
+        waf_worker,
+    )
+    .await
+}
+
+async fn forward_inner<B>(
     mut work: PublicStream,
     mut request: Request<B>,
     config: &PublicRouteConfig,
@@ -72,6 +169,9 @@ pub(super) async fn forward<B>(
     frontend_upgrade: Option<(OnUpgrade, String)>,
     switched: Option<&Mutex<Option<Switched>>>,
     deadline: Instant,
+    waf_context: Option<WafContext>,
+    waf: Option<Arc<Engine>>,
+    waf_worker: Option<Arc<WorkerClient>>,
 ) -> Result<ProxyResponse>
 where
     B: Body<Data = Bytes> + Send + 'static,
@@ -137,6 +237,56 @@ where
         .registered_hook_headers
         .apply_response(response.headers_mut())?;
     hook_headers.apply_response(response.headers_mut())?;
+    let buffered_response = if pending_upgrade.is_none() && (waf.is_some() || waf_worker.is_some())
+    {
+        let max_body_bytes = [
+            waf.as_ref().map(|engine| engine.limits().max_body_bytes),
+            waf_worker.as_ref().map(|worker| worker.max_body_bytes()),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(64 * 1024 * 1024);
+        match collect_response_body(&mut session, &mut revoked, read, max_body_bytes).await {
+            Ok(body) => Some(body),
+            Err(error) => {
+                tracing::debug!(%error, "WAF 响应体读取失败或超过预算");
+                return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+        }
+    } else {
+        None
+    };
+    if let (Some(context), Some(body)) = (&waf_context, &buffered_response) {
+        let response_headers = waf_response_headers(response.headers());
+        let decision = match inspect_response(
+            context,
+            response.status().as_u16(),
+            &response_headers,
+            body,
+            deadline,
+            waf.clone(),
+            waf_worker.clone(),
+        )
+        .await
+        {
+            Ok(decision) => decision,
+            Err(error) => {
+                tracing::error!(%error, "WAF 响应检查失败");
+                return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
+            }
+        };
+        match decision {
+            Decision::Block(findings) => {
+                tracing::warn!(findings = ?findings, "WAF 已阻断公网响应");
+                return Ok(error_response(StatusCode::FORBIDDEN));
+            }
+            Decision::Detect(findings) => {
+                tracing::info!(findings = ?findings, "WAF 检测到公网响应风险");
+            }
+            Decision::Allow => {}
+        }
+    }
     if let Some(frontend) = pending_upgrade {
         *switched
             .context("当前协议未启用 WebSocket 升级")?
@@ -150,7 +300,16 @@ where
         });
     } else {
         let access = RouteAccess(revoked.clone());
-        *response.body_mut() = response_body(session, task, revoked, read);
+        *response.body_mut() = if let Some(body) = buffered_response {
+            if let Some(task) = task {
+                task.finish();
+            }
+            Full::new(body)
+                .map_err(|never| match never {})
+                .boxed_unsync()
+        } else {
+            response_body(session, task, revoked, read)
+        };
         response.extensions_mut().insert(access);
     }
     Ok(response)

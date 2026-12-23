@@ -47,6 +47,7 @@ tunnel-session = { path = "../tunnel-session" }
 tunnel-storage = { path = "../tunnel-storage" }
 tunnel-firewall = { path = "../tunnel-firewall" }
 tunnel-ddns = { path = "../tunnel-ddns" }
+tunnel-waf = { path = "../tunnel-waf" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

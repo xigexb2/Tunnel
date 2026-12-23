@@ -117,6 +117,10 @@ pub struct State {
     pub p2p_enabled: AtomicBool,
     pub history: history::History,
     pub notification_metrics: notification_metrics::NotificationMetrics,
+    /// 已终止公网 HTTP 入口共享的 WAF 策略，修改通过管理 API 原子替换。
+    pub waf: Arc<RwLock<Option<Arc<tunnel_waf::Engine>>>>,
+    /// 可选的独立 WAF worker。Linux/macOS 使用 Unix Socket，Windows 使用 Named Pipe。
+    pub waf_worker: Arc<RwLock<Option<Arc<tunnel_waf::WorkerClient>>>>,
     device_uses: device_uses::DeviceUses,
     provider_bandwidth:
         RwLock<HashMap<String, Arc<tunnel_transport::bandwidth::ProviderBandwidth>>>,
@@ -155,6 +159,8 @@ impl State {
             p2p_enabled: AtomicBool::default(),
             history: history::History::default(),
             notification_metrics: notification_metrics::NotificationMetrics::default(),
+            waf: Arc::new(RwLock::new(None)),
+            waf_worker: Arc::new(RwLock::new(None)),
             device_uses: device_uses::DeviceUses::default(),
             provider_bandwidth: RwLock::default(),
             routes: Mutex::default(),

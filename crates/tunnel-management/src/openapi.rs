@@ -10,8 +10,8 @@ mod compat_clients;
 mod core;
 mod credentials;
 mod ddns;
-mod firewall;
 mod download_proxy;
+mod firewall;
 mod geox;
 mod history;
 mod ingress;
@@ -28,6 +28,7 @@ mod rotation;
 mod route_ingress;
 mod security;
 mod system_logs;
+mod waf;
 mod webterminal;
 
 use axum::Json;
@@ -193,7 +194,6 @@ pub fn openapi_document() -> Value {
     route_ingress::register(&mut document);
     ddns::register(&mut document);
     firewall::register(&mut document);
-    webterminal::register(&mut document);
     mappings::register(&mut document);
     operations::register(&mut document);
     monitor_runtime::register(&mut document);
@@ -208,6 +208,8 @@ pub fn openapi_document() -> Value {
     login_security::register(&mut document, &write);
     role_permissions::register(&mut document, &write);
     system_logs::register(&mut document, &write);
+    webterminal::register(&mut document);
+    waf::register(&mut document);
     document
 }
 

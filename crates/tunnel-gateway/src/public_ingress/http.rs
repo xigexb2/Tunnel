@@ -19,6 +19,7 @@ mod headers;
 mod rules;
 mod server;
 mod upstream;
+mod waf;
 mod websocket;
 pub(super) use body::RouteAccess;
 use forward::forward;
@@ -188,6 +189,8 @@ where
         )
         .await;
     }
+    let waf = routing.state.waf.read().await.clone();
+    let waf_worker = routing.state.waf_worker.read().await.clone();
     if routing.endpoints.health(&route).status == "unhealthy" {
         return unavailable();
     }
@@ -268,6 +271,10 @@ where
         frontend_upgrade,
         switched,
         deadline,
+        peer.source,
+        peer.destination,
+        waf,
+        waf_worker,
     )
     .await;
     let mut response = proxied.unwrap_or_else(|error| {

@@ -16,3 +16,4 @@ tunnel-pki = { path = "../tunnel-pki" }
 tunnel-protocol = { path = "../tunnel-protocol" }
 tunnel-transport = { path = "../tunnel-transport" }
 tunnel-storage = { path = "../tunnel-storage" }
+tunnel-waf = { path = "../tunnel-waf" }

@@ -60,6 +60,7 @@ tunnel-storage-postgres = { path = "../../crates/tunnel-storage-postgres" }
 tunnel-storage-mysql = { path = "../../crates/tunnel-storage-mysql" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }
 tunnel-frp = { path = "../../crates/tunnel-frp" }
+tunnel-waf = { path = "../../crates/tunnel-waf" }
 url = "2"
 uuid.workspace = true
 yamux = "=0.13.10"

@@ -114,6 +114,18 @@ pub(crate) struct RunArgs {
         value_parser = clap::value_parser!(u16).range(1..=i64::from(state::history::FLOW_BATCH_DEVICES_MAX))
     )]
     flow_batch_devices: u16,
+    /// 独立 WAF worker 的本地管道路径。Linux/macOS 使用 Unix Socket，Windows 使用 Named Pipe。
+    #[arg(long, env = "TUNNEL_WAF_WORKER_SOCKET")]
+    waf_worker_socket: Option<PathBuf>,
+    /// WAF worker 单请求超时，单位为毫秒。
+    #[arg(long, env = "TUNNEL_WAF_WORKER_TIMEOUT_MS", default_value_t = 1_000, value_parser = clap::value_parser!(u64).range(100..=120_000))]
+    waf_worker_timeout_ms: u64,
+    /// WAF worker 单帧最大字节数。
+    #[arg(long, env = "TUNNEL_WAF_WORKER_MAX_FRAME_BYTES", default_value_t = 8 * 1024 * 1024)]
+    waf_worker_max_frame_bytes: usize,
+    /// worker 不可用时是否回退到进程内引擎。
+    #[arg(long, env = "TUNNEL_WAF_WORKER_FAIL_OPEN", default_value_t = false)]
+    waf_worker_fail_open: bool,
 }
 
 impl RunArgs {

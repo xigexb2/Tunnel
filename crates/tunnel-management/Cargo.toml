@@ -49,6 +49,7 @@ tunnel-protocol = { path = "../tunnel-protocol" }
 tunnel-session = { path = "../tunnel-session" }
 tunnel-storage = { path = "../tunnel-storage" }
 tunnel-ddns = { path = "../tunnel-ddns" }
+tunnel-webterminal = { path = "../tunnel-webterminal" }
+tunnel-waf = { path = "../tunnel-waf" }
 tunnel-availability = { path = "../tunnel-availability" }
 tunnel-firewall = { path = "../tunnel-firewall" }
-tunnel-webterminal = { path = "../tunnel-webterminal" }

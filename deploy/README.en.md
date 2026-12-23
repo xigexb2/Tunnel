@@ -76,7 +76,7 @@ Run Nginx and Tunnel on the same Linux host. Configure the site hostname and cer
 
 Tunnel uses the actual TCP peer as the management request source and applies the TCP management session policy.
 
-Native and Compose deployments do not create or mount a Unix runtime directory. With bridge networking, publish `9650/TCP` to the host and proxy Nginx to the host address. With `network_mode: host`, Nginx can proxy to `127.0.0.1:9650`. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
+Native deployments do not need a Unix runtime directory. The Compose template creates an internal `waf-run` volume for the optional WAF worker. The volume contains the `0600` Unix Socket directory with container user `10001` ownership, so no host directory preparation is required. To enable the worker, uncomment `TUNNEL_WAF_WORKER_SOCKET` and `TUNNEL_WAF_WORKER_FAIL_OPEN` in the template, then run `docker compose --profile waf-worker up -d server waf-worker`. With bridge networking, publish `9650/TCP` to the host and proxy Nginx to the host address. With `network_mode: host`, Nginx can proxy to `127.0.0.1:9650`. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
 Browsers can reach `9650/TCP` directly over HTTP. Nginx terminates public HTTPS with a site certificate such as one issued by Let’s Encrypt. Restrict the management TCP port to the host, reverse proxy, or trusted management network at the firewall. Allow the UDP port needed by devices.
 
@@ -200,7 +200,7 @@ docker build -f deploy/Dockerfile --target server -t xigexb/xigexb-tunnels:lates
 docker build -f deploy/Dockerfile --target client -t xigexb/xigexb-tunnelc:latest .
 ```
 
-When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. Include `deploy/server/app.yml` at that path when packaging the server. Each image includes its role’s template as `/app/app.yml`.
+When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. A server package must provide both the `server` and `coraza-worker` binaries and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, and the optional worker is provided by `coraza-worker`.
 
 If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
 
