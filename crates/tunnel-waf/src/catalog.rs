@@ -252,15 +252,27 @@ impl WafCatalog {
         let mappings = self
             .bindings
             .iter()
+            .filter(|binding| binding.enabled)
             .filter_map(|binding| match &binding.scope {
                 WafScope::Mapping(mapping) => Some(mapping.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let bound_clients = self
+            .bindings
+            .iter()
+            .filter(|binding| binding.enabled)
+            .filter_map(|binding| match &binding.scope {
+                WafScope::Client(client) => Some(client.as_str()),
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
         let enabled_clients = self
             .clients
             .iter()
-            .filter_map(|(client, enabled)| (*enabled).then_some(client.clone()))
+            .filter_map(|(client, enabled)| {
+                (*enabled && bound_clients.contains(client.as_str())).then_some(client.clone())
+            })
             .collect::<Vec<_>>();
         ensure!(
             mappings
