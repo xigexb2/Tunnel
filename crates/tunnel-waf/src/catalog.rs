@@ -11,6 +11,10 @@ const MAX_CLIENTS: usize = 2048;
 const MAX_RULE_BYTES: usize = 4 * 1024 * 1024;
 /// 规则库在任意作用域组合后都必须能由引擎一次性编译。
 const MAX_TOTAL_RULE_BYTES: usize = 16 * 1024 * 1024;
+/// 单次策略提交允许预编译的去重作用域组合数量。
+const MAX_VALIDATION_POLICIES: usize = 4096;
+/// 预编译组合的累计文本上限，避免规则组合本身造成内存峰值。
+const MAX_VALIDATION_BYTES: usize = 64 * 1024 * 1024;
 
 /// 规则库中的一条独立 SecLang 规则。
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -118,6 +122,12 @@ impl WafCatalog {
         for binding in &self.bindings {
             ensure!(ids.contains(&binding.rule_id), "WAF 规则关联引用不存在");
             validate_scope(&binding.scope)?;
+            if let WafScope::Client(client) = &binding.scope {
+                ensure!(
+                    self.clients.contains_key(client),
+                    "WAF 客户端作用域引用不存在"
+                );
+            }
             ensure!(
                 bindings.insert((binding.rule_id.clone(), binding.scope.clone())),
                 "WAF 规则与同一作用域的关联重复"
@@ -209,9 +219,14 @@ impl WafCatalog {
         text
     }
 
-    /// 返回提交前需要预编译的代表性作用域组合。
-    pub fn validation_seclang(&self) -> Vec<String> {
-        let mut texts = Vec::new();
+    /// 返回提交前需要预编译的实际作用域组合。
+    ///
+    /// `Mapping` 作用域的目标来自外部 `PublicRoute` 表，目录本身无法查询该表。
+    /// 这里只接受合法的路由标识，运行时只会为当前请求解析出的同名映射组合规则，
+    /// 因而孤儿绑定不会被执行。客户端作用域目标则由本目录的 `clients` 映射校验。
+    pub fn validation_seclang(&self) -> Result<Vec<String>> {
+        let mut texts = BTreeSet::new();
+        let mut total_bytes = 0usize;
         let all = self
             .rules
             .iter()
@@ -219,28 +234,94 @@ impl WafCatalog {
             .map(|rule| rule.seclang.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        if !all.trim().is_empty() {
-            texts.push(all);
-        }
+        add_validation_policy(&mut texts, all, &mut total_bytes)?;
         if self.enabled {
-            texts.push(self.compose([WafScope::Global]));
+            add_validation_policy(
+                &mut texts,
+                self.compose([WafScope::Global]),
+                &mut total_bytes,
+            )?;
         }
         if self.management_enabled {
-            texts.push(self.management_seclang().unwrap_or_default());
+            add_validation_policy(
+                &mut texts,
+                self.management_seclang().unwrap_or_default(),
+                &mut total_bytes,
+            )?;
         }
-        let scopes = self
+        let mappings = self
             .bindings
             .iter()
-            .map(|binding| binding.scope.clone())
+            .filter_map(|binding| match &binding.scope {
+                WafScope::Mapping(mapping) => Some(mapping.clone()),
+                _ => None,
+            })
             .collect::<BTreeSet<_>>();
-        for scope in scopes {
-            let text = self.compose([scope]);
-            if !text.trim().is_empty() {
-                texts.push(text);
+        let enabled_clients = self
+            .clients
+            .iter()
+            .filter_map(|(client, enabled)| (*enabled).then_some(client.clone()))
+            .collect::<Vec<_>>();
+        ensure!(
+            mappings
+                .len()
+                .checked_mul(enabled_clients.len())
+                .is_some_and(|count| count <= MAX_VALIDATION_POLICIES),
+            "WAF 作用域组合数量超过上限"
+        );
+        for mapping in mappings {
+            let mut mapping_scopes = Vec::with_capacity(2);
+            if self.enabled {
+                mapping_scopes.push(WafScope::Global);
+            }
+            mapping_scopes.push(WafScope::Mapping(mapping.clone()));
+            add_validation_policy(&mut texts, self.compose(mapping_scopes), &mut total_bytes)?;
+            for client in &enabled_clients {
+                let mut scopes = Vec::with_capacity(3);
+                if self.enabled {
+                    scopes.push(WafScope::Global);
+                }
+                scopes.push(WafScope::Client(client.clone()));
+                scopes.push(WafScope::Mapping(mapping.clone()));
+                add_validation_policy(&mut texts, self.compose(scopes), &mut total_bytes)?;
             }
         }
-        texts
+        for client in enabled_clients {
+            let mut scopes = Vec::with_capacity(2);
+            if self.enabled {
+                scopes.push(WafScope::Global);
+            }
+            scopes.push(WafScope::Client(client));
+            add_validation_policy(&mut texts, self.compose(scopes), &mut total_bytes)?;
+        }
+        Ok(texts.into_iter().collect())
     }
+}
+
+fn add_validation_policy(
+    policies: &mut BTreeSet<String>,
+    text: String,
+    total_bytes: &mut usize,
+) -> Result<()> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let added = text.len();
+    if !policies.insert(text) {
+        return Ok(());
+    }
+    *total_bytes = total_bytes
+        .checked_add(added)
+        .ok_or_else(|| anyhow::anyhow!("WAF 预编译组合大小计算溢出"))?;
+    ensure!(
+        policies.len() <= MAX_VALIDATION_POLICIES,
+        "WAF 作用域组合数量超过上限"
+    );
+    ensure!(
+        *total_bytes <= MAX_VALIDATION_BYTES,
+        "WAF 预编译组合大小超过上限"
+    );
+    Ok(())
 }
 
 fn enabled_by_default() -> bool {
@@ -256,8 +337,11 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn validate_scope(scope: &WafScope) -> Result<()> {
-    if let WafScope::Client(value) | WafScope::Mapping(value) = scope {
-        ensure!(valid_id(value), "WAF 作用域标识无效");
+    match scope {
+        WafScope::Client(value) | WafScope::Mapping(value) => {
+            ensure!(valid_id(value), "WAF 作用域标识无效");
+        }
+        WafScope::Global | WafScope::Management => {}
     }
     Ok(())
 }

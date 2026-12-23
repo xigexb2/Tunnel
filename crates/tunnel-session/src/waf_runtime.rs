@@ -3,7 +3,10 @@
 use anyhow::{Context, Result};
 use std::{
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tunnel_storage::PublicRoute;
 use tunnel_waf::{Engine, WafCatalog};
@@ -11,6 +14,8 @@ use tunnel_waf::{Engine, WafCatalog};
 use super::{State, WafEngine};
 
 const MAX_CACHED_ENGINES: usize = 1024;
+const CACHE_KEY_PREFIX: &str = "__tunnel_waf_cache__";
+static NEXT_CACHE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// 按公网业务作用域取得主进程内 WAF 引擎。
 pub(super) async fn engine_for_route(
@@ -65,7 +70,7 @@ pub(super) async fn engine_for_management(state: &State) -> Result<Option<Arc<Wa
 /// 在持久化前验证所有启用规则能够进入当前 Rust 引擎。
 pub(super) async fn validate_catalog(state: &State, catalog: &WafCatalog) -> Result<()> {
     catalog.validate()?;
-    for seclang in catalog.validation_seclang() {
+    for seclang in catalog.validation_seclang()? {
         compile_async(
             Arc::clone(&state.waf_compile_gate),
             state.waf_data_dir.clone(),
@@ -84,9 +89,9 @@ pub(super) fn replace_catalog(state: &State, catalog: WafCatalog) -> Result<()> 
         .waf_catalog
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // 在同一把规则库写锁内推进代次，快照读取不会得到新规则配旧代次。
-    state.waf_revision.fetch_add(1, Ordering::AcqRel);
+    // 写锁覆盖规则替换和代次推进，快照读取不会得到新规则配旧代次。
     *current = catalog;
+    state.waf_revision.fetch_add(1, Ordering::AcqRel);
     drop(current);
     state
         .waf_engines
@@ -101,8 +106,12 @@ fn cached(state: &State, key: &str) -> Option<Arc<WafEngine>> {
         .waf_engines
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(key)
-        .cloned()
+        .iter()
+        .find_map(|(stored, engine)| {
+            cache_key_base(stored)
+                .filter(|base| *base == key)
+                .map(|_| Arc::clone(engine))
+        })
 }
 
 fn catalog_snapshot(state: &State) -> (u64, WafCatalog) {
@@ -129,13 +138,41 @@ fn cache_if_current(state: &State, key: String, revision: u64, engine: Arc<WafEn
         .waf_engines
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if engines.len() >= MAX_CACHED_ENGINES {
-        // HashMap 没有访问顺序，达到上限时任意淘汰一个派生缓存项。
-        if let Some(evicted) = engines.keys().next().cloned() {
-            engines.remove(&evicted);
-        }
+    if state.waf_revision.load(Ordering::Acquire) != revision {
+        return;
     }
-    engines.insert(key, engine);
+    engines.retain(|stored, _| cache_key_base(stored) != Some(key.as_str()));
+    let sequence = NEXT_CACHE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    engines.insert(format_cache_key(sequence, &key), engine);
+    while engines.len() > MAX_CACHED_ENGINES {
+        let Some(oldest) = engines
+            .keys()
+            .filter_map(|key| cache_key_sequence(key).map(|sequence| (sequence, key)))
+            .min_by_key(|(sequence, _)| *sequence)
+            .map(|(_, key)| key.clone())
+        else {
+            break;
+        };
+        engines.remove(&oldest);
+    }
+}
+
+fn format_cache_key(sequence: u64, key: &str) -> String {
+    format!("{CACHE_KEY_PREFIX}{sequence}:{key}")
+}
+
+fn cache_key_sequence(key: &str) -> Option<u64> {
+    key.strip_prefix(CACHE_KEY_PREFIX)?
+        .split_once(':')?
+        .0
+        .parse()
+        .ok()
+}
+
+fn cache_key_base(key: &str) -> Option<&str> {
+    key.strip_prefix(CACHE_KEY_PREFIX)?
+        .split_once(':')
+        .map(|(_, base)| base)
 }
 
 async fn compile_async(
