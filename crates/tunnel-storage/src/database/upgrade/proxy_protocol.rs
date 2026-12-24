@@ -82,8 +82,14 @@ async fn postgres(session: &mut MaintenanceSession<'_>) -> Result<()> {
 async fn mysql(session: &mut MaintenanceSession<'_>) -> Result<()> {
     let rows = session
         .fetch_all(
-            "SELECT CONSTRAINT_NAME,CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
-             WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME=?",
+            "SELECT c.CONSTRAINT_NAME,c.CHECK_CLAUSE
+             FROM information_schema.CHECK_CONSTRAINTS c
+             JOIN information_schema.TABLE_CONSTRAINTS t
+               ON t.CONSTRAINT_SCHEMA=c.CONSTRAINT_SCHEMA
+              AND t.CONSTRAINT_NAME=c.CONSTRAINT_NAME
+             WHERE c.CONSTRAINT_SCHEMA=DATABASE()
+               AND t.TABLE_NAME=?
+               AND t.CONSTRAINT_TYPE='CHECK'",
             &[TABLE.into()],
         )
         .await
