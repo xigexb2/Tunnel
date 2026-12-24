@@ -65,6 +65,7 @@ fn client_schemas(schemas: &mut Value) {
         &[
             "id",
             "label",
+            "note",
             "client_type",
             "protocol_enabled",
             "has_legacy_neutrino",
@@ -83,7 +84,7 @@ fn client_schemas(schemas: &mut Value) {
             "default_relay_compression",
         ],
         json!({
-            "id":uuid_schema(),"label":{"type":"string"},
+            "id":uuid_schema(),"label":{"type":"string"},"note":{"type":"string","maxLength":360},
             "client_type":reference("ClientType"), "protocol_enabled":{"type":"boolean"},
             "has_legacy_neutrino":{"type":"boolean"},
             "access":reference("ClientAccess"),
@@ -173,7 +174,7 @@ fn mapping_schemas(schemas: &mut Value) {
         &["path", "label", "kind", "provider", "target", "enabled"],
         json!({
             "path":{"type":"string"},"label":{"type":"string"},"kind":{"type":"string","enum":["tcp","udp","stcp","sudp","xtcp"]},
-            "provider":reference("MappingProvider"),"target":{"type":"string"},"enabled":{"type":"boolean"},"port":port(),
+            "provider":reference("MappingProvider"),"target":{"type":"string"},"enabled":{"type":"boolean"},"note":{"type":"string","maxLength":360},"port":port(),
             "udp_policy":object(&["responses","timeout_ms"], json!({
                 "responses":{"type":"integer","minimum":0,"maximum":1024},
                 "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}

@@ -30,6 +30,7 @@ macro_rules! mapping_fields {
         Mapping {
             path: $text($row, "path")?,
             label: $text($row, "label")?,
+            note: $text($row, "note")?,
             kind: $text($row, "kind")?,
             provider: $text($row, "provider")?,
             port: $port,
@@ -79,6 +80,7 @@ macro_rules! native_mapping_rows {
                 Ok(Self {
                     id: $text(row, "id")?,
                     label: $text(row, "label")?,
+                    note: $text(row, "note")?,
                     client_type: crate::ClientType::from_metadata(
                         row.try_get_unchecked::<Option<Vec<u8>>, _>("client_type")?
                             .as_deref(),

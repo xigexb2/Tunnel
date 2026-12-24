@@ -100,6 +100,70 @@ pub(crate) async fn bind_public(
     .map_err(failure)?
 }
 
+/// 在客户端资源页面维护客户端安全组关联。
+pub(super) async fn bind_client(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<BindInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            "/api/v1/clients/{id}/security-group",
+            &Method::PUT,
+        )
+        .await?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        let result = state
+            .db
+            .update_security_client_binding(
+                &account.username,
+                &id,
+                input.group_id.as_deref(),
+                input.previous_group_id.as_ref().map(Option::as_deref),
+                input.previous_group_revision.as_deref(),
+                input.group_revision.as_deref(),
+            )
+            .await
+            .map_err(failure)?;
+        match result {
+            BindingChange::GroupMissing => {
+                Err(ApiError(StatusCode::NOT_FOUND, "客户端或安全组不存在"))
+            }
+            BindingChange::GroupDisabled => Err(ApiError(
+                StatusCode::CONFLICT,
+                "安全组已停用，请选择启用的安全组",
+            )),
+            BindingChange::Conflict => Err(ApiError(
+                StatusCode::CONFLICT,
+                "安全组绑定已变更或未确认，请刷新后重试",
+            )),
+            BindingChange::Applied(_) => {
+                let paths = state
+                    .db
+                    .security_client_paths(&account.username, &id)
+                    .await
+                    .map_err(failure)?;
+                refresh_paths(&state, &native, &account.username, &paths).await?;
+                Ok(Json(json!({"client_id": id, "group_id": input.group_id})))
+            }
+            BindingChange::Unchanged => {
+                Ok(Json(json!({"client_id": id, "group_id": input.group_id})))
+            }
+        }
+    })
+    .await
+    .map_err(failure)?
+}
+
 async fn apply_binding(
     state: &State,
     native: &NativeIngress,
@@ -130,9 +194,25 @@ async fn apply_binding(
             "安全组绑定已变更或未确认，请刷新后重试",
         )),
         BindingChange::Unchanged => Ok(Json(json!({ "group_id": input.group_id }))),
-        BindingChange::Applied(access) => {
-            native.refresh_access(state, owner, &[path], access).await;
+        BindingChange::Applied(_) => {
+            refresh_paths(state, native, owner, &[path.clone()]).await?;
             Ok(Json(json!({ "group_id": input.group_id })))
         }
     }
+}
+
+/// 重新按当前全局、客户端和路径优先级计算运行时准入策略。
+async fn refresh_paths(
+    state: &State,
+    native: &NativeIngress,
+    owner: &str,
+    paths: &[String],
+) -> Result<(), ApiError> {
+    for path in paths {
+        let access = state.db.route_access(owner, path).await.map_err(failure)?;
+        native
+            .refresh_access(state, owner, std::slice::from_ref(path), access)
+            .await;
+    }
+    Ok(())
 }

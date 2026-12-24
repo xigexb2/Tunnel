@@ -36,6 +36,9 @@ struct Filters {
     #[serde(default)]
     keyword: String,
     path: Option<String>,
+    client: Option<String>,
+    provider: Option<String>,
+    visitor: Option<String>,
     kind: Option<ActiveLinkKind>,
     page: Option<u32>,
     page_size: Option<u32>,
@@ -55,12 +58,27 @@ async fn list(
         || !(1..=100).contains(&page_size)
         || filters.keyword.len() > 256
         || filters.path.as_deref().is_some_and(|path| path.len() > 512)
+        || filters
+            .client
+            .as_deref()
+            .is_some_and(|value| value.len() > 128)
+        || filters
+            .provider
+            .as_deref()
+            .is_some_and(|value| value.len() > 128)
+        || filters
+            .visitor
+            .as_deref()
+            .is_some_and(|value| value.len() > 128)
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "活动链路筛选条件无效"));
     }
     let offset = (page as usize - 1).saturating_mul(page_size as usize);
     let filter = ActiveLinkFilter {
         path: filters.path.as_deref(),
+        client: filters.client.as_deref(),
+        provider: filters.provider.as_deref(),
+        visitor: filters.visitor.as_deref(),
         kind: filters.kind,
         keyword: &filters.keyword,
         include_public: grants.contains("page.public"),

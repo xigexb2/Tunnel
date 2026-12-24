@@ -26,12 +26,18 @@ CREATE TABLE IF NOT EXISTS ingress_port_policy (
 );
 CREATE TABLE IF NOT EXISTS ingress_security_groups (
     owner VARCHAR(40) NOT NULL, id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL,
-    description VARCHAR(360) NOT NULL, enabled BIGINT NOT NULL, default_action VARCHAR(5) NOT NULL,
+    description VARCHAR(360) NOT NULL, enabled BIGINT NOT NULL, global_enabled BIGINT NOT NULL DEFAULT 0,
+    default_action VARCHAR(5) NOT NULL,
     rules TEXT NOT NULL, PRIMARY KEY(owner,id), UNIQUE(owner,name),
     FOREIGN KEY(owner) REFERENCES accounts(username)
 );
 CREATE TABLE IF NOT EXISTS ingress_security_bindings (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, group_id VARCHAR(36) NOT NULL,
     PRIMARY KEY(owner,path), FOREIGN KEY(owner,group_id) REFERENCES ingress_security_groups(owner,id)
+);
+CREATE TABLE IF NOT EXISTS ingress_security_client_bindings (
+    owner VARCHAR(40) NOT NULL, client_id VARCHAR(36) NOT NULL, group_id VARCHAR(36) NOT NULL,
+    PRIMARY KEY(owner,client_id), FOREIGN KEY(client_id) REFERENCES clients(id),
+    FOREIGN KEY(owner,group_id) REFERENCES ingress_security_groups(owner,id)
 );
 "#;

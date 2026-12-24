@@ -32,6 +32,7 @@ const GROUP: &str = "/api/v1/security-groups/{id}";
 const DISABLE: &str = "/api/v1/security-groups/{id}/disable";
 const REPLACE: &str = "/api/v1/security-groups/{id}/replace";
 const BINDING: &str = "/api/v1/security-bindings/{*path}";
+const CLIENT_BINDING: &str = "/api/v1/clients/{id}/security-group";
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -42,6 +43,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(DISABLE, post(disable))
         .route(REPLACE, post(replacement::replace))
         .route(BINDING, put(bindings::bind_mapping))
+        .route(CLIENT_BINDING, put(bindings::bind_client))
 }
 
 #[derive(Serialize)]
@@ -59,9 +61,10 @@ fn group_view(group: SecurityGroup) -> anyhow::Result<GroupView> {
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
-    let (groups, bindings) = tokio::try_join!(
+    let (groups, bindings, client_bindings) = tokio::try_join!(
         state.db.security_groups(&account.username),
         state.db.security_bindings(&account.username),
+        state.db.security_client_bindings(&account.username),
     )
     .map_err(failure)?;
     let groups = groups
@@ -69,7 +72,9 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
         .map(group_view)
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(failure)?;
-    Ok(Json(json!({ "groups": groups, "bindings": bindings })))
+    Ok(Json(
+        json!({ "groups": groups, "bindings": bindings, "client_bindings": client_bindings }),
+    ))
 }
 
 async fn create(
@@ -113,6 +118,8 @@ struct GroupUpdate {
     #[serde(default)]
     description: String,
     enabled: bool,
+    #[serde(default)]
+    global_enabled: bool,
     expected_revision: Option<String>,
     previous_enabled: Option<bool>,
     default_action: AccessAction,
@@ -135,6 +142,7 @@ async fn update(
         name: update.name,
         description: update.description,
         enabled: update.enabled,
+        global_enabled: update.global_enabled,
         default_action: update.default_action,
         rules: update.rules,
     };
@@ -255,6 +263,7 @@ fn conflict(message: &'static str, impact: SecurityGroupImpact) -> Response {
         StatusCode::CONFLICT,
         Json(json!({
             "error": message, "paths": impact.paths, "revision": impact.revision,
+            "clients": impact.clients,
         })),
     )
         .into_response()

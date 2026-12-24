@@ -263,6 +263,16 @@ impl Entry {
         };
         visible
             && filter.path.is_none_or(|path| metadata.path == path)
+            && filter.client.is_none_or(|client| {
+                metadata.provider.as_deref() == Some(client)
+                    || metadata.visitor.as_deref() == Some(client)
+            })
+            && filter
+                .provider
+                .is_none_or(|provider| metadata.provider.as_deref() == Some(provider))
+            && filter
+                .visitor
+                .is_none_or(|visitor| metadata.visitor.as_deref() == Some(visitor))
             && filter.kind.is_none_or(|kind| metadata.kind == kind)
             && (keyword.is_empty()
                 || metadata.path.to_ascii_lowercase().contains(keyword)

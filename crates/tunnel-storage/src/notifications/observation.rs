@@ -51,7 +51,7 @@ impl Database {
     ) -> Result<Vec<Client>> {
         let exact = exact.unwrap_or("");
         let query = format!(
-            "SELECT d.id,d.label,t.state_value AS client_type FROM clients d JOIN client_owners o ON o.client_id=d.id {}
+            "SELECT d.id,d.label,d.note,t.state_value AS client_type FROM clients d JOIN client_owners o ON o.client_id=d.id {}
              WHERE o.owner=? AND d.id>? AND (?='' OR d.id=?) ORDER BY d.id LIMIT ?", self.client_type_join());
         Ok(native_read!(self, pool, {
             query_for(pool, &self.adapt_sql(&query))
@@ -65,6 +65,7 @@ impl Database {
                     Ok(Client {
                         id: text(&row, "id")?,
                         label: text(&row, "label")?,
+                        note: text(&row, "note")?,
                         client_type: crate::ClientType::from_metadata(
                             row.try_get_unchecked::<Option<Vec<u8>>, _>("client_type")?
                                 .as_deref(),

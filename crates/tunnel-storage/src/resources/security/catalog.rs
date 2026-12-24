@@ -11,7 +11,7 @@ use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-const SELECT_GROUP: &str = "SELECT id,name,description,enabled,default_action,rules
+const SELECT_GROUP: &str = "SELECT id,name,description,enabled,global_enabled,default_action,rules
     FROM ingress_security_groups WHERE owner=? AND id=?";
 const SELECT_PATHS: &str = "SELECT path FROM ingress_security_bindings
     WHERE owner=? AND group_id=? ORDER BY path";
@@ -21,6 +21,7 @@ const LOCK_OWNER: &str = "UPDATE accounts SET must_change=must_change WHERE user
 #[derive(Serialize)]
 pub struct SecurityGroupImpact {
     pub paths: Vec<String>,
+    pub clients: Vec<String>,
     /// 安全组配置和有序绑定路径共同生成确认版本。
     pub revision: String,
 }
@@ -32,10 +33,15 @@ pub enum SecurityChange<T = Vec<String>> {
     Applied(T),
 }
 
-pub(super) fn impact(group: &SecurityGroup, paths: Vec<String>) -> Result<SecurityGroupImpact> {
-    let state = serde_json::to_vec(&(group, &paths))?;
+pub(super) fn impact(
+    group: &SecurityGroup,
+    paths: Vec<String>,
+    clients: Vec<String>,
+) -> Result<SecurityGroupImpact> {
+    let state = serde_json::to_vec(&(group, &paths, &clients))?;
     Ok(SecurityGroupImpact {
         paths,
+        clients,
         revision: tunnel_pki::fingerprint(&state),
     })
 }
@@ -44,7 +50,7 @@ impl Database {
     /// 读取当前账号作用域内的安全组
     pub async fn security_groups(&self, owner: &str) -> Result<Vec<SecurityGroup>> {
         let statement = self.sql(
-            "SELECT id,name,description,enabled,default_action,rules
+            "SELECT id,name,description,enabled,global_enabled,default_action,rules
              FROM ingress_security_groups WHERE owner=? ORDER BY name,id LIMIT 256",
         );
         Ok(native_read!(self, pool, {
@@ -103,7 +109,18 @@ impl Database {
                 .map(|row| row.try_get_unchecked("path"))
                 .collect::<sqlx::Result<_>>()?
         });
-        Ok(Some(impact(&group, paths)?))
+        let clients = native_read!(self, pool, {
+            let statement = self.sql("SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=? ORDER BY client_id");
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(id)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("client_id"))
+                .collect::<sqlx::Result<Vec<String>>>()?
+        });
+        Ok(Some(impact(&group, paths, clients)?))
     }
 
     pub(super) async fn security_group_paths(
@@ -125,6 +142,49 @@ impl Database {
         }))
     }
 
+    pub(super) async fn security_group_clients(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        id: &str,
+    ) -> Result<Vec<String>> {
+        let statement = self.sql("SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=? ORDER BY client_id");
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(id)
+                .fetch_all(connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("client_id"))
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
+    /// 返回客户端绑定影响的业务路径，供停用或编辑后立即撤销现有监听。
+    pub(super) async fn security_group_client_paths(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        id: &str,
+    ) -> Result<Vec<String>> {
+        let statement = self.sql("SELECT path FROM native_routes WHERE owner=? AND provider IN (SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=?) UNION SELECT path FROM account_routes WHERE owner=? AND provider IN (SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=?) ORDER BY path");
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(owner)
+                .bind(id)
+                .bind(owner)
+                .bind(owner)
+                .bind(id)
+                .fetch_all(connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("path"))
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
     /// 校验规则和默认动作后创建账号所属安全组
     pub async fn create_security_group(
         &self,
@@ -134,6 +194,18 @@ impl Database {
         let rules = validate_and_encode(&config)?;
         config.name = config.name.trim().to_owned();
         let mut tx = self.begin_native_security_write(owner).await?;
+        if config.global_enabled {
+            let statement = self.native_count_sql(
+                "FROM ingress_security_groups WHERE owner=? AND global_enabled=1",
+            );
+            let count: i64 = native_transaction!(&mut tx, connection, {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
+                    .bind(owner)
+                    .fetch_one(connection)
+                    .await?
+            });
+            ensure!(count == 0, "每个账号只能启用一个全局安全组");
+        }
         let statement = self.native_count_sql("FROM ingress_security_groups WHERE owner=?");
         let count: i64 = native_transaction!(&mut tx, connection, {
             sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
@@ -144,8 +216,8 @@ impl Database {
         ensure!(count < MAX_SECURITY_GROUPS, "安全组数量已达上限");
         let id = Uuid::new_v4().to_string();
         let statement = self.sql(
-            "INSERT INTO ingress_security_groups(owner,id,name,description,enabled,default_action,rules)
-             VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO ingress_security_groups(owner,id,name,description,enabled,global_enabled,default_action,rules)
+             VALUES(?,?,?,?,?,?,?,?)",
         );
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -154,6 +226,7 @@ impl Database {
                 .bind(&config.name)
                 .bind(&config.description)
                 .bind(i64::from(config.enabled))
+                .bind(i64::from(config.global_enabled))
                 .bind(config.default_action.name())
                 .bind(rules)
                 .execute(connection)
@@ -180,16 +253,35 @@ impl Database {
             return Ok(SecurityChange::Missing);
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
+        let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        let mut refresh_paths = paths.clone();
+        refresh_paths.extend(self.security_group_client_paths(&mut tx, owner, id).await?);
+        // 全局安全组优先级覆盖所有映射。切换或编辑全局策略时必须刷新全部运行监听，
+        // 否则已建立的监听会继续沿用旧的局部策略直到下一次配置变更。
+        if group.config.global_enabled || config.global_enabled {
+            refresh_paths.extend(self.all_mapping_paths(&mut tx, owner).await?);
+        }
+        refresh_paths.sort_unstable();
+        refresh_paths.dedup();
         let stale = previous_enabled.is_some_and(|enabled| enabled != group.config.enabled);
         let revision = group.revision()?;
-        if stale
-            || expected_revision != Some(revision.as_str())
-            || (!config.enabled && !paths.is_empty())
-        {
-            return Ok(SecurityChange::Conflict(impact(&group, paths)?));
+        if stale || expected_revision != Some(revision.as_str()) {
+            return Ok(SecurityChange::Conflict(impact(&group, paths, clients)?));
+        }
+        if config.global_enabled && !group.config.global_enabled {
+            let statement = self.native_count_sql(
+                "FROM ingress_security_groups WHERE owner=? AND global_enabled=1",
+            );
+            let count: i64 = native_transaction!(&mut tx, connection, {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
+                    .bind(owner)
+                    .fetch_one(connection)
+                    .await?
+            });
+            ensure!(count == 0, "每个账号只能启用一个全局安全组");
         }
         let statement = self.sql(
-            "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,default_action=?,rules=?
+            "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,global_enabled=?,default_action=?,rules=?
              WHERE owner=? AND id=?",
         );
         native_transaction!(&mut tx, connection, {
@@ -197,6 +289,7 @@ impl Database {
                 .bind(config.name.trim())
                 .bind(&config.description)
                 .bind(i64::from(config.enabled))
+                .bind(i64::from(config.global_enabled))
                 .bind(config.default_action.name())
                 .bind(rules)
                 .bind(owner)
@@ -212,7 +305,7 @@ impl Database {
         self.audit_security(&mut tx, owner, id, "security_group_edit", reason)
             .await?;
         tx.commit().await?;
-        Ok(SecurityChange::Applied(paths))
+        Ok(SecurityChange::Applied(refresh_paths))
     }
 
     /// 停用该账号的安全组并返回受影响入口
@@ -227,7 +320,15 @@ impl Database {
             return Ok(SecurityChange::Missing);
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
-        let current = impact(&group, paths)?;
+        let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        let mut refresh_paths = paths.clone();
+        refresh_paths.extend(self.security_group_client_paths(&mut tx, owner, id).await?);
+        if group.config.global_enabled {
+            refresh_paths.extend(self.all_mapping_paths(&mut tx, owner).await?);
+        }
+        refresh_paths.sort_unstable();
+        refresh_paths.dedup();
+        let current = impact(&group, paths, clients)?;
         if current.revision != revision {
             return Ok(SecurityChange::Conflict(current));
         }
@@ -246,7 +347,7 @@ impl Database {
                 .await?;
         }
         tx.commit().await?;
-        Ok(SecurityChange::Applied(current.paths))
+        Ok(SecurityChange::Applied(refresh_paths))
     }
 
     /// 删除账号对应的安全组，按绑定约束决定是否允许
@@ -256,8 +357,9 @@ impl Database {
             return Ok(SecurityChange::Missing);
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
-        if !paths.is_empty() {
-            return Ok(SecurityChange::Conflict(impact(&group, paths)?));
+        let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        if !paths.is_empty() || !clients.is_empty() {
+            return Ok(SecurityChange::Conflict(impact(&group, paths, clients)?));
         }
         let statement = self.sql("DELETE FROM ingress_security_groups WHERE owner=? AND id=?");
         native_transaction!(&mut tx, connection, {
@@ -287,6 +389,28 @@ impl Database {
                 .await?;
         });
         Ok(tx)
+    }
+
+    /// 返回账号下所有原生和账号映射路径，用于全局策略切换后的运行时刷新。
+    async fn all_mapping_paths(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+    ) -> Result<Vec<String>> {
+        let statement = self.sql(
+            "SELECT path FROM native_routes WHERE owner=?
+             UNION SELECT path FROM account_routes WHERE owner=? ORDER BY path",
+        );
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(owner)
+                .fetch_all(connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("path"))
+                .collect::<sqlx::Result<_>>()?
+        }))
     }
 
     pub(super) async fn audit_security(

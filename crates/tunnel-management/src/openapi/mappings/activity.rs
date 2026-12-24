@@ -34,6 +34,24 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"string","maxLength":512}),
         ),
+        parameter(
+            "client",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128,"description":"客户端作为提供端或访问端参与的链路"}),
+        ),
+        parameter(
+            "provider",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128}),
+        ),
+        parameter(
+            "visitor",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128}),
+        ),
         parameter("kind", "query", false, kind.clone()),
     ];
     let id = [path_uuid("id")];

@@ -23,8 +23,16 @@ impl Database {
             return Ok(SecurityChange::Missing);
         };
         let paths = self.security_group_paths(&mut tx, owner, source_id).await?;
-        let current = impact(&source, paths)?;
-        if current.revision != source_revision || current.paths.is_empty() {
+        let clients = self
+            .security_group_clients(&mut tx, owner, source_id)
+            .await?;
+        let current = impact(&source, paths.clone(), clients)?;
+        let source_client_paths = self
+            .security_group_client_paths(&mut tx, owner, source_id)
+            .await?;
+        if current.revision != source_revision
+            || (current.paths.is_empty() && current.clients.is_empty())
+        {
             return Ok(SecurityChange::Conflict(current));
         }
         let Some(target) = self.read_security_group(&mut tx, owner, target_id).await? else {
@@ -49,12 +57,33 @@ impl Database {
             changed == current.paths.len() as u64,
             "安全组换绑数量与已确认的入口数量不同"
         );
+        let client_changed = native_transaction!(&mut tx, connection, {
+            let statement = self.sql("UPDATE ingress_security_client_bindings SET group_id=? WHERE owner=? AND group_id=?");
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(target_id)
+                .bind(owner)
+                .bind(source_id)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        ensure!(
+            client_changed == current.clients.len() as u64,
+            "安全组换绑数量与已确认的客户端数量不同"
+        );
+        let mut refresh_paths = current.paths.clone();
+        refresh_paths.extend(source_client_paths);
+        refresh_paths.sort_unstable();
+        refresh_paths.dedup();
         // 保留完整目标 UUID 和入口数，摘要在 64 位平台最多占用 48 字节。
         let target_code = URL_SAFE_NO_PAD.encode(Uuid::parse_str(target_id)?.as_bytes());
-        let detail = format!("to={target_code},n={}", current.paths.len());
+        let detail = format!(
+            "to={target_code},n={}",
+            current.paths.len() + current.clients.len()
+        );
         self.audit_security(&mut tx, owner, source_id, "security_group_replace", &detail)
             .await?;
         tx.commit().await?;
-        Ok(SecurityChange::Applied((current.paths, access)))
+        Ok(SecurityChange::Applied((refresh_paths, access)))
     }
 }

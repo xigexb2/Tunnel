@@ -115,6 +115,9 @@ pub struct SecurityGroupInput {
     #[serde(default)]
     pub description: String,
     pub enabled: bool,
+    /// 是否将该安全组应用到所有系统入口、客户端和穿透业务。
+    #[serde(default)]
+    pub global_enabled: bool,
     pub default_action: AccessAction,
     #[serde(default)]
     pub rules: Vec<SecurityRule>,
@@ -157,6 +160,7 @@ macro_rules! security_group_row {
                         name: row.$text("name")?,
                         description: row.$text("description")?,
                         enabled: row.try_get::<i64, _>("enabled")? != 0,
+                        global_enabled: row.try_get::<i64, _>("global_enabled")? != 0,
                         default_action: AccessAction::read(
                             &row.$text::<String, _>("default_action")?,
                         )?,

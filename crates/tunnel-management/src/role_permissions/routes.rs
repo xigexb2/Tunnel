@@ -226,6 +226,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "public-routes"
         | "public-routes/{id}" => Any(&["public.manage"]),
         "public-routes/{id}/security-group" => Any(&["public.manage"]),
+        "clients/{id}/security-group" => {
+            Any(&["clients.configure", "mappings.edit", "security.manage"])
+        }
         "port-resources/available" => Any(&["page.ports", "mappings.create", "mappings.edit"]),
         "port-resources/entries/{port}/test" => Any(&["page.ports"]),
         "port-resources"
@@ -235,13 +238,19 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             true => Any(&["page.ports"]),
             false => Any(&["ports.manage"]),
         },
-        "security-groups" if read => Any(&["page.security", "page.public", "page.mappings"]),
+        // 客户端详情中的安全组绑定需要读取安全组目录，即使账号没有单独打开安全组菜单。
+        "security-groups" if read => Any(&[
+            "page.security",
+            "page.public",
+            "page.mappings",
+            "page.clients",
+        ]),
         "security-groups/{id}/preview" | "security-groups/{id}/impact" => Any(&["page.security"]),
         "security-groups"
         | "security-groups/{id}"
         | "security-groups/{id}/disable"
-        | "security-groups/{id}/replace"
-        | "security-bindings/{*path}" => Any(&["security.manage"]),
+        | "security-groups/{id}/replace" => Any(&["security.manage"]),
+        "security-bindings/{*path}" => Any(&["mappings.edit", "security.manage"]),
         "alerts"
         | "notification-channels/{id}"
         | "alert-rules/{id}"

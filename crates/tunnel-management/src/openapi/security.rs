@@ -18,7 +18,7 @@ pub(super) fn register(document: &mut Value) {
     let paths = &mut document["paths"];
     paths["/security-groups"] = json!({
         "get":Access::Read.operation("listSecurityGroups", "读取安全组及入口绑定", &[], None, object(
-            &["groups","bindings"], json!({"groups":array("SecurityGroup"),"bindings":array("SecurityBinding")})
+            &["groups","bindings","client_bindings"], json!({"groups":array("SecurityGroup"),"bindings":array("SecurityBinding"),"client_bindings":array("ClientSecurityBinding")})
         )),
         "post":Access::Write.operation("createSecurityGroup", "创建安全组", &[], Some(reference("SecurityGroupInput")), group)
     });
@@ -55,6 +55,7 @@ pub(super) fn register(document: &mut Value) {
         }))))
     });
     paths["/security-bindings/{path}"] = json!({"put":Access::Write.operation("bindMappingSecurityGroup", "变更映射安全组绑定", &[binding_path], Some(reference("SecurityBindingInput")), binding.clone())});
+    paths["/clients/{id}/security-group"] = json!({"put":Access::Write.operation("bindClientSecurityGroup", "变更客户端安全组绑定", &[id.clone()], Some(reference("SecurityBindingInput")), object(&["client_id","group_id"], json!({"client_id":uuid_schema(),"group_id":nullable("string")})))});
     paths["/public-routes/{id}/security-group"] = json!({"put":Access::Write.operation("bindPublicSecurityGroup", "变更公网路由安全组绑定", &[id], Some(reference("SecurityBindingInput")), binding)});
     let schemas = &mut document["components"]["schemas"];
     schemas["SecurityAction"] = json!({"type":"string","enum":["allow","deny"]});
@@ -68,9 +69,9 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["SecurityGroupInput"] = object(
-        &["name", "enabled", "default_action"],
+        &["name", "enabled", "global_enabled", "default_action"],
         json!({
-            "name":{"type":"string"},"description":{"type":"string"},"enabled":{"type":"boolean"},
+            "name":{"type":"string"},"description":{"type":"string"},"enabled":{"type":"boolean"},"global_enabled":{"type":"boolean"},
             "default_action":reference("SecurityAction"),"rules":{"type":"array","maxItems":128,"items":reference("SecurityRule")}
         }),
     );
@@ -79,8 +80,8 @@ pub(super) fn register(document: &mut Value) {
     }))]});
     schemas["SecurityGroup"] = json!({"allOf":[reference("SecurityGroupInput"),object(&["id","revision"], json!({"id":uuid_schema(),"revision":{"type":"string"}}))]});
     schemas["SecurityImpact"] = object(
-        &["paths", "revision"],
-        json!({"paths":{"type":"array","items":{"type":"string"}},"revision":{"type":"string"}}),
+        &["paths", "clients", "revision"],
+        json!({"paths":{"type":"array","items":{"type":"string"}},"clients":{"type":"array","items":uuid_schema()},"revision":{"type":"string"}}),
     );
     schemas["SecurityBindingInput"] = object(
         &["group_id"],
@@ -92,6 +93,10 @@ pub(super) fn register(document: &mut Value) {
     schemas["SecurityBinding"] = object(
         &["path", "group_id"],
         json!({"path":{"type":"string"},"group_id":uuid_schema()}),
+    );
+    schemas["ClientSecurityBinding"] = object(
+        &["client_id", "group_id"],
+        json!({"client_id":uuid_schema(),"group_id":uuid_schema()}),
     );
 }
 
