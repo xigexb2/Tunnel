@@ -16,6 +16,7 @@ pub struct CertificateResource {
     pub owner: String,
     pub name: String,
     pub source: String,
+    pub enabled: bool,
     pub fingerprint: Option<String>,
     pub expires_at: Option<i64>,
     pub uploaded_at: Option<i64>,
@@ -23,6 +24,16 @@ pub struct CertificateResource {
     pub status: String,
     pub domain_count: i64,
     pub domain_hosts: Vec<String>,
+    pub revision: i64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CertificateIssuance {
+    pub provider: String,
+    pub enabled: bool,
+    pub email: String,
+    pub dns_provider: Option<String>,
+    pub credentials_configured: bool,
     pub revision: i64,
 }
 #[derive(Clone, Serialize)]
@@ -46,6 +57,7 @@ macro_rules! resource_row {
                     owner: row.$text("owner")?,
                     name: row.$text("name")?,
                     source: row.$text("source")?,
+                    enabled: row.try_get::<i64, _>("enabled")? != 0,
                     fingerprint: row.$text("fingerprint")?,
                     expires_at: row.try_get("expires_at")?,
                     uploaded_at: row.try_get("uploaded_at")?,
@@ -70,11 +82,11 @@ impl Database {
         owner: Option<&str>,
     ) -> Result<Vec<CertificateResource>> {
         let sql = if owner.is_some() {
-            self.sql("SELECT c.id,c.owner,c.name,c.source,c.fingerprint,c.expires_at,c.uploaded_at,c.algorithm,c.status,c.revision,
+            self.sql("SELECT c.id,c.owner,c.name,c.source,c.enabled,c.fingerprint,c.expires_at,c.uploaded_at,c.algorithm,c.status,c.revision,
              (SELECT COUNT(*) FROM public_certificate_domains d WHERE d.certificate_id=c.id) AS domain_count
              FROM public_certificates c WHERE c.owner=? ORDER BY c.name,c.id")
         } else {
-            self.sql("SELECT c.id,c.owner,c.name,c.source,c.fingerprint,c.expires_at,c.uploaded_at,c.algorithm,c.status,c.revision,
+            self.sql("SELECT c.id,c.owner,c.name,c.source,c.enabled,c.fingerprint,c.expires_at,c.uploaded_at,c.algorithm,c.status,c.revision,
              (SELECT COUNT(*) FROM public_certificate_domains d WHERE d.certificate_id=c.id) AS domain_count
              FROM public_certificates c ORDER BY c.name,c.id")
         };
@@ -97,6 +109,120 @@ impl Database {
         Ok(resources)
     }
 
+    /// 读取独立证书的签发配置，密文只返回是否已配置。
+    pub async fn public_certificate_issuance(
+        &self,
+        id: &str,
+        owner: &str,
+    ) -> Result<Option<CertificateIssuance>> {
+        let sql = self.sql(
+            "SELECT issuance_provider,issuance_enabled,issuance_email,issuance_dns_provider,
+                    issuance_sealed_credentials,issuance_revision
+             FROM public_certificates WHERE id=? AND owner=?",
+        );
+        native_read!(self, pool, {
+            let Some(row) = sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(id)
+                .bind(owner)
+                .fetch_optional(pool)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let provider: Option<String> = row.try_get("issuance_provider")?;
+            let Some(provider) = provider else {
+                return Ok(None);
+            };
+            Ok(Some(CertificateIssuance {
+                provider,
+                enabled: row
+                    .try_get::<i64, _>("issuance_enabled")
+                    .unwrap_or_default()
+                    != 0,
+                email: row.try_get("issuance_email").unwrap_or_default(),
+                dns_provider: row.try_get("issuance_dns_provider")?,
+                credentials_configured: row
+                    .try_get::<Option<String>, _>("issuance_sealed_credentials")?
+                    .is_some_and(|value| !value.is_empty()),
+                revision: row.try_get("issuance_revision")?,
+            }))
+        })
+    }
+
+    /// 保存独立证书签发配置。凭据参数为 None 时保留原密文，Some(None) 时清除。
+    pub async fn save_public_certificate_issuance(
+        &self,
+        id: &str,
+        owner: &str,
+        provider: &str,
+        enabled: bool,
+        email: &str,
+        dns_provider: Option<&str>,
+        sealed_credentials: Option<Option<&str>>,
+        expected_revision: i64,
+    ) -> Result<bool> {
+        ensure!(matches!(provider, "dns01" | "http01"), "签发验证方式无效");
+        ensure!(
+            (1..=254).contains(&email.len()) && email.contains('@'),
+            "签发联系邮箱无效"
+        );
+        if provider == "dns01" {
+            ensure!(
+                dns_provider.is_some_and(|value| !value.trim().is_empty()),
+                "DNS-01 需要指定 DNS 服务商"
+            );
+        } else {
+            ensure!(dns_provider.is_none(), "HTTP-01 不需要 DNS 服务商");
+        }
+        let mut tx = self.begin_native_write().await?;
+        let changed = if let Some(credentials) = sealed_credentials {
+            let sql = self.sql(
+                "UPDATE public_certificates SET issuance_provider=?,issuance_enabled=?,issuance_email=?,
+                 issuance_dns_provider=?,issuance_sealed_credentials=?,issuance_revision=issuance_revision+1
+                 WHERE id=? AND owner=? AND issuance_revision=?",
+            );
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                    .bind(provider)
+                    .bind(i64::from(enabled))
+                    .bind(email)
+                    .bind(dns_provider)
+                    .bind(credentials)
+                    .bind(id)
+                    .bind(owner)
+                    .bind(expected_revision)
+                    .execute(connection)
+                    .await?
+                    .rows_affected()
+                    == 1
+            })
+        } else {
+            let sql = self.sql(
+                "UPDATE public_certificates SET issuance_provider=?,issuance_enabled=?,issuance_email=?,
+                 issuance_dns_provider=?,issuance_revision=issuance_revision+1
+                 WHERE id=? AND owner=? AND issuance_revision=?",
+            );
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                    .bind(provider)
+                    .bind(i64::from(enabled))
+                    .bind(email)
+                    .bind(dns_provider)
+                    .bind(id)
+                    .bind(owner)
+                    .bind(expected_revision)
+                    .execute(connection)
+                    .await?
+                    .rows_affected()
+                    == 1
+            })
+        };
+        if changed {
+            tx.commit().await?;
+        }
+        Ok(changed)
+    }
+
     /// 新建没有证书材料的资源，材料可由后续手动上传或 ACME 流程填充。
     pub async fn create_public_certificate(
         &self,
@@ -104,9 +230,8 @@ impl Database {
         owner: &str,
         name: &str,
         source: &str,
-        hosts: &[String],
+        enabled: bool,
     ) -> Result<bool> {
-        let hosts = schema::normalize_certificate_hosts(hosts)?;
         ensure!(
             (1..=128).contains(&name.len()) && !name.trim().is_empty(),
             "证书名称无效"
@@ -117,7 +242,7 @@ impl Database {
             return Ok(false);
         }
         let insert = self.sql(
-            "INSERT INTO public_certificates(id,owner,name,source,status,revision) VALUES(?,?,?,?,?,1)",
+            "INSERT INTO public_certificates(id,owner,name,source,enabled,status,revision) VALUES(?,?,?,?,?,?,1)",
         );
         let inserted = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*insert))
@@ -125,17 +250,14 @@ impl Database {
                 .bind(owner)
                 .bind(name)
                 .bind(source)
+                .bind(i64::from(enabled))
                 .bind("missing")
                 .execute(&mut *connection)
                 .await?
                 .rows_affected()
                 == 1
         });
-        if !inserted
-            || !self
-                .replace_certificate_domains(&mut tx, id, owner, &hosts)
-                .await?
-        {
+        if !inserted {
             return Ok(false);
         }
         tx.commit().await?;
@@ -149,10 +271,9 @@ impl Database {
         owner: &str,
         name: &str,
         source: &str,
-        hosts: &[String],
+        enabled: bool,
         expected_revision: i64,
     ) -> Result<bool> {
-        let hosts = schema::normalize_certificate_hosts(hosts)?;
         ensure!(
             (1..=128).contains(&name.len()) && !name.trim().is_empty(),
             "证书名称无效"
@@ -163,12 +284,13 @@ impl Database {
             return Ok(false);
         }
         let update = self.sql(
-            "UPDATE public_certificates SET name=?,source=?,revision=revision+1 WHERE id=? AND owner=? AND revision=?",
+            "UPDATE public_certificates SET name=?,source=?,enabled=?,revision=revision+1 WHERE id=? AND owner=? AND revision=?",
         );
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*update))
                 .bind(name)
                 .bind(source)
+                .bind(i64::from(enabled))
                 .bind(id)
                 .bind(owner)
                 .bind(expected_revision)
@@ -177,69 +299,10 @@ impl Database {
                 .rows_affected()
                 == 1
         });
-        if !changed
-            || !self
-                .replace_certificate_domains(&mut tx, id, owner, &hosts)
-                .await?
-        {
+        if !changed {
             return Ok(false);
         }
         tx.commit().await?;
-        Ok(true)
-    }
-
-    async fn replace_certificate_domains(
-        &self,
-        tx: &mut crate::NativeTransaction,
-        id: &str,
-        owner: &str,
-        hosts: &[String],
-    ) -> Result<bool> {
-        let delete =
-            self.sql("DELETE FROM public_certificate_domains WHERE certificate_id=? AND owner=?");
-        native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*delete))
-                .bind(id)
-                .bind(owner)
-                .execute(&mut *connection)
-                .await?;
-        });
-        let insert = self.sql(
-            "INSERT INTO public_certificate_domains(certificate_id,host,owner,is_primary) VALUES(?,?,?,?)",
-        );
-        for (index, host) in hosts.iter().enumerate() {
-            let exists = self.sql("SELECT 1 FROM public_domains WHERE host=? AND owner=?");
-            let registered = native_transaction!(tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(&*exists))
-                    .bind(host)
-                    .bind(owner)
-                    .fetch_optional(&mut *connection)
-                    .await?
-                    .is_some()
-            });
-            if !registered {
-                return Ok(false);
-            }
-            let result = native_transaction!(tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(&*insert))
-                    .bind(id)
-                    .bind(host)
-                    .bind(owner)
-                    .bind(i64::from(index == 0))
-                    .execute(&mut *connection)
-                    .await
-                    .map(|_| ())
-            });
-            if let Err(error) = result {
-                if error
-                    .as_database_error()
-                    .is_some_and(|db| db.is_unique_violation())
-                {
-                    return Ok(false);
-                }
-                return Err(error.into());
-            }
-        }
         Ok(true)
     }
 
@@ -265,9 +328,25 @@ impl Database {
         primary: bool,
     ) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
-        if !self.lock_acme_domain(&mut tx, host, owner).await?
-            || !self.public_certificate_owner_tx(&mut tx, id, owner).await?
-        {
+        if !self.lock_acme_domain(&mut tx, host, owner).await? {
+            return Ok(false);
+        }
+        let current_sql = self
+            .sql("SELECT certificate_id FROM public_certificate_domains WHERE host=? AND owner=?");
+        let current = native_transaction!(&mut tx, connection, {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*current_sql))
+                .bind(host)
+                .bind(owner)
+                .fetch_optional(&mut *connection)
+                .await?
+        });
+        let allowed = if current.as_deref() == Some(id) {
+            self.public_certificate_owner_tx(&mut tx, id, owner).await?
+        } else {
+            self.public_certificate_enabled_tx(&mut tx, id, owner)
+                .await?
+        };
+        if !allowed {
             return Ok(false);
         }
         let changed = native_transaction!(&mut tx, connection, {
@@ -302,6 +381,24 @@ impl Database {
         owner: &str,
     ) -> Result<bool> {
         let sql = self.sql("SELECT 1 FROM public_certificates WHERE id=? AND owner=?");
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(id)
+                .bind(owner)
+                .fetch_optional(connection)
+                .await?
+                .is_some()
+        }))
+    }
+
+    pub(crate) async fn public_certificate_enabled_tx(
+        &self,
+        tx: &mut crate::NativeTransaction,
+        id: &str,
+        owner: &str,
+    ) -> Result<bool> {
+        let sql =
+            self.sql("SELECT 1 FROM public_certificates WHERE id=? AND owner=? AND enabled=1");
         Ok(native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(id)

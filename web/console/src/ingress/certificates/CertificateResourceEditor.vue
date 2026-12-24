@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import type { Account } from '../../api'
-import type { PublicDomain } from '../public-api'
 import type { PublicCertificate, PublicCertificateWrite } from './certificate-api'
+import { Switch as ASwitch } from 'ant-design-vue'
 
 const props = defineProps<{
   certificate?: PublicCertificate
-  domains: PublicDomain[]
   accounts: Account[]
   account: Account
   busy: boolean
@@ -16,21 +15,11 @@ const draft = reactive<PublicCertificateWrite>({
   name: props.certificate?.name ?? '',
   owner: props.certificate?.owner ?? props.account.username,
   source: props.certificate?.source ?? 'manual',
-  domain_hosts: props.certificate?.domain_hosts.slice() ?? [],
+  enabled: props.certificate?.enabled ?? true,
 })
 const error = ref('')
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ value: username, label: username })))
-const domainOptions = computed(() => props.domains
-  .filter(domain => domain.owner === draft.owner)
-  .map(domain => ({ value: domain.host, label: domain.host })))
-const selectedDomains = computed(() => new Set(draft.domain_hosts))
-
-watch(() => draft.owner, owner => {
-  const allowed = new Set(props.domains.filter(domain => domain.owner === owner).map(domain => domain.host))
-  draft.domain_hosts = draft.domain_hosts.filter(host => allowed.has(host))
-})
-
 function save() {
   error.value = ''
   const name = draft.name.trim()
@@ -42,11 +31,7 @@ function save() {
     error.value = '请选择证书所属账号'
     return
   }
-  if (!draft.domain_hosts.length) {
-    error.value = '至少选择一个关联域名'
-    return
-  }
-  emit('save', { name, owner: draft.owner, source: draft.source, domain_hosts: [...selectedDomains.value] })
+  emit('save', { name, owner: draft.owner, source: draft.source, enabled: draft.enabled })
 }
 </script>
 
@@ -62,10 +47,10 @@ function save() {
       <a-select v-model:value="draft.source" :disabled="busy || Boolean(certificate)"
         :options="[{ value: 'manual', label: '手动上传' }, { value: 'acme', label: 'ACME 自动签发' }]" />
     </a-form-item>
-    <a-form-item label="关联域名" required extra="一个证书可以关联多个同一账号的域名。">
-      <a-select v-model:value="draft.domain_hosts" mode="multiple" show-search option-filter-prop="label"
-        :options="domainOptions" :disabled="busy" placeholder="选择已登记的域名" />
+    <a-form-item label="证书状态" extra="禁用后不会影响已关联域名的使用，只禁止新域名关联此证书。">
+      <ASwitch v-model:checked="draft.enabled" :disabled="busy" checked-children="启用" un-checked-children="禁用" />
     </a-form-item>
+    <a-alert type="info" show-icon message="证书资源独立于域名。请在「域名」页面为域名选择证书，签发配置和执行也在那里单独管理。" />
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <div class="certificate-editor-actions">
       <a-button :disabled="busy" @click="emit('cancel')">取消</a-button>

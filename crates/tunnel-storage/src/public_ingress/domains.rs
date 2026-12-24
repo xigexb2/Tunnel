@@ -200,12 +200,27 @@ impl Database {
         {
             return Ok(false);
         }
-        if let Some(certificate_id) = certificate_id
-            && !self
-                .public_certificate_owner_tx(&mut tx, certificate_id, owner)
-                .await?
-        {
-            return Ok(false);
+        if let Some(certificate_id) = certificate_id {
+            let current = self.sql(
+                "SELECT certificate_id FROM public_certificate_domains WHERE host=? AND owner=?",
+            );
+            let existing = native_transaction!(&mut tx, connection, {
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*current))
+                    .bind(&previous.host)
+                    .bind(&previous.owner)
+                    .fetch_optional(&mut *connection)
+                    .await?
+            });
+            let allowed = if existing.as_deref() == Some(certificate_id) {
+                self.public_certificate_owner_tx(&mut tx, certificate_id, owner)
+                    .await?
+            } else {
+                self.public_certificate_enabled_tx(&mut tx, certificate_id, owner)
+                    .await?
+            };
+            if !allowed {
+                return Ok(false);
+            }
         }
         let clear_certificate =
             self.sql("DELETE FROM public_certificate_domains WHERE host=? AND owner=?");

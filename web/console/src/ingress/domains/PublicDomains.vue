@@ -9,6 +9,7 @@ import DomainCertificateDialog from './DomainCertificateDialog.vue'
 import AcmeSettingsDialog from './AcmeSettingsDialog.vue'
 import CertificateResourceEditor from '../certificates/CertificateResourceEditor.vue'
 import CertificateResourceList from '../certificates/CertificateResourceList.vue'
+import CertificateIssuanceEditor from '../certificates/CertificateIssuanceEditor.vue'
 import {
   getPublicCertificates, removePublicCertificates, savePublicCertificate, updatePublicCertificate,
   type PublicCertificate, type PublicCertificateWrite,
@@ -35,12 +36,21 @@ const settings = ref(false)
 const activeView = ref<'domains' | 'certificates'>('domains')
 const certificateEditorOpen = ref(false)
 const certificateEditor = ref<PublicCertificate>()
+const issuanceEditorOpen = ref(false)
+const issuanceEditor = ref<PublicCertificate>()
 const certificate = computed(() => domains.value.find(row => row.host === certificateHost.value))
 const otherHosts = computed(() => domains.value
   .filter(item => item.owner === certificate.value?.owner && item.host !== certificateHost.value)
   .map(item => item.host))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ label: username, value: username })))
+const certificateOptions = computed(() => certificates.value
+  .filter(item => item.owner === editor.value?.owner)
+  .map(item => ({
+    value: item.id,
+    label: item.enabled ? item.name : `${item.name}（已禁用）`,
+    disabled: !item.enabled && item.id !== editor.value?.certificate_id,
+  })))
 
 const blockerLabels: Record<string, string> = {
   certificate_binding: '证书关联', certificate: '证书材料', certificate_history: '证书历史',
@@ -254,7 +264,7 @@ function certificateChanged() {
         <a-alert v-if="certificateError" type="error" show-icon :message="certificateError" />
         <CertificateResourceList :certificates="certificates" :busy="certificateBusy" :can-manage="canManageDomains"
           @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
-          @edit="certificateEditorOpen = true; certificateEditor = $event" @remove="removeCertificates" />
+          @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
       </a-tab-pane>
     </a-tabs>
     <AcmeSettingsDialog v-if="canManageDomains && settings" @close="settings = false" />
@@ -272,7 +282,7 @@ function certificateChanged() {
         </a-form-item>
         <a-form-item label="关联证书" html-for="public-domain-certificate">
           <a-select id="public-domain-certificate" v-model:value="editor.certificate_id" allow-clear show-search option-filter-prop="label"
-            :options="certificates.filter(item => item.owner === editor?.owner).map(item => ({ value: item.id, label: item.name }))"
+            :options="certificateOptions"
             :disabled="writing || !certificates.length" placeholder="可选，保存后关联证书" />
           <template #extra>{{ certificates.length ? '只显示当前账号下的证书资源。' : '暂无可关联的证书资源，请先创建证书。' }}</template>
         </a-form-item>
@@ -284,8 +294,13 @@ function certificateChanged() {
     </BusinessDrawer>
     <BusinessDrawer v-if="canManageDomains && certificateEditorOpen" :title="certificateEditor ? '编辑证书资源' : '新建证书资源'" :width="560"
       :busy="certificateBusy" :dirty="false" @close="certificateEditorOpen = false; certificateEditor = undefined">
-      <CertificateResourceEditor :certificate="certificateEditor" :domains="domains" :accounts="accounts" :account="account"
+      <CertificateResourceEditor :certificate="certificateEditor" :accounts="accounts" :account="account"
         :busy="certificateBusy" @save="saveCertificate" @cancel="certificateEditorOpen = false; certificateEditor = undefined" />
+    </BusinessDrawer>
+    <BusinessDrawer v-if="canManageDomains && issuanceEditorOpen && issuanceEditor" title="证书签发配置" :description="issuanceEditor.name" :width="620"
+      :busy="certificateBusy" :dirty="false" @close="issuanceEditorOpen = false; issuanceEditor = undefined">
+      <CertificateIssuanceEditor :certificate="issuanceEditor" :busy="certificateBusy"
+        @close="issuanceEditorOpen = false; issuanceEditor = undefined" @saved="loadCertificates" />
     </BusinessDrawer>
     <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :other-hosts="otherHosts" :can-manage="canManageDomains"
       @close="certificateHost = undefined" @changed="certificateChanged" @renewed="revision += 1" />
