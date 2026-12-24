@@ -54,7 +54,8 @@ async function load() {
   loading.value = true; error.value = ''
   try {
     const [credentialRows, taskRows] = await Promise.all([listDdnsCredentials(), listDdnsTasks()])
-    credentials.value = credentialRows; tasks.value = taskRows
+    credentials.value = credentialRows
+    tasks.value = taskRows.map(row => ({ ...row.task, state: row.state }))
   } catch (reason) { error.value = errorText(reason, 'DDNS 配置加载失败') } finally { loading.value = false }
 }
 watch(() => props.devices, () => { if (taskForm.client_id && !props.devices.some(item => item.id === taskForm.client_id)) taskForm.client_id = '' })
@@ -108,6 +109,11 @@ function removeTask(row: DdnsTask) {
 }
 function modeLabel(mode: DdnsMode) { return modes.find(item => item.value === mode)?.label ?? mode }
 function clientLabel(id: string) { return props.devices.find(item => item.id === id)?.label ?? id }
+function recordLabel(row: DdnsTask) {
+  const name = row.record_name.trim().replace(/\.$/u, '')
+  const zone = row.zone.trim().replace(/\.$/u, '')
+  return name === zone || name.endsWith(`.${zone}`) ? name : `${name}.${zone}`
+}
 void load()
 </script>
 
@@ -123,7 +129,7 @@ void load()
         <business-table :data="tasks" :loading="loading" empty-text="暂无 DDNS 任务">
           <vxe-column title="任务名称" field="name" min-width="180" class-name="wrap-table-cell" />
           <vxe-column title="客户端" min-width="150"><template #default="{ row }">{{ clientLabel(row.client_id) }}</template></vxe-column>
-          <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ row.record_name }}.{{ row.zone }}（{{ row.record_type.toUpperCase() }}）</template></vxe-column>
+          <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ recordLabel(row) }}（{{ row.record_type.toUpperCase() }}）</template></vxe-column>
           <vxe-column title="托管模式" width="120"><template #default="{ row }">{{ modeLabel(row.mode) }}</template></vxe-column>
           <vxe-column title="服务商" width="140" field="provider" />
           <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>

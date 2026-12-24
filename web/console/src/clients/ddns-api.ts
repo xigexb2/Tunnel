@@ -12,6 +12,7 @@ export type DdnsTask = {
   revision: string | number; probe_urls: string[]; client_fallback: boolean; ttl: number
   state?: { state?: string; last_success_at?: number | null; failure_code?: string | null }
 }
+export type DdnsTaskRow = { task: DdnsTask; state: NonNullable<DdnsTask['state']>; updated_at: number }
 export type DdnsTaskInput = {
   client_id: string; name: string; mode: DdnsMode; provider: DdnsProvider; credential_id?: string
   zone: string; record_name: string; record_type: DdnsAddressFamily; enabled: boolean
@@ -23,7 +24,7 @@ export const saveDdnsCredential = (input: DdnsCredentialInput, signal?: AbortSig
   api<DdnsCredential>('/ddns/credentials', 'POST', input, signal)
 export const removeDdnsCredential = (id: string, signal?: AbortSignal) =>
   api<{ deleted: boolean }>(`/ddns/credentials/${encodeURIComponent(id)}`, 'DELETE', undefined, signal)
-export const listDdnsTasks = (signal?: AbortSignal) => api<DdnsTask[]>('/ddns', 'GET', undefined, signal)
+export const listDdnsTasks = (signal?: AbortSignal) => api<DdnsTaskRow[]>('/ddns', 'GET', undefined, signal)
 export const createDdnsTask = (input: DdnsTaskInput, signal?: AbortSignal) =>
   api<{ task: DdnsTask }>('/ddns', 'POST', input, signal)
 export const removeDdnsTask = (id: string, signal?: AbortSignal) =>
