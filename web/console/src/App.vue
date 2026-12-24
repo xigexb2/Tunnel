@@ -14,6 +14,7 @@ import ConsoleIcon from './layout/ConsoleIcon.vue'
 import ConsoleShell from './layout/ConsoleShell.vue'
 import ClientList from './clients/ClientList.vue'
 import ClientKeyDialog from './clients/ClientKeyDialog.vue'
+import DdnsManagement from './clients/DdnsManagement.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
 import MappingTable from './operations/MappingTable.vue'
@@ -233,6 +234,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <a-button type="primary" @click="openDevice">添加客户端</a-button>
             </template>
           </ClientList>
+          <DdnsManagement v-else-if="panel === 'ddns'" :devices="state.devices" :can-configure="state.can('clients.configure')" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="nativeClients" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <TargetPresets v-else-if="panel === 'targetPresets'"

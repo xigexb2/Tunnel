@@ -11,6 +11,7 @@ const groups = [
   ] },
   { title: '客户端', icon: 'devices', items: [
     ['clients', '列表', 'devices'],
+    ['ddns', '动态 DNS', 'globe'],
   ] },
   { title: '资源', icon: 'resources', items: [
     ['mappings', '穿透映射', 'mapping'], ['public', '域名与证书', 'globe'], ['rotation', '证书轮换', 'certificate'],
