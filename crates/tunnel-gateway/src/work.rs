@@ -176,13 +176,19 @@ pub(super) async fn open_work(
         let command = if let Some(version) = mapping.proxy_protocol {
             let (source, destination) = addresses.context("缺少业务接入地址")?;
             match kind {
-                Kind::Tcp if provider.proxy_protocol => Response::OpenProxyTcp {
-                    ticket,
-                    target,
-                    version,
-                    source,
-                    destination,
-                },
+                Kind::Tcp
+                    if provider.proxy_protocol
+                        && (version == tunnel_protocol::proxy_protocol::Version::V2
+                            || provider.proxy_protocol_v1) =>
+                {
+                    Response::OpenProxyTcp {
+                        ticket,
+                        target,
+                        version,
+                        source,
+                        destination,
+                    }
+                }
                 Kind::Udp
                     if provider.proxy_udp
                         && mode == Mode::UdpSession

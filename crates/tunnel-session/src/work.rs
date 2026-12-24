@@ -33,6 +33,7 @@ pub struct Control {
     pub identity_generation: i64,
     pub udp_session: bool,
     pub proxy_protocol: bool,
+    pub proxy_protocol_v1: bool,
     pub proxy_udp: bool,
     pub target_headers: bool,
     pub p2p: bool,

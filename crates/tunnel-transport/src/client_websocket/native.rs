@@ -22,6 +22,8 @@ pub(super) async fn connect(
     connector: &ClientConnector,
     mut capabilities: control_auth::Capabilities,
     profile: Option<DeviceProfile>,
+    ddns: bool,
+    proxy_v1: bool,
 ) -> Result<Socket> {
     ensure!(
         endpoint.path() == "/"
@@ -60,6 +62,15 @@ pub(super) async fn connect(
         ];
         // 换证和统计补报等单次控制请求不建立心跳会话。
         if capabilities.heartbeat_secs.is_some() {
+            let extension = if ddns && proxy_v1 {
+                Some(control_auth::DDNS_PROXY_V1_TLS_ALPN.to_vec())
+            } else if ddns {
+                Some(control_auth::DDNS_TLS_ALPN.to_vec())
+            } else if proxy_v1 {
+                Some(control_auth::PROXY_V1_TLS_ALPN.to_vec())
+            } else {
+                None
+            };
             protocols.splice(
                 ..0,
                 [
@@ -68,22 +79,42 @@ pub(super) async fn connect(
                     control_auth::LIVENESS_TLS_ALPN.to_vec(),
                 ],
             );
+            if let Some(extension) = extension {
+                protocols.insert(0, extension);
+            }
         }
         config.alpn_protocols = protocols;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, carrier)
             .await?;
         let alpn = tls.get_ref().1.alpn_protocol();
-        let resources = alpn == Some(control_auth::RESOURCES_TLS_ALPN);
+        let resources = matches!(
+            alpn,
+            Some(
+                control_auth::DDNS_PROXY_V1_TLS_ALPN
+                    | control_auth::DDNS_TLS_ALPN
+                    | control_auth::PROXY_V1_TLS_ALPN
+                    | control_auth::RESOURCES_TLS_ALPN,
+            )
+        );
         let liveness = resources
             || matches!(
                 alpn,
-                Some(control_auth::EXTENSIONS_TLS_ALPN | control_auth::LIVENESS_TLS_ALPN)
+                Some(
+                    control_auth::DDNS_PROXY_V1_TLS_ALPN
+                        | control_auth::DDNS_TLS_ALPN
+                        | control_auth::PROXY_V1_TLS_ALPN
+                        | control_auth::EXTENSIONS_TLS_ALPN
+                        | control_auth::LIVENESS_TLS_ALPN,
+                )
             );
         if !liveness {
             capabilities.heartbeat_secs = None;
         }
         let policy_capable = [
+            control_auth::DDNS_PROXY_V1_TLS_ALPN,
+            control_auth::DDNS_TLS_ALPN,
+            control_auth::PROXY_V1_TLS_ALPN,
             control_auth::RESOURCES_TLS_ALPN,
             control_auth::EXTENSIONS_TLS_ALPN,
             control_auth::LIVENESS_TLS_ALPN,

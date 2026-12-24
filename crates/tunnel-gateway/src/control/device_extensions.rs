@@ -26,6 +26,7 @@ pub(super) struct RuntimeControl<'a> {
     dispatched: Option<i64>,
     acknowledged: Option<(i64, bool)>,
     logs_enabled: bool,
+    ddns_enabled: bool,
     log_poll_pending: bool,
     last_resource_report: Option<Instant>,
 }
@@ -36,6 +37,7 @@ impl<'a> RuntimeControl<'a> {
         device: &'a Client,
         generation: Uuid,
         logs_enabled: bool,
+        ddns_enabled: bool,
     ) -> Self {
         Self {
             owner,
@@ -45,6 +47,7 @@ impl<'a> RuntimeControl<'a> {
             dispatched: None,
             acknowledged: None,
             logs_enabled,
+            ddns_enabled,
             log_poll_pending: false,
             last_resource_report: None,
         }
@@ -78,25 +81,7 @@ impl<'a> RuntimeControl<'a> {
             }
             _ => (None, Vec::new()),
         };
-        let rows = state
-            .db
-            .ddns_tasks_for_client(self.owner, self.device.id.parse()?)
-            .await?;
-        let mut ddns = Vec::with_capacity(rows.len());
-        for row in rows {
-            ddns.push(tunnel_protocol::ddns::Assignment {
-                task_id: row.task.id,
-                revision: row.task.revision,
-                urls: row.task.probe_urls.clone(),
-                family: match row.task.record_type {
-                    tunnel_ddns::AddressFamily::Ipv4 => tunnel_protocol::ddns::AddressFamily::Ipv4,
-                    tunnel_ddns::AddressFamily::Ipv6 => tunnel_protocol::ddns::AddressFamily::Ipv6,
-                },
-                interval_secs: row.task.interval_secs,
-                sequence: row.state.last_sequence.saturating_add(1),
-                client_provider: client_provider(state, &row).await?,
-            });
-        }
+        let ddns = self.ddns_assignments(state).await?;
         let config = Config {
             session: self.generation,
             revision: extensions.revision,
@@ -155,7 +140,7 @@ impl<'a> RuntimeControl<'a> {
                 observed_at,
                 sequence,
                 config_revision,
-            } => {
+            } if self.ddns_enabled => {
                 let family = match family {
                     tunnel_protocol::ddns::AddressFamily::Ipv4 => tunnel_ddns::AddressFamily::Ipv4,
                     tunnel_protocol::ddns::AddressFamily::Ipv6 => tunnel_ddns::AddressFamily::Ipv6,
@@ -181,7 +166,7 @@ impl<'a> RuntimeControl<'a> {
                 family,
                 record_id,
                 success,
-            } => {
+            } if self.ddns_enabled => {
                 let family = match family {
                     tunnel_protocol::ddns::AddressFamily::Ipv4 => tunnel_ddns::AddressFamily::Ipv4,
                     tunnel_protocol::ddns::AddressFamily::Ipv6 => tunnel_ddns::AddressFamily::Ipv6,
@@ -257,6 +242,36 @@ impl<'a> RuntimeControl<'a> {
             self.acknowledged = Some((revision, applied));
         }
         Ok(())
+    }
+
+    /// 仅为明确声明 DDNS 能力的客户端读取和组装任务，避免新字段破坏旧客户端。
+    async fn ddns_assignments(
+        &self,
+        state: &State,
+    ) -> Result<Vec<tunnel_protocol::ddns::Assignment>> {
+        if !self.ddns_enabled {
+            return Ok(Vec::new());
+        }
+        let rows = state
+            .db
+            .ddns_tasks_for_client(self.owner, self.device.id.parse()?)
+            .await?;
+        let mut assignments = Vec::with_capacity(rows.len());
+        for row in rows {
+            assignments.push(tunnel_protocol::ddns::Assignment {
+                task_id: row.task.id,
+                revision: row.task.revision,
+                urls: row.task.probe_urls.clone(),
+                family: match row.task.record_type {
+                    tunnel_ddns::AddressFamily::Ipv4 => tunnel_protocol::ddns::AddressFamily::Ipv4,
+                    tunnel_ddns::AddressFamily::Ipv6 => tunnel_protocol::ddns::AddressFamily::Ipv6,
+                },
+                interval_secs: row.task.interval_secs,
+                sequence: row.state.last_sequence.saturating_add(1),
+                client_provider: client_provider(state, &row).await?,
+            });
+        }
+        Ok(assignments)
     }
 }
 

@@ -13,7 +13,10 @@ pub use tunnel_mqtt::{
     ClientTlsIdentity as MqttClientTlsIdentity, PeerTopics as MqttPeerTopics,
 };
 use tunnel_pki as pki;
-use tunnel_protocol::control_auth::{EXTENSIONS_TLS_ALPN, RESOURCES_TLS_ALPN};
+use tunnel_protocol::control_auth::{
+    DDNS_PROXY_V1_TLS_ALPN, DDNS_TLS_ALPN, EXTENSIONS_TLS_ALPN, PROXY_V1_TLS_ALPN,
+    RESOURCES_TLS_ALPN,
+};
 use tunnel_session::{
     State,
     mqtt_runtime::{MqttPeerActivity, MqttPeerRegistration, MqttStage},
@@ -164,7 +167,21 @@ async fn serve_peer(
                 let (cancel, request) = oneshot::channel();
                 let target_headers = matches!(
                     bridge.alpn_protocol.as_deref(),
-                    Some(RESOURCES_TLS_ALPN | EXTENSIONS_TLS_ALPN)
+                    Some(
+                        DDNS_PROXY_V1_TLS_ALPN
+                            | DDNS_TLS_ALPN
+                            | PROXY_V1_TLS_ALPN
+                            | RESOURCES_TLS_ALPN
+                            | EXTENSIONS_TLS_ALPN,
+                    )
+                );
+                let ddns = matches!(
+                    bridge.alpn_protocol.as_deref(),
+                    Some(DDNS_PROXY_V1_TLS_ALPN | DDNS_TLS_ALPN)
+                );
+                let proxy_protocol_v1 = matches!(
+                    bridge.alpn_protocol.as_deref(),
+                    Some(DDNS_PROXY_V1_TLS_ALPN | PROXY_V1_TLS_ALPN)
                 );
                 let session = connections::mqtt::serve(
                     state.clone(),
@@ -173,6 +190,8 @@ async fn serve_peer(
                     hooks.clone(),
                     request,
                     target_headers,
+                    ddns,
+                    proxy_protocol_v1,
                     activity.clone(),
                 );
                 tokio::pin!(session);

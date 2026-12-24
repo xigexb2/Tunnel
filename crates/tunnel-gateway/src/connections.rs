@@ -89,6 +89,8 @@ pub(super) async fn accept(
         p2p_link_bandwidth,
         control_extensions,
         control_liveness,
+        ddns,
+        proxy_protocol_v1,
         outer_path,
     } = secured;
     let device_use = device_stream::certificate_use(&state, &fingerprint, false).await?;
@@ -174,6 +176,9 @@ pub(super) async fn accept(
         capabilities.visitor_listener = control_extensions;
         capabilities.target_headers = control_extensions;
     }
+    // DDNS 扩展只在 TLS 或 WebSocket 握手明确声明能力时启用。
+    capabilities.ddns = capabilities.ddns || ddns;
+    capabilities.proxy_protocol_v1 = capabilities.proxy_protocol_v1 || proxy_protocol_v1;
     // 握手任务仅保留分发句柄，避免把各协议的异步状态嵌进同一任务。
     Box::pin(serve_negotiated(
         state,

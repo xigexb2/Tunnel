@@ -55,6 +55,18 @@ pub(super) async fn upgrade_with_capabilities(
         );
     }
     if uri.path() == tunnel_protocol::CONTROL {
+        if caps.ddns {
+            request.headers_mut().insert(
+                control_auth::DDNS_CAPABILITY_HEADER,
+                HeaderValue::from_static("1"),
+            );
+        }
+        if caps.proxy_v1 {
+            request.headers_mut().insert(
+                control_auth::PROXY_V1_CAPABILITY_HEADER,
+                HeaderValue::from_static("1"),
+            );
+        }
         if let Some(profile) = &caps.profile {
             use tunnel_protocol::device_profile::{PROFILE_HEADER, PROFILE_MAX_BYTES};
             profile.validate()?;

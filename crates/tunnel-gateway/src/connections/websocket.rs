@@ -154,6 +154,10 @@ pub(super) async fn negotiate(
         }
         capabilities.config_snapshot = request_path == CONTROL
             && has_flag(req.headers(), tunnel_protocol::snapshot::CAPABILITY_HEADER);
+        capabilities.ddns = request_path == CONTROL
+            && has_flag(req.headers(), control_auth::DDNS_CAPABILITY_HEADER);
+        capabilities.proxy_protocol_v1 = request_path == CONTROL
+            && has_flag(req.headers(), control_auth::PROXY_V1_CAPABILITY_HEADER);
         capabilities.mapping_assignment = capabilities.config_snapshot
             && has_flag(
                 req.headers(),

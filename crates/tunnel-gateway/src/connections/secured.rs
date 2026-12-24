@@ -27,6 +27,8 @@ pub(super) struct Secured {
     pub(super) mapping_assignment: bool,
     pub(super) xtcp_retry: bool,
     pub(super) p2p_link_bandwidth: bool,
+    pub(super) ddns: bool,
+    pub(super) proxy_protocol_v1: bool,
     pub(super) control_extensions: bool,
     pub(super) control_liveness: bool,
     pub(super) outer_path: Option<String>,
@@ -64,12 +66,22 @@ pub(super) async fn accept(
     })
     .await??;
     let alpn = tls.get_ref().1.alpn_protocol();
+    let ddns = matches!(
+        alpn,
+        Some(control_auth::DDNS_PROXY_V1_TLS_ALPN | control_auth::DDNS_TLS_ALPN)
+    );
+    let proxy_protocol_v1 = matches!(
+        alpn,
+        Some(control_auth::DDNS_PROXY_V1_TLS_ALPN | control_auth::PROXY_V1_TLS_ALPN,)
+    );
     let control_extensions = matches!(
         alpn,
         Some(control_auth::RESOURCES_TLS_ALPN | control_auth::EXTENSIONS_TLS_ALPN)
-    );
+    ) || ddns
+        || proxy_protocol_v1;
     let control_liveness = control_extensions || alpn == Some(control_auth::LIVENESS_TLS_ALPN);
-    let p2p_link_bandwidth = alpn == Some(control_auth::P2P_LINK_TLS_ALPN);
+    let p2p_link_bandwidth =
+        alpn == Some(control_auth::P2P_LINK_TLS_ALPN) || ddns || proxy_protocol_v1;
     let xtcp_retry =
         control_liveness || p2p_link_bandwidth || alpn == Some(control_auth::XTCP_RETRY_TLS_ALPN);
     let mapping_assignment = xtcp_retry || alpn == Some(control_auth::MAPPING_ASSIGNMENT_TLS_ALPN);
@@ -77,7 +89,8 @@ pub(super) async fn accept(
     let p2p_managed = device_logs || alpn == Some(control_auth::MANAGED_P2P_TLS_ALPN);
     let work_revision = p2p_managed || alpn == Some(control_auth::REVISION_TLS_ALPN);
     let compression_policy = work_revision || alpn == Some(control_auth::POLICY_TLS_ALPN);
-    let native = compression_policy || alpn == Some(control_auth::TLS_ALPN);
+    let native =
+        compression_policy || alpn == Some(control_auth::TLS_ALPN) || ddns || proxy_protocol_v1;
     let relay = alpn == Some(relay_auth::TLS_ALPN);
     let visitor = alpn == Some(visitor_auth::TLS_ALPN);
     let http2 = alpn == Some(wire::http_stream::ALPN);
@@ -126,6 +139,8 @@ pub(super) async fn accept(
         mapping_assignment,
         xtcp_retry,
         p2p_link_bandwidth,
+        ddns,
+        proxy_protocol_v1,
         control_extensions,
         control_liveness,
         outer_path: outer_path.as_ref().map(|outer| outer.path().to_owned()),

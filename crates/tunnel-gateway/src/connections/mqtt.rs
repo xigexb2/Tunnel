@@ -74,6 +74,8 @@ pub(crate) async fn serve(
     hooks: ServerHooks,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
     target_headers: bool,
+    ddns: bool,
+    proxy_protocol_v1: bool,
     activity: MqttPeerActivity,
 ) -> Result<()> {
     let mut server = BridgeServer::new(Box::new(device_stream::DeviceStream::new(
@@ -100,7 +102,17 @@ pub(crate) async fn serve(
         };
         let (state, hooks, peer) = (state_ref.clone(), hooks_ref.clone(), peer_ref.clone());
         primary.spawn(async move {
-            serve_control(state, first, peer, hooks, target_headers, activity).await
+            serve_control(
+                state,
+                first,
+                peer,
+                hooks,
+                target_headers,
+                ddns,
+                proxy_protocol_v1,
+                activity,
+            )
+            .await
         });
         loop {
             tokio::select! {
@@ -161,6 +173,8 @@ async fn serve_control(
     peer: Peer,
     hooks: ServerHooks,
     target_headers: bool,
+    ddns: bool,
+    proxy_protocol_v1: bool,
     activity: MqttPeerActivity,
 ) -> Result<()> {
     ensure!(
@@ -198,6 +212,8 @@ async fn serve_control(
     capabilities.mapping_assignment = capabilities.config_snapshot;
     capabilities.device_logs = true;
     capabilities.target_headers = target_headers;
+    capabilities.ddns = ddns;
+    capabilities.proxy_protocol_v1 = proxy_protocol_v1;
     control(
         state,
         socket,

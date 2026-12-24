@@ -35,7 +35,7 @@ pub struct Config {
     pub visitor_grant: Option<uuid::Uuid>,
     pub visitor_routes: Vec<crate::managed_visitors::Route>,
     pub profile: Profile,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ddns: Vec<crate::ddns::Assignment>,
 }
 

@@ -98,6 +98,9 @@ impl Tls {
         let authenticated = pki::server_tls(root, identity)?;
         let mut control = authenticated.clone();
         control.alpn_protocols = vec![
+            control_auth::DDNS_PROXY_V1_TLS_ALPN.to_vec(),
+            control_auth::DDNS_TLS_ALPN.to_vec(),
+            control_auth::PROXY_V1_TLS_ALPN.to_vec(),
             control_auth::RESOURCES_TLS_ALPN.to_vec(),
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
@@ -126,6 +129,9 @@ impl Tls {
         let mut shared_web = authenticated.clone();
         shared_web.alpn_protocols = vec![
             wire::http_stream::ALPN.to_vec(),
+            control_auth::DDNS_PROXY_V1_TLS_ALPN.to_vec(),
+            control_auth::DDNS_TLS_ALPN.to_vec(),
+            control_auth::PROXY_V1_TLS_ALPN.to_vec(),
             control_auth::RESOURCES_TLS_ALPN.to_vec(),
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
             control_auth::LIVENESS_TLS_ALPN.to_vec(),
@@ -144,6 +150,9 @@ impl Tls {
         // Broker 的安全模式只作用于外层连接，隧道内层始终沿用双向 PQC 认证。
         let mut mqtt = authenticated.clone();
         mqtt.alpn_protocols = vec![
+            control_auth::DDNS_PROXY_V1_TLS_ALPN.to_vec(),
+            control_auth::DDNS_TLS_ALPN.to_vec(),
+            control_auth::PROXY_V1_TLS_ALPN.to_vec(),
             control_auth::RESOURCES_TLS_ALPN.to_vec(),
             control_auth::EXTENSIONS_TLS_ALPN.to_vec(),
         ];

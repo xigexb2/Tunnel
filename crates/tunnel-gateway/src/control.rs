@@ -99,6 +99,7 @@ pub(super) async fn control(
                 identity_generation,
                 udp_session: capabilities.udp_session,
                 proxy_protocol: capabilities.proxy_protocol,
+                proxy_protocol_v1: capabilities.proxy_protocol_v1,
                 proxy_udp: capabilities.proxy_udp,
                 target_headers: capabilities.target_headers,
                 p2p: capabilities.p2p,
@@ -128,6 +129,7 @@ pub(super) async fn control(
         &device,
         generation,
         capabilities.device_logs,
+        capabilities.ddns,
     ));
     let liveness = liveness::Liveness::new(heartbeat_state);
     let result = async {

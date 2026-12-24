@@ -38,4 +38,8 @@ pub(crate) struct ControlCapabilities {
     pub(crate) visitor_listener: bool,
     pub(crate) target_headers: bool,
     pub(crate) heartbeat_secs: Option<u16>,
+    /// 对端已声明能够接收 DDNS 扩展配置。
+    pub(crate) ddns: bool,
+    /// 对端已声明能够解码 PROXY Protocol v1 工作命令。
+    pub(crate) proxy_protocol_v1: bool,
 }

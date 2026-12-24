@@ -12,6 +12,15 @@ pub const DEVICE_LOG_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/logs/1";
 pub const MAPPING_ASSIGNMENT_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/map/1";
 pub const XTCP_RETRY_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/xtcp-retry/1";
 pub const LIVENESS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/liveness/1";
+/// 在控制 TLS 握手中声明客户端能够接收 DDNS 扩展配置。
+///
+/// 该能力独立于协议代次，旧客户端不会发送此 ALPN，网关因此不会向其
+/// 下发新增的 `DeviceRuntimeConfig.ddns` 字段。
+pub const DDNS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/ddns/1";
+/// 在控制 TLS 握手中声明客户端能够接收 PROXY Protocol v1 工作命令。
+pub const PROXY_V1_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/proxy-v1/1";
+/// 同时声明 DDNS 与 PROXY Protocol v1 的托管控制能力。
+pub const DDNS_PROXY_V1_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/ddns-proxy-v1/1";
 /// 在兼容代次内协商访问者监听和业务请求头扩展。
 pub const EXTENSIONS_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/extensions/1";
 /// 在同一代次内继承扩展能力，仅双方明确协商后才允许主动上报设备资源。
@@ -21,6 +30,10 @@ pub const RESOURCES_HEADER: &str = "x-xigexb-device-resources";
 pub const P2P_LINK_TLS_ALPN: &[u8] = b"xigexb-control/msgpack/p2p-link/1";
 pub const HEARTBEAT_HEADER: &str = "x-xigexb-control-heartbeat-secs";
 pub const TARGET_HEADERS_HEADER: &str = "x-xigexb-target-headers";
+/// WSS 控制入口使用的 DDNS 能力标头。
+pub const DDNS_CAPABILITY_HEADER: &str = "x-xigexb-device-ddns";
+/// WSS 控制入口使用的 PROXY Protocol v1 能力标头。
+pub const PROXY_V1_CAPABILITY_HEADER: &str = "x-xigexb-proxy-v1";
 pub const HEARTBEAT_DEFAULT_SECS: u16 = 10;
 pub const HEARTBEAT_MAX_SECS: u16 = 300;
 pub const HEARTBEAT_MISSES_PER_CYCLE: u64 = 6;

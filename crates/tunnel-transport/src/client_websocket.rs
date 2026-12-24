@@ -69,6 +69,8 @@ pub async fn connect_control(
             control_heartbeat: Some(heartbeat_secs),
             profile: Some(profile::local().await),
             config_snapshot: true,
+            ddns: true,
+            proxy_v1: true,
             ..Capabilities::default()
         },
     )
@@ -210,6 +212,8 @@ struct Capabilities<'a> {
     control_heartbeat: Option<u16>,
     profile: Option<DeviceProfile>,
     config_snapshot: bool,
+    ddns: bool,
+    proxy_v1: bool,
     p2p: bool,
     p2p_traffic: bool,
     p2p_path_selection: bool,
@@ -242,6 +246,8 @@ async fn connect_with_capabilities(
                 heartbeat_secs: caps.control_heartbeat,
             },
             caps.profile,
+            caps.ddns,
+            caps.proxy_v1,
         )
         .await?;
         return Ok((socket, false));
