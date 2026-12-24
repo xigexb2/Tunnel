@@ -19,6 +19,11 @@ const DEVICES: &str = "SELECT d.id,d.label,t.state_value AS client_type,
     COALESCE(a.profile_id,'') AS mqtt_profile, COALESCE(a.authentication,'') AS mqtt_authentication
     FROM clients d JOIN client_owners o ON o.client_id=d.id
     LEFT JOIN client_mqtt_access a ON a.client_id=d.id";
+const ALL_DEVICES_FOR_WAF: &str = "SELECT d.id,d.label,t.state_value AS client_type,
+    COALESCE((SELECT r.updated_at FROM device_rotation_operations r
+        WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate,
+    COALESCE(a.profile_id,'') AS mqtt_profile, COALESCE(a.authentication,'') AS mqtt_authentication
+    FROM clients d LEFT JOIN client_mqtt_access a ON a.client_id=d.id";
 const VISITOR_MAPPING: &str =
     "SELECT r.*,g.expires_at AS grant_expiry,COALESCE(t.protocol,'') AS relay_protocol,
     COALESCE(c.enabled,-1) AS relay_compression,COALESCE(m.applied_revision,0) AS runtime_revision,
@@ -83,6 +88,21 @@ impl Database {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
                 .bind(owner)
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+
+    /// 为管理员 WAF 规则关联读取所有客户端，避免把普通账号可见范围误当成全局安全配置范围。
+    pub async fn clients_for_waf(&self) -> Result<Vec<Client>> {
+        let query = format!(
+            "{ALL_DEVICES_FOR_WAF} {} ORDER BY d.label,d.id LIMIT 2049",
+            self.client_type_join()
+        );
+        let statement = self.adapt_sql(&query);
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
                 .fetch_all(pool)
                 .await?
         }))

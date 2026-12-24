@@ -45,6 +45,10 @@ async fn inspect_management_request(
     };
     let max_body = engine.limits().max_body_bytes;
     let (parts, body) = request.into_parts();
+    if content_length_exceeds(&parts.headers, max_body) {
+        tracing::debug!(max_body, "管理 Web WAF 请求 Content-Length 超过预算");
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let body = match tokio::time::timeout(engine.limits().timeout(), to_bytes(body, max_body)).await
     {
         Err(_) => {
@@ -89,26 +93,55 @@ async fn inspect_management_request(
     }
     let request = Request::from_parts(parts, Body::from(body));
     let response = next.run(request).await;
-    inspect_management_response(
-        &mut session,
-        max_body,
-        engine.limits().timeout(),
-        &context.protocol,
-        response,
-    )
-    .await
+    inspect_management_response(&mut session, max_body, engine.limits().timeout(), response).await
 }
 
 async fn inspect_management_response(
     session: &mut tunnel_waf::Session<'_>,
     max_body: usize,
     body_timeout: std::time::Duration,
-    protocol: &str,
     response: Response,
 ) -> Response {
     let (parts, body) = response.into_parts();
-    // 管理 Web 的流式响应也必须进入 response body phase，避免 SSE 等路径绕过规则。
-    // 读取设有总超时和大小上限，保证恶意长连接不会无限占用内存或请求任务。
+    let response_headers = match headers(&parts.headers) {
+        Ok(headers) => headers,
+        Err(error) => {
+            tracing::error!(%error, "管理响应头含有无法安全转换的字节");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let response_protocol = version(parts.version);
+    if is_streaming_response(parts.status, &parts.headers) {
+        // SSE 和升级响应不能等待整个响应结束。这里仍执行响应头阶段，并
+        // 以空响应体结束事务，保留原始流供客户端持续读取。
+        let response_view = WafResponse {
+            status: parts.status.as_u16(),
+            protocol: &response_protocol,
+            headers: &response_headers,
+            body: &[],
+        };
+        return match tokio::task::block_in_place(|| session.inspect_response(response_view)) {
+            Ok(Decision::Block(findings)) => {
+                tracing::warn!(findings = ?findings, "WAF 已阻断管理流式响应");
+                StatusCode::FORBIDDEN.into_response()
+            }
+            Ok(Decision::Detect(findings)) => {
+                tracing::info!(findings = ?findings, "WAF 检测到管理流式响应风险");
+                Response::from_parts(parts, body)
+            }
+            Ok(Decision::Allow) => Response::from_parts(parts, body),
+            Err(error) => {
+                tracing::error!(%error, "管理流式响应 WAF 检查失败");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        };
+    }
+    if content_length_exceeds(&parts.headers, max_body) {
+        tracing::debug!(max_body, "管理 Web WAF 响应 Content-Length 超过预算");
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    // 有限响应体才进入 response body phase。读取设有总超时和大小上限，
+    // 保证恶意大响应不会无限占用内存或请求任务。
     let body = match tokio::time::timeout(body_timeout, to_bytes(body, max_body)).await {
         Err(_) => {
             tracing::debug!("管理 Web WAF 响应体读取超时");
@@ -121,16 +154,9 @@ async fn inspect_management_response(
             return status.into_response();
         }
     };
-    let response_headers = match headers(&parts.headers) {
-        Ok(headers) => headers,
-        Err(error) => {
-            tracing::error!(%error, "管理响应头含有无法安全转换的字节");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
     let response_view = WafResponse {
         status: parts.status.as_u16(),
-        protocol,
+        protocol: &response_protocol,
         headers: &response_headers,
         body: &body,
     };
@@ -149,6 +175,25 @@ async fn inspect_management_response(
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
+}
+
+fn is_streaming_response(status: StatusCode, headers: &HeaderMap<HeaderValue>) -> bool {
+    if status == StatusCode::SWITCHING_PROTOCOLS {
+        return true;
+    }
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+fn content_length_exceeds(headers: &HeaderMap<HeaderValue>, max_body: usize) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .is_some_and(|length| length > max_body as u64)
 }
 
 struct RequestContext {

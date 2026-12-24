@@ -51,6 +51,22 @@ impl Database {
         }))
     }
 
+    /// 为管理员 WAF 规则关联读取所有公网路由的受控配置快照。
+    ///
+    /// WAF 规则库属于服务端安全配置，不能沿用普通账号的路由可见性，
+    /// 但返回数量仍与规则关联上限一致，避免管理台选项接口无界加载。
+    pub async fn public_routes_for_waf(&self) -> Result<Vec<PublicRoute>> {
+        let statement = self.sql(
+            "SELECT id,owner,revision,settings,password_hash FROM public_routes \
+             ORDER BY owner,host,id LIMIT 4097",
+        );
+        Ok(native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+
     /// 按账号及编号读取一条公网路由
     pub async fn public_route(&self, owner: &str, id: &str) -> Result<Option<PublicRoute>> {
         let statement = self.sql(

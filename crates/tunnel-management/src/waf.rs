@@ -1,10 +1,10 @@
 //! WAF 规则库、作用域开关和运行状态持久化接口。
 
-use crate::{Api, ApiError, auth, write_guard};
+use crate::{Api, ApiError, auth, failure, write_guard};
 use anyhow::Context;
 use axum::{
     Json, Router,
-    extract::State as AppState,
+    extract::{DefaultBodyLimit, State as AppState},
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
@@ -18,6 +18,9 @@ use tunnel_waf::{Limits, WafBinding, WafCatalog, WafMode, WafRule};
 const WAF_RUNTIME_NAMESPACE: &str = "tunnel_waf";
 const WAF_POLICY_RUNTIME_KEY: &str = "policy";
 const LEGACY_RULE_ID: &str = "__legacy_global__";
+const MAX_POLICY_REQUEST_BYTES: usize = 5 * 1024 * 1024;
+const MAX_CATALOG_REQUEST_BYTES: usize = 20 * 1024 * 1024;
+const MAX_RUNTIME_VALUE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +45,7 @@ struct CatalogInput {
     bindings: Vec<WafBinding>,
     clients: std::collections::BTreeMap<String, bool>,
     #[serde(default)]
-    legacy_route_fallback: bool,
+    legacy_route_fallback: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -67,18 +70,27 @@ impl From<CatalogInput> for WafCatalog {
             rules: input.rules,
             bindings: input.bindings,
             clients: input.clients,
-            legacy_route_fallback: input.legacy_route_fallback,
+            legacy_route_fallback: input.legacy_route_fallback.unwrap_or(false),
         }
     }
 }
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/waf/policy", axum::routing::get(read).put(update))
+        .route(
+            "/api/v1/waf/policy",
+            axum::routing::get(read)
+                .put(update)
+                .layer(DefaultBodyLimit::max(MAX_POLICY_REQUEST_BYTES)),
+        )
         .route(
             "/api/v1/waf/catalog",
-            axum::routing::get(read_catalog).put(update_catalog),
+            axum::routing::get(read_catalog)
+                .put(update_catalog)
+                .layer(DefaultBodyLimit::max(MAX_CATALOG_REQUEST_BYTES)),
         )
+        .route("/api/v1/waf/clients", axum::routing::get(read_clients))
+        .route("/api/v1/waf/routes", axum::routing::get(read_routes))
 }
 
 async fn read(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
@@ -114,6 +126,41 @@ async fn read_catalog(AppState(state): AppState<Arc<State>>, headers: HeaderMap)
     Ok(Json(json!(current_catalog(&state))))
 }
 
+async fn read_routes(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    require_admin(&account)?;
+    let routes = state.db.public_routes_for_waf().await.map_err(failure)?;
+    let truncated = routes.len() > 4096;
+    let options = routes
+        .into_iter()
+        .take(4096)
+        .map(|route| {
+            json!({
+                "id": route.id,
+                "owner": route.owner,
+                "label": route.config.label,
+                "host": route.config.host,
+                "kind": route.config.kind,
+                "provider": route.config.provider,
+                "enabled": route.config.enabled,
+                "waf_enabled": route.config.waf_enabled,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "routes": options, "truncated": truncated })))
+}
+
+async fn read_clients(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    require_admin(&account)?;
+    let clients = state.db.clients_for_waf().await.map_err(failure)?;
+    let truncated = clients.len() > 2048;
+    Ok(Json(json!({
+        "clients": clients.into_iter().take(2048).collect::<Vec<_>>(),
+        "truncated": truncated,
+    })))
+}
+
 async fn update_catalog(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
@@ -123,7 +170,11 @@ async fn update_catalog(
     let account = auth(&state, &headers, Permission::Configure).await?;
     require_admin(&account)?;
     let _guard = state.waf_update_gate.lock().await;
-    let catalog: WafCatalog = input.into();
+    let legacy_route_fallback = input.legacy_route_fallback;
+    let mut catalog: WafCatalog = input.into();
+    if legacy_route_fallback.is_none() {
+        catalog.legacy_route_fallback = current_catalog(&state).legacy_route_fallback;
+    }
     save_catalog(&state, catalog.clone(), "/waf/catalog", "waf_catalog_saved").await?;
     Ok(Json(json!(catalog)))
 }
@@ -134,6 +185,25 @@ async fn save_catalog(
     operation_path: &str,
     operation_name: &'static str,
 ) -> Result<(), ApiError> {
+    if operation_path == "/waf/catalog"
+        && !catalog.legacy_route_fallback
+        && catalog.rules.iter().any(|rule| rule.id == LEGACY_RULE_ID)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "保留的旧版 WAF 规则标识只能由兼容策略维护",
+        ));
+    }
+    let encoded = serde_json::to_vec(&catalog).map_err(|error| {
+        tracing::error!(%error, "WAF 规则库编码失败");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库持久化失败")
+    })?;
+    if encoded.len() > MAX_RUNTIME_VALUE_BYTES {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "WAF 规则库序列化后超过运行状态大小上限",
+        ));
+    }
     state
         .validate_waf_catalog(&catalog)
         .await
@@ -141,10 +211,6 @@ async fn save_catalog(
             tracing::debug!(%error, "WAF 规则库校验或编译失败");
             ApiError(StatusCode::BAD_REQUEST, "WAF 规则库无效")
         })?;
-    let encoded = serde_json::to_vec(&catalog).map_err(|error| {
-        tracing::error!(%error, "WAF 规则库编码失败");
-        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库持久化失败")
-    })?;
     state
         .db
         .set_runtime_value(WAF_RUNTIME_NAMESPACE, "catalog", &encoded)

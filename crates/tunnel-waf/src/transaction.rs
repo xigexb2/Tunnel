@@ -127,7 +127,7 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        Ok(self.finish())
+        self.finish_checked()
     }
 
     /// 执行日志阶段并返回当前事务的最终决定。
@@ -148,6 +148,18 @@ impl<'a> Session<'a> {
             self.logged = true;
         }
         self.decision()
+    }
+
+    /// 在需要错误语义的入口执行日志阶段，并把超时作为失败返回。
+    ///
+    /// `finish` 保留无错误的历史接口供已经完成预算检查的调用方使用。
+    /// 直接调用 `Engine::inspect` 时必须使用本方法，避免超时被误当成普通
+    /// 的阻断或检测结果。
+    pub fn finish_checked(&mut self) -> Result<Decision> {
+        self.ensure_within_budget()?;
+        let decision = self.finish();
+        self.ensure_within_budget()?;
+        Ok(decision)
     }
 
     /// 放弃事务并跳过日志阶段。

@@ -7,8 +7,8 @@ use super::{
     headers, rules,
     upstream::Upstream,
     waf::{
-        Context as WafContext, inspect_response, response_headers as waf_response_headers,
-        start as start_waf,
+        Context as WafContext, content_length_exceeds, inspect_response, is_streaming_response,
+        response_headers as waf_response_headers, start as start_waf,
     },
     websocket::Switched,
 };
@@ -101,8 +101,17 @@ where
         .flatten()
         .min()
         .unwrap_or(64 * 1024 * 1024);
+        let waf_timeout = waf
+            .as_ref()
+            .map(|engine| engine.limits().timeout())
+            .unwrap_or_default();
+        if content_length_exceeds(&parts.headers, max_body_bytes) {
+            tracing::debug!(max_body_bytes, "WAF 请求 Content-Length 超过预算");
+            return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let body_deadline = deadline.min(Instant::now() + waf_timeout);
         let collected =
-            match timeout_at(deadline, Limited::new(body, max_body_bytes).collect()).await {
+            match timeout_at(body_deadline, Limited::new(body, max_body_bytes).collect()).await {
                 Err(_) => return Ok(error_response(StatusCode::GATEWAY_TIMEOUT)),
                 Ok(Ok(collected)) => collected.to_bytes(),
                 Ok(Err(error)) => {
@@ -181,7 +190,13 @@ where
         // 避免恶意 SecLang 或大请求占用异步 worker。事务仍由当前请求持有，
         // 后续响应阶段可以继续复用同一个 TX 状态。
         (Some(engine), Some(context)) => {
-            Some(tokio::task::block_in_place(|| start_waf(engine, context))?)
+            match tokio::task::block_in_place(|| start_waf(engine, context)) {
+                Ok(session) => Some(session),
+                Err(error) => {
+                    tracing::error!(%error, path = %request.uri().path(), "WAF 请求事务创建失败");
+                    return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
+                }
+            }
         }
         _ => None,
     };
@@ -265,14 +280,23 @@ where
         .registered_hook_headers
         .apply_response(response.headers_mut())?;
     hook_headers.apply_response(response.headers_mut())?;
-    // 启用响应体 WAF 时所有普通 HTTP 响应都必须有界收集，流式内容不能绕过
-    // response body phase。收集受 max_body_bytes 和每块空闲超时双重限制。
-    let buffered_response = if pending_upgrade.is_none() && waf.is_some() {
+    // 启用响应体 WAF 时有限响应都必须有界收集。SSE 和升级响应无法等待结束，
+    // 只执行响应头及空响应体阶段，保留原有背压和长连接语义。
+    let stream_response = is_streaming_response(response.status(), response.headers());
+    let buffered_response = if pending_upgrade.is_none() && waf.is_some() && !stream_response {
         let max_body_bytes = waf
             .as_ref()
             .map(|engine| engine.limits().max_body_bytes)
             .unwrap_or(64 * 1024 * 1024);
-        match collect_response_body(&mut session, &mut revoked, read, max_body_bytes).await {
+        if content_length_exceeds(response.headers(), max_body_bytes) {
+            tracing::debug!(max_body_bytes, "WAF 上游响应 Content-Length 超过预算");
+            return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let total = waf
+            .as_ref()
+            .map(|engine| engine.limits().timeout())
+            .unwrap_or(read);
+        match collect_response_body(&mut session, &mut revoked, read, total, max_body_bytes).await {
             Ok(body) => Some(body),
             Err(error) => {
                 tracing::debug!(%error, "WAF 响应体读取失败或超过预算");
@@ -286,6 +310,12 @@ where
         let body = buffered_response
             .as_ref()
             .map_or_else(Bytes::new, Bytes::clone);
+        if stream_response {
+            tracing::debug!(
+                status = response.status().as_u16(),
+                "WAF 保留流式响应并跳过不可终止的响应体缓冲"
+            );
+        }
         let response_headers = match waf_response_headers(response.headers()) {
             Ok(headers) => headers,
             Err(error) => {

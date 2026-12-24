@@ -1,7 +1,12 @@
 //! 公网 HTTP 入口的 ModSecurity 请求和响应阶段桥接。
 
 use anyhow::{Result, anyhow};
-use hyper::{HeaderMap, body::Bytes, http::request::Parts};
+use hyper::{
+    HeaderMap, StatusCode,
+    body::Bytes,
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue},
+    http::request::Parts,
+};
 use std::net::SocketAddr;
 use tunnel_waf::{
     Decision, Engine, Header, Request as WafRequest, Response as WafResponse, Session,
@@ -98,6 +103,27 @@ pub(super) fn version(value: hyper::Version) -> String {
 
 pub(super) fn response_headers(headers: &HeaderMap) -> Result<Vec<Header>> {
     header_values(headers)
+}
+
+/// SSE 和升级响应没有可等待结束的有限响应体，不能在网关内全量缓冲。
+pub(super) fn is_streaming_response(status: StatusCode, headers: &HeaderMap<HeaderValue>) -> bool {
+    if status == StatusCode::SWITCHING_PROTOCOLS {
+        return true;
+    }
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// 先利用可信的 Content-Length 拒绝确定超限的响应，避免无效的内存和网络读取。
+pub(super) fn content_length_exceeds(headers: &HeaderMap<HeaderValue>, max_body: usize) -> bool {
+    headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .is_some_and(|length| length > max_body as u64)
 }
 
 fn header_values(headers: &HeaderMap) -> Result<Vec<Header>> {

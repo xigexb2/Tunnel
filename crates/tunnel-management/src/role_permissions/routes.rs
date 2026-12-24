@@ -308,6 +308,10 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "waf/policy" => Any(&["security.manage"]),
         "waf/catalog" if read => Any(&["page.security"]),
         "waf/catalog" => Any(&["security.manage"]),
+        "waf/clients" if read => Any(&["page.security"]),
+        "waf/clients" => Any(&["security.manage"]),
+        "waf/routes" if read => Any(&["page.security"]),
+        "waf/routes" => Any(&["security.manage"]),
         "firewall/knock/verify" => Baseline,
         "firewall/knock/issue" | "firewall/guard" | "firewall/nftables/render" => {
             Any(&["security.manage"])

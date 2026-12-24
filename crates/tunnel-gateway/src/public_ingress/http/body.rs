@@ -66,18 +66,24 @@ pub(super) fn response_body(
 }
 
 /// 在启用 WAF 响应阶段时有界收集回源响应，保证响应体不会绕过 SecLang。
+/// 同时限制单块空闲时间和整个缓冲阶段的总时间，防止慢速源站长期占用任务。
 pub(super) async fn collect_response_body(
     upstream: &mut HttpSession,
     revoked: &mut PublicRevocation,
     idle: Duration,
+    total: Duration,
     max_bytes: usize,
 ) -> std::result::Result<Bytes, ProxyError> {
     let mut body = Vec::new();
+    let deadline = tokio::time::Instant::now() + total;
     while !upstream.is_body_done() {
         let data = tokio::select! {
             biased;
             _ = revoked.changed() => {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "路由授权已撤销").into());
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "WAF 响应体读取总超时").into());
             }
             result = timeout(idle, upstream.read_body_bytes()) => {
                 result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "回源读取超时"))??

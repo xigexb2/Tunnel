@@ -255,7 +255,7 @@ impl Engine {
         if let Some(response) = request.response {
             session.inspect_response(response)
         } else {
-            Ok(session.finish())
+            session.finish_checked()
         }
     }
 

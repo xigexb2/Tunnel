@@ -9,62 +9,95 @@ use std::{
     },
 };
 use tunnel_storage::PublicRoute;
-use tunnel_waf::{Engine, WafCatalog};
+use tunnel_waf::{Engine, Limits, WafCatalog, WafMode};
 
 use super::{State, WafEngine};
 
 const MAX_CACHED_ENGINES: usize = 1024;
-const CACHE_KEY_PREFIX: &str = "__tunnel_waf_cache__";
 static NEXT_CACHE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// 按作用域保存已编译引擎和插入序号，查找路径直接命中哈希键。
+pub(crate) struct CachedEngine {
+    pub(crate) engine: Arc<WafEngine>,
+    sequence: u64,
+}
 
 /// 按公网业务作用域取得主进程内 WAF 引擎。
 pub(super) async fn engine_for_route(
     state: &State,
     route: &PublicRoute,
 ) -> Result<Option<Arc<WafEngine>>> {
-    let (revision, catalog) = catalog_snapshot(state);
-    let Some(seclang) =
-        catalog.route_seclang(&route.config.provider, &route.id, route.config.waf_enabled)
-    else {
-        return Ok(None);
-    };
-    let key = format!(
-        "route:{}:{}:{}:{}:{:?}",
-        route.id, route.revision, route.config.provider, revision, route.config.waf_enabled
-    );
-    if let Some(engine) = cached(state, &key) {
+    loop {
+        // 先读取轻量元数据命中缓存。缓存未命中时，再确认完整快照仍处于同一
+        // revision，避免规则替换恰好发生在开关读取和规则组合之间时漏检或误检。
+        let (revision, enabled) = route_metadata(state, route);
+        if !enabled {
+            return Ok(None);
+        }
+        let key = format!(
+            "route:{}:{}:{}:{}:{:?}",
+            route.id, route.revision, route.config.provider, revision, route.config.waf_enabled
+        );
+        if let Some(engine) = cached(state, &key) {
+            return Ok(Some(engine));
+        }
+        let (snapshot_revision, mode, limits, seclang) = route_snapshot(state, route);
+        if snapshot_revision != revision {
+            continue;
+        }
+        let Some(seclang) = seclang else {
+            return Ok(None);
+        };
+        let engine = compile_async(
+            Arc::clone(&state.waf_compile_gate),
+            state.waf_data_dir.clone(),
+            mode,
+            limits,
+            seclang,
+        )
+        .await?;
+        if state.waf_revision.load(Ordering::Acquire) != revision {
+            // 编译期间策略可能被替换，丢弃旧代次引擎并重新读取，避免请求
+            // 在规则已经关闭或替换后短暂使用过期策略。
+            continue;
+        }
+        cache_if_current(state, key, revision, Arc::clone(&engine));
         return Ok(Some(engine));
     }
-    let engine = compile_async(
-        Arc::clone(&state.waf_compile_gate),
-        state.waf_data_dir.clone(),
-        catalog,
-        seclang,
-    )
-    .await?;
-    cache_if_current(state, key, revision, Arc::clone(&engine));
-    Ok(Some(engine))
 }
 
 /// 按管理 Web 作用域取得主进程内 WAF 引擎。
 pub(super) async fn engine_for_management(state: &State) -> Result<Option<Arc<WafEngine>>> {
-    let (revision, catalog) = catalog_snapshot(state);
-    let Some(seclang) = catalog.management_seclang() else {
-        return Ok(None);
-    };
-    let key = format!("management:{revision}");
-    if let Some(engine) = cached(state, &key) {
+    loop {
+        let (revision, enabled) = management_metadata(state);
+        if !enabled {
+            return Ok(None);
+        }
+        let key = format!("management:{revision}");
+        if let Some(engine) = cached(state, &key) {
+            return Ok(Some(engine));
+        }
+        let (snapshot_revision, mode, limits, seclang) = management_snapshot(state);
+        if snapshot_revision != revision {
+            continue;
+        }
+        let Some(seclang) = seclang else {
+            return Ok(None);
+        };
+        let engine = compile_async(
+            Arc::clone(&state.waf_compile_gate),
+            state.waf_data_dir.clone(),
+            mode,
+            limits,
+            seclang,
+        )
+        .await?;
+        if state.waf_revision.load(Ordering::Acquire) != revision {
+            continue;
+        }
+        cache_if_current(state, key, revision, Arc::clone(&engine));
         return Ok(Some(engine));
     }
-    let engine = compile_async(
-        Arc::clone(&state.waf_compile_gate),
-        state.waf_data_dir.clone(),
-        catalog,
-        seclang,
-    )
-    .await?;
-    cache_if_current(state, key, revision, Arc::clone(&engine));
-    Ok(Some(engine))
 }
 
 /// 在持久化前验证所有启用规则能够进入当前 Rust 引擎。
@@ -74,7 +107,8 @@ pub(super) async fn validate_catalog(state: &State, catalog: &WafCatalog) -> Res
         compile_async(
             Arc::clone(&state.waf_compile_gate),
             state.waf_data_dir.clone(),
-            catalog.clone(),
+            catalog.mode,
+            catalog.limits.clone(),
             seclang,
         )
         .await?;
@@ -89,15 +123,16 @@ pub(super) fn replace_catalog(state: &State, catalog: WafCatalog) -> Result<()> 
         .waf_catalog
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // 写锁覆盖规则替换和代次推进，快照读取不会得到新规则配旧代次。
+    // 写锁覆盖规则替换、缓存清理和代次推进，快照读取不会得到新规则配旧代次，
+    // 也不会在代次推进后短暂命中旧引擎。
     *current = catalog;
-    state.waf_revision.fetch_add(1, Ordering::AcqRel);
-    drop(current);
     state
         .waf_engines
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
+    state.waf_revision.fetch_add(1, Ordering::AcqRel);
+    drop(current);
     Ok(())
 }
 
@@ -106,25 +141,83 @@ fn cached(state: &State, key: &str) -> Option<Arc<WafEngine>> {
         .waf_engines
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find_map(|(stored, engine)| {
-            cache_key_base(stored)
-                .filter(|base| *base == key)
-                .map(|_| Arc::clone(engine))
-        })
+        .get(key)
+        .map(|entry| Arc::clone(&entry.engine))
 }
 
-fn catalog_snapshot(state: &State) -> (u64, WafCatalog) {
+fn route_snapshot(state: &State, route: &PublicRoute) -> (u64, WafMode, Limits, Option<String>) {
     loop {
         let before = state.waf_revision.load(Ordering::Acquire);
-        let catalog = state
+        let (mode, limits, seclang) = {
+            let catalog = state
+                .waf_catalog
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                catalog.mode,
+                catalog.limits.clone(),
+                catalog.route_seclang(&route.config.provider, &route.id, route.config.waf_enabled),
+            )
+        };
+        let after = state.waf_revision.load(Ordering::Acquire);
+        if before == after {
+            return (after, mode, limits, seclang);
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn route_metadata(state: &State, route: &PublicRoute) -> (u64, bool) {
+    loop {
+        let before = state.waf_revision.load(Ordering::Acquire);
+        let enabled = {
+            let catalog = state
+                .waf_catalog
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            catalog.route_enabled(&route.config.provider, &route.id, route.config.waf_enabled)
+        };
+        let after = state.waf_revision.load(Ordering::Acquire);
+        if before == after {
+            return (after, enabled);
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn management_metadata(state: &State) -> (u64, bool) {
+    loop {
+        let before = state.waf_revision.load(Ordering::Acquire);
+        let enabled = state
             .waf_catalog
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .management_enabled;
         let after = state.waf_revision.load(Ordering::Acquire);
         if before == after {
-            return (after, catalog);
+            return (after, enabled);
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn management_snapshot(state: &State) -> (u64, WafMode, Limits, Option<String>) {
+    loop {
+        let before = state.waf_revision.load(Ordering::Acquire);
+        let (mode, limits, seclang) = {
+            let catalog = state
+                .waf_catalog
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                catalog.mode,
+                catalog.limits.clone(),
+                catalog.management_seclang(),
+            )
+        };
+        let after = state.waf_revision.load(Ordering::Acquire);
+        if before == after {
+            return (after, mode, limits, seclang);
         }
         std::thread::yield_now();
     }
@@ -141,13 +234,12 @@ fn cache_if_current(state: &State, key: String, revision: u64, engine: Arc<WafEn
     if state.waf_revision.load(Ordering::Acquire) != revision {
         return;
     }
-    engines.retain(|stored, _| cache_key_base(stored) != Some(key.as_str()));
     let sequence = NEXT_CACHE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    engines.insert(format_cache_key(sequence, &key), engine);
+    engines.insert(key, CachedEngine { engine, sequence });
     while engines.len() > MAX_CACHED_ENGINES {
         let Some(oldest) = engines
             .keys()
-            .filter_map(|key| cache_key_sequence(key).map(|sequence| (sequence, key)))
+            .filter_map(|key| engines.get(key).map(|entry| (entry.sequence, key)))
             .min_by_key(|(sequence, _)| *sequence)
             .map(|(_, key)| key.clone())
         else {
@@ -157,28 +249,11 @@ fn cache_if_current(state: &State, key: String, revision: u64, engine: Arc<WafEn
     }
 }
 
-fn format_cache_key(sequence: u64, key: &str) -> String {
-    format!("{CACHE_KEY_PREFIX}{sequence}:{key}")
-}
-
-fn cache_key_sequence(key: &str) -> Option<u64> {
-    key.strip_prefix(CACHE_KEY_PREFIX)?
-        .split_once(':')?
-        .0
-        .parse()
-        .ok()
-}
-
-fn cache_key_base(key: &str) -> Option<&str> {
-    key.strip_prefix(CACHE_KEY_PREFIX)?
-        .split_once(':')
-        .map(|(_, base)| base)
-}
-
 async fn compile_async(
     gate: Arc<tokio::sync::Semaphore>,
     data_dir: Option<PathBuf>,
-    catalog: WafCatalog,
+    mode: WafMode,
+    limits: Limits,
     seclang: String,
 ) -> Result<Arc<WafEngine>> {
     let permit = gate
@@ -187,7 +262,7 @@ async fn compile_async(
         .context("WAF 编译并发闸门已关闭")?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        compile(data_dir, catalog, seclang)
+        compile(data_dir, mode, limits, seclang)
     })
     .await
     .context("WAF 编译任务异常退出")?
@@ -195,14 +270,13 @@ async fn compile_async(
 
 fn compile(
     data_dir: Option<PathBuf>,
-    catalog: WafCatalog,
+    mode: WafMode,
+    limits: Limits,
     seclang: String,
 ) -> Result<Arc<WafEngine>> {
     let engine = match data_dir.as_deref() {
-        Some(path) => {
-            Engine::new_with_data_dir(catalog.mode, catalog.limits.clone(), seclang, path)?
-        }
-        None => Engine::new(catalog.mode, catalog.limits.clone(), seclang)?,
+        Some(path) => Engine::new_with_data_dir(mode, limits, seclang, path)?,
+        None => Engine::new(mode, limits, seclang)?,
     };
     Ok(Arc::new(engine))
 }

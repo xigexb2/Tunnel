@@ -122,7 +122,7 @@ pub struct State {
     /// WAF 规则库及入口作用域开关。
     pub waf_catalog: Arc<std::sync::RwLock<WafCatalog>>,
     /// 按业务作用域缓存已编译的主进程内 WAF 引擎。
-    pub waf_engines: Arc<std::sync::RwLock<HashMap<String, Arc<WafEngine>>>>,
+    pub(crate) waf_engines: Arc<std::sync::RwLock<HashMap<String, waf_runtime::CachedEngine>>>,
     /// WAF 规则库的单调代次，防止旧编译任务回写新配置缓存。
     pub waf_revision: AtomicU64,
     /// 串行化 WAF 规则库的校验、持久化和内存替换。
