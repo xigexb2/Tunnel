@@ -6,28 +6,42 @@ import type { PublicRouteInfo } from '../../ingress/public-api'
 import {
   getWafCatalog,
   getWafClients,
-  getWafRoutes,
   scopeKey,
   scopeLabel,
   updateWafCatalog,
+  getWafRouteOptions,
   type WafBinding,
   type WafCatalog,
   type WafRule,
   type WafScope,
 } from './waf-api'
+import {
+  buildWafRuleSecLang,
+  defaultWafRuleForm,
+  validateWafRuleForm,
+  type WafRuleForm,
+} from './waf-rule-form'
+import WafRuleEditor from './WafRuleEditor.vue'
+import WafScopeSettings from './WafScopeSettings.vue'
 
 const busy = ref(false)
 const saving = ref(false)
 const error = ref('')
 const catalog = ref<WafCatalog>()
 const clients = ref<import('../../api').Client[]>([])
+const clientsTruncated = ref(false)
 const routes = ref<PublicRouteInfo[]>([])
+const routesTruncated = ref(false)
 const selectedRule = ref('')
 const selectedScope = ref('global')
 const selectedTarget = ref('')
 const draftText = ref('')
+const ruleForms = ref<Record<string, WafRuleForm>>({})
+const advancedMode = ref(false)
+const previewOpen = ref(false)
+const importInput = ref<HTMLInputElement>()
+const formError = ref('')
 
-const ruleOptions = computed(() => catalog.value?.rules.map(rule => ({ label: `${rule.name}（${rule.id}）`, value: rule.id })) ?? [])
 const scopeOptions = computed(() => [
   { label: '全局', value: 'global' },
   { label: '系统管理 Web', value: 'management' },
@@ -43,19 +57,27 @@ const targetOptions = computed(() => {
   }
   return []
 })
+const selected = computed(() => catalog.value?.rules.find(rule => rule.id === selectedRule.value))
+const selectedForm = computed(() => ruleForms.value[selectedRule.value])
+const previewText = computed(() => {
+  if (!catalog.value) return ''
+  return catalog.value.rules.filter(rule => rule.enabled && rule.seclang.trim()).map(rule => `# ${rule.name}\n${rule.seclang.trim()}`).join('\n\n')
+})
 
 async function load() {
   busy.value = true
   error.value = ''
   try {
     const [saved, clientRows, routeSnapshot] = await Promise.all([
-      getWafCatalog(consoleSessionSignal()), getWafClients(consoleSessionSignal()), getWafRoutes(consoleSessionSignal()),
+      getWafCatalog(consoleSessionSignal()), getWafClients(consoleSessionSignal()), getWafRouteOptions(consoleSessionSignal()),
     ])
     catalog.value = saved
-    clients.value = clientRows.filter(client => client.id !== 'server')
-    routes.value = routeSnapshot.routes
+    clients.value = clientRows.clients.filter(client => client.id !== 'server')
+    clientsTruncated.value = clientRows.truncated
+    routesTruncated.value = routeSnapshot.truncated
+    routes.value = routeSnapshot.routes.map(item => ({ route: { id: item.id, config: { label: item.label, kind: item.kind } } } as PublicRouteInfo))
     selectedRule.value = saved.rules[0]?.id ?? ''
-    draftText.value = saved.rules[0]?.seclang ?? ''
+    if (selectedRule.value) selectRuleEditor(saved.rules[0]!)
   } catch (reason) {
     error.value = reason instanceof ApiError ? reason.message : '读取 WAF 规则库失败'
   } finally {
@@ -66,20 +88,32 @@ async function load() {
 function addRule() {
   if (!catalog.value || catalog.value.rules.length >= 512) return
   saveDraftText()
-  const id = `rule-${Date.now()}`
-  const rule: WafRule = { id, name: '新 WAF 规则', enabled: true, seclang: '' }
+  const id = `rule-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const form = defaultWafRuleForm()
+  ruleForms.value[id] = form
+  // 新规则先停用，管理员确认表单或高级文本后再启用。
+  const rule: WafRule = {
+    id,
+    name: '新 WAF 规则',
+    enabled: false,
+    seclang: buildWafRuleSecLang(id, form),
+  }
   catalog.value.rules.push(rule)
   selectedRule.value = id
-  draftText.value = ''
+  advancedMode.value = false
+  draftText.value = rule.seclang
+  formError.value = ''
 }
 
 function removeRule(id: string) {
   if (!catalog.value) return
   catalog.value.rules = catalog.value.rules.filter(rule => rule.id !== id)
   catalog.value.bindings = catalog.value.bindings.filter(binding => binding.rule_id !== id)
+  delete ruleForms.value[id]
   if (selectedRule.value === id) {
     selectedRule.value = catalog.value.rules[0]?.id ?? ''
-    draftText.value = catalog.value.rules[0]?.seclang ?? ''
+    if (selectedRule.value) selectRuleEditor(catalog.value.rules[0]!)
+    else draftText.value = ''
   }
 }
 
@@ -87,12 +121,57 @@ function chooseRule(id: string) {
   if (!catalog.value) return
   saveDraftText()
   selectedRule.value = id
-  draftText.value = catalog.value.rules.find(rule => rule.id === id)?.seclang ?? ''
+  const rule = catalog.value.rules.find(item => item.id === id)
+  if (rule) selectRuleEditor(rule)
+}
+
+function selectRuleEditor(rule: WafRule) {
+  draftText.value = rule.seclang
+  if (!ruleForms.value[rule.id]) {
+    ruleForms.value[rule.id] = defaultWafRuleForm()
+    advancedMode.value = true
+  } else {
+    advancedMode.value = false
+  }
+  formError.value = ''
 }
 
 function saveDraftText() {
   const rule = catalog.value?.rules.find(item => item.id === selectedRule.value)
-  if (rule) rule.seclang = draftText.value
+  if (rule && advancedMode.value) rule.seclang = draftText.value
+}
+
+function updateAdvancedText(value: string) {
+  draftText.value = value
+  if (advancedMode.value && selected.value) selected.value.seclang = value
+}
+
+function updateRuleForm<K extends keyof WafRuleForm>(key: K, value: WafRuleForm[K]) {
+  const form = selectedForm.value
+  if (!form || advancedMode.value) return
+  form[key] = value
+  const problem = validateWafRuleForm(form)
+  formError.value = problem ?? ''
+  if (!problem && selected.value) {
+    selected.value.seclang = buildWafRuleSecLang(selected.value.id, form)
+    draftText.value = selected.value.seclang
+  }
+}
+
+function toggleAdvanced(enabled: boolean) {
+  saveDraftText()
+  advancedMode.value = enabled
+  formError.value = ''
+  if (!enabled && selected.value && selectedForm.value) {
+    const problem = validateWafRuleForm(selectedForm.value)
+    if (problem) {
+      formError.value = problem
+      advancedMode.value = true
+      return
+    }
+    selected.value.seclang = buildWafRuleSecLang(selected.value.id, selectedForm.value)
+    draftText.value = selected.value.seclang
+  }
 }
 
 function setRuleName(name: string) {
@@ -103,10 +182,6 @@ function setRuleName(name: string) {
 function setRuleEnabled(enabled: boolean) {
   const rule = catalog.value?.rules.find(item => item.id === selectedRule.value)
   if (rule) rule.enabled = enabled
-}
-
-function setClientEnabled(id: string, enabled: boolean) {
-  if (catalog.value) catalog.value.clients[id] = enabled
 }
 
 function selectedBinding(scope: WafScope): WafBinding | undefined {
@@ -132,9 +207,80 @@ function bindingLabel(binding: WafBinding) {
   return scopeLabel(binding.scope, clients.value, routes.value)
 }
 
+function validateLimits(limits: WafCatalog['limits']) {
+  const validHeader = Number.isInteger(limits.max_header_bytes)
+    && limits.max_header_bytes >= 1024 && limits.max_header_bytes <= 1048576
+  const validBody = Number.isInteger(limits.max_body_bytes)
+    && limits.max_body_bytes >= 1 && limits.max_body_bytes <= 67108864
+  const validTimeout = Number.isInteger(limits.request_timeout_ms)
+    && limits.request_timeout_ms >= 100 && limits.request_timeout_ms <= 120000
+  return validHeader && validBody && validTimeout
+}
+
+async function copyText(text: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('SecLang 已复制')
+  } catch {
+    error.value = '浏览器拒绝访问剪贴板，请手动复制预览内容'
+  }
+}
+
+function downloadText(text: string, name: string) {
+  if (!text) return
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function openImport() {
+  importInput.value?.click()
+}
+
+async function importRules(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !catalog.value) return
+  if (catalog.value.rules.length >= 512) {
+    error.value = '规则数量已达到 512 条上限'
+    return
+  }
+  if (file.size > 4 * 1024 * 1024) {
+    error.value = '单个规则文件不能超过 4 MiB'
+    return
+  }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+    if (!text.trim()) throw new Error('文件内容为空')
+    const id = `import-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    catalog.value.rules.push({ id, name: file.name.replace(/\.[^.]+$/, '') || '导入规则', enabled: false, seclang: text })
+    selectedRule.value = id
+    ruleForms.value[id] = defaultWafRuleForm()
+    advancedMode.value = true
+    draftText.value = text
+    formError.value = ''
+    message.success('规则已导入草稿，请保存前检查编译结果')
+  } catch (reason) {
+    error.value = reason instanceof Error ? `导入规则失败：${reason.message}` : '导入规则失败'
+  }
+}
+
 async function save() {
   if (!catalog.value) return
+  if (!validateLimits(catalog.value.limits)) {
+    error.value = 'WAF 资源上限无效，请检查头部、请求体和处理超时设置'
+    return
+  }
   saveDraftText()
+  if (formError.value) {
+    error.value = formError.value
+    return
+  }
   saving.value = true
   error.value = ''
   try {
@@ -155,32 +301,14 @@ onMounted(load)
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <a-spin :spinning="busy">
       <template v-if="catalog">
-        <div class="waf-switches">
-          <a-form-item label="全局规则作用域">
-            <a-switch v-model:checked="catalog.enabled" />
-            <span class="switch-help">默认关闭，仅作为全局规则是否并入已开启业务的开关</span>
-          </a-form-item>
-          <a-form-item label="系统管理 Web">
-            <a-switch v-model:checked="catalog.management_enabled" />
-            <span class="switch-help">默认关闭，开启后检查 Tunnel 管理 TCP 页面和 API</span>
-          </a-form-item>
-          <a-form-item label="运行模式">
-            <a-select v-model:value="catalog.mode" :options="[{ label: '阻断', value: 'Block' }, { label: '仅检测', value: 'Detect' }]" />
-          </a-form-item>
-        </div>
-        <section class="client-switches" aria-label="客户端 WAF 开关">
-          <h3>客户端 WAF 开关</h3>
-          <p class="switch-help">单个穿透业务默认继承这里的开关。客户端和业务默认都是关闭状态。</p>
-          <div class="client-switch-list">
-            <div v-for="client in clients" :key="client.id" class="client-switch-row">
-              <span>{{ client.label || client.id }}</span>
-              <a-switch :checked="catalog.clients[client.id] === true"
-                @update:checked="setClientEnabled(client.id, $event)" />
-            </div>
-          </div>
-        </section>
+        <WafScopeSettings :catalog="catalog" :clients="clients" />
+        <a-alert v-if="clientsTruncated" type="warning" show-icon message="客户端选项超过 2048 条，仅显示前 2048 条，请先缩小客户端目录后再绑定规则。" />
+        <a-alert v-if="routesTruncated" type="warning" show-icon message="公网业务选项超过 4096 条，仅显示前 4096 条，未显示的业务暂时不能绑定 WAF 规则。" />
         <div class="waf-toolbar">
           <a-button type="primary" @click="addRule">新增规则</a-button>
+          <a-button @click="openImport">导入规则文件</a-button>
+          <input ref="importInput" class="hidden-file-input" type="file" accept=".conf,.txt,text/plain" @change="importRules" />
+          <a-button @click="previewOpen = true">预览全部启用规则</a-button>
           <a-button :loading="saving" @click="save">保存规则库</a-button>
         </div>
         <div class="waf-grid">
@@ -192,17 +320,11 @@ onMounted(load)
             <a-empty v-if="!catalog.rules.length" description="暂无规则" />
           </aside>
           <div class="rule-editor">
-            <template v-if="catalog.rules.find(rule => rule.id === selectedRule)">
-              <div class="rule-editor-head">
-                <a-input :value="catalog.rules.find(rule => rule.id === selectedRule)?.name" aria-label="规则名称"
-                  @update:value="setRuleName" />
-                <a-switch :checked="catalog.rules.find(rule => rule.id === selectedRule)?.enabled" checked-children="启用"
-                  un-checked-children="停用" @update:checked="setRuleEnabled" />
-                <a-button danger @click="removeRule(selectedRule)">删除规则</a-button>
-              </div>
-              <a-textarea v-model:value="draftText" :rows="12" spellcheck="false" aria-label="SecLang 规则文本"
-                placeholder="输入完整 OWASP ModSecurity SecLang 规则" />
-              <p class="editor-help">规则会在保存前由服务端 Rust WAF 引擎编译校验。保存失败时继续使用旧规则。</p>
+            <template v-if="selected && selectedForm">
+              <WafRuleEditor :rule="selected" :form="selectedForm" :advanced="advancedMode" :form-error="formError"
+                @update-name="setRuleName" @update-enabled="setRuleEnabled" @update-advanced="toggleAdvanced"
+                @update-form="updateRuleForm" @update-text="updateAdvancedText" @copy="copyText(selected.seclang)"
+                @download="downloadText(selected.seclang, `${selected.id}.conf`)" @remove="removeRule(selected.id)" />
               <div class="binding-editor">
                 <h3>关联作用域</h3>
                 <div class="binding-form">
@@ -225,32 +347,33 @@ onMounted(load)
         </div>
       </template>
     </a-spin>
+    <a-modal v-model:open="previewOpen" title="WAF SecLang 预览" :footer="null" width="860px">
+      <div class="preview-toolbar">
+        <a-button size="small" @click="copyText(previewText)">复制全部规则</a-button>
+        <a-button size="small" @click="downloadText(previewText, 'tunnel-waf-rules.conf')">下载规则文件</a-button>
+      </div>
+      <a-empty v-if="!previewText" description="暂无启用且包含文本的规则" />
+      <pre v-else class="generated-seclang preview-seclang">{{ previewText }}</pre>
+    </a-modal>
   </section>
 </template>
 
 <style scoped>
 .waf-catalog { display: grid; gap: 16px; }
-.waf-switches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; border: 1px solid var(--console-border); border-radius: 8px; }
-.waf-switches .ant-form-item { margin: 0; }
-.switch-help, .editor-help { display: block; margin-top: 6px; color: var(--console-muted); font-size: 12px; }
+.hidden-file-input { display: none; }
 .waf-toolbar { display: flex; gap: 8px; }
-.client-switches { border: 1px solid var(--console-border); border-radius: 8px; padding: 16px; }
-.client-switches h3 { margin: 0; font-size: 14px; }
-.client-switch-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
-.client-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; background: var(--console-surface-muted); border-radius: 6px; }
 .waf-grid { display: grid; grid-template-columns: minmax(180px, 0.3fr) minmax(0, 1fr); gap: 16px; }
 .rule-list, .rule-editor { border: 1px solid var(--console-border); border-radius: 8px; padding: 12px; min-width: 0; }
 .rule-list { display: grid; align-content: start; gap: 4px; }
 .rule-list button { display: flex; justify-content: space-between; gap: 8px; border: 0; border-radius: 6px; background: transparent; padding: 9px; text-align: left; color: inherit; cursor: pointer; }
 .rule-list button.active { background: var(--console-accent-soft); color: var(--console-accent); }
 .rule-list small { color: var(--console-muted); white-space: nowrap; }
-.rule-editor { display: grid; gap: 12px; }
-.rule-editor-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.preview-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
 .binding-editor { border-top: 1px solid var(--console-border); padding-top: 12px; }
 .binding-editor h3 { margin: 0 0 8px; font-size: 14px; }
 .binding-form { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; gap: 8px; }
 .binding-editor ul { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
 .binding-editor li { display: flex; align-items: center; gap: 8px; }
 .binding-editor li span { flex: 1; }
-@media (max-width: 760px) { .waf-switches, .waf-grid { grid-template-columns: 1fr; } .rule-editor-head, .binding-form { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .waf-switches, .waf-grid { grid-template-columns: 1fr; } .binding-form { grid-template-columns: 1fr; } }
 </style>

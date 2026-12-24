@@ -20,12 +20,25 @@ export type WafCatalog = {
   /** 仅旧版策略迁移使用，规则库页面会原样保留。 */
   legacy_route_fallback?: boolean
 }
+export type WafRouteOption = {
+  id: string
+  owner: string
+  label: string
+  host: string
+  kind: string
+  provider: string
+  enabled: boolean
+  waf_enabled?: boolean | null
+}
 
 export const getWafCatalog = (signal?: AbortSignal) => api<WafCatalog>('/waf/catalog', 'GET', undefined, signal)
 export const updateWafCatalog = (catalog: WafCatalog, signal?: AbortSignal) =>
   api<WafCatalog>('/waf/catalog', 'PUT', catalog, signal)
-export const getWafClients = (signal?: AbortSignal) => api<Client[]>('/clients/options', 'GET', undefined, signal)
+/** WAF 属于系统安全配置，读取管理员可关联的全量客户端而非当前账号选项。 */
+export const getWafClients = (signal?: AbortSignal) => api<{ clients: Client[]; truncated: boolean }>('/waf/clients', 'GET', undefined, signal)
 export const getWafRoutes = (signal?: AbortSignal) => api<import('../../ingress/public-api').PublicSnapshot>('/public-routes', 'GET', undefined, signal)
+/** 路由选项有界返回，截断时由管理台显示告警，避免静默丢失关联目标。 */
+export const getWafRouteOptions = (signal?: AbortSignal) => api<{ routes: WafRouteOption[]; truncated: boolean }>('/waf/routes', 'GET', undefined, signal)
 
 export function scopeKey(scope: WafScope) {
   return scope.kind === 'global' || scope.kind === 'management' ? scope.kind : `${scope.kind}:${scope.target}`
