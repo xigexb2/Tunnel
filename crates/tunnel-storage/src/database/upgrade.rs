@@ -95,8 +95,12 @@ const TARGET_NEW_TABLES: [&str; 13] = [
     "ddns_provider_credentials",
     "native_route_failover",
 ];
-/// v0.0.6 已有证书资源表，当前版本只需补建这些运行能力表。
-pub(super) const V006_NEW_TABLES: [&str; 4] = [
+/// v0.0.6 的正式结构尚未拆分独立证书资源，当前版本需要先创建证书资源表，
+/// 再补建 DDNS、连接配额、凭据和原生故障转移等运行能力表。
+pub(super) const V006_NEW_TABLES: [&str; 7] = [
+    "public_certificates",
+    "public_certificate_domains",
+    "public_certificate_history",
     "ddns_tasks",
     "native_route_connection_quota",
     "ddns_provider_credentials",
