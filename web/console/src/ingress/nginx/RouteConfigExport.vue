@@ -71,7 +71,7 @@ function download() {
         <label :for="id + '-format'">导出格式</label>
         <a-select :id="id + '-format'" v-model:value="format" :options="formats" />
       </div>
-      <p>入口证书与私钥由「域名与证书」管理。导出文件不含私钥，请在目标环境配置证书。</p>
+      <p>入口证书与私钥由「证书资源」管理。导出文件不含私钥，请在目标环境配置证书。</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <template v-else-if="result">
         <section v-if="result.warnings.length" class="warnings">

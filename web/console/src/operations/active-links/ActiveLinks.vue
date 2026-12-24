@@ -11,7 +11,7 @@ import ActiveLinkDetails from './ActiveLinkDetails.vue'
 import { listActiveLinks, type ActiveLink } from './api'
 import { isPublicLink, linkKind, linkKinds, linkSpeed, type LinkSample, type LinkSpeed } from './presentation'
 
-const props = defineProps<{ mappings: Mapping[]; deviceLabel: (id: string) => string }>()
+const props = defineProps<{ mappings: Mapping[]; deviceLabel: (id: string) => string; path?: string; client?: string; provider?: string; visitor?: string }>()
 const state = useConsole()
 const compact = useCompactContent()
 const list = ref<ActiveLink[]>([])
@@ -49,7 +49,8 @@ async function load(force = false) {
   const signal = AbortSignal.any([lifetime.signal, current.signal])
   if (force || !list.value.length) loading.value = true
   try {
-    const result = await listActiveLinks({ page: page.value, page_size: size.value, keyword: keyword.value, kind: kind.value }, signal)
+    const result = await listActiveLinks({ page: page.value, page_size: size.value, keyword: keyword.value, kind: kind.value,
+      path: props.path, client: props.client, provider: props.provider, visitor: props.visitor }, signal)
     if (signal.aborted) return
     const last = Math.max(1, Math.ceil(result.total / size.value))
     if (page.value > last) {

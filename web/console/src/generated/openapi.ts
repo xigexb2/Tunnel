@@ -13,7 +13,7 @@ export type Client = {
   certificate: (string | null);   client_type: ClientType
   control_heartbeat_secs: (number | null);   default_relay_compression: (boolean | null)
   default_relay_protocol: ((RelayProtocol) | (null));   has_legacy_neutrino: boolean
-  id: string;   label: string
+  id: string;   label: string;   note: string
   last_connected_at: (number | null);   last_peer_generation: (number | null)
   online: boolean;   peer_generation: (number | null)
   profile: ((ClientProfile) | (null));   protocol_enabled: boolean
@@ -236,7 +236,7 @@ export type MappingConfigVersion = {
 
 export type MappingInput = {
   enabled: boolean;   kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
-  label: string;   path: string
+  label: string;   note: string;   path: string
   port?: number;   provider: MappingProvider
   proxy_protocol?: ("v1" | "v2" | null);   relay_compression?: (boolean | null)
   relay_protocol?: ((RelayProtocol) | (null));   target: string

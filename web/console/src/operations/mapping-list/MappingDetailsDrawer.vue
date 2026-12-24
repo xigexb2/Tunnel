@@ -16,6 +16,8 @@ const MappingConnectionQuota = defineAsyncComponent(() => import('../MappingConn
 const MappingVisitorAccess = defineAsyncComponent(() => import('../MappingVisitorAccess.vue'))
 const NativeRouteBackends = defineAsyncComponent(() => import('../NativeRouteBackends.vue'))
 const ConfigurationHistory = defineAsyncComponent(() => import('../../history/configuration/ConfigurationHistory.vue'))
+const SecurityBindingEditor = defineAsyncComponent(() => import('../../ingress/SecurityBindingEditor.vue'))
+const ActiveLinks = defineAsyncComponent(() => import('../active-links/ActiveLinks.vue'))
 
 const props = defineProps<{
   mapping: Mapping
@@ -104,6 +106,12 @@ const traffic = computed(() => {
       </a-tab-pane>
       <a-tab-pane v-if="mapping.port != null" key="backends" tab="健康检查与负载">
         <NativeRouteBackends :key="editorKey" :mapping="mapping" :devices="devices" :can-configure="canConfigure" />
+      </a-tab-pane>
+      <a-tab-pane key="security" tab="安全组">
+        <SecurityBindingEditor :id="mapping.path" resource="mapping" :can-configure="state.can('mappings.edit') || state.can('security.manage')" />
+      </a-tab-pane>
+      <a-tab-pane key="sessions" tab="活动会话">
+        <ActiveLinks :mappings="state.mappings" :device-label="id => props.devices.find(device => device.id === id)?.label ?? id" :path="mapping.path" />
       </a-tab-pane>
       <a-tab-pane key="traffic" tab="限速与配额">
         <MappingBandwidth :key="editorKey + ':bandwidth'" :mapping="mapping" :can-configure="canConfigure" />

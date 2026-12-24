@@ -150,12 +150,12 @@ function reloadClients() {
 }
 
 /** 立即更新已显示的名称，再重新读取服务器分页和客户端选项。 */
-function renamed(label: string) {
+function renamed(label: string, note: string) {
   const id = editing.value?.id
   if (!id) return
-  rows.value = rows.value.map(row => row.id === id ? { ...row, label } : row)
-  state.devices = state.devices.map(device => device.id === id ? { ...device, label } : device)
-  if (selected.value?.id === id) selected.value = { ...selected.value, label }
+  rows.value = rows.value.map(row => row.id === id ? { ...row, label, note } : row)
+  state.devices = state.devices.map(device => device.id === id ? { ...device, label, note } : device)
+  if (selected.value?.id === id) selected.value = { ...selected.value, label, note }
   editing.value = undefined
   message.success('客户端名称已更新')
   reloadClients()
@@ -209,6 +209,7 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
           <div class="client-cell">
             <a-button class="client-name" type="link" :aria-label="`查看客户端 ${row.label}`"
               @click="selected = row">{{ row.label }}</a-button>
+            <div v-if="row.note" class="client-note">{{ row.note }}</div>
             <span v-if="compact" class="client-cell-status">
               {{ clientTypeLabel(row.client_type) }}
               <a-tag :color="clientStatus(row).color">{{ clientStatus(row).label }}</a-tag>
@@ -285,6 +286,7 @@ watch(canEdit, allowed => { if (!allowed) editing.value = undefined })
   overflow-wrap: anywhere;
 }
 .client-cell { min-inline-size: 0; }
+.client-note { color: var(--console-muted); font-size: 12px; overflow-wrap: anywhere; }
 .client-cell-status { display: block; color: var(--console-muted); font-size: 12px; line-height: 1.35; }
 .client-cell-status :deep(.ant-tag) { margin-inline-end: 4px; padding-inline: 5px; line-height: 17px; }
 .client-row-actions { display: flex; align-items: center; justify-content: center; gap: 4px; }

@@ -50,7 +50,7 @@ function save() {
     <a-form-item label="证书状态" extra="禁用后不会影响已关联域名的使用，只禁止新域名关联此证书。">
       <ASwitch v-model:checked="draft.enabled" :disabled="busy" checked-children="启用" un-checked-children="禁用" />
     </a-form-item>
-    <a-alert type="info" show-icon message="证书资源独立于域名。请在「域名」页面为域名选择证书，签发配置和执行也在那里单独管理。" />
+    <a-alert type="info" show-icon message="证书资源独立于域名。请在「域名管理」页面为域名选择证书，签发配置在当前「证书资源」页面单独管理，签发执行仍在域名详情中发起。" />
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <div class="certificate-editor-actions">
       <a-button :disabled="busy" @click="emit('cancel')">取消</a-button>

@@ -47,7 +47,6 @@ const JobOperations = defineAsyncComponent(() => import('./history/JobOperations
 const RotationCenter = defineAsyncComponent(() => import('./rotation/RotationCenter.vue'))
 const NotificationCenter = defineAsyncComponent(() => import('./notifications/NotificationCenter.vue'))
 const NotificationTemplates = defineAsyncComponent(() => import('./notifications/NotificationTemplates.vue'))
-const MappingPlan = defineAsyncComponent(() => import('./operations/MappingPlan.vue'))
 const ActiveLinks = defineAsyncComponent(() => import('./operations/active-links/ActiveLinks.vue'))
 const SshGatewayAccess = defineAsyncComponent(() => import('./operations/SshGatewayAccess.vue'))
 const AccountAdministration = defineAsyncComponent(() => import('./accounts/AccountAdministration.vue'))
@@ -196,11 +195,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <MappingTable :mappings="nativeMappings" :devices="state.devices" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
                 :device-label="label" @detail="mappingDetail = $event" @health="showMappingHealth"
                 @edit="openMapping" @toggle="toggle"
-                @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
-                <template #tools="{ matching }">
-                  <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="perform(() => refresh(true))" />
-                </template>
-              </MappingTable>
+                @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))" />
             </a-tab-pane>
             <a-tab-pane key="route" tab="路由穿透">
               <a-tabs v-if="state.can('page.public') && state.account" v-model:active-key="routeTab">
@@ -218,11 +213,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
             <a-tab-pane key="visitor" tab="访问者穿透">
               <MappingTable :mappings="visitorMappings" :devices="state.devices" :busy="busy" :observed-at="state.statusObservedAt" :public-port="publicPort"
                 :device-label="label" @detail="mappingDetail = $event" @edit="openMapping" @toggle="toggle"
-                @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))">
-                <template #tools="{ matching }">
-                  <MappingPlan v-if="state.can('mappings.batch')" :mappings="matching" @applied="perform(() => refresh(true))" />
-                </template>
-              </MappingTable>
+                @refresh="perform(() => refresh())" @updated="perform(() => refresh(true))" />
             </a-tab-pane>
             <a-tab-pane v-if="state.can('page.mappings')" key="activeLinks" tab="活动链路">
               <ActiveLinks v-if="mappingTab === 'activeLinks'" :mappings="state.mappings" :device-label="label" />
@@ -239,10 +230,12 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
           <TargetPresets v-else-if="panel === 'targetPresets'"
             :can-manage="state.can('targetPresets.manage')" />
-          <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" :mappings="state.mappings" @activity="openSecurityActivity" />
+          <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" @activity="openSecurityActivity" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
           <PublicDomains v-else-if="panel === 'public' && state.account" :account="state.account"
             :accounts="state.accounts" :can-configure="state.can('public.manage')" />
+          <PublicDomains v-else-if="panel === 'certificates' && state.account" :account="state.account"
+            :accounts="state.accounts" :can-configure="state.can('public.manage')" view="certificates" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <ActivityLog v-else-if="panel === 'activity'" />
           <AuditHistory v-else-if="panel === 'audit'" />
@@ -294,6 +287,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" :maxlength="120" /></a-form-item>
+        <a-form-item label="备注" html-for="mapping-note"><a-textarea id="mapping-note" v-model:value="mapping.note" :maxlength="360" :rows="3" /></a-form-item>
 
         <a-form-item v-if="ingress === 'visitor'" label="映射路径" name="path" html-for="mapping-path" required
           extra="每一段可用英文字母、数字、短横线和下划线。">
@@ -355,6 +349,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         <a-form-item label="客户端名称" html-for="new-client-label" required>
           <a-input id="new-client-label" v-model:value="newDevice.label" :maxlength="120" />
         </a-form-item>
+        <a-form-item label="客户端备注" html-for="new-client-note"><a-textarea id="new-client-note" v-model:value="newDevice.note" :maxlength="360" :rows="3" /></a-form-item>
         <ClientAccessFields v-if="newDevice.client_type === 'native'" v-model="newDevice.access" :disabled="busy" />
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">

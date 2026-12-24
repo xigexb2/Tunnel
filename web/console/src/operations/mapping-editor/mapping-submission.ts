@@ -38,6 +38,8 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   const label = mapping.label.trim()
   if (!label) throw new FormInputError('请填写名称', 'mapping-label')
   if (new TextEncoder().encode(label).length > 120) throw new FormInputError('名称太长，请缩短后再保存', 'mapping-label')
+  const note = mapping.note?.trim() ?? ''
+  if (new TextEncoder().encode(note).length > 360 || /\p{Cc}/u.test(note)) throw new FormInputError('备注最多 360 字节，且不能包含控制字符', 'mapping-note')
   const path = normalizePath(mapping.path, options.native ? '映射标识' : '映射路径')
   if (!mapping.provider || (!options.native && mapping.provider === SERVER_PROVIDER)) {
     throw new FormInputError(options.native ? '请选择服务器直连或目标客户端' : '请选择目标客户端', 'mapping-provider')
@@ -56,7 +58,7 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   }
   if (!validPort(target.port)) throw new FormInputError('目的端口须为 1 至 65535 的整数', 'mapping-target-port')
   const payload: MappingDraftInput = {
-    label, path, kind: mapping.kind, provider: mapping.provider, target: targetAuthority(target), enabled: mapping.enabled,
+    label, note, path, kind: mapping.kind, provider: mapping.provider, target: targetAuthority(target), enabled: mapping.enabled,
   }
   // 切换直连后保留可切回的客户端草稿，但不提交中继和协议转换参数。
   const direct = mapping.provider === SERVER_PROVIDER
@@ -91,7 +93,7 @@ export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddr
     const web = webProtocol(protocol)
     const socket = websocketProtocol(protocol)
     return {
-      label: mapping.label.trim(), path: path && !path.startsWith('/') ? '/' + path : path,
+      label: mapping.label.trim(), note: mapping.note?.trim() ?? '', path: path && !path.startsWith('/') ? '/' + path : path,
       kind: mapping.kind, provider: mapping.provider, enabled: mapping.enabled,
       targetHost: target.host.trim().replace(/^\[(.+)\]$/, '$1'), targetPort: target.port,
       port: native ? mapping.port ?? undefined : undefined,

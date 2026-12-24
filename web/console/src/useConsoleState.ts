@@ -24,7 +24,7 @@ export function useConsoleState() {
   const signIn = useSignIn(() => state.phase === 'login', perform, refresh)
   const newAccount = reactive({ username: '', password: '' })
   const createdClient = ref<Pick<Client, 'id' | 'label' | 'client_type'> & { mqtt: boolean }>()
-  const newDevice = reactive({ label: '', client_type: 'native' as ClientType, access: defaultAccess() })
+  const newDevice = reactive({ label: '', note: '', client_type: 'native' as ClientType, access: defaultAccess() })
   const availableTypes = ref<ClientType[]>([])
   const typeOptions = computed(() => clientTypeOptions(availableTypes.value))
   const change = reactive({ current: '', password: '' })
@@ -34,6 +34,7 @@ export function useConsoleState() {
     ready: () => state.phase === 'ready' && state.permissionsReady,
     canOpen: panel => {
       if (panel === 'ddns') return state.can('page.clients')
+      if (panel === 'certificates') return state.can('page.public')
       if (panel === 'systemSettings') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications')
       if (panel === 'activity') return ['traffic', 'mappings', 'public', 'security'].some(page => state.can('page.' + page))
@@ -41,7 +42,7 @@ export function useConsoleState() {
       return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
   })
-  const mapping = reactive<MappingDraftInput>({ path: '', label: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const mapping = reactive<MappingDraftInput>({ path: '', label: '', note: '', kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
   const mappingTargetProtocol = ref<TargetProtocol>('tcp')
@@ -106,7 +107,7 @@ export function useConsoleState() {
   }
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
-    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
+    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.note.trim() || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
     if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password)
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
@@ -303,7 +304,7 @@ export function useConsoleState() {
       const revision = viewRevision
       await loadClientTypes()
       if (revision !== viewRevision || !state.can('clients.create')) return
-      Object.assign(newDevice, { label: '', client_type: 'native', access: defaultAccess() })
+      Object.assign(newDevice, { label: '', note: '', client_type: 'native', access: defaultAccess() })
       dialog.value = 'device'
     })
   }
@@ -323,6 +324,7 @@ export function useConsoleState() {
     Object.assign(mapping, {
       path: draft?.path ?? (ingress.value === 'native' ? newNativeMappingPath() : ''),
       label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
+      note: draft?.note ?? '',
       provider: draft?.provider ?? '', port: draft?.port,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,

@@ -10,8 +10,8 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [type: MappingType, routeMode: RouteMode]; close: [] }>()
 const formId = 'mapping-type-form-' + useId()
 const available = (type: MappingType) => type === 'route' || (type === 'native' ? props.nativeAvailable : props.visitorAvailable)
-const draft = reactive<{ type: MappingType; mode: RouteMode }>({
-  type: available(props.initial) ? props.initial : 'route',
+const draft = reactive<{ type?: MappingType; mode: RouteMode }>({
+  type: undefined,
   mode: props.webAvailable ? props.initialRoute : 'websocket',
 })
 const options = computed(() => [
@@ -29,21 +29,25 @@ const descriptions = {
   websocket: '网关接收 WS 或 WSS 消息，将消息内容转发给 TCP 或 UDP 服务。',
   visitor: '选择来源客户端及其监听端口，再设置目标客户端和内网地址。',
 }
+function chooseType(type: MappingType) {
+  if (!available(type)) return
+  draft.type = type
+  emit('select', type, draft.mode)
+}
 </script>
 
 <template>
   <BusinessDrawer title="选择穿透类型" :width="520" :dirty="false" @close="emit('close')">
-    <a-form :id="formId" :model="draft" layout="vertical" @finish="emit('select', draft.type, draft.mode)">
-      <a-form-item name="type" label="穿透类型" html-for="mapping-type" :extra="draft.type === 'route' ? undefined : descriptions[draft.type]">
-        <a-select id="mapping-type" v-model:value="draft.type" :options="options" />
+    <a-form :id="formId" :model="draft" layout="vertical">
+      <a-form-item name="type" label="穿透类型" html-for="mapping-type" :extra="draft.type && draft.type !== 'route' ? descriptions[draft.type] : undefined">
+        <a-select id="mapping-type" :value="draft.type" :options="options" placeholder="请选择穿透类型" @update:value="chooseType" />
       </a-form-item>
       <a-form-item v-if="draft.type === 'route'" name="mode" label="路由用途" html-for="mapping-route-mode" :extra="descriptions[draft.mode]">
-        <a-select id="mapping-route-mode" v-model:value="draft.mode" :options="modes" />
+        <a-select id="mapping-route-mode" v-model:value="draft.mode" :options="modes" @update:value="() => emit('select', 'route', draft.mode)" />
       </a-form-item>
     </a-form>
     <template #footer="{ requestClose }">
       <a-button @click="requestClose">取消</a-button>
-      <a-button type="primary" html-type="submit" :form="formId" :disabled="!available(draft.type)">继续</a-button>
     </template>
   </BusinessDrawer>
 </template>

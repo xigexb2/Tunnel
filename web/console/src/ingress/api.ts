@@ -45,12 +45,13 @@ export type SecurityDraft = {
   name: string
   description: string
   enabled: boolean
+  global_enabled: boolean
   default_action: AccessAction
   rules: Rule[]
 }
 export type SecurityGroup = SecurityDraft & { id: string; revision: string }
-export type SecurityResources = { groups: SecurityGroup[]; bindings: { path: string; group_id: string }[] }
-export type SecurityImpact = { paths: string[]; revision: string }
+export type SecurityResources = { groups: SecurityGroup[]; bindings?: { path: string; group_id: string }[]; client_bindings?: { client_id: string; group_id: string }[] }
+export type SecurityImpact = { paths: string[]; clients?: string[]; revision: string }
 
 export function getPorts(page: number, pageSize: number, filters: { keyword: string; group: string; status: string; occupation: string }) {
   const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
@@ -90,6 +91,9 @@ export const bindSecurity = (path: string, group?: SecurityGroup, previousGroup?
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
   return api(`/security-bindings${encodedPath}`, 'PUT', securityBindingInput(group, previousGroup))
 }
+
+export const bindClientSecurity = (clientId: string, group?: SecurityGroup, previousGroup?: SecurityGroup) =>
+  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', securityBindingInput(group, previousGroup))
 
 export const securityBindingInput = (group?: SecurityGroup, previousGroup?: SecurityGroup) => ({
   group_id: group?.id ?? null,

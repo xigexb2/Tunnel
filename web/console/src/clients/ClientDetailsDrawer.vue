@@ -21,6 +21,8 @@ const DeviceRuntimeExtensions = defineAsyncComponent(() => import('../operations
 const DeviceRotation = defineAsyncComponent(() => import('../rotation/DeviceRotation.vue'))
 const DeviceLogs = defineAsyncComponent(() => import('../history/device-logs/DeviceLogs.vue'))
 const ConfigurationHistory = defineAsyncComponent(() => import('../history/configuration/ConfigurationHistory.vue'))
+const SecurityBindingEditor = defineAsyncComponent(() => import('../ingress/SecurityBindingEditor.vue'))
+const ActiveLinks = defineAsyncComponent(() => import('../operations/active-links/ActiveLinks.vue'))
 
 const props = defineProps<{ client: Client; busy: boolean; sample?: Client['resources'] }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
@@ -92,6 +94,13 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
       </a-tab-pane>
       <a-tab-pane v-if="client.client_type === 'neutrino' || client.has_legacy_neutrino" key="neutrino" tab="中微子映射" :disabled="saving">
         <ClientNeutrinoMappings v-if="tab === 'neutrino'" :client-id="client.id" :legacy="client.has_legacy_neutrino" />
+      </a-tab-pane>
+      <a-tab-pane key="security" tab="安全组" :disabled="saving">
+        <SecurityBindingEditor :id="client.id" resource="client" :can-configure="state.can('clients.configure') || state.can('security.manage')" />
+      </a-tab-pane>
+      <a-tab-pane key="sessions" tab="活动会话" :disabled="saving">
+        <ActiveLinks :mappings="state.mappings" :device-label="id => state.devices.find(device => device.id === id)?.label ?? id"
+          :client="client.id" />
       </a-tab-pane>
       <a-tab-pane v-if="isNative" key="bandwidth" tab="默认限速" :disabled="saving && tab !== 'bandwidth'">
         <DeviceBandwidth :device="client" :can-configure="canConfigure" @saving="saving = $event"

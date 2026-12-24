@@ -31,14 +31,14 @@ function clientAccessInput(draft: AccessDraft): ClientAccessInput | undefined {
   return { ...access, authentication: 'independent', credential_ref: credentialRef }
 }
 
-export async function createClient(draft: { label: string; client_type: ClientType; access: AccessDraft }, signal?: AbortSignal) {
+export async function createClient(draft: { label: string; note?: string; client_type: ClientType; access: AccessDraft }, signal?: AbortSignal) {
   const label = draft.label.trim()
   const error = clientLabelError(label)
   if (error) throw new Error(error)
   const clientType = draft.client_type
   const access = clientType === 'native' ? clientAccessInput(draft.access) : undefined
   const { id } = await api<{ id: string }>('/clients', 'POST', {
-    label, client_type: clientType, access,
+    label, note: draft.note?.trim() ?? '', client_type: clientType, access,
   }, signal)
-  return { id, label, client_type: clientType, mqtt: access?.type === 'mqtt' }
+  return { id, label, note: draft.note?.trim() ?? '', client_type: clientType, mqtt: access?.type === 'mqtt' }
 }

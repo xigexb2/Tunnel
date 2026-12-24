@@ -18,7 +18,7 @@ import {
   getPublicDomains, removePublicDomain, removePublicDomains, savePublicDomain, updatePublicDomain, type PublicDomain,
 } from '../public-api'
 
-const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean }>()
+const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean; view?: 'domains' | 'certificates' }>()
 const canManageDomains = computed(() => props.canConfigure && props.account.role === 'admin')
 const domains = ref<PublicDomain[]>([])
 const certificates = ref<PublicCertificate[]>([])
@@ -76,6 +76,7 @@ function certificateDeleteMessage(result: { deleted: number; blocked: Array<{ id
 }
 
 watch([() => props.account.username, revision], async (_, __, cleanup) => {
+  if (props.view === 'certificates' || (!props.view && activeView.value === 'certificates')) return
   const request = new AbortController()
   cleanup(() => request.abort())
   busy.value = true
@@ -90,7 +91,10 @@ watch([() => props.account.username, revision], async (_, __, cleanup) => {
   }
 }, { immediate: true })
 
-watch(() => props.account.username, () => void loadCertificates(), { immediate: true })
+watch([() => props.account.username, () => props.view, activeView], () => {
+  if (props.view === 'domains' || (!props.view && activeView.value === 'domains')) return
+  void loadCertificates()
+}, { immediate: true })
 watch([() => editor.value?.owner, certificates], ([owner]) => {
   if (!editor.value?.certificate_id || !owner) return
   const certificate = certificates.value.find(item => item.id === editor.value?.certificate_id)
@@ -251,7 +255,7 @@ function certificateChanged() {
 <template>
   <section class="public-domains">
     <a-alert v-if="error" type="error" show-icon :message="error" />
-    <a-tabs v-model:active-key="activeView">
+    <a-tabs v-if="!props.view" v-model:active-key="activeView">
       <a-tab-pane key="domains" tab="域名">
         <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
           @add="edit()" @edit="edit" @remove="remove" @remove-many="removeMany" @refresh="revision += 1" @certificate="certificateHost = $event.host">
@@ -267,6 +271,18 @@ function certificateChanged() {
           @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
       </a-tab-pane>
     </a-tabs>
+    <template v-else-if="props.view === 'domains'">
+      <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
+        @add="edit()" @edit="edit" @remove="remove" @remove-many="removeMany" @refresh="revision += 1" @certificate="certificateHost = $event.host">
+        <template #settings><a-button v-if="canManageDomains" :disabled="busy || writing" @click="settings = true">全局签发设置</a-button></template>
+      </PublicDomainList>
+    </template>
+    <template v-else>
+      <a-alert v-if="certificateError" type="error" show-icon :message="certificateError" />
+      <CertificateResourceList :certificates="certificates" :busy="certificateBusy" :can-manage="canManageDomains"
+        @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
+        @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
+    </template>
     <AcmeSettingsDialog v-if="canManageDomains && settings" @close="settings = false" />
     <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'" :width="520" :busy="writing"
       :dirty="editor.host.trim().toLowerCase() !== (editor.previous?.host ?? '') || editor.owner !== (editor.previous?.owner ?? account.username) || editor.certificate_id !== (editor.previous?.certificate_id ?? null)"
