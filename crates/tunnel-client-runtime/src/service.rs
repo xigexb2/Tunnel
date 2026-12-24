@@ -219,6 +219,7 @@ pub async fn serve_monitored_with_mqtt(
         .then(|| crate::p2p::report_queue::start(config.clone(), identity.subscribe()));
     let slots = Arc::new(Semaphore::new(256));
     let mut retry = RetryBackoff::default();
+    let mut retry_attempt = 0_u64;
     let mut refresh_after = Instant::now();
     loop {
         let old = identity.borrow().clone();
@@ -262,6 +263,7 @@ pub async fn serve_monitored_with_mqtt(
                 .unwrap_or_else(|error| Err(error).context("当前控制连接的设备证书已过期"));
                 if online_since.elapsed() >= CONTROL_STABLE_AFTER {
                     retry = RetryBackoff::default();
+                    retry_attempt = 0;
                 }
                 result
             }
@@ -274,6 +276,7 @@ pub async fn serve_monitored_with_mqtt(
                 extensions.logs.record(Event::IdentityRotated);
                 identity.send_replace(Arc::new(new));
                 retry = RetryBackoff::default();
+                retry_attempt = 0;
                 continue;
             }
             Err(error) => {
@@ -287,6 +290,7 @@ pub async fn serve_monitored_with_mqtt(
                         Ok(Some(updated)) => {
                             identity.send_replace(Arc::new(updated));
                             retry = RetryBackoff::default();
+                            retry_attempt = 0;
                             tracing::info!("已更新设备传输口令");
                             continue;
                         }
@@ -294,14 +298,43 @@ pub async fn serve_monitored_with_mqtt(
                         Err(error) => tracing::debug!(%error, "未能更新设备传输口令"),
                     }
                 }
+                retry_attempt = retry_attempt.saturating_add(1);
                 let delay = retry.next_delay();
                 tracing::warn!(
                     error = %format_args!("{error:#}"),
+                    error_kind = classify_control_failure(&error),
+                    retry_attempt,
                     retry_delay_ms = delay.as_millis() as u64,
                     "控制连接异常，将按退避间隔重连"
                 );
                 sleep(delay).await;
             }
         }
+    }
+}
+
+fn classify_control_failure(error: &anyhow::Error) -> &'static str {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    if text.contains("unknown field")
+        || text.contains("invalid type")
+        || text.contains("反序列化")
+        || text.contains("控制响应无效")
+    {
+        "protocol_decode"
+    } else if text.contains("超时")
+        || text.contains("timeout")
+        || text.contains("heartbeat")
+        || text.contains("控制连接已结束")
+    {
+        "control_timeout"
+    } else if text.contains("拨号")
+        || text.contains("tls")
+        || text.contains("入口")
+        || text.contains("connection")
+        || text.contains("network")
+    {
+        "transport_or_handshake"
+    } else {
+        "control_error"
     }
 }
