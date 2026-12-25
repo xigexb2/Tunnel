@@ -127,7 +127,14 @@ pub(super) async fn migrate(session: &mut MaintenanceSession<'_>, backend: Backe
         "BIGINT NOT NULL DEFAULT 1",
     )
     .await?;
-    migrate_security_tables(session, backend).await
+    if matches!(backend, Backend::Mysql) {
+        session.statement("SET FOREIGN_KEY_CHECKS=0").await?;
+    }
+    let result = migrate_security_tables(session, backend).await;
+    if matches!(backend, Backend::Mysql) {
+        session.statement("SET FOREIGN_KEY_CHECKS=1").await?;
+    }
+    result
 }
 
 async fn add_column(
