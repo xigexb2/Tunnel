@@ -1,4 +1,4 @@
-//! 管理当前账号的安全组、影响确认和入口绑定。
+//! 管理系统共享安全组、影响确认和账号资源入口绑定。
 
 mod bindings;
 mod replacement;
@@ -120,6 +120,10 @@ struct GroupUpdate {
     enabled: bool,
     #[serde(default)]
     global_enabled: bool,
+    #[serde(default)]
+    global_order: i64,
+    #[serde(default)]
+    global_forced: bool,
     expected_revision: Option<String>,
     previous_enabled: Option<bool>,
     default_action: AccessAction,
@@ -143,10 +147,11 @@ async fn update(
         description: update.description,
         enabled: update.enabled,
         global_enabled: update.global_enabled,
+        global_order: update.global_order,
+        global_forced: update.global_forced,
         default_action: update.default_action,
         rules: update.rules,
     };
-    let access = AccessPolicy::compile(&input).map_err(failure)?;
     let guard = state.mapping_gate.clone().write_owned().await;
     // 管理请求断开后继续完成已开始的持久化和运行态发布。
     tokio::spawn(async move {
@@ -175,10 +180,8 @@ async fn update(
                 };
                 Ok(conflict(message, current))
             }
-            SecurityChange::Applied(paths) => {
-                native
-                    .refresh_access(&state, owner, &paths, Some(access))
-                    .await;
+            SecurityChange::Applied(_paths) => {
+                native.refresh_all_access(&state).await;
                 Ok(Json(json!({ "updated": true })).into_response())
             }
         }
@@ -189,6 +192,7 @@ async fn update(
 
 async fn delete(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -208,7 +212,10 @@ async fn delete(
             "安全组仍有关联入口，请更换或解除绑定后删除",
             current,
         )),
-        SecurityChange::Applied(_) => Ok(Json(json!({ "deleted": true })).into_response()),
+        SecurityChange::Applied(_) => {
+            native.refresh_all_access(&state).await;
+            Ok(Json(json!({ "deleted": true })).into_response())
+        }
     }
 }
 
@@ -244,9 +251,7 @@ async fn disable(
                 Ok(conflict("安全组配置或关联入口已变更，请重新确认", current))
             }
             SecurityChange::Applied(paths) => {
-                native
-                    .refresh_access(&state, owner, &paths, Some(AccessPolicy::deny_all()))
-                    .await;
+                native.refresh_all_access(&state).await;
                 Ok(
                     Json(json!({ "disabled": true, "paths": paths, "revocation_requested": true }))
                         .into_response(),

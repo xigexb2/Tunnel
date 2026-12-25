@@ -39,6 +39,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
+use tunnel_session::State;
 
 type BoxStream = Box<dyn tunnel_transport::Io>;
 
@@ -155,27 +156,31 @@ impl FrpListener {
         self.0.as_ref().map(|listener| listener.shared_tx.clone())
     }
 
-    pub(super) async fn run(self, shutdown: CancellationToken) -> Result<()> {
+    pub(super) async fn run(self, state: Arc<State>, shutdown: CancellationToken) -> Result<()> {
         let Some(listener) = self.0 else {
             shutdown.cancelled().await;
             return Ok(());
         };
-        listener.run(shutdown).await
+        listener.run(state, shutdown).await
     }
 }
 
 impl ActiveListener {
-    async fn run(self, shutdown: CancellationToken) -> Result<()> {
+    async fn run(self, state: Arc<State>, shutdown: CancellationToken) -> Result<()> {
         let (streams, accepted) = mpsc::channel(ACCEPT_QUEUE);
         let kcp = async {
             match self.kcp {
-                Some(listener) => listener.run(self.transport.clone(), streams.clone()).await,
+                Some(listener) => {
+                    listener
+                        .run(state.clone(), self.transport.clone(), streams.clone())
+                        .await
+                }
                 None => pending().await,
             }
         };
         let quic = async {
             match self.quic {
-                Some(listener) => listener.run(streams.clone()).await,
+                Some(listener) => listener.run(state.clone(), streams.clone()).await,
                 None => pending().await,
             }
         };
@@ -183,7 +188,11 @@ impl ActiveListener {
             match self.shared_kcp {
                 Some(listener) => {
                     listener
-                        .run(self.transport.clone().managed_only(), streams.clone())
+                        .run(
+                            state.clone(),
+                            self.transport.clone().managed_only(),
+                            streams.clone(),
+                        )
                         .await
                 }
                 None => pending().await,
@@ -194,7 +203,7 @@ impl ActiveListener {
         let result = tokio::select! {
             biased;
             _ = shutdown.cancelled() => Ok(()),
-            result = tcp::run(self.tcp, self.shared_rx, self.transport.clone(), streams.clone(), service.business.clone(), self.shared) => result,
+            result = tcp::run(self.tcp, self.shared_rx, self.transport.clone(), streams.clone(), service.business.clone(), self.shared, state.clone()) => result,
             result = kcp => result,
             result = shared_kcp => result,
             result = quic => result,

@@ -1,12 +1,22 @@
 //! TCP 提供 Web 管理，QUIC 提供设备领证。
 
 use anyhow::{Context, Result};
-use axum::{Extension, Router, body::Body, extract::ConnectInfo};
+use axum::{
+    Extension, Router,
+    body::Body,
+    extract::{ConnectInfo, State as AxumState},
+    http::{Request, StatusCode},
+    middleware,
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
 use std::net::SocketAddr;
 use tokio::{net::TcpListener, sync::watch};
 use tower::ServiceExt;
-use tunnel_gateway::{AdminHttp3, Http3RequestBody, Tls};
+use tunnel_gateway::{AdminHttp3, Http3RequestBody, Tls, global_security_allows};
 use tunnel_management::AdminCookiePolicy;
+use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 
 /// 标识直接由设备领证 HTTP/3 监听接收的请求
 #[derive(Clone, Copy)]
@@ -41,14 +51,20 @@ impl ManagementListeners {
     /// 将各监听交给对应路由，任一入口返回错误时取消其余入口
     pub(in crate::run) async fn run(
         self,
+        state: std::sync::Arc<State>,
         router: Router,
         enrollment: Router,
         shutdown: CancellationToken,
     ) -> Result<()> {
+        let local_port = self.tcp.local_addr()?.port();
+        let guarded_router = router.layer(middleware::from_fn_with_state(
+            (state.clone(), local_port),
+            check_global_management_access,
+        ));
         let tcp = async {
             axum::serve(
                 self.tcp,
-                router
+                guarded_router
                     .layer(Extension(AdminCookiePolicy::new(false)))
                     .into_make_service_with_connect_info::<SocketAddr>(),
             )
@@ -57,6 +73,7 @@ impl ManagementListeners {
             .context("运行管理 TCP 入口")
         };
         let serve_http3 = self.http3.run(
+            state,
             move |mut request: axum::http::Request<Http3RequestBody>, peer| {
                 // HTTP/3 在本进程终止，客户端不能声明反代提供的来源或协议。
                 request.headers_mut().remove("x-real-ip");
@@ -81,5 +98,23 @@ impl ManagementListeners {
         };
         tokio::try_join!(tcp, http3)?;
         Ok(())
+    }
+}
+
+async fn check_global_management_access(
+    AxumState((state, local_port)): AxumState<(std::sync::Arc<State>, u16)>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    match global_security_allows(&state, peer.0.ip(), SecurityProtocol::Tcp, local_port).await {
+        Ok(true) => next.run(request).await,
+        Ok(false) => StatusCode::FORBIDDEN.into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "读取全局安全组失败，拒绝管理 Web 请求");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
     }
 }

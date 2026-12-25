@@ -108,7 +108,7 @@ const traffic = computed(() => {
         <NativeRouteBackends :key="editorKey" :mapping="mapping" :devices="devices" :can-configure="canConfigure" />
       </a-tab-pane>
       <a-tab-pane key="security" tab="安全组">
-        <SecurityBindingEditor :id="mapping.path" resource="mapping" :can-configure="state.can('mappings.edit') || state.can('security.manage')" />
+        <SecurityBindingEditor :id="mapping.path" resource="mapping" :mapping="mapping" :can-configure="state.can('mappings.edit') || state.can('security.manage')" />
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话">
         <ActiveLinks :mappings="state.mappings" :device-label="id => props.devices.find(device => device.id === id)?.label ?? id" :path="mapping.path" />

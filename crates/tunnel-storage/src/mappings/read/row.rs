@@ -31,6 +31,14 @@ macro_rules! mapping_fields {
             path: $text($row, "path")?,
             label: $text($row, "label")?,
             note: $text($row, "note")?,
+            apply_global_security_group: $row
+                .try_get::<i64, _>("apply_global_security_group")
+                .unwrap_or(1)
+                != 0,
+            apply_client_security_group: $row
+                .try_get::<i64, _>("apply_client_security_group")
+                .unwrap_or(1)
+                != 0,
             kind: $text($row, "kind")?,
             provider: $text($row, "provider")?,
             port: $port,
@@ -81,6 +89,9 @@ macro_rules! native_mapping_rows {
                     id: $text(row, "id")?,
                     label: $text(row, "label")?,
                     note: $text(row, "note")?,
+                    apply_global_security_group: row
+                        .try_get::<i64, _>("apply_global_security_group")?
+                        != 0,
                     client_type: crate::ClientType::from_metadata(
                         row.try_get_unchecked::<Option<Vec<u8>>, _>("client_type")?
                             .as_deref(),

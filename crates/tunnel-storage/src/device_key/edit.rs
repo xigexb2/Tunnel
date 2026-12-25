@@ -21,6 +21,33 @@ pub enum ClientKeyUpdate {
 }
 
 impl Database {
+    /// 更新客户端是否应用普通全局安全组，并核对当前账号归属。
+    pub async fn update_client_global_security(
+        &self,
+        owner: &str,
+        device: Uuid,
+        apply: bool,
+    ) -> Result<bool> {
+        let device = device.to_string();
+        let mut tx = self.begin_native_write().await?;
+        self.lock_device(&mut tx, &device).await?;
+        let changed = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "UPDATE clients SET apply_global_security_group=? WHERE id=? AND EXISTS(SELECT 1 FROM client_owners WHERE client_id=? AND owner=?)",
+            )))
+            .bind(i64::from(apply))
+            .bind(&device)
+            .bind(&device)
+            .bind(owner)
+            .execute(connection)
+            .await?
+            .rows_affected()
+                == 1
+        });
+        tx.commit().await?;
+        Ok(changed)
+    }
+
     /// 更新客户端备注，并核对当前账号归属。
     pub async fn update_client_note(&self, owner: &str, device: Uuid, note: &str) -> Result<bool> {
         let note = note.trim();

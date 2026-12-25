@@ -46,11 +46,14 @@ export type SecurityDraft = {
   description: string
   enabled: boolean
   global_enabled: boolean
+  global_order: number
+  global_forced: boolean
   default_action: AccessAction
   rules: Rule[]
 }
 export type SecurityGroup = SecurityDraft & { id: string; revision: string }
-export type SecurityResources = { groups: SecurityGroup[]; bindings?: { path: string; group_id: string }[]; client_bindings?: { client_id: string; group_id: string }[] }
+export type SecurityBindingSpec = { group_id: string; bind_order: number }
+export type SecurityResources = { groups: SecurityGroup[]; bindings?: ({ path: string } & SecurityBindingSpec)[]; client_bindings?: ({ client_id: string } & SecurityBindingSpec)[] }
 export type SecurityImpact = { paths: string[]; clients?: string[]; revision: string }
 
 export function getPorts(page: number, pageSize: number, filters: { keyword: string; group: string; status: string; occupation: string }) {
@@ -87,17 +90,10 @@ export const replaceSecurityGroup = (id: string, sourceRevision: string, target:
 
 export const deleteSecurityGroup = (id: string) => api(securityGroupPath(id), 'DELETE')
 
-export const bindSecurity = (path: string, group?: SecurityGroup, previousGroup?: SecurityGroup) => {
+export const bindSecurity = (path: string, bindings: SecurityBindingSpec[]) => {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-  return api(`/security-bindings${encodedPath}`, 'PUT', securityBindingInput(group, previousGroup))
+  return api(`/security-bindings${encodedPath}`, 'PUT', { bindings })
 }
 
-export const bindClientSecurity = (clientId: string, group?: SecurityGroup, previousGroup?: SecurityGroup) =>
-  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', securityBindingInput(group, previousGroup))
-
-export const securityBindingInput = (group?: SecurityGroup, previousGroup?: SecurityGroup) => ({
-  group_id: group?.id ?? null,
-  previous_group_id: previousGroup?.id ?? null,
-  group_revision: group?.revision,
-  previous_group_revision: previousGroup?.revision,
-})
+export const bindClientSecurity = (clientId: string, bindings: SecurityBindingSpec[]) =>
+  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', { bindings })

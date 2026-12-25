@@ -4,14 +4,14 @@ mod bindings;
 mod catalog;
 mod replacement;
 
-pub use bindings::BindingChange;
+pub use bindings::{BindingChange, SecurityBindingSpec};
 pub use catalog::{SecurityChange, SecurityGroupImpact};
 
 use crate::{PublicKind, SourceLookup, SourceRule};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::Arc};
 use tunnel_protocol::{Kind, PrivateKind};
 
 const MAX_SECURITY_GROUPS: i64 = 256;
@@ -118,12 +118,18 @@ pub struct SecurityGroupInput {
     /// 是否将该安全组应用到所有系统入口、客户端和穿透业务。
     #[serde(default)]
     pub global_enabled: bool,
+    /// 全局策略执行顺序，数值越小越先匹配。
+    #[serde(default)]
+    pub global_order: i64,
+    /// 强制应用到所有客户端、穿透业务和系统入口。
+    #[serde(default)]
+    pub global_forced: bool,
     pub default_action: AccessAction,
     #[serde(default)]
     pub rules: Vec<SecurityRule>,
 }
 
-/// 账号自有的已持久化安全组
+/// 系统共享目录中的已持久化安全组
 #[derive(Serialize)]
 pub struct SecurityGroup {
     pub id: String,
@@ -161,6 +167,9 @@ macro_rules! security_group_row {
                         description: row.$text("description")?,
                         enabled: row.try_get::<i64, _>("enabled")? != 0,
                         global_enabled: row.try_get::<i64, _>("global_enabled")? != 0,
+                        global_order: row.try_get::<i64, _>("global_order").unwrap_or_default(),
+                        global_forced: row.try_get::<i64, _>("global_forced").unwrap_or_default()
+                            != 0,
                         default_action: AccessAction::read(
                             &row.$text::<String, _>("default_action")?,
                         )?,
@@ -250,11 +259,93 @@ impl CompiledRule {
 pub struct AccessPolicy {
     rules: Vec<CompiledRule>,
     default: AccessAction,
+    delegate: Option<Arc<AccessPolicySet>>,
+}
+
+/// 按顺序组合多个全局安全组的运行态策略。
+///
+/// 每个策略先尝试匹配自身规则。首个命中的规则立即决定动作。所有规则都未命中时，
+/// 使用最后一个安全组的默认动作。这样可以把全局安全组拆成有序的规则片段，避免前面
+/// 安全组的默认动作遮蔽后续安全组中的更高优先级来源规则。
+#[derive(Clone, Default)]
+pub struct AccessPolicySet {
+    layers: Vec<Vec<AccessPolicy>>,
+}
+
+/// 全局安全组编译后的策略及其强制标记。
+#[derive(Clone)]
+pub struct GlobalSecurityPolicy {
+    pub policy: AccessPolicy,
+    pub forced: bool,
+}
+
+impl AccessPolicySet {
+    /// 将分层策略适配为既有单策略接口，保留完整的分层求值行为。
+    pub fn as_policy(&self) -> AccessPolicy {
+        AccessPolicy {
+            rules: Vec::new(),
+            default: AccessAction::Deny,
+            delegate: Some(Arc::new(self.clone())),
+        }
+    }
+    /// 按调用方提供的顺序创建策略集合。
+    pub fn new(policies: impl IntoIterator<Item = AccessPolicy>) -> Self {
+        Self {
+            layers: vec![policies.into_iter().collect()],
+        }
+    }
+
+    /// 按父层到子层创建策略链。每层内按调用方给出的顺序执行，父层未命中规则时才继续子层。
+    pub fn from_layers(layers: impl IntoIterator<Item = Vec<AccessPolicy>>) -> Self {
+        Self {
+            layers: layers.into_iter().collect(),
+        }
+    }
+
+    /// 返回策略集合是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.layers.iter().all(Vec::is_empty)
+    }
+
+    /// 按安全组顺序执行来源、协议和端口判定。
+    pub fn decision_for(
+        &self,
+        ip: IpAddr,
+        protocol: Option<SecurityProtocol>,
+        local_port: Option<u16>,
+    ) -> (AccessAction, Option<usize>) {
+        let mut fallback = AccessAction::Deny;
+        for layer in &self.layers {
+            for policy in layer {
+                if let Some((action, rule)) = policy.match_rule_only(ip, protocol, local_port) {
+                    return (action, Some(rule));
+                }
+                fallback = policy.decision_for(ip, protocol, local_port).0;
+            }
+        }
+        (fallback, None)
+    }
+
+    /// 按策略集合判断来源是否放行。
+    pub fn allows_for(
+        &self,
+        ip: IpAddr,
+        protocol: Option<SecurityProtocol>,
+        local_port: Option<u16>,
+    ) -> bool {
+        self.decision_for(ip, protocol, local_port).0 == AccessAction::Allow
+    }
 }
 
 impl AccessPolicy {
     /// 停用的安全组与无放行规则的默认拒绝组共享此运行态表示。
     pub fn denies_all_sources(&self) -> bool {
+        if let Some(delegate) = &self.delegate {
+            return delegate
+                .layers
+                .iter()
+                .all(|layer| layer.iter().all(Self::denies_all_sources));
+        }
         self.default == AccessAction::Deny
             && self
                 .rules
@@ -267,6 +358,7 @@ impl AccessPolicy {
         Self {
             rules: Vec::new(),
             default: AccessAction::Deny,
+            delegate: None,
         }
     }
 
@@ -295,6 +387,7 @@ impl AccessPolicy {
         Ok(Self {
             rules,
             default: config.default_action,
+            delegate: None,
         })
     }
 
@@ -305,11 +398,28 @@ impl AccessPolicy {
         protocol: Option<SecurityProtocol>,
         local_port: Option<u16>,
     ) -> (AccessAction, Option<usize>) {
+        if let Some(delegate) = &self.delegate {
+            return delegate.decision_for(ip, protocol, local_port);
+        }
         let source = SourceLookup::new(ip);
         self.rules
             .iter()
             .find(|rule| rule.matches(&source, protocol, local_port))
             .map_or((self.default, None), |rule| (rule.action, Some(rule.index)))
+    }
+
+    /// 仅匹配显式规则，不回退到安全组默认动作。
+    pub fn match_rule_only(
+        &self,
+        ip: IpAddr,
+        protocol: Option<SecurityProtocol>,
+        local_port: Option<u16>,
+    ) -> Option<(AccessAction, usize)> {
+        let source = SourceLookup::new(ip);
+        self.rules
+            .iter()
+            .find(|rule| rule.matches(&source, protocol, local_port))
+            .map(|rule| (rule.action, rule.index))
     }
 
     /// 按来源、协议和本地端口求值，未匹配时使用安全组默认动作

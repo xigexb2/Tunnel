@@ -79,7 +79,7 @@ pub(super) fn register(document: &mut Value) {
             json!({"label":{
                 "type":"string","minLength":1,"maxLength":120,
                 "description":"去除首尾空白后最多 120 个 UTF-8 字节"
-            },"note":{"type":"string","maxLength":360,"description":"客户端备注，最多 360 个 UTF-8 字节"}}),
+            },"note":{"type":"string","maxLength":360,"description":"客户端备注，最多 360 个 UTF-8 字节"},"apply_global_security_group":{"type":"boolean","description":"是否应用普通全局安全组，默认开启"}}),
         )),
         updated.clone(),
     );

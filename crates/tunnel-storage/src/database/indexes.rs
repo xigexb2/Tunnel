@@ -9,6 +9,8 @@ pub(super) const HISTORY: &str = "
 CREATE INDEX configuration_events_time ON configuration_events(happened_at,operation_id);
 CREATE INDEX configuration_events_owner_time ON configuration_events(owner,happened_at,operation_id);
 CREATE INDEX configuration_events_resource ON configuration_events(owner,kind,resource,device,revision,phase);
+CREATE INDEX configuration_events_pending ON configuration_events(kind,phase,happened_at,operation_id,owner);
+CREATE INDEX configuration_events_operation_phase ON configuration_events(operation_id,owner,phase);
 CREATE INDEX device_log_batches_cursor ON device_log_batches(device,end_cursor);
 ";
 pub(super) const DEVICE_ROTATION: &str = "

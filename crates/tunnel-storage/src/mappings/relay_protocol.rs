@@ -26,7 +26,7 @@ pub(crate) const ACCOUNT_SELECT: &str = "SELECT r.*,COALESCE(p.protocol,'') AS r
     LEFT JOIN mapping_config_changes m ON m.owner=r.owner AND m.path=r.path";
 
 pub(crate) const NATIVE_SELECT: &str = "SELECT r.owner,r.path,r.label,r.note,r.kind,COALESCE(r.provider,'server') AS provider, \
-    r.target,r.enabled,r.port,r.udp_responses,r.udp_timeout_ms,COALESCE(p.version,0) AS proxy_version, \
+    r.target,r.enabled,r.apply_global_security_group,r.apply_client_security_group,r.port,r.udp_responses,r.udp_timeout_ms,COALESCE(p.version,0) AS proxy_version, \
     COALESCE(t.protocol,'') AS relay_protocol, COALESCE(c.enabled,-1) AS relay_compression \
     ,COALESCE(m.applied_revision,0) AS runtime_revision, \
     COALESCE(x.settings,'{}') AS target_settings \

@@ -24,7 +24,7 @@ export function useConsoleState() {
   const signIn = useSignIn(() => state.phase === 'login', perform, refresh)
   const newAccount = reactive({ username: '', password: '' })
   const createdClient = ref<Pick<Client, 'id' | 'label' | 'client_type'> & { mqtt: boolean }>()
-  const newDevice = reactive({ label: '', note: '', client_type: 'native' as ClientType, access: defaultAccess() })
+  const newDevice = reactive({ label: '', note: '', apply_global_security_group: true, client_type: 'native' as ClientType, access: defaultAccess() })
   const availableTypes = ref<ClientType[]>([])
   const typeOptions = computed(() => clientTypeOptions(availableTypes.value))
   const change = reactive({ current: '', password: '' })
@@ -42,7 +42,7 @@ export function useConsoleState() {
       return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
   })
-  const mapping = reactive<MappingDraftInput>({ path: '', label: '', note: '', kind: 'tcp', provider: '', target: '', enabled: true })
+  const mapping = reactive<MappingDraftInput>({ path: '', label: '', note: '', apply_global_security_group: true, apply_client_security_group: true, kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
   const mappingTargetProtocol = ref<TargetProtocol>('tcp')
@@ -172,30 +172,22 @@ export function useConsoleState() {
 
   onMounted(() => void refresh().catch(report))
   watch(
-    [() => state.phase, () => state.account?.username, () => state.permissionsReady, () => state.canReadSnapshot],
-    ([phase, username, permissionsReady, canReadSnapshot], _, cleanup) => {
+    [() => state.phase, () => state.account?.username, () => state.permissionsReady],
+    ([phase, username, permissionsReady], _, cleanup) => {
       if (phase !== 'ready' || !permissionsReady) return
-      if (!canReadSnapshot) {
-        const interval = setInterval(() => {
-          if (!busy.value && !pendingRefresh) void refresh().catch(() => undefined)
-        }, 30_000)
-        cleanup(() => clearInterval(interval))
-        return
-      }
       const stream = new AbortController()
       cleanup(() => stream.abort())
       followConsoleEvents(stream.signal, {
         refresh: () => refresh(),
-        refreshMetadata: () => refresh(false, true),
         snapshotRevision: () => state.snapshotRevision,
         refreshReady: () => !busy.value && !pendingRefresh,
         current: () => {
-          if (state.phase !== 'ready' || state.account?.username !== username || !state.canReadSnapshot) return
+          if (state.phase !== 'ready' || state.account?.username !== username) return
           state.status = { ...state.status }
           state.statusObservedAt = Date.now()
         },
         snapshot: snapshot => {
-          if (state.phase !== 'ready' || state.account?.username !== username || !state.canReadSnapshot) return
+          if (state.phase !== 'ready' || state.account?.username !== username) return
           Object.assign(state, { status: snapshot.status, devices: snapshot.clients, mappings: snapshot.mappings, statusObservedAt: Date.now() })
         },
       })
@@ -304,7 +296,7 @@ export function useConsoleState() {
       const revision = viewRevision
       await loadClientTypes()
       if (revision !== viewRevision || !state.can('clients.create')) return
-      Object.assign(newDevice, { label: '', note: '', client_type: 'native', access: defaultAccess() })
+      Object.assign(newDevice, { label: '', note: '', apply_global_security_group: true, client_type: 'native', access: defaultAccess() })
       dialog.value = 'device'
     })
   }
@@ -325,6 +317,8 @@ export function useConsoleState() {
       path: draft?.path ?? (ingress.value === 'native' ? newNativeMappingPath() : ''),
       label: draft?.label ?? '', kind: draft?.kind ?? (mode === 'visitor' ? 'stcp' : 'tcp'),
       note: draft?.note ?? '',
+      apply_global_security_group: draft?.apply_global_security_group ?? true,
+      apply_client_security_group: draft?.apply_client_security_group ?? true,
       provider: draft?.provider ?? '', port: draft?.port,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,

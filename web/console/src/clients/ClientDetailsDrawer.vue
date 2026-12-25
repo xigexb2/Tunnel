@@ -96,7 +96,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
         <ClientNeutrinoMappings v-if="tab === 'neutrino'" :client-id="client.id" :legacy="client.has_legacy_neutrino" />
       </a-tab-pane>
       <a-tab-pane key="security" tab="安全组" :disabled="saving">
-        <SecurityBindingEditor :id="client.id" resource="client" :can-configure="state.can('clients.configure') || state.can('security.manage')" />
+        <SecurityBindingEditor :id="client.id" resource="client" :client="client" :can-configure="state.can('clients.configure') || state.can('security.manage')" />
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话" :disabled="saving">
         <ActiveLinks :mappings="state.mappings" :device-label="id => state.devices.find(device => device.id === id)?.label ?? id"

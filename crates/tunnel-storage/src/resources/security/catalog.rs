@@ -11,10 +11,10 @@ use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-const SELECT_GROUP: &str = "SELECT id,name,description,enabled,global_enabled,default_action,rules
-    FROM ingress_security_groups WHERE owner=? AND id=?";
+const SELECT_GROUP: &str = "SELECT id,name,description,enabled,global_enabled,global_order,global_forced,default_action,rules
+    FROM ingress_security_groups WHERE id=?";
 const SELECT_PATHS: &str = "SELECT path FROM ingress_security_bindings
-    WHERE owner=? AND group_id=? ORDER BY path";
+    WHERE group_id=? ORDER BY owner,path";
 const LOCK_OWNER: &str = "UPDATE accounts SET must_change=must_change WHERE username=?";
 
 /// 安全组变更所涉及的绑定范围及相关配置回执
@@ -47,26 +47,24 @@ pub(super) fn impact(
 }
 
 impl Database {
-    /// 读取当前账号作用域内的安全组
-    pub async fn security_groups(&self, owner: &str) -> Result<Vec<SecurityGroup>> {
+    /// 读取系统可见的安全组。安全组属于系统目录，所有账号共享查看和绑定能力。
+    pub async fn security_groups(&self, _owner: &str) -> Result<Vec<SecurityGroup>> {
         let statement = self.sql(
-            "SELECT id,name,description,enabled,global_enabled,default_action,rules
-             FROM ingress_security_groups WHERE owner=? ORDER BY name,id LIMIT 256",
+            "SELECT id,name,description,enabled,global_enabled,global_order,global_forced,default_action,rules
+             FROM ingress_security_groups ORDER BY name,id LIMIT 256",
         );
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .fetch_all(pool)
                 .await?
         }))
     }
 
-    /// 按账号和安全组编号读取一条记录
-    pub async fn security_group(&self, owner: &str, id: &str) -> Result<Option<SecurityGroup>> {
+    /// 按安全组编号读取系统目录中的记录
+    pub async fn security_group(&self, _owner: &str, id: &str) -> Result<Option<SecurityGroup>> {
         let statement = self.sql(SELECT_GROUP);
         Ok(native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .fetch_optional(pool)
                 .await?
@@ -76,13 +74,12 @@ impl Database {
     pub(super) async fn read_security_group(
         &self,
         tx: &mut NativeTransaction,
-        owner: &str,
+        _owner: &str,
         id: &str,
     ) -> Result<Option<SecurityGroup>> {
         let statement = self.sql(SELECT_GROUP);
         Ok(native_transaction!(tx, connection, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .fetch_optional(connection)
                 .await?
@@ -101,7 +98,6 @@ impl Database {
         let statement = self.sql(SELECT_PATHS);
         let paths = native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .fetch_all(pool)
                 .await?
@@ -110,9 +106,8 @@ impl Database {
                 .collect::<sqlx::Result<_>>()?
         });
         let clients = native_read!(self, pool, {
-            let statement = self.sql("SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=? ORDER BY client_id");
+            let statement = self.sql("SELECT client_id FROM ingress_security_client_bindings WHERE group_id=? ORDER BY owner,client_id");
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .fetch_all(pool)
                 .await?
@@ -126,13 +121,12 @@ impl Database {
     pub(super) async fn security_group_paths(
         &self,
         tx: &mut NativeTransaction,
-        owner: &str,
+        _owner: &str,
         id: &str,
     ) -> Result<Vec<String>> {
         let statement = self.sql(SELECT_PATHS);
         Ok(native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .fetch_all(connection)
                 .await?
@@ -145,13 +139,12 @@ impl Database {
     pub(super) async fn security_group_clients(
         &self,
         tx: &mut NativeTransaction,
-        owner: &str,
+        _owner: &str,
         id: &str,
     ) -> Result<Vec<String>> {
-        let statement = self.sql("SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=? ORDER BY client_id");
+        let statement = self.sql("SELECT client_id FROM ingress_security_client_bindings WHERE group_id=? ORDER BY owner,client_id");
         Ok(native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .fetch_all(connection)
                 .await?
@@ -165,17 +158,13 @@ impl Database {
     pub(super) async fn security_group_client_paths(
         &self,
         tx: &mut NativeTransaction,
-        owner: &str,
+        _owner: &str,
         id: &str,
     ) -> Result<Vec<String>> {
-        let statement = self.sql("SELECT path FROM native_routes WHERE owner=? AND provider IN (SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=?) UNION SELECT path FROM account_routes WHERE owner=? AND provider IN (SELECT client_id FROM ingress_security_client_bindings WHERE owner=? AND group_id=?) ORDER BY path");
+        let statement = self.sql("SELECT path FROM native_routes WHERE provider IN (SELECT client_id FROM ingress_security_client_bindings WHERE group_id=?) UNION SELECT path FROM account_routes WHERE provider IN (SELECT client_id FROM ingress_security_client_bindings WHERE group_id=?) ORDER BY path");
         Ok(native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
-                .bind(owner)
                 .bind(id)
-                .bind(owner)
-                .bind(owner)
                 .bind(id)
                 .fetch_all(connection)
                 .await?
@@ -194,30 +183,17 @@ impl Database {
         let rules = validate_and_encode(&config)?;
         config.name = config.name.trim().to_owned();
         let mut tx = self.begin_native_security_write(owner).await?;
-        if config.global_enabled {
-            let statement = self.native_count_sql(
-                "FROM ingress_security_groups WHERE owner=? AND global_enabled=1",
-            );
-            let count: i64 = native_transaction!(&mut tx, connection, {
-                sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
-                    .fetch_one(connection)
-                    .await?
-            });
-            ensure!(count == 0, "每个账号只能启用一个全局安全组");
-        }
-        let statement = self.native_count_sql("FROM ingress_security_groups WHERE owner=?");
+        let statement = self.native_count_sql("FROM ingress_security_groups");
         let count: i64 = native_transaction!(&mut tx, connection, {
             sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .fetch_one(connection)
                 .await?
         });
         ensure!(count < MAX_SECURITY_GROUPS, "安全组数量已达上限");
         let id = Uuid::new_v4().to_string();
         let statement = self.sql(
-            "INSERT INTO ingress_security_groups(owner,id,name,description,enabled,global_enabled,default_action,rules)
-             VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO ingress_security_groups(owner,id,name,description,enabled,global_enabled,global_order,global_forced,default_action,rules)
+             VALUES(?,?,?,?,?,?,?,?,?,?)",
         );
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -227,6 +203,8 @@ impl Database {
                 .bind(&config.description)
                 .bind(i64::from(config.enabled))
                 .bind(i64::from(config.global_enabled))
+                .bind(config.global_order)
+                .bind(i64::from(config.global_forced))
                 .bind(config.default_action.name())
                 .bind(rules)
                 .execute(connection)
@@ -268,21 +246,9 @@ impl Database {
         if stale || expected_revision != Some(revision.as_str()) {
             return Ok(SecurityChange::Conflict(impact(&group, paths, clients)?));
         }
-        if config.global_enabled && !group.config.global_enabled {
-            let statement = self.native_count_sql(
-                "FROM ingress_security_groups WHERE owner=? AND global_enabled=1",
-            );
-            let count: i64 = native_transaction!(&mut tx, connection, {
-                sqlx::query_scalar(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
-                    .fetch_one(connection)
-                    .await?
-            });
-            ensure!(count == 0, "每个账号只能启用一个全局安全组");
-        }
         let statement = self.sql(
-            "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,global_enabled=?,default_action=?,rules=?
-             WHERE owner=? AND id=?",
+            "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,global_enabled=?,global_order=?,global_forced=?,default_action=?,rules=?
+             WHERE id=?",
         );
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -290,9 +256,10 @@ impl Database {
                 .bind(&config.description)
                 .bind(i64::from(config.enabled))
                 .bind(i64::from(config.global_enabled))
+                .bind(config.global_order)
+                .bind(i64::from(config.global_forced))
                 .bind(config.default_action.name())
                 .bind(rules)
-                .bind(owner)
                 .bind(id)
                 .execute(connection)
                 .await?;
@@ -333,11 +300,9 @@ impl Database {
             return Ok(SecurityChange::Conflict(current));
         }
         if group.config.enabled {
-            let statement =
-                self.sql("UPDATE ingress_security_groups SET enabled=0 WHERE owner=? AND id=?");
+            let statement = self.sql("UPDATE ingress_security_groups SET enabled=0 WHERE id=?");
             native_transaction!(&mut tx, connection, {
                 sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
                     .bind(id)
                     .execute(connection)
                     .await?;
@@ -361,10 +326,9 @@ impl Database {
         if !paths.is_empty() || !clients.is_empty() {
             return Ok(SecurityChange::Conflict(impact(&group, paths, clients)?));
         }
-        let statement = self.sql("DELETE FROM ingress_security_groups WHERE owner=? AND id=?");
+        let statement = self.sql("DELETE FROM ingress_security_groups WHERE id=?");
         native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
                 .bind(id)
                 .execute(connection)
                 .await?;

@@ -288,6 +288,12 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" :maxlength="120" /></a-form-item>
         <a-form-item label="备注" html-for="mapping-note"><a-textarea id="mapping-note" v-model:value="mapping.note" :maxlength="360" :rows="3" /></a-form-item>
+        <a-form-item label="应用全局安全组" extra="关闭后业务不应用普通全局安全组，强制全局安全组仍会生效。">
+          <a-switch v-model:checked="mapping.apply_global_security_group" checked-children="应用" un-checked-children="忽略" />
+        </a-form-item>
+        <a-form-item label="应用所属客户端安全组" extra="关闭后业务不应用所属客户端安全组规则。">
+          <a-switch v-model:checked="mapping.apply_client_security_group" checked-children="应用" un-checked-children="忽略" />
+        </a-form-item>
 
         <a-form-item v-if="ingress === 'visitor'" label="映射路径" name="path" html-for="mapping-path" required
           extra="每一段可用英文字母、数字、短横线和下划线。">
@@ -350,6 +356,9 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           <a-input id="new-client-label" v-model:value="newDevice.label" :maxlength="120" />
         </a-form-item>
         <a-form-item label="客户端备注" html-for="new-client-note"><a-textarea id="new-client-note" v-model:value="newDevice.note" :maxlength="360" :rows="3" /></a-form-item>
+        <a-form-item label="应用全局安全组" extra="关闭后客户端不应用普通全局安全组，强制全局安全组仍会生效。">
+          <a-switch v-model:checked="newDevice.apply_global_security_group" checked-children="应用" un-checked-children="忽略" />
+        </a-form-item>
         <ClientAccessFields v-if="newDevice.client_type === 'native'" v-model="newDevice.access" :disabled="busy" />
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">

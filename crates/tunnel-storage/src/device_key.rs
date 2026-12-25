@@ -100,9 +100,9 @@ impl Database {
         sealed: &str,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("INSERT INTO clients (id,label,note) VALUES(?,?,?)"),
-            ))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO clients (id,label,note,apply_global_security_group) VALUES(?,?,?,1)",
+            )))
             .bind(device)
             .bind(label)
             .bind("")

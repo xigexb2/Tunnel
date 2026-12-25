@@ -7,6 +7,7 @@ mod server;
 mod source;
 mod sqlite;
 mod v006;
+mod v007;
 
 use super::{
     catalog::{Catalog, table_definition},
@@ -318,6 +319,8 @@ async fn finish(
     ) {
         v006::migrate_certificate_resources(session).await?;
     }
+    // 所有历史版本都必须经过同一组结构扩展，保证客户端、映射和安全组新字段可用。
+    v007::migrate(session, backend).await?;
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
     format::validate_catalog(session, backend, &catalog, true).await?;

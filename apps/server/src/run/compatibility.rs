@@ -185,10 +185,11 @@ fn listener_result<T>(
 
 pub(super) async fn run_frp(
     listener: Option<frp::FrpListener>,
+    state: Arc<State>,
     shutdown: CancellationToken,
 ) -> Result<()> {
     match listener {
-        Some(listener) => listener.run(shutdown).await,
+        Some(listener) => listener.run(state, shutdown).await,
         None => {
             shutdown.cancelled().await;
             Ok(())

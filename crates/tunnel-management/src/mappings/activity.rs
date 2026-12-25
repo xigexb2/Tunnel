@@ -10,11 +10,15 @@ use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State as AppState},
     http::{HeaderMap, StatusCode},
+    response::{
+        Sse,
+        sse::{Event, KeepAlive},
+    },
     routing::{get, put},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc, time::Duration};
 use tunnel_authorization::Permission;
 use tunnel_protocol::bandwidth::DeviceBandwidthLimits;
 use tunnel_session::{
@@ -25,6 +29,7 @@ use uuid::Uuid;
 pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/active-links", get(list))
+        .route("/api/v1/active-links/events", get(events))
         .route("/api/v1/active-links/{id}", get(detail).delete(disconnect))
         .route("/api/v1/active-links/{id}/bandwidth", put(set_bandwidth))
         .layer(DefaultBodyLimit::max(1024))
@@ -52,6 +57,20 @@ async fn list(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let grants = role_permissions::effective(&permissions, &account).await;
+    Ok(Json(page_json(
+        &state,
+        &account.username,
+        &filters,
+        grants.contains("page.public"),
+    )?))
+}
+
+fn page_json(
+    state: &State,
+    owner: &str,
+    filters: &Filters,
+    include_public: bool,
+) -> Result<serde_json::Value, ApiError> {
     let page = filters.page.unwrap_or(1);
     let page_size = filters.page_size.unwrap_or(10);
     if page == 0
@@ -74,23 +93,55 @@ async fn list(
         return Err(ApiError(StatusCode::BAD_REQUEST, "活动链路筛选条件无效"));
     }
     let offset = (page as usize - 1).saturating_mul(page_size as usize);
-    let filter = ActiveLinkFilter {
-        path: filters.path.as_deref(),
-        client: filters.client.as_deref(),
-        provider: filters.provider.as_deref(),
-        visitor: filters.visitor.as_deref(),
-        kind: filters.kind,
-        keyword: &filters.keyword,
-        include_public: grants.contains("page.public"),
-        include_mappings: true,
-    };
-    let found = state
-        .active_links
-        .page(&account.username, filter, offset, page_size as usize);
-    Ok(Json(json!({
-        "items": found.items, "total": found.total,
-        "page": page, "page_size": page_size, "sampled_at": now_ms(),
-    })))
+    let found = state.active_links.page(
+        owner,
+        ActiveLinkFilter {
+            path: filters.path.as_deref(),
+            client: filters.client.as_deref(),
+            provider: filters.provider.as_deref(),
+            visitor: filters.visitor.as_deref(),
+            kind: filters.kind,
+            keyword: &filters.keyword,
+            include_public,
+            include_mappings: true,
+        },
+        offset,
+        page_size as usize,
+    );
+    Ok(
+        json!({"items": found.items, "total": found.total, "page": page,
+        "page_size": page_size, "sampled_at": now_ms()}),
+    )
+}
+
+async fn events(
+    AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<RolePermissions>,
+    headers: HeaderMap,
+    Query(filters): Query<Filters>,
+) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let include_public = role_permissions::effective(&permissions, &account)
+        .await
+        .contains("page.public");
+    // 首次构造时校验筛选条件，避免建立无法产出数据的长连接。
+    page_json(&state, &account.username, &filters, include_public)?;
+    let owner = account.username;
+    let stream = futures_util::stream::unfold(
+        (state, owner, filters, include_public),
+        |(state, owner, filters, include_public)| async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let data = match page_json(&state, &owner, &filters, include_public) {
+                Ok(value) => serde_json::to_string(&value).ok()?,
+                Err(_) => return None,
+            };
+            Some((
+                Ok(Event::default().event("active_links").data(data)),
+                (state, owner, filters, include_public),
+            ))
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(12))))
 }
 
 async fn detail(

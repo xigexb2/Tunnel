@@ -68,11 +68,9 @@ pub(super) async fn replace(
                 "源安全组、目标安全组或关联入口已变更，请重新核对",
                 current,
             )),
-            SecurityChange::Applied((paths, access)) => {
-                // 批量撤销旧会话，再发布新原生监听快照。备节点接管时从数据库重建。
-                native
-                    .refresh_access(&state, owner, &paths, Some(access))
-                    .await;
+            SecurityChange::Applied((paths, _access)) => {
+                // 全局安全组可能影响其他账号，统一按三层策略重算全部运行入口。
+                native.refresh_all_access(&state).await;
                 Ok(Json(json!({
                     "group_id": input.target_id, "paths": paths, "revocation_requested": true,
                 }))

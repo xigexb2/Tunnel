@@ -4,7 +4,7 @@ use super::{
     HANDSHAKE_TIMEOUT, IO_TIMEOUT, Incoming, MAX_CONNECTIONS, MAX_REQUESTS, ReleasableSocket,
     RequestBody, bind_endpoint, request_length, send_response, serve_requests, server_config,
 };
-use crate::Tls;
+use crate::{Tls, global_security_allows};
 use anyhow::{Context, Result};
 use h3::error::Code;
 use hyper::{
@@ -19,6 +19,8 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
+use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 
 // 管理 SSE 每 12 秒产生保活帧，为应用调度保留余量。
 const RESPONSE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,7 +48,7 @@ impl AdminHttp3 {
     /// 应用连接和请求限额，将请求和实际来源交给上层服务认证
     ///
     /// 证书更新只影响新握手，取消监听任务会关闭 QUIC 并释放 UDP 端口
-    pub async fn run<F, Fut, B>(mut self, service: F) -> Result<()>
+    pub async fn run<F, Fut, B>(mut self, state: Arc<State>, service: F) -> Result<()>
     where
         F: Fn(Request<RequestBody>, SocketAddr) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Response<B>> + Send + 'static,
@@ -76,6 +78,13 @@ impl AdminHttp3 {
                         if let Err(error) = incoming.retry() {
                             tracing::debug!(%error, "无法验证管理 HTTP/3 客户端地址");
                         }
+                        continue;
+                    }
+                    let source = incoming.remote_address();
+                    let local_port = self.endpoint.local_addr()?.port();
+                    if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                        tracing::debug!(source = %source, local_port, "全局安全组拒绝管理 HTTP/3 入口连接");
+                        incoming.refuse();
                         continue;
                     }
                     let Ok(permit) = connections.clone().try_acquire_owned() else {

@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use rustls::ServerConfig;
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{mpsc, watch},
@@ -13,6 +13,7 @@ use tokio::{
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL, RELAY, control_auth};
 use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 use tunnel_transport as wire;
 
 mod connections;
@@ -57,6 +58,22 @@ use server_hooks::WorkTransport;
 pub use server_hooks::{CloseMapping, HookChain, HookRoute, ServerHooks};
 pub use stream_relay::StreamRelayListeners;
 pub use tunnel_transport::{ListenerProbe, TransportTokenStatus};
+
+/// 在系统入口接收连接前执行全局安全组判定。
+///
+/// 没有启用全局安全组时保持原有开放行为。策略按 `global_order` 由存储层组合，
+/// 调用方只需要提供来源地址、协议和监听端口即可复用同一判定逻辑。
+pub async fn global_security_allows(
+    state: &State,
+    source: IpAddr,
+    protocol: SecurityProtocol,
+    local_port: u16,
+) -> Result<bool> {
+    let Some(policy) = state.db.global_access_set().await? else {
+        return Ok(true);
+    };
+    Ok(policy.allows_for(source, Some(protocol), Some(local_port)))
+}
 use work::{WorkOrigin, bind, request_work_with_proxy};
 
 /// 限定监听器可接受的控制、工作和访问协议
@@ -244,6 +261,12 @@ pub async fn run_with_hooks(
         tokio::select! {
             item = listener.next() => {
                 let tcp = item?;
+                let source = tcp.peer_addr()?;
+                let local_port = tcp.local_addr()?.port();
+                if !global_security_allows(&state, source.ip(), SecurityProtocol::Tcp, local_port).await? {
+                    tracing::debug!(source = %source, local_port, "全局安全组拒绝系统 TCP 入口连接");
+                    continue;
+                }
                 let Some(permit) = slots.acquire() else { continue; };
                 let state = state.clone();
                 let p2p = p2p.clone();

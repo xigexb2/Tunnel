@@ -15,6 +15,7 @@ export const relayLabels: Record<RelayProtocol, string> = {
 const mappingFields: Array<[keyof MappingDraftInput, string]> = [
   ['label', '名称'], ['note', '备注'], ['kind', '协议'], ['provider', '提供端'],
   ['port', '端口'], ['target', '目标'], ['enabled', '启用状态'],
+  ['apply_global_security_group', '应用全局安全组'], ['apply_client_security_group', '应用客户端安全组'],
   ['udp_policy', 'UDP 策略'], ['proxy_protocol', '转发来源地址'], ['relay_protocol', '工作中继'],
   ['relay_compression', '中继压缩'], ['target_protocol', '目标协议'],
   ['target_idle_ms', '连接空闲超时'], ['target_adapter', '请求格式'],
@@ -43,6 +44,8 @@ export function mappingInput(mapping: MappingDraftInput): MappingDraftInput {
     target_idle_ms: mapping.target_idle_ms,
     target_adapter: mapping.target_adapter,
     enabled: mapping.enabled,
+    apply_global_security_group: mapping.apply_global_security_group ?? true,
+    apply_client_security_group: mapping.apply_client_security_group ?? true,
   }
 }
 

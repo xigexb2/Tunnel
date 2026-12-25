@@ -59,6 +59,8 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   if (!validPort(target.port)) throw new FormInputError('目的端口须为 1 至 65535 的整数', 'mapping-target-port')
   const payload: MappingDraftInput = {
     label, note, path, kind: mapping.kind, provider: mapping.provider, target: targetAuthority(target), enabled: mapping.enabled,
+    apply_global_security_group: mapping.apply_global_security_group ?? true,
+    apply_client_security_group: mapping.apply_client_security_group ?? true,
   }
   // 切换直连后保留可切回的客户端草稿，但不提交中继和协议转换参数。
   const direct = mapping.provider === SERVER_PROVIDER
@@ -95,6 +97,8 @@ export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddr
     return {
       label: mapping.label.trim(), note: mapping.note?.trim() ?? '', path: path && !path.startsWith('/') ? '/' + path : path,
       kind: mapping.kind, provider: mapping.provider, enabled: mapping.enabled,
+      apply_global_security_group: mapping.apply_global_security_group ?? true,
+      apply_client_security_group: mapping.apply_client_security_group ?? true,
       targetHost: target.host.trim().replace(/^\[(.+)\]$/, '$1'), targetPort: target.port,
       port: native ? mapping.port ?? undefined : undefined,
       proxy_protocol: native && mapping.kind === protocol ? mapping.proxy_protocol ?? undefined : undefined,

@@ -66,6 +66,10 @@ impl Database {
                         id: text(&row, "id")?,
                         label: text(&row, "label")?,
                         note: text(&row, "note")?,
+                        apply_global_security_group: row
+                            .try_get::<i64, _>("apply_global_security_group")
+                            .unwrap_or(1)
+                            != 0,
                         client_type: crate::ClientType::from_metadata(
                             row.try_get_unchecked::<Option<Vec<u8>>, _>("client_type")?
                                 .as_deref(),

@@ -74,8 +74,8 @@ impl Database {
         self.ensure_mapping_label_unique(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
-            "INSERT INTO native_routes(owner,path,label,note,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO native_routes(owner,path,label,note,kind,provider,target,enabled,apply_global_security_group,apply_client_security_group,port,udp_responses,udp_timeout_ms)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -87,6 +87,8 @@ impl Database {
                 .bind(provider::client_id(&row.provider))
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
                 .bind(i64::from(port))
                 .bind(
                     row.udp_policy
@@ -138,7 +140,7 @@ impl Database {
         self.check_native_health_in(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
-            "UPDATE native_routes SET label=?,note=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
+            "UPDATE native_routes SET label=?,note=?,kind=?,provider=?,target=?,enabled=?,apply_global_security_group=?,apply_client_security_group=?,port=?,udp_responses=?,udp_timeout_ms=?
              WHERE owner=? AND path=?",
         );
         let result = native_transaction!(tx, connection, {
@@ -149,6 +151,8 @@ impl Database {
                 .bind(provider::client_id(&row.provider))
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
                 .bind(i64::from(port))
                 .bind(
                     row.udp_policy
@@ -248,7 +252,7 @@ impl Database {
         self.ensure_visitor_transport_change(tx, owner, row).await?;
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE account_routes SET label=?,note=?,kind=?,provider=?,target=?,enabled=? \
+                "UPDATE account_routes SET label=?,note=?,kind=?,provider=?,target=?,enabled=?,apply_global_security_group=?,apply_client_security_group=? \
              WHERE owner=? AND path=? \
              AND EXISTS(SELECT 1 FROM client_owners WHERE client_id=? AND owner=?)",
             )))
@@ -258,6 +262,8 @@ impl Database {
             .bind(&row.provider)
             .bind(&row.target)
             .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
             .bind(owner)
             .bind(&row.path)
             .bind(&row.provider)

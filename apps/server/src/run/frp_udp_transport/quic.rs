@@ -9,6 +9,9 @@ use anyhow::{Context, Result};
 use quinn::{Endpoint, Incoming, TransportConfig, crypto::rustls::QuicServerConfig};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use tunnel_gateway::global_security_allows;
+use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 use tunnel_transport::QuicStream;
 
 /// FRP v0.72.0 使用的 QUIC 应用层协议标识。
@@ -52,7 +55,11 @@ impl FrpQuicListener {
     }
 
     /// 接受 QUIC 连接。超出连接预算时立即拒绝新连接。
-    pub(in super::super) async fn run(self, streams: mpsc::Sender<AcceptedStream>) -> Result<()> {
+    pub(in super::super) async fn run(
+        self,
+        state: Arc<State>,
+        streams: mpsc::Sender<AcceptedStream>,
+    ) -> Result<()> {
         let mut tasks = JoinSet::new();
         let listen = self.0.local_addr()?;
         loop {
@@ -66,6 +73,13 @@ impl FrpQuicListener {
                         // 先确认客户端能从声明的源地址收到响应，再启动握手任务。
                         let _ = incoming.retry();
                     } else {
+                        let source = incoming.remote_address();
+                        let local_port = listen.port();
+                        if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                            tracing::debug!(source = %source, local_port, "全局安全组拒绝 FRP QUIC 入口连接");
+                            incoming.refuse();
+                            continue;
+                        }
                         tasks.spawn(serve_connection(incoming, listen, streams.clone(), self.1.clone()));
                     }
                 }

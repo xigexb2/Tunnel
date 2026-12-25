@@ -93,6 +93,8 @@ mod tests {
             id: "b".into(),
             client_type: tunnel_storage::ClientType::Native,
             label: "设备".into(),
+            note: String::new(),
+            apply_global_security_group: true,
             rotate: 0,
             mqtt_access: None,
         };

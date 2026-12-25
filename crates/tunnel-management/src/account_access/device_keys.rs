@@ -204,6 +204,8 @@ pub(crate) struct ClientNameInput {
     label: String,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    apply_global_security_group: Option<bool>,
 }
 
 /// 修改当前账号所属客户端的显示名称
@@ -242,6 +244,16 @@ pub(crate) async fn rename(
         if !state
             .db
             .update_client_note(&owner.username, device, note)
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+        }
+    }
+    if let Some(apply) = input.apply_global_security_group {
+        if !state
+            .db
+            .update_client_global_security(&owner.username, device, apply)
             .await
             .map_err(failure)?
         {

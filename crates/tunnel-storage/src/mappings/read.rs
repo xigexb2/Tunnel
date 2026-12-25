@@ -13,13 +13,13 @@ use row::{BackendRow, NativeMapping, VisitorMapping};
 
 const MAPPING_FILTER: &str = " WHERE r.owner=? AND r.path=?";
 const CLIENT_FILTER: &str = "SELECT 1 FROM client_owners WHERE owner=? AND client_id=?";
-const DEVICES: &str = "SELECT d.id,d.label,d.note,t.state_value AS client_type,
+const DEVICES: &str = "SELECT d.id,d.label,d.note,d.apply_global_security_group,t.state_value AS client_type,
     COALESCE((SELECT r.updated_at FROM device_rotation_operations r
         WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate,
     COALESCE(a.profile_id,'') AS mqtt_profile, COALESCE(a.authentication,'') AS mqtt_authentication
     FROM clients d JOIN client_owners o ON o.client_id=d.id
     LEFT JOIN client_mqtt_access a ON a.client_id=d.id";
-const ALL_DEVICES_FOR_WAF: &str = "SELECT d.id,d.label,d.note,t.state_value AS client_type,
+const ALL_DEVICES_FOR_WAF: &str = "SELECT d.id,d.label,d.note,d.apply_global_security_group,t.state_value AS client_type,
     COALESCE((SELECT r.updated_at FROM device_rotation_operations r
         WHERE r.device=d.id AND r.status IN ('waiting_client','verifying','needs_attention') LIMIT 1),0) AS rotate,
     COALESCE(a.profile_id,'') AS mqtt_profile, COALESCE(a.authentication,'') AS mqtt_authentication

@@ -21,6 +21,9 @@ use tokio::{
     task::JoinSet,
     time::{Instant, timeout_at},
 };
+use tunnel_gateway::global_security_allows;
+use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 
 /// 匹配完整的 FRP WebSocket 路径，避免抢占前缀相同的普通 HTTP 业务。
 const WEBSOCKET_PREFIX: &[u8] = b"GET /~!frp ";
@@ -106,6 +109,7 @@ pub(super) async fn run(
     streams: mpsc::Sender<AcceptedStream>,
     business: Arc<Business>,
     shared: SharedPorts,
+    state: Arc<State>,
 ) -> Result<()> {
     let classifiers = Arc::new(Semaphore::new(MAX_TCP_CLASSIFIERS));
     let carriers = Arc::new(Semaphore::new(MAX_TCP_CARRIERS));
@@ -121,6 +125,11 @@ pub(super) async fn run(
             accepted = accept_control(listener.as_ref(), &mut incoming) => {
                 let (socket, legacy) = accepted?;
                 let Ok(peer) = socket.peer_addr() else { continue };
+                let local_port = socket.local_addr()?.port();
+                if !global_security_allows(&state, peer.ip(), SecurityProtocol::Tcp, local_port).await? {
+                    tracing::debug!(source = %peer, local_port, "全局安全组拒绝 FRP TCP 入口连接");
+                    continue;
+                }
                 let Ok(classifier) = classifiers.clone().try_acquire_owned() else { continue };
                 let carriers = carriers.clone();
                 let transport = if legacy { transport.clone() } else { transport.clone().managed_only() };

@@ -32,7 +32,7 @@ const protocolOptions = securityProtocols.map(value => ({ value, label: value.to
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
 // 预览结果只适用于上次提交的来源、协议和端口。
 watch(probe, () => { decision.value = undefined })
-const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, default_action: 'deny', rules: [] })
+const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, global_order: 0, global_forced: false, default_action: 'deny', rules: [] })
 const presets = [
   { value: 'deny', label: '白名单 · 默认拒绝' },
   { value: 'allow', label: '黑名单 · 默认允许' },
@@ -86,6 +86,7 @@ function openGroup(row?: SecurityGroup) {
   Object.assign(draft, {
     name: row?.name ?? '', description: row?.description ?? '',
     enabled: row?.enabled ?? true, global_enabled: row?.global_enabled ?? false,
+    global_order: row?.global_order ?? 0, global_forced: row?.global_forced ?? false,
     default_action: row?.default_action ?? 'deny',
     rules: row?.rules.map(rule => ({ ...rule })) ?? [],
   })
@@ -208,10 +209,14 @@ function refreshAfterAction() {
         <vxe-column title="规则数" width="90">
           <template #default="{ row }">{{ row.rules.length }}</template>
         </vxe-column>
+        <vxe-column title="全局顺序" width="100">
+          <template #default="{ row }">{{ row.global_enabled ? row.global_order : '—' }}</template>
+        </vxe-column>
         <vxe-column title="状态" width="96">
           <template #default="{ row }">
             <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>
             <a-tag v-if="row.global_enabled" color="blue">全局</a-tag>
+            <a-tag v-if="row.global_enabled && row.global_forced" color="orange">强制</a-tag>
           </template>
         </vxe-column>
         <vxe-column title="操作" min-width="320">
@@ -253,8 +258,12 @@ function refreshAfterAction() {
           <a-select id="security-default-action" v-model:value="draft.default_action" :options="presets" :disabled="busy" />
         </a-form-item>
         <Checkbox v-if="previousEnabled !== true" v-model:checked="draft.enabled" :disabled="busy">启用安全组</Checkbox>
-        <Checkbox v-model:checked="draft.global_enabled" :disabled="busy">应用到全局入口</Checkbox>
-        <a-alert v-if="draft.global_enabled" type="info" show-icon message="启用后会应用到所有客户端、穿透业务及系统入口。客户端和穿透业务的显式绑定请在各自页面管理。" />
+        <Checkbox v-model:checked="draft.global_enabled" :disabled="busy">加入全局安全组策略</Checkbox>
+        <a-form-item v-if="draft.global_enabled" label="全局策略顺序" extra="数值越小越先执行。多个全局安全组按此顺序逐个判定。">
+          <a-input-number v-model:value="draft.global_order" :min="0" :max="2147483647" :precision="0" :disabled="busy" />
+        </a-form-item>
+        <Checkbox v-if="draft.global_enabled" v-model:checked="draft.global_forced" :disabled="busy">强制应用</Checkbox>
+        <a-alert v-if="draft.global_enabled" type="info" show-icon message="全局安全组对所有账号可见。强制应用开启后，客户端和穿透业务不能关闭对该组的应用。" />
         <a-alert v-if="previousEnabled === false && draft.enabled" type="warning" show-icon
           message="启用后，已绑定入口将恢复按安全组规则接入。" />
         <a-alert v-else-if="previousEnabled === false" type="info" show-icon message="已绑定入口当前拒绝接入。" />
