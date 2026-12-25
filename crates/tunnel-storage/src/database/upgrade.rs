@@ -254,6 +254,9 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
         }
         MigrationStep::V007ToCurrent => {
             let mut transaction = connection.begin(false).await?;
+            // v0.0.7 的格式登记已存在，但客户端和路由表仍需补齐当前字段。
+            // 必须先完成字段迁移，再切换格式签名，避免新版本校验到半成品结构。
+            v007::migrate(transaction.session(), backend).await?;
             finish(
                 &mut transaction.session(),
                 backend,
