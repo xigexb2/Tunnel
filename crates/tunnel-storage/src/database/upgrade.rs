@@ -350,6 +350,8 @@ async fn finish(
     if !matches!(step, MigrationStep::V007ToCurrent) {
         v007::migrate(session, backend).await?;
     }
+    // 历史版本可能缺少当前新增索引，升级时统一幂等安装，随后再执行完整目录校验。
+    install_new(session, backend).await?;
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
     format::validate_catalog(session, backend, &catalog, true).await?;
