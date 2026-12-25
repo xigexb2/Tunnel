@@ -147,7 +147,14 @@ impl Catalog {
             table.columns.len() == expected.len(),
             "数据库表 {name} 的列数与内置版本不匹配"
         );
-        for (actual, (column, data_type, required)) in table.columns.iter().zip(expected) {
+        for (column, data_type, required) in expected {
+            // 历史迁移只能安全地追加列，数据库列顺序可能与当前建表语句不同。
+            // 按列名核对定义，避免把合法的追加列误判为结构损坏。
+            let actual = table
+                .columns
+                .iter()
+                .find(|actual| actual.name == column)
+                .with_context(|| format!("数据库表 {name} 缺少列 {column}"))?;
             let primary_position = primary
                 .iter()
                 .position(|name| *name == column)
