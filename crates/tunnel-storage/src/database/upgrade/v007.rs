@@ -352,7 +352,15 @@ async fn ensure_client_binding_table(
                 ddl.starts_with("CREATE TABLE IF NOT EXISTS ingress_security_client_bindings ")
             })
             .context("当前格式缺少客户端安全组绑定表定义")?;
-        session.statement(ddl).await?;
+        let ddl = if matches!(backend, Backend::Mysql) {
+            ddl.replace(
+                "client_id VARCHAR(36) NOT NULL",
+                "client_id VARCHAR(36) COLLATE utf8mb4_bin NOT NULL",
+            )
+        } else {
+            ddl.to_owned()
+        };
+        session.statement(&ddl).await?;
     } else if !column_exists(
         session,
         backend,
