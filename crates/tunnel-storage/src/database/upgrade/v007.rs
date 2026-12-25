@@ -101,6 +101,14 @@ pub(super) async fn migrate(session: &mut MaintenanceSession<'_>, backend: Backe
         session,
         backend,
         "public_certificates",
+        "enabled",
+        "BIGINT NOT NULL DEFAULT 1",
+    )
+    .await?;
+    add_column(
+        session,
+        backend,
+        "public_certificates",
         "issuance_enabled",
         "BIGINT NOT NULL DEFAULT 0",
     )
