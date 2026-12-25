@@ -57,9 +57,12 @@ impl<'a> Target<'a> {
             for certificate in tunnel_pki::certificates(trust)? {
                 roots.add(certificate)?;
             }
-            let tls = ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let tls = ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
             Some(TlsConnector::from(Arc::new(tls)))
         } else {
             None

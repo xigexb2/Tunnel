@@ -28,11 +28,15 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_IP_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
 
 static TLS: LazyLock<TlsConnector> = LazyLock::new(|| {
-    let config = ClientConfig::builder()
-        .with_root_certificates(RootCertStore::from_iter(
-            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-        ))
-        .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("默认 TLS 协议版本无效")
+    .with_root_certificates(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ))
+    .with_no_client_auth();
     TlsConnector::from(Arc::new(config))
 });
 

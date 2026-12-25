@@ -33,9 +33,12 @@ impl Destination {
                 roots.add(cert)?;
             }
         }
-        let tls = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let mut private_addresses: HashMap<String, Vec<IpAddr>> = HashMap::new();
         if let Ok(setting) = env::var("TUNNEL_NOTIFICATION_PRIVATE_HOSTS") {
             ensure!(setting.len() <= 4096, "通知私网目标配置超限");
