@@ -11,28 +11,19 @@ use axum::{
     extract::{Path, State as AppState},
     http::{HeaderMap, Method, StatusCode},
 };
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
-use tunnel_storage::BindingChange;
+use tunnel_storage::{BindingChange, SecurityBindingSpec};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BindInput {
-    #[serde(deserialize_with = "Option::deserialize")]
-    group_id: Option<String>,
-    #[serde(default, deserialize_with = "present_group")]
-    previous_group_id: Option<Option<String>>,
-    previous_group_revision: Option<String>,
-    group_revision: Option<String>,
-}
-
-fn present_group<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
-    // 显式 null 用于确认原来没有绑定，字段缺失表示未提供前置条件。
-    Option::deserialize(value).map(Some)
+    #[serde(default)]
+    bindings: Vec<SecurityBindingSpec>,
 }
 
 pub(super) async fn bind_mapping(
@@ -60,7 +51,7 @@ pub(super) async fn bind_mapping(
         {
             return Err(ApiError(StatusCode::NOT_FOUND, "映射不存在"));
         }
-        apply_binding(&state, &native, owner, path, input).await
+        apply_binding(&state, &native, owner, path, input.bindings).await
     })
     .await
     .map_err(failure)?
@@ -94,7 +85,65 @@ pub(crate) async fn bind_public(
             .await
             .map_err(failure)?
             .ok_or(ApiError(StatusCode::NOT_FOUND, "公网路由不存在"))?;
-        apply_binding(&state, &native, owner, route.runtime_path(), input).await
+        apply_binding(&state, &native, owner, route.runtime_path(), input.bindings).await
+    })
+    .await
+    .map_err(failure)?
+}
+
+/// 在客户端资源页面维护客户端安全组关联。
+pub(super) async fn bind_client(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<BindInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            "/api/v1/clients/{id}/security-group",
+            &Method::PUT,
+        )
+        .await?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        validate_bindings(&input.bindings)?;
+        let result = state
+            .db
+            .replace_security_client_bindings(&account.username, &id, &input.bindings)
+            .await
+            .map_err(failure)?;
+        match result {
+            BindingChange::GroupMissing => {
+                Err(ApiError(StatusCode::NOT_FOUND, "客户端或安全组不存在"))
+            }
+            BindingChange::GroupDisabled => Err(ApiError(
+                StatusCode::CONFLICT,
+                "安全组已停用，请选择启用的安全组",
+            )),
+            BindingChange::Conflict => Err(ApiError(
+                StatusCode::CONFLICT,
+                "安全组绑定已变更或未确认，请刷新后重试",
+            )),
+            BindingChange::Applied(_) => {
+                let paths = state
+                    .db
+                    .security_client_paths(&account.username, &id)
+                    .await
+                    .map_err(failure)?;
+                refresh_paths(&state, &native, &account.username, &paths).await?;
+                Ok(Json(json!({"client_id": id, "bindings": input.bindings})))
+            }
+            BindingChange::Unchanged => {
+                Ok(Json(json!({"client_id": id, "bindings": input.bindings})))
+            }
+        }
     })
     .await
     .map_err(failure)?
@@ -105,18 +154,12 @@ async fn apply_binding(
     native: &NativeIngress,
     owner: &str,
     path: String,
-    input: BindInput,
+    bindings: Vec<SecurityBindingSpec>,
 ) -> Api {
+    validate_bindings(&bindings)?;
     let result = state
         .db
-        .update_security_binding(
-            owner,
-            &path,
-            input.group_id.as_deref(),
-            input.previous_group_id.as_ref().map(Option::as_deref),
-            input.previous_group_revision.as_deref(),
-            input.group_revision.as_deref(),
-        )
+        .replace_entity_security_bindings(owner, &path, &bindings)
         .await
         .map_err(failure)?;
     match result {
@@ -129,10 +172,49 @@ async fn apply_binding(
             StatusCode::CONFLICT,
             "安全组绑定已变更或未确认，请刷新后重试",
         )),
-        BindingChange::Unchanged => Ok(Json(json!({ "group_id": input.group_id }))),
-        BindingChange::Applied(access) => {
-            native.refresh_access(state, owner, &[path], access).await;
-            Ok(Json(json!({ "group_id": input.group_id })))
+        BindingChange::Unchanged => Ok(Json(json!({ "path": path, "bindings": bindings }))),
+        BindingChange::Applied(_) => {
+            refresh_paths(state, native, owner, &[path.clone()]).await?;
+            Ok(Json(json!({ "path": path, "bindings": bindings })))
         }
     }
+}
+
+fn validate_bindings(bindings: &[SecurityBindingSpec]) -> Result<(), ApiError> {
+    if bindings.len() > 256 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "安全组绑定数量不能超过 256",
+        ));
+    }
+    let mut groups = HashSet::with_capacity(bindings.len());
+    let mut orders = HashSet::with_capacity(bindings.len());
+    for binding in bindings {
+        if binding.bind_order < 0
+            || !groups.insert(binding.group_id.as_str())
+            || !orders.insert(binding.bind_order)
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "安全组绑定必须使用不重复的安全组和顺序值",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 重新按当前全局、客户端和路径优先级计算运行时准入策略。
+async fn refresh_paths(
+    state: &State,
+    native: &NativeIngress,
+    owner: &str,
+    paths: &[String],
+) -> Result<(), ApiError> {
+    for path in paths {
+        let access = state.db.route_access(owner, path).await.map_err(failure)?;
+        native
+            .refresh_access(state, owner, std::slice::from_ref(path), access)
+            .await;
+    }
+    Ok(())
 }

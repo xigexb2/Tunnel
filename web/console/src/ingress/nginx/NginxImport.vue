@@ -42,7 +42,7 @@ const maxSize = MAX_NGINX_BYTES / 1024
 const large = computed(() => size.value > MAX_NGINX_BYTES)
 const sizeHint = '配置不能超过 ' + maxSize + ' KiB'
 const privateKey = /-----BEGIN [^-\r\n]*PRIVATE KEY-----/i
-const keyHint = '配置包含私钥，请移除私钥后再导入。入口证书请在「域名与证书」中管理。'
+const keyHint = '配置包含私钥，请移除私钥后再导入。入口证书请在「证书资源」中管理。'
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
 
@@ -137,7 +137,7 @@ function apply() {
   <details ref="section" class="proxy-import">
     <summary>导入配置 <span>Nginx / Pingora YAML</span></summary>
     <div class="panel" :aria-busy="busy">
-      <p :id="id + '-hint'">配置仅在浏览器中解析，最大 {{ maxSize }} KiB。请勿粘贴私钥，入口证书在「域名与证书」中管理。</p>
+      <p :id="id + '-hint'">配置仅在浏览器中解析，最大 {{ maxSize }} KiB。请勿粘贴私钥，入口证书在「证书资源」中管理。</p>
       <div class="tools">
         <label :for="id + '-format'">配置格式</label>
         <a-select :id="id + '-format'" v-model:value="format" :options="formats" :disabled="blocked" />

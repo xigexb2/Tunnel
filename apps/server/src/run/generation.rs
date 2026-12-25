@@ -234,7 +234,7 @@ pub(super) async fn run(
     )
     .await?;
     if let Some(native_kcp) = native_kcp {
-        relay_listeners.attach_shared_kcp(native_kcp)?;
+        relay_listeners.attach_shared_kcp(native_kcp, kcp_relay.port())?;
     }
     let control_routes =
         ingress::ControlRoutes::new(frp_listener.as_ref(), neutrino_listener.as_ref());
@@ -297,8 +297,9 @@ pub(super) async fn run(
         gateway::run_mqtt(mqtt_registrations, state.clone(), rx.clone(), hooks.clone()).fuse()
     );
     let compat_shutdown = tokio_util::sync::CancellationToken::new();
-    let mut frp_run =
-        std::pin::pin!(compatibility::run_frp(frp_listener, compat_shutdown.clone()).fuse());
+    let mut frp_run = std::pin::pin!(
+        compatibility::run_frp(frp_listener, state.clone(), compat_shutdown.clone()).fuse()
+    );
     let mut neutrino_run = std::pin::pin!(
         compatibility::run_neutrino(
             neutrino_listener,
@@ -312,6 +313,7 @@ pub(super) async fn run(
     let mut management_run = std::pin::pin!(
         management
             .run(
+                state.clone(),
                 management_router,
                 enrollment_router,
                 management_shutdown.clone(),

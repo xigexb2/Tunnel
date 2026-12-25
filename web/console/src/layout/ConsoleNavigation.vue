@@ -11,9 +11,10 @@ const groups = [
   ] },
   { title: '客户端', icon: 'devices', items: [
     ['clients', '列表', 'devices'],
+    ['ddns', '动态 DNS', 'globe'],
   ] },
   { title: '资源', icon: 'resources', items: [
-    ['mappings', '穿透映射', 'mapping'], ['public', '域名与证书', 'globe'], ['rotation', '证书轮换', 'certificate'],
+    ['mappings', '穿透映射', 'mapping'], ['public', '域名管理', 'globe'], ['certificates', '证书资源', 'certificate'], ['rotation', '证书轮换', 'certificate'],
     ['ports', '端口资源', 'ports'], ['mqttRelays', '中继 MQTT', 'protocols'], ['targetPresets', '常用目标', 'mapping'], ['protocols', '协议目录', 'protocols'],
   ] },
   { title: '通知', icon: 'bell', items: [

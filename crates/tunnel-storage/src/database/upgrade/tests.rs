@@ -2,7 +2,7 @@ use super::{
     Backend, LEGACY_SOURCE_LABEL, LEGACY_SOURCES, V001_SIGNATURE, V004_SIGNATURE,
     V004_SOURCE_LABEL, V005_SIGNATURE, V005_SOURCE_LABEL, format, legacy_source, migration_for,
     migration_for_state, mysql_pending_signature, pending_migration, pending_source_signature,
-    supported,
+    supported, v007,
 };
 
 #[test]
@@ -11,6 +11,23 @@ fn all_supported_legacy_aliases_use_the_same_migration() {
         assert_eq!(legacy_source(signature), Some(LEGACY_SOURCE_LABEL));
         assert!(migration_for(signature).is_some());
     }
+}
+
+#[test]
+fn v007_changed_tables_keep_legacy_validation_metadata() {
+    for table in [
+        "clients",
+        "account_routes",
+        "native_routes",
+        "ingress_security_groups",
+        "ingress_security_bindings",
+    ] {
+        assert!(v007::changed_table(table));
+        assert!(v007::legacy_definition(table).is_some());
+    }
+    assert!(v007::changed_table("ingress_security_client_bindings"));
+    assert!(v007::legacy_definition("ingress_security_client_bindings").is_none());
+    assert!(!v007::changed_table("accounts"));
 }
 
 #[test]

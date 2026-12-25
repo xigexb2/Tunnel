@@ -77,7 +77,7 @@ async function save() {
     if (kind === 'wss') {
       domains.value = await getPublicDomains()
       if (!domainOptions.value.some(option => option.value === host && !option.disabled)) {
-        error.value = 'WSS 需要当前有效的域名证书，请先在「域名与证书」中签发或上传。'
+        error.value = 'WSS 需要当前有效的域名证书，请先在「证书资源」中签发或上传，并在「域名管理」中完成关联。'
         return
       }
     }
@@ -117,7 +117,7 @@ async function save() {
         </a-form-item>
       </div>
       <a-form-item label="域名" html-for="route-ingress-domain" required
-        :extra="draft.kind === 'wss' ? 'WSS 域名须在域名与证书页面上传有效证书。' : undefined">
+        :extra="draft.kind === 'wss' ? 'WSS 域名须在证书资源中上传有效证书，并在域名管理中完成关联。' : undefined">
         <a-input v-if="locked" id="route-ingress-domain" :value="draft.host" disabled />
         <a-select v-else id="route-ingress-domain" v-model:value="draft.host" :options="domainOptions" :loading="loading" :disabled="busy"
           show-search option-filter-prop="label" placeholder="选择已登记域名" not-found-content="当前账号暂无已登记域名" />

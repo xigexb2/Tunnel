@@ -102,7 +102,7 @@ function configureDomain() {
     return
   }
   Modal.confirm({
-    title: '前往域名与证书？', content: '当前路由的修改尚未保存。', centered: true,
+    title: '前往域名管理？', content: '当前路由的修改尚未保存。', centered: true,
     okText: '舍弃修改并前往', cancelText: '继续编辑', maskClosable: false, autoFocusButton: 'cancel',
     onOk: () => emit('domains'),
   })
@@ -235,7 +235,7 @@ function submit(preview = false) {
         <template v-if="draft.kind === 'http' && draft.webTls" #extra>
           <div class="domain-certificate">
             <span>{{ certificateStatus }}</span>
-            <a-button type="link" size="small" :disabled="busy" @click="configureDomain">域名与证书</a-button>
+            <a-button type="link" size="small" :disabled="busy" @click="configureDomain">域名管理</a-button>
           </div>
         </template>
       </a-form-item>

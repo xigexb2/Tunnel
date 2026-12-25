@@ -8,8 +8,9 @@ pub use ports::{
     PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
 };
 pub use security::{
-    AccessAction, AccessPolicy, BindingChange, SecurityChange, SecurityGroup, SecurityGroupImpact,
-    SecurityGroupInput, SecurityProtocol, SecurityRule,
+    AccessAction, AccessPolicy, AccessPolicySet, BindingChange, GlobalSecurityPolicy,
+    SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact, SecurityGroupInput,
+    SecurityProtocol, SecurityRule,
 };
 
 pub(super) const RESOURCE_SCHEMA: &str = r#"
@@ -25,13 +26,21 @@ CREATE TABLE IF NOT EXISTS ingress_port_policy (
     id BIGINT PRIMARY KEY CHECK(id=1), pool_required BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ingress_security_groups (
-    owner VARCHAR(40) NOT NULL, id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL,
-    description VARCHAR(360) NOT NULL, enabled BIGINT NOT NULL, default_action VARCHAR(5) NOT NULL,
-    rules TEXT NOT NULL, PRIMARY KEY(owner,id), UNIQUE(owner,name),
-    FOREIGN KEY(owner) REFERENCES accounts(username)
+    owner VARCHAR(40), id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL,
+    description VARCHAR(360) NOT NULL, enabled BIGINT NOT NULL, global_enabled BIGINT NOT NULL DEFAULT 0,
+    global_order BIGINT NOT NULL DEFAULT 0, global_forced BIGINT NOT NULL DEFAULT 0,
+    default_action VARCHAR(5) NOT NULL,
+    rules TEXT NOT NULL, PRIMARY KEY(id)
 );
 CREATE TABLE IF NOT EXISTS ingress_security_bindings (
     owner VARCHAR(40) NOT NULL, path VARCHAR(128) NOT NULL, group_id VARCHAR(36) NOT NULL,
-    PRIMARY KEY(owner,path), FOREIGN KEY(owner,group_id) REFERENCES ingress_security_groups(owner,id)
+    bind_order BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY(owner,path,group_id), UNIQUE(owner,path,bind_order), FOREIGN KEY(group_id) REFERENCES ingress_security_groups(id)
+);
+CREATE TABLE IF NOT EXISTS ingress_security_client_bindings (
+    owner VARCHAR(40) NOT NULL, client_id VARCHAR(36) NOT NULL, group_id VARCHAR(36) NOT NULL,
+    bind_order BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY(owner,client_id,group_id), UNIQUE(owner,client_id,bind_order), FOREIGN KEY(client_id) REFERENCES clients(id),
+    FOREIGN KEY(group_id) REFERENCES ingress_security_groups(id)
 );
 "#;

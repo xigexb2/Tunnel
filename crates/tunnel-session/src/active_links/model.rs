@@ -67,6 +67,9 @@ pub struct ActiveLinkSnapshot {
 /// 先按账号隔离，再按页面选定的映射路径、类型和搜索词过滤
 pub struct ActiveLinkFilter<'a> {
     pub path: Option<&'a str>,
+    pub client: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub visitor: Option<&'a str>,
     pub kind: Option<ActiveLinkKind>,
     pub keyword: &'a str,
     pub include_public: bool,
@@ -77,6 +80,9 @@ impl Default for ActiveLinkFilter<'_> {
     fn default() -> Self {
         Self {
             path: None,
+            client: None,
+            provider: None,
+            visitor: None,
             kind: None,
             keyword: "",
             include_public: true,

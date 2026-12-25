@@ -9,6 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
@@ -26,7 +27,8 @@ struct CertificateInput {
     name: String,
     owner: String,
     source: String,
-    domain_hosts: Vec<String>,
+    #[serde(default = "default_enabled")]
+    enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -34,7 +36,8 @@ struct CertificateInput {
 struct CertificateUpdateInput {
     name: String,
     source: String,
-    domain_hosts: Vec<String>,
+    #[serde(default = "default_enabled")]
+    enabled: bool,
     revision: i64,
 }
 
@@ -44,12 +47,31 @@ struct CertificateDeleteInput {
     ids: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssuanceInput {
+    provider: String,
+    enabled: bool,
+    email: String,
+    dns_provider: Option<String>,
+    credentials: Option<HashMap<String, String>>,
+    revision: i64,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/public-certificates", get(list).post(create))
         .route(
             "/api/v1/public-certificates/{id}",
             put(update).delete(remove),
+        )
+        .route(
+            "/api/v1/public-certificates/{id}/issuance",
+            get(read_issuance).put(save_issuance),
         )
         .route("/api/v1/public-certificates/delete", post(remove_batch))
         .route(
@@ -64,6 +86,144 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
     Ok(Json(
         json!({"items": state.db.public_certificate_resources(owner).await.map_err(failure)?}),
     ))
+}
+
+async fn read_issuance(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    let owner = (account.role != "admin").then_some(account.username.as_str());
+    let resource = state
+        .db
+        .public_certificate_resources(owner)
+        .await
+        .map_err(failure)?
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "证书资源不存在"))?;
+    let config = state
+        .db
+        .public_certificate_issuance(&id, &resource.owner)
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!({ "config": config })))
+}
+
+async fn save_issuance(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<IssuanceInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let owner = (account.role != "admin").then_some(account.username.as_str());
+    let resource = state
+        .db
+        .public_certificate_resources(owner)
+        .await
+        .map_err(failure)?
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "证书资源不存在"))?;
+    let provider = input.provider.trim().to_ascii_lowercase();
+    let credentials_input = input.credentials;
+    let dns_provider = input
+        .dns_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if provider == "http01" && dns_provider.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "HTTP-01 不需要 DNS 服务商",
+        ));
+    }
+    if provider == "dns01" && dns_provider.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "DNS-01 需要指定 DNS 服务商",
+        ));
+    }
+    let existing_issuance = state
+        .db
+        .public_certificate_issuance(&id, &resource.owner)
+        .await
+        .map_err(failure)?;
+    if provider == "dns01"
+        && credentials_input.is_none()
+        && existing_issuance
+            .as_ref()
+            .is_some_and(|config| config.dns_provider.as_deref() != dns_provider)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "更换 DNS 服务商时必须重新填写凭据",
+        ));
+    }
+    let sealed_credentials = match (provider.as_str(), credentials_input) {
+        ("http01", Some(credentials)) if !credentials.is_empty() => {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "HTTP-01 不需要 DNS 凭据"));
+        }
+        ("http01", _) => Some(None),
+        ("dns01", Some(credentials)) => {
+            if credentials.is_empty() {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "DNS-01 凭据不能为空"));
+            }
+            let json = serde_json::to_string(&credentials).map_err(failure)?;
+            let cipher = state.domain_key_cipher.as_ref().ok_or(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "服务端未启用签发凭据保护",
+            ))?;
+            Some(Some(
+                cipher
+                    .seal_public_certificate_issuance_credentials(&resource.owner, &id, &json)
+                    .map_err(failure)?,
+            ))
+        }
+        ("dns01", None) => None,
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "签发验证方式无效")),
+    };
+    let sealed_credentials_ref = match &sealed_credentials {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(value)) => Some(Some(value.as_str())),
+    };
+    let _guard = state.mapping_gate.write().await;
+    if !state
+        .db
+        .save_public_certificate_issuance(
+            &id,
+            &resource.owner,
+            &provider,
+            input.enabled,
+            input.email.trim(),
+            dns_provider,
+            sealed_credentials_ref,
+            input.revision,
+        )
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "签发配置版本已变化，请刷新后重试",
+        ));
+    }
+    state.history.operation(
+        &account.username,
+        &id,
+        "update",
+        "public_certificate_issuance",
+    );
+    let config = state
+        .db
+        .public_certificate_issuance(&id, &resource.owner)
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!({ "config": config })))
 }
 
 async fn create(
@@ -85,7 +245,7 @@ async fn create(
             &input.owner,
             input.name.trim(),
             input.source.trim(),
-            &input.domain_hosts,
+            input.enabled,
         )
         .await
         .map_err(failure)?
@@ -140,7 +300,7 @@ async fn update(
             &resource.owner,
             input.name.trim(),
             input.source.trim(),
-            &input.domain_hosts,
+            input.enabled,
             input.revision,
         )
         .await

@@ -7,7 +7,9 @@ const paths = {
   monitoring: '/console/monitoring',
   mappings: '/console/mappings',
   public: '/console/public',
+  certificates: '/console/certificates',
   clients: '/console/clients',
+  ddns: '/console/ddns',
   rotation: '/console/rotation',
   ports: '/console/ports',
   targetPresets: '/console/target-presets',
@@ -34,11 +36,11 @@ export type ConsolePanel = keyof typeof paths
 /** 管理页面标题，与导航路由逐项对应。 */
 export const consoleTitles: Record<ConsolePanel, string> = {
   overview: '运行概览', monitoring: '运维监控',
-  mappings: '穿透映射', clients: '客户端列表', accounts: '账号与权限',
+  mappings: '穿透映射', clients: '客户端列表', ddns: '动态 DNS', accounts: '账号与权限',
   diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
   targetPresets: '常用目标',
   protocols: '协议目录',
-  public: '域名与证书',
+  public: '域名管理', certificates: '证书资源',
   traffic: '历史流量', activity: '连接活动', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',
   rotation: '证书轮换',
   notifications: '通知渠道', notificationTemplates: '通知模板',

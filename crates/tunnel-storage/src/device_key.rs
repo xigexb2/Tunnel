@@ -100,11 +100,12 @@ impl Database {
         sealed: &str,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("INSERT INTO clients (id,label) VALUES(?,?)"),
-            ))
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                "INSERT INTO clients (id,label,note,apply_global_security_group) VALUES(?,?,?,1)",
+            )))
             .bind(device)
             .bind(label)
+            .bind("")
             .execute(&mut *connection)
             .await?;
             sqlx::query(sqlx::AssertSqlSafe(
@@ -202,7 +203,7 @@ async fn certificate_device(
 ) -> Result<Option<(Client, i64)>> {
     // 轮换状态由设备目录单独读取。
     let query = format!(
-        "SELECT d.id,d.label,t.state_value AS client_type,NULL AS rotate,c.expires,
+        "SELECT d.id,d.label,d.note,t.state_value AS client_type,NULL AS rotate,c.expires,
          COALESCE(m.profile_id,'') AS mqtt_profile,COALESCE(m.authentication,'') AS mqtt_authentication
          FROM clients d {} JOIN certificates c ON c.device=d.id
          LEFT JOIN device_identities i ON i.device=d.id LEFT JOIN client_mqtt_access m ON m.client_id=d.id

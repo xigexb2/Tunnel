@@ -55,7 +55,7 @@ function selectAll(checked: boolean) {
 </script>
 
 <template>
-  <section class="table-panel" aria-label="域名与证书列表">
+  <section class="table-panel" aria-label="域名列表">
     <div class="tools">
       <a-input-search v-model:value="keyword" aria-label="搜索域名" placeholder="搜索域名、账号或证书" allow-clear />
       <a-select v-model:value="certificateFilter" aria-label="按证书状态筛选" placeholder="全部证书状态" :options="stateOptions" allow-clear />

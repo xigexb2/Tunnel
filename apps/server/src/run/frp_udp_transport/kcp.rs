@@ -17,6 +17,9 @@ use tokio::{
     sync::{Semaphore, mpsc},
     task::{AbortHandle, JoinSet},
 };
+use tunnel_gateway::global_security_allows;
+use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 
 /// 监听套接字同时服务的 FRP 对端上限。
 const MAX_PEERS: usize = 256;
@@ -78,6 +81,7 @@ impl FrpKcpListener {
     /// 按来源地址分发数据报。退出时同时取消全部连接任务。
     pub(in super::super) async fn run(
         self,
+        state: Arc<State>,
         transport: Transport,
         streams: mpsc::Sender<AcceptedStream>,
     ) -> Result<()> {
@@ -121,6 +125,18 @@ impl FrpKcpListener {
                     };
                     let key = (peer, raw);
                     let active = peers.get(&key);
+                    if active.is_none()
+                        && !global_security_allows(
+                            &state,
+                            peer.ip(),
+                            SecurityProtocol::Udp,
+                            socket.local_addr()?.port(),
+                        )
+                        .await?
+                    {
+                        tracing::debug!(source = %peer, "全局安全组拒绝 FRP KCP 入口连接");
+                        continue;
+                    }
                     let previous = active.map(|active| active.conversation);
                     let Some(conv) = opening_conversation(datagram, previous, raw) else {
                         // 拥塞时丢弃当前 UDP 报文，由对端 KCP 恢复，避免阻塞其他对端。

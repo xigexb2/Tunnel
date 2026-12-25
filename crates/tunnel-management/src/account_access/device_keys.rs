@@ -40,8 +40,21 @@ pub(crate) const KEY_PATH: &str = "/api/v1/clients/{id}/key";
 pub(crate) struct ClientInput {
     label: String,
     #[serde(default)]
+    note: String,
+    #[serde(default)]
     client_type: ClientType,
     access: Option<ClientAccessInput>,
+}
+
+fn validate_note(note: &str) -> Result<&str, ApiError> {
+    let note = note.trim();
+    if note.len() > 360 || note.chars().any(char::is_control) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "客户端备注最多 360 字节，且不能包含控制字符",
+        ));
+    }
+    Ok(note)
 }
 
 #[derive(Deserialize)]
@@ -65,6 +78,7 @@ pub(crate) async fn create(
     Json(input): Json<ClientInput>,
 ) -> Api {
     write_guard(&headers)?;
+    let note = validate_note(&input.note)?;
     let _guard = state.mapping_gate.read().await;
     role_permissions::authorize(&permissions, &state, &headers, CREATE_PATH, &Method::POST).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
@@ -95,6 +109,17 @@ pub(crate) async fn create(
             .create_keyed_client(&cipher, &owner.username, &input.label, input.client_type)
             .await
             .map_err(issue_failure)?;
+        if !note.is_empty() {
+            state
+                .db
+                .update_client_note(
+                    &owner.username,
+                    Uuid::parse_str(&id).map_err(failure)?,
+                    note,
+                )
+                .await
+                .map_err(failure)?;
+        }
         return Ok(Json(json!({"id": id})));
     }
     let access = match input.access {
@@ -137,6 +162,17 @@ pub(crate) async fn create(
                 issue_failure(error)
             }
         })?;
+    if !note.is_empty() {
+        state
+            .db
+            .update_client_note(
+                &owner.username,
+                Uuid::parse_str(&id).map_err(failure)?,
+                note,
+            )
+            .await
+            .map_err(failure)?;
+    }
     Ok(Json(json!({"id": id})))
 }
 
@@ -166,6 +202,10 @@ pub(crate) async fn reveal(
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClientNameInput {
     label: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    apply_global_security_group: Option<bool>,
 }
 
 /// 修改当前账号所属客户端的显示名称
@@ -181,6 +221,12 @@ pub(crate) async fn rename(
     if label.is_empty() || label.len() > 120 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "客户端名称无效"));
     }
+    let note = input
+        .note
+        .as_deref()
+        .map(validate_note)
+        .transpose()?
+        .unwrap_or("");
     let _guard = state.mapping_gate.read().await;
     role_permissions::authorize(&permissions, &state, &headers, CLIENT_PATH, &Method::PATCH)
         .await?;
@@ -193,6 +239,26 @@ pub(crate) async fn rename(
         .map_err(failure)?
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+    }
+    if input.note.is_some() {
+        if !state
+            .db
+            .update_client_note(&owner.username, device, note)
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+        }
+    }
+    if let Some(apply) = input.apply_global_security_group {
+        if !state
+            .db
+            .update_client_global_security(&owner.username, device, apply)
+            .await
+            .map_err(failure)?
+        {
+            return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+        }
     }
     Ok(Json(json!({"updated": true})))
 }

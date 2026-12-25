@@ -4,7 +4,6 @@ type Updates = {
   snapshot: (value: ConsoleSnapshot) => void
   current: () => void
   refresh: () => Promise<void>
-  refreshMetadata: () => Promise<void>
   refreshReady: () => boolean
   snapshotRevision: () => number
 }
@@ -72,15 +71,8 @@ export function followConsoleEvents(signal: AbortSignal, updates: Updates) {
     retry = Math.min(retry * 2, 12_000)
   }
 
-  const metadata = setInterval(() => {
-    if (updates.refreshReady()) {
-      const refresh = live ? updates.refreshMetadata() : updates.refresh()
-      void refresh.catch(() => undefined)
-    }
-  }, 30_000)
   signal.addEventListener('abort', () => {
     clearTimeout(reconnect)
-    clearInterval(metadata)
   }, { once: true })
   void follow()
 }

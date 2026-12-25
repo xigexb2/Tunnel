@@ -71,9 +71,10 @@ pub use public_ingress::{
 };
 pub use public_ingress::{WebProxyError, WebProxyOptions, WebProxyRedirect};
 pub use resources::{
-    AccessAction, AccessPolicy, BindingChange, PortAvailability, PortGroup, PortGroupDeletion,
-    PortGroupInput, PortPoolEntry, PortScope, SecurityChange, SecurityGroup, SecurityGroupImpact,
-    SecurityGroupInput, SecurityProtocol, SecurityRule,
+    AccessAction, AccessPolicy, AccessPolicySet, BindingChange, GlobalSecurityPolicy,
+    PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
+    SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact, SecurityGroupInput,
+    SecurityProtocol, SecurityRule,
 };
 pub use visitor_operations::{
     VisitorAccess, VisitorConfigOperation, VisitorConfigWrite, VisitorDispatchOutcome, VisitorInput,
@@ -86,6 +87,10 @@ use std::{borrow::Cow, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
 use write_queue::WriteQueue;
+
+fn default_true() -> bool {
+    true
+}
 
 /// 数据库连接驱动及 SQL 方言，初始化后随存储句柄固定
 #[derive(Clone, Copy)]
@@ -176,6 +181,8 @@ impl Database {
 pub struct Client {
     pub id: String,
     pub label: String,
+    pub note: String,
+    pub apply_global_security_group: bool,
     pub client_type: ClientType,
     pub rotate: i64,
     #[serde(skip)]
@@ -189,6 +196,12 @@ pub struct Client {
 pub struct Mapping {
     pub path: String,
     pub label: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default = "default_true")]
+    pub apply_global_security_group: bool,
+    #[serde(default = "default_true")]
+    pub apply_client_security_group: bool,
     pub kind: String,
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,6 +255,7 @@ impl PartialEq for Mapping {
         // 工作代次只随运行快照走，业务字段比较仍面向实际配置内容。
         self.path == other.path
             && self.label == other.label
+            && self.note == other.note
             && self.kind == other.kind
             && self.provider == other.provider
             && self.port == other.port
@@ -286,9 +300,10 @@ impl Database {
         row: &Mapping,
     ) -> Result<Option<String>> {
         self.ensure_native_provider_in(tx, &row.provider).await?;
+        self.ensure_mapping_label_unique(tx, owner, row).await?;
         let statement = self.sql(
-            "INSERT INTO account_routes(owner,path,label,kind,provider,target,enabled)
-             SELECT ?,?,?,?,?,?,? FROM client_owners
+            "INSERT INTO account_routes(owner,path,label,note,kind,provider,target,enabled,apply_global_security_group,apply_client_security_group)
+             SELECT ?,?,?,?,?,?,?,?,?,? FROM client_owners
              WHERE client_id=? AND owner=?",
         );
         let result = native_transaction!(tx, connection, {
@@ -296,10 +311,13 @@ impl Database {
                 .bind(owner)
                 .bind(&row.path)
                 .bind(&row.label)
+                .bind(&row.note)
                 .bind(&row.kind)
                 .bind(&row.provider)
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
                 .bind(&row.provider)
                 .bind(owner)
                 .execute(connection)

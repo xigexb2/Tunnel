@@ -49,6 +49,8 @@ pub(super) async fn run(
             }
             super::install_new(session, backend).await?;
             super::proxy_protocol::run(session, backend).await?;
+            // MySQL 的 DDL 会隐式提交，结构扩展必须在业务事务开启前完成。
+            super::v007::migrate(session, backend).await?;
         }
         _ => bail!("服务端数据库升级连接与驱动不匹配"),
     }

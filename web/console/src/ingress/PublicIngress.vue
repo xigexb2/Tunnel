@@ -137,7 +137,7 @@ function saveRoute(config: PublicRouteConfig, password?: string) {
       domains.value = await getPublicDomains()
       const currentDomain = mine.value.find(item => item.host === config.host)
       if (!currentDomain?.certificate || currentDomain.certificate.expires_at * 1000 <= Date.now()) {
-        throw new Error('HTTPS 和 WSS 需要当前有效的域名证书，请先在「域名与证书」中签发或上传。')
+        throw new Error('HTTPS 和 WSS 需要当前有效的域名证书，请先在「证书资源」中签发或上传，并在「域名管理」中完成关联。')
       }
     }
     await savePublicRoute(config, password, current.value?.route)
@@ -208,7 +208,7 @@ onMounted(() => void run(refresh))
       </div>
       <p class="route-help">Web 反向代理按域名和路径转发 HTTP、HTTPS、WS 和 WSS，可与其他路由共用端口。</p>
       <a-alert v-if="loaded && canConfigure && !canCreateRoute" type="info" show-icon message="请先登记业务域名。">
-        <template #action><a-button size="small" @click="emit('domains')">域名与证书</a-button></template>
+        <template #action><a-button size="small" @click="emit('domains')">域名管理</a-button></template>
       </a-alert>
       <business-table :data="visibleRows" :loading="busy" stripe empty-text="没有符合条件的公网路由" :first-row="((page) - 1) * (pageSize)">
         <vxe-column title="名称" min-width="140"><template #default="{ row }">{{ row.route.config.label }}</template></vxe-column>

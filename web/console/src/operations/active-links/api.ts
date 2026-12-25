@@ -21,7 +21,7 @@ export type ActiveLink = {
   public_route?: boolean
 }
 
-export type ActiveLinkFilters = { page: number; page_size: number; keyword?: string; kind?: string }
+export type ActiveLinkFilters = { page: number; page_size: number; keyword?: string; kind?: string; path?: string; client?: string; provider?: string; visitor?: string }
 export type ActiveLinkPage = { items: ActiveLink[]; total: number; page: number; page_size: number; sampled_at: number }
 
 const resource = '/active-links'
@@ -31,6 +31,10 @@ export function listActiveLinks(filters: ActiveLinkFilters, signal: AbortSignal)
   const query = new URLSearchParams({ page: String(filters.page), page_size: String(filters.page_size) })
   if (filters.keyword) query.set('keyword', filters.keyword)
   if (filters.kind) query.set('kind', filters.kind)
+  if (filters.path) query.set('path', filters.path)
+  if (filters.client) query.set('client', filters.client)
+  if (filters.provider) query.set('provider', filters.provider)
+  if (filters.visitor) query.set('visitor', filters.visitor)
   return api<ActiveLinkPage>(resource + '?' + query, 'GET', undefined, signal)
 }
 

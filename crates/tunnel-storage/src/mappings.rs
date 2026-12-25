@@ -19,6 +19,40 @@ pub(crate) mod target;
 pub mod validation;
 
 impl Database {
+    pub(crate) async fn ensure_mapping_label_unique(
+        &self,
+        tx: &mut NativeTransaction,
+        owner: &str,
+        row: &Mapping,
+    ) -> Result<()> {
+        let provider = if row.provider == crate::SERVER_PROVIDER {
+            "server"
+        } else {
+            row.provider.as_str()
+        };
+        // 原生入口与访问者穿透共用同一客户端名称空间，避免同一客户端下出现无法区分的业务名称。
+        let query = "SELECT 1 FROM account_routes WHERE owner=? AND path<>? AND label=? AND COALESCE(provider,'server')=?
+                     UNION ALL
+                     SELECT 1 FROM native_routes WHERE owner=? AND path<>? AND label=? AND COALESCE(provider,'server')=?
+                     LIMIT 1";
+        let found = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(self.sql(query)))
+                .bind(owner)
+                .bind(&row.path)
+                .bind(&row.label)
+                .bind(provider)
+                .bind(owner)
+                .bind(&row.path)
+                .bind(&row.label)
+                .bind(provider)
+                .fetch_optional(connection)
+                .await?
+                .is_some()
+        });
+        ensure!(!found, "同一客户端下穿透业务名称不能重复");
+        Ok(())
+    }
+
     /// 创建原生监听映射，在同一事务保存端口占用与配置版本
     pub async fn create_native_mapping(&self, owner: &str, row: &Mapping) -> Result<()> {
         validate_mapping(row)?;
@@ -37,20 +71,24 @@ impl Database {
         row: &Mapping,
     ) -> Result<()> {
         self.verify_route_provider(tx, owner, row).await?;
+        self.ensure_mapping_label_unique(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
-            "INSERT INTO native_routes(owner,path,label,kind,provider,target,enabled,port,udp_responses,udp_timeout_ms)
-             VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO native_routes(owner,path,label,note,kind,provider,target,enabled,apply_global_security_group,apply_client_security_group,port,udp_responses,udp_timeout_ms)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(&row.path)
                 .bind(&row.label)
+                .bind(&row.note)
                 .bind(&row.kind)
                 .bind(provider::client_id(&row.provider))
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
                 .bind(i64::from(port))
                 .bind(
                     row.udp_policy
@@ -98,19 +136,23 @@ impl Database {
         row: &Mapping,
     ) -> Result<()> {
         self.verify_route_provider(tx, owner, row).await?;
+        self.ensure_mapping_label_unique(tx, owner, row).await?;
         self.check_native_health_in(tx, owner, row).await?;
         let port = row.port.ok_or_else(|| anyhow::anyhow!("缺少原生端口"))?;
         let statement = self.sql(
-            "UPDATE native_routes SET label=?,kind=?,provider=?,target=?,enabled=?,port=?,udp_responses=?,udp_timeout_ms=?
+            "UPDATE native_routes SET label=?,note=?,kind=?,provider=?,target=?,enabled=?,apply_global_security_group=?,apply_client_security_group=?,port=?,udp_responses=?,udp_timeout_ms=?
              WHERE owner=? AND path=?",
         );
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(&row.label)
+                .bind(&row.note)
                 .bind(&row.kind)
                 .bind(provider::client_id(&row.provider))
                 .bind(&row.target)
                 .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
                 .bind(i64::from(port))
                 .bind(
                     row.udp_policy
@@ -204,20 +246,24 @@ impl Database {
         row: &Mapping,
     ) -> Result<()> {
         self.ensure_native_provider_in(tx, &row.provider).await?;
+        self.ensure_mapping_label_unique(tx, owner, row).await?;
         self.lock_visitor_mapping(tx, owner, &row.path).await?;
         self.ensure_visitor_provider(tx, owner, row).await?;
         self.ensure_visitor_transport_change(tx, owner, row).await?;
         let result = native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "UPDATE account_routes SET label=?,kind=?,provider=?,target=?,enabled=? \
+                "UPDATE account_routes SET label=?,note=?,kind=?,provider=?,target=?,enabled=?,apply_global_security_group=?,apply_client_security_group=? \
              WHERE owner=? AND path=? \
              AND EXISTS(SELECT 1 FROM client_owners WHERE client_id=? AND owner=?)",
             )))
             .bind(&row.label)
+            .bind(&row.note)
             .bind(&row.kind)
             .bind(&row.provider)
             .bind(&row.target)
             .bind(i64::from(row.enabled))
+                .bind(i64::from(row.apply_global_security_group))
+                .bind(i64::from(row.apply_client_security_group))
             .bind(owner)
             .bind(&row.path)
             .bind(&row.provider)

@@ -34,6 +34,24 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"string","maxLength":512}),
         ),
+        parameter(
+            "client",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128,"description":"客户端作为提供端或访问端参与的链路"}),
+        ),
+        parameter(
+            "provider",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128}),
+        ),
+        parameter(
+            "visitor",
+            "query",
+            false,
+            json!({"type":"string","maxLength":128}),
+        ),
         parameter("kind", "query", false, kind.clone()),
     ];
     let id = [path_uuid("id")];
@@ -82,6 +100,14 @@ pub(super) fn register(document: &mut Value) {
         operation["security"] = json!([{"sessionCookie":[]}]);
     }
     document["paths"]["/active-links"] = json!({"get":list});
+    let mut events = Access::Read.operation(
+        "streamActiveLinks", "通过 SSE 推送当前账号的活动链路变化", &filters, None,
+        json!({"type":"string","description":"text/event-stream，事件名为 active_links，数据为活动链路分页快照"}),
+    );
+    events["responses"]["200"]["content"] =
+        json!({"text/event-stream":{"schema":{"type":"string"}}});
+    events["security"] = json!([{"sessionCookie":[]}]);
+    document["paths"]["/active-links/events"] = json!({"get":events});
     document["paths"]["/active-links/{id}"] = json!({"get":detail,"delete":disconnect});
     document["paths"]["/active-links/{id}/bandwidth"] = json!({"put":bandwidth});
 

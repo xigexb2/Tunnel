@@ -11,7 +11,7 @@ import ActiveLinkDetails from './ActiveLinkDetails.vue'
 import { listActiveLinks, type ActiveLink } from './api'
 import { isPublicLink, linkKind, linkKinds, linkSpeed, type LinkSample, type LinkSpeed } from './presentation'
 
-const props = defineProps<{ mappings: Mapping[]; deviceLabel: (id: string) => string }>()
+const props = defineProps<{ mappings: Mapping[]; deviceLabel: (id: string) => string; path?: string; client?: string; provider?: string; visitor?: string }>()
 const state = useConsole()
 const compact = useCompactContent()
 const list = ref<ActiveLink[]>([])
@@ -22,7 +22,6 @@ const size = ref(10)
 const draftKeyword = ref('')
 const keyword = ref('')
 const kind = ref<string>()
-const auto = ref(true)
 const loading = ref(false)
 const error = ref('')
 const details = ref<ActiveLink>()
@@ -34,13 +33,13 @@ const canManageLinks = computed(() => state.can('mappings.edit') || state.can('p
 const lifetime = new AbortController()
 let samples = new Map<string, LinkSample>()
 let request: AbortController | undefined
-let timer: number
+let events: EventSource | undefined
 
 const name = (link: ActiveLink) => labels.value.get(link.path) ?? (link.path || linkKind(link.kind))
 const canManage = (link: ActiveLink) => state.can(isPublicLink(link) ? 'public.manage' : 'mappings.edit')
 const hasOverride = (link: ActiveLink) => Boolean(link.bandwidth?.ingress || link.bandwidth?.egress)
 
-/** 轮询只刷新当前页，筛选和翻页会清除上一次快照并取消旧请求。 */
+/** 首次进入和筛选变化使用普通查询，后续数据由 SSE 推送更新。 */
 async function load(force = false) {
   if (request && !force) return
   request?.abort()
@@ -49,7 +48,8 @@ async function load(force = false) {
   const signal = AbortSignal.any([lifetime.signal, current.signal])
   if (force || !list.value.length) loading.value = true
   try {
-    const result = await listActiveLinks({ page: page.value, page_size: size.value, keyword: keyword.value, kind: kind.value }, signal)
+    const result = await listActiveLinks({ page: page.value, page_size: size.value, keyword: keyword.value, kind: kind.value,
+      path: props.path, client: props.client, provider: props.provider, visitor: props.visitor }, signal)
     if (signal.aborted) return
     const last = Math.max(1, Math.ceil(result.total / size.value))
     if (page.value > last) {
@@ -57,12 +57,7 @@ async function load(force = false) {
       samples.clear()
       return void load(true)
     }
-    const observed = result.sampled_at
-    rates.value = new Map(result.items.map(row => [row.id, linkSpeed(row, observed, samples.get(row.id))]))
-    samples = new Map(result.items.map(row => [row.id, { time: observed, up: row.bytes_up, down: row.bytes_down }]))
-    time.value = observed
-    total.value = result.total
-    list.value = result.items
+    applyPage(result)
     error.value = ''
   } catch (reason) {
     if (!signal.aborted) error.value = reason instanceof Error ? reason.message : '无法读取活动链路'
@@ -72,6 +67,35 @@ async function load(force = false) {
       loading.value = false
     }
   }
+}
+
+function applyPage(result: Awaited<ReturnType<typeof listActiveLinks>>) {
+  const observed = result.sampled_at
+  rates.value = new Map(result.items.map(row => [row.id, linkSpeed(row, observed, samples.get(row.id))]))
+  samples = new Map(result.items.map(row => [row.id, { time: observed, up: row.bytes_up, down: row.bytes_down }]))
+  time.value = observed
+  total.value = result.total
+  list.value = result.items
+}
+
+function queryString() {
+  const query = new URLSearchParams({ page: String(page.value), page_size: String(size.value) })
+  if (keyword.value) query.set('keyword', keyword.value)
+  if (kind.value) query.set('kind', kind.value)
+  if (props.path) query.set('path', props.path)
+  if (props.client) query.set('client', props.client)
+  if (props.provider) query.set('provider', props.provider)
+  if (props.visitor) query.set('visitor', props.visitor)
+  return query
+}
+
+function connectEvents() {
+  events?.close()
+  events = new EventSource('/api/v1/active-links/events?' + queryString())
+  events.addEventListener('active_links', event => {
+    try { applyPage(JSON.parse((event as MessageEvent).data)) } catch { error.value = '活动会话实时数据格式无效' }
+  })
+  events.onerror = () => { error.value = '活动会话实时连接中断，浏览器将自动重连' }
 }
 
 function search(value: string) {
@@ -86,6 +110,7 @@ function setPage(next: number, pageSize: number) {
   page.value = target
   samples.clear()
   void load(true)
+  connectEvents()
 }
 
 function operate(link: ActiveLink, mode: 'limit' | 'close') {
@@ -104,6 +129,7 @@ watch([keyword, kind], () => {
   page.value = 1
   samples.clear()
   void load(true)
+  connectEvents()
 })
 watch(() => operation.value && canManage(operation.value.link), allowed => {
   if (!allowed) operation.value = undefined
@@ -111,12 +137,12 @@ watch(() => operation.value && canManage(operation.value.link), allowed => {
 
 onMounted(() => {
   void load(true)
-  timer = window.setInterval(() => { if (auto.value && !document.hidden) void load() }, 3000)
+  connectEvents()
 })
 onBeforeUnmount(() => {
   lifetime.abort()
   request?.abort()
-  window.clearInterval(timer)
+  events?.close()
 })
 </script>
 
@@ -127,7 +153,7 @@ onBeforeUnmount(() => {
         allow-clear :maxlength="256" @search="search" />
       <a-select v-model:value="kind" aria-label="按协议筛选链路" placeholder="全部协议" :options="linkKinds" allow-clear />
       <a-button :loading="loading" @click="load(true)">刷新</a-button>
-      <a-checkbox v-model:checked="auto">自动刷新</a-checkbox>
+      <a-tag color="green">实时更新</a-tag>
       <span v-if="total || list.length" class="link-sampled">更新于 <RecordTime :seconds="time / 1000" /></span>
     </div>
     <a-alert v-if="error" :message="error" type="error" show-icon closable class="active-link-error" @close="error = ''" />

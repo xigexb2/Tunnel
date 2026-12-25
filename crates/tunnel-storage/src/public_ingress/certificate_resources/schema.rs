@@ -1,30 +1,15 @@
 //! 独立公网证书资源的数据库结构。
 
-use super::super::normalize_public_domain;
-use anyhow::{Result, ensure};
-use std::collections::HashSet;
-
-pub(super) fn normalize_certificate_hosts(hosts: &[String]) -> Result<Vec<String>> {
-    ensure!(
-        !hosts.is_empty() && hosts.len() <= 500,
-        "证书关联域名数量无效"
-    );
-    let mut unique = HashSet::with_capacity(hosts.len());
-    let mut normalized = Vec::with_capacity(hosts.len());
-    for host in hosts {
-        let host = normalize_public_domain(host)?;
-        ensure!(unique.insert(host.clone()), "证书关联域名不能重复");
-        normalized.push(host);
-    }
-    Ok(normalized)
-}
-
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_certificates (
     id VARCHAR(64) PRIMARY KEY, owner VARCHAR(40) NOT NULL,
     name VARCHAR(128) NOT NULL, source VARCHAR(24) NOT NULL,
+    enabled BIGINT NOT NULL DEFAULT 1,
     fingerprint VARCHAR(64), expires_at BIGINT, uploaded_at BIGINT,
     algorithm VARCHAR(16), status VARCHAR(16) NOT NULL, revision BIGINT NOT NULL DEFAULT 1,
+    issuance_provider VARCHAR(16), issuance_enabled BIGINT NOT NULL DEFAULT 0,
+    issuance_email VARCHAR(254), issuance_dns_provider VARCHAR(32),
+    issuance_sealed_credentials TEXT, issuance_revision BIGINT NOT NULL DEFAULT 0,
     FOREIGN KEY(owner) REFERENCES accounts(username)
 );
 CREATE TABLE IF NOT EXISTS public_certificate_domains (

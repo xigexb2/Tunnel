@@ -2,7 +2,7 @@
 
 use super::{
     Catalog, MaintenanceSession, MigrationStep, TARGET_NEW_TABLES, V004_NEW_TABLES,
-    V005_NEW_TABLES, V006_NEW_TABLES, format, indexes, table_definition,
+    V005_NEW_TABLES, V006_NEW_TABLES, format, indexes, table_definition, v007,
 };
 use crate::{Backend, database::runtime_state};
 use anyhow::{Context, Result, ensure};
@@ -28,8 +28,9 @@ pub(super) async fn validate(
         expected.insert(name);
         if target_new_tables(step).contains(&name) {
             added.push((name, ddl));
-        } else if matches!(step, MigrationStep::LegacyToCurrent)
-            && (name == POLICIES || ROUTES.contains(&name))
+        } else if v007::changed_table(name)
+            || (matches!(step, MigrationStep::LegacyToCurrent)
+                && (name == POLICIES || ROUTES.contains(&name)))
         {
             changed.insert(name, ddl);
         } else {
@@ -48,9 +49,13 @@ pub(super) async fn validate(
         validate_changed(&catalog, &changed, resume)?
     } else {
         // v0.0.4 已完成旧路由和 ACME 结构迁移，不允许再次执行历史变更。
-        ensure!(changed.is_empty(), "v0.0.4 源结构包含不应重复迁移的旧表");
+        ensure!(
+            changed.keys().all(|name| v007::changed_table(name)),
+            "v0.0.4 源结构包含不应重复迁移的旧表"
+        );
         resume
     };
+    validate_v007_changed(&catalog, &changed)?;
     for (name, ddl) in added {
         if !catalog.contains(name) {
             can_resume = false;
@@ -78,12 +83,34 @@ pub(super) async fn validate(
     Ok(())
 }
 
+fn validate_v007_changed(catalog: &Catalog, changed: &BTreeMap<&str, &str>) -> Result<()> {
+    for (name, ddl) in changed {
+        if !v007::changed_table(name) || *name == "ingress_security_client_bindings" {
+            continue;
+        }
+        if !catalog.contains(name) {
+            continue;
+        }
+        let legacy = v007::legacy_definition(name).context("缺少历史表定义")?;
+        let valid = catalog.validate(legacy, true).is_ok()
+            || v007::legacy_alternatives(name)
+                .iter()
+                .any(|candidate| catalog.validate(candidate, true).is_ok());
+        ensure!(
+            valid,
+            "升级源库表 {name} 结构与历史格式不匹配（当前目标: {ddl}）"
+        );
+    }
+    Ok(())
+}
+
 fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
     match step {
         MigrationStep::LegacyToCurrent => &TARGET_NEW_TABLES,
         MigrationStep::V004ToCurrent => V004_NEW_TABLES.as_slice(),
         MigrationStep::V005ToCurrent => V005_NEW_TABLES.as_slice(),
         MigrationStep::V006ToCurrent => V006_NEW_TABLES.as_slice(),
+        MigrationStep::V007ToCurrent => &[],
     }
 }
 

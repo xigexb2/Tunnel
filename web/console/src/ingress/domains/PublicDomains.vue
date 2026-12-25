@@ -9,6 +9,7 @@ import DomainCertificateDialog from './DomainCertificateDialog.vue'
 import AcmeSettingsDialog from './AcmeSettingsDialog.vue'
 import CertificateResourceEditor from '../certificates/CertificateResourceEditor.vue'
 import CertificateResourceList from '../certificates/CertificateResourceList.vue'
+import CertificateIssuanceEditor from '../certificates/CertificateIssuanceEditor.vue'
 import {
   getPublicCertificates, removePublicCertificates, savePublicCertificate, updatePublicCertificate,
   type PublicCertificate, type PublicCertificateWrite,
@@ -17,7 +18,7 @@ import {
   getPublicDomains, removePublicDomain, removePublicDomains, savePublicDomain, updatePublicDomain, type PublicDomain,
 } from '../public-api'
 
-const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean }>()
+const props = defineProps<{ account: Account; accounts: Account[]; canConfigure: boolean; view?: 'domains' | 'certificates' }>()
 const canManageDomains = computed(() => props.canConfigure && props.account.role === 'admin')
 const domains = ref<PublicDomain[]>([])
 const certificates = ref<PublicCertificate[]>([])
@@ -35,12 +36,21 @@ const settings = ref(false)
 const activeView = ref<'domains' | 'certificates'>('domains')
 const certificateEditorOpen = ref(false)
 const certificateEditor = ref<PublicCertificate>()
+const issuanceEditorOpen = ref(false)
+const issuanceEditor = ref<PublicCertificate>()
 const certificate = computed(() => domains.value.find(row => row.host === certificateHost.value))
 const otherHosts = computed(() => domains.value
   .filter(item => item.owner === certificate.value?.owner && item.host !== certificateHost.value)
   .map(item => item.host))
 const owners = computed(() => [...new Set([props.account.username, ...props.accounts.map(item => item.username)])]
   .map(username => ({ label: username, value: username })))
+const certificateOptions = computed(() => certificates.value
+  .filter(item => item.owner === editor.value?.owner)
+  .map(item => ({
+    value: item.id,
+    label: item.enabled ? item.name : `${item.name}（已禁用）`,
+    disabled: !item.enabled && item.id !== editor.value?.certificate_id,
+  })))
 
 const blockerLabels: Record<string, string> = {
   certificate_binding: '证书关联', certificate: '证书材料', certificate_history: '证书历史',
@@ -66,6 +76,7 @@ function certificateDeleteMessage(result: { deleted: number; blocked: Array<{ id
 }
 
 watch([() => props.account.username, revision], async (_, __, cleanup) => {
+  if (props.view === 'certificates' || (!props.view && activeView.value === 'certificates')) return
   const request = new AbortController()
   cleanup(() => request.abort())
   busy.value = true
@@ -80,7 +91,10 @@ watch([() => props.account.username, revision], async (_, __, cleanup) => {
   }
 }, { immediate: true })
 
-watch(() => props.account.username, () => void loadCertificates(), { immediate: true })
+watch([() => props.account.username, () => props.view, activeView], () => {
+  if (props.view === 'domains' || (!props.view && activeView.value === 'domains')) return
+  void loadCertificates()
+}, { immediate: true })
 watch([() => editor.value?.owner, certificates], ([owner]) => {
   if (!editor.value?.certificate_id || !owner) return
   const certificate = certificates.value.find(item => item.id === editor.value?.certificate_id)
@@ -241,7 +255,7 @@ function certificateChanged() {
 <template>
   <section class="public-domains">
     <a-alert v-if="error" type="error" show-icon :message="error" />
-    <a-tabs v-model:active-key="activeView">
+    <a-tabs v-if="!props.view" v-model:active-key="activeView">
       <a-tab-pane key="domains" tab="域名">
         <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
           @add="edit()" @edit="edit" @remove="remove" @remove-many="removeMany" @refresh="revision += 1" @certificate="certificateHost = $event.host">
@@ -254,9 +268,21 @@ function certificateChanged() {
         <a-alert v-if="certificateError" type="error" show-icon :message="certificateError" />
         <CertificateResourceList :certificates="certificates" :busy="certificateBusy" :can-manage="canManageDomains"
           @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
-          @edit="certificateEditorOpen = true; certificateEditor = $event" @remove="removeCertificates" />
+          @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
       </a-tab-pane>
     </a-tabs>
+    <template v-else-if="props.view === 'domains'">
+      <PublicDomainList :domains="domains" :busy="busy || writing" :can-manage-domains="canManageDomains"
+        @add="edit()" @edit="edit" @remove="remove" @remove-many="removeMany" @refresh="revision += 1" @certificate="certificateHost = $event.host">
+        <template #settings><a-button v-if="canManageDomains" :disabled="busy || writing" @click="settings = true">全局签发设置</a-button></template>
+      </PublicDomainList>
+    </template>
+    <template v-else>
+      <a-alert v-if="certificateError" type="error" show-icon :message="certificateError" />
+      <CertificateResourceList :certificates="certificates" :busy="certificateBusy" :can-manage="canManageDomains"
+        @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
+        @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
+    </template>
     <AcmeSettingsDialog v-if="canManageDomains && settings" @close="settings = false" />
     <BusinessDrawer v-if="canManageDomains && editor" :title="editor.previous ? '编辑域名' : '添加域名'" :width="520" :busy="writing"
       :dirty="editor.host.trim().toLowerCase() !== (editor.previous?.host ?? '') || editor.owner !== (editor.previous?.owner ?? account.username) || editor.certificate_id !== (editor.previous?.certificate_id ?? null)"
@@ -272,7 +298,7 @@ function certificateChanged() {
         </a-form-item>
         <a-form-item label="关联证书" html-for="public-domain-certificate">
           <a-select id="public-domain-certificate" v-model:value="editor.certificate_id" allow-clear show-search option-filter-prop="label"
-            :options="certificates.filter(item => item.owner === editor?.owner).map(item => ({ value: item.id, label: item.name }))"
+            :options="certificateOptions"
             :disabled="writing || !certificates.length" placeholder="可选，保存后关联证书" />
           <template #extra>{{ certificates.length ? '只显示当前账号下的证书资源。' : '暂无可关联的证书资源，请先创建证书。' }}</template>
         </a-form-item>
@@ -284,8 +310,13 @@ function certificateChanged() {
     </BusinessDrawer>
     <BusinessDrawer v-if="canManageDomains && certificateEditorOpen" :title="certificateEditor ? '编辑证书资源' : '新建证书资源'" :width="560"
       :busy="certificateBusy" :dirty="false" @close="certificateEditorOpen = false; certificateEditor = undefined">
-      <CertificateResourceEditor :certificate="certificateEditor" :domains="domains" :accounts="accounts" :account="account"
+      <CertificateResourceEditor :certificate="certificateEditor" :accounts="accounts" :account="account"
         :busy="certificateBusy" @save="saveCertificate" @cancel="certificateEditorOpen = false; certificateEditor = undefined" />
+    </BusinessDrawer>
+    <BusinessDrawer v-if="canManageDomains && issuanceEditorOpen && issuanceEditor" title="证书签发配置" :description="issuanceEditor.name" :width="620"
+      :busy="certificateBusy" :dirty="false" @close="issuanceEditorOpen = false; issuanceEditor = undefined">
+      <CertificateIssuanceEditor :certificate="issuanceEditor" :busy="certificateBusy"
+        @close="issuanceEditorOpen = false; issuanceEditor = undefined" @saved="loadCertificates" />
     </BusinessDrawer>
     <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :other-hosts="otherHosts" :can-manage="canManageDomains"
       @close="certificateHost = undefined" @changed="certificateChanged" @renewed="revision += 1" />

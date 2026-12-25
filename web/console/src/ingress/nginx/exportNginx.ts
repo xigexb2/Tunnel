@@ -166,7 +166,7 @@ export function exportNginx(config: Partial<PublicRouteConfig>): Exported {
   const authority = upstream(targets, host, port, path, lines)
   lines.push('server {', '    listen ' + port + (config.web_tls ? ' ssl;' : ';'), '    server_name ' + host + ';')
   if (config.web_tls) {
-    warnings.add('入口证书和私钥仅提供示例路径，请替换成本机文件。Tunnel 证书在「域名与证书」中管理')
+    warnings.add('入口证书和私钥仅提供示例路径，请替换成本机文件。Tunnel 证书在「证书资源」中管理')
     lines.push('    ssl_certificate /etc/nginx/ssl/example.pem;', '    ssl_certificate_key /etc/nginx/ssl/example.key;')
     if (config.force_https) lines.push('    error_page 497 =308 https://$host:$server_port$request_uri;')
     if (config.web_http3) {

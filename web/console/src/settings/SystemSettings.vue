@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { Radio, RadioGroup, TabPane, Tabs } from 'ant-design-vue'
 import AppearanceSettings from '../appearance/AppearanceSettings.vue'
 import type { ConsoleAppearance } from '../appearance/types'
 import { useConsoleAppearance } from '../brand/useConsoleAppearance'
 import { defaultBrand } from '../brand/useConsoleBrand'
 import ActivityRetentionSettings from './ActivityRetentionSettings.vue'
+import { compareVersions, fetchLatestRelease, tunnelRepositoryUrl, type LatestRelease } from './github-release'
 
 const props = defineProps<{ appearance?: ConsoleAppearance; loading: boolean; serverVersion?: string }>()
 const emit = defineEmits<{ updated: [value: ConsoleAppearance]; reload: [] }>()
@@ -13,6 +14,38 @@ const { mode } = useConsoleAppearance()
 const tab = ref('general')
 const info = computed(() => props.appearance ?? defaultBrand)
 const BackupSettings = defineAsyncComponent(() => import('./backup/BackupSettings.vue'))
+const checkingRelease = ref(false)
+const release = ref<LatestRelease>()
+const releaseError = ref('')
+const releaseChecked = ref(false)
+let releaseController: AbortController | undefined
+
+async function checkForRelease(force = false) {
+  if (!props.serverVersion || checkingRelease.value) return
+  if (releaseChecked.value && !force) return
+  releaseController?.abort()
+  releaseController = new AbortController()
+  checkingRelease.value = true
+  releaseChecked.value = true
+  release.value = undefined
+  releaseError.value = ''
+  try {
+    const latest = await fetchLatestRelease(releaseController.signal)
+    if (compareVersions(props.serverVersion, latest.tagName) < 0) release.value = latest
+  } catch (error: unknown) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      releaseError.value = error instanceof Error ? error.message : '检查 GitHub 更新失败，请稍后重试'
+    }
+  } finally {
+    checkingRelease.value = false
+  }
+}
+
+watch([tab, () => props.serverVersion], ([activeTab, serverVersion]) => {
+  if (activeTab === 'info' && serverVersion) void checkForRelease()
+})
+
+onBeforeUnmount(() => releaseController?.abort())
 </script>
 
 <template>
@@ -40,8 +73,23 @@ const BackupSettings = defineAsyncComponent(() => import('./backup/BackupSetting
       <section class="settings-card" aria-label="系统信息">
         <dl class="system-info">
           <div><dt>站点名称</dt><dd>{{ info.site_name }}</dd></div>
-          <div v-if="serverVersion"><dt>运行版本</dt><dd class="system-version">v{{ serverVersion }}</dd></div>
+          <div v-if="serverVersion">
+            <dt>运行版本</dt>
+            <dd class="system-version">
+              <a :href="tunnelRepositoryUrl" target="_blank" rel="noopener noreferrer">v{{ serverVersion }}</a>
+              <a-button size="small" :loading="checkingRelease" @click="checkForRelease(true)">检查更新</a-button>
+            </dd>
+          </div>
+          <div><dt>作者</dt><dd><a class="author-link" href="https://www.xigexb.com" target="_blank" rel="noopener noreferrer">xigexb</a></dd></div>
         </dl>
+        <a-alert v-if="release" class="release-alert" type="info" show-icon>
+          <template #message>发现新版本 {{ release.tagName }}</template>
+          <template #description>
+            {{ release.name }}
+            <a :href="release.url" target="_blank" rel="noopener noreferrer">查看 GitHub 发布说明</a>
+          </template>
+        </a-alert>
+        <a-alert v-if="releaseError" class="release-alert" type="warning" show-icon :message="releaseError" />
       </section>
     </TabPane>
     <TabPane key="backup" tab="备份">
@@ -71,5 +119,10 @@ const BackupSettings = defineAsyncComponent(() => import('./backup/BackupSetting
 .system-info > div + div { border-top: 1px solid var(--console-border); }
 .system-info dt { color: var(--console-muted); }
 .system-info dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
-.system-version { font-variant-numeric: tabular-nums; }
+.system-version { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
+.system-version a,
+.author-link { color: inherit; text-decoration: none; }
+.system-version a:hover,
+.author-link:hover { color: inherit; text-decoration: none; }
+.release-alert { margin-block-start: 16px; }
 </style>

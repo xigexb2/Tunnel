@@ -1,4 +1,4 @@
-//! 管理当前账号的安全组、影响确认和入口绑定。
+//! 管理系统共享安全组、影响确认和账号资源入口绑定。
 
 mod bindings;
 mod replacement;
@@ -32,6 +32,7 @@ const GROUP: &str = "/api/v1/security-groups/{id}";
 const DISABLE: &str = "/api/v1/security-groups/{id}/disable";
 const REPLACE: &str = "/api/v1/security-groups/{id}/replace";
 const BINDING: &str = "/api/v1/security-bindings/{*path}";
+const CLIENT_BINDING: &str = "/api/v1/clients/{id}/security-group";
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -42,6 +43,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(DISABLE, post(disable))
         .route(REPLACE, post(replacement::replace))
         .route(BINDING, put(bindings::bind_mapping))
+        .route(CLIENT_BINDING, put(bindings::bind_client))
 }
 
 #[derive(Serialize)]
@@ -59,9 +61,10 @@ fn group_view(group: SecurityGroup) -> anyhow::Result<GroupView> {
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
-    let (groups, bindings) = tokio::try_join!(
+    let (groups, bindings, client_bindings) = tokio::try_join!(
         state.db.security_groups(&account.username),
         state.db.security_bindings(&account.username),
+        state.db.security_client_bindings(&account.username),
     )
     .map_err(failure)?;
     let groups = groups
@@ -69,7 +72,9 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
         .map(group_view)
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(failure)?;
-    Ok(Json(json!({ "groups": groups, "bindings": bindings })))
+    Ok(Json(
+        json!({ "groups": groups, "bindings": bindings, "client_bindings": client_bindings }),
+    ))
 }
 
 async fn create(
@@ -113,6 +118,12 @@ struct GroupUpdate {
     #[serde(default)]
     description: String,
     enabled: bool,
+    #[serde(default)]
+    global_enabled: bool,
+    #[serde(default)]
+    global_order: i64,
+    #[serde(default)]
+    global_forced: bool,
     expected_revision: Option<String>,
     previous_enabled: Option<bool>,
     default_action: AccessAction,
@@ -135,10 +146,12 @@ async fn update(
         name: update.name,
         description: update.description,
         enabled: update.enabled,
+        global_enabled: update.global_enabled,
+        global_order: update.global_order,
+        global_forced: update.global_forced,
         default_action: update.default_action,
         rules: update.rules,
     };
-    let access = AccessPolicy::compile(&input).map_err(failure)?;
     let guard = state.mapping_gate.clone().write_owned().await;
     // 管理请求断开后继续完成已开始的持久化和运行态发布。
     tokio::spawn(async move {
@@ -167,10 +180,8 @@ async fn update(
                 };
                 Ok(conflict(message, current))
             }
-            SecurityChange::Applied(paths) => {
-                native
-                    .refresh_access(&state, owner, &paths, Some(access))
-                    .await;
+            SecurityChange::Applied(_paths) => {
+                native.refresh_all_access(&state).await;
                 Ok(Json(json!({ "updated": true })).into_response())
             }
         }
@@ -181,6 +192,7 @@ async fn update(
 
 async fn delete(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -200,7 +212,10 @@ async fn delete(
             "安全组仍有关联入口，请更换或解除绑定后删除",
             current,
         )),
-        SecurityChange::Applied(_) => Ok(Json(json!({ "deleted": true })).into_response()),
+        SecurityChange::Applied(_) => {
+            native.refresh_all_access(&state).await;
+            Ok(Json(json!({ "deleted": true })).into_response())
+        }
     }
 }
 
@@ -236,9 +251,7 @@ async fn disable(
                 Ok(conflict("安全组配置或关联入口已变更，请重新确认", current))
             }
             SecurityChange::Applied(paths) => {
-                native
-                    .refresh_access(&state, owner, &paths, Some(AccessPolicy::deny_all()))
-                    .await;
+                native.refresh_all_access(&state).await;
                 Ok(
                     Json(json!({ "disabled": true, "paths": paths, "revocation_requested": true }))
                         .into_response(),
@@ -255,6 +268,7 @@ fn conflict(message: &'static str, impact: SecurityGroupImpact) -> Response {
         StatusCode::CONFLICT,
         Json(json!({
             "error": message, "paths": impact.paths, "revision": impact.revision,
+            "clients": impact.clients,
         })),
     )
         .into_response()

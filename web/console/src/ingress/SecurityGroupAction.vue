@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { ApiError, type Mapping } from '../api'
+import { ApiError, type Client, type Mapping } from '../api'
 import {
   deleteSecurityGroup, disableSecurityGroup, getSecurity, getSecurityImpact, replaceSecurityGroup,
   type SecurityGroup, type SecurityImpact,
 } from './api'
 import { getPublicRoutes, publicRoutePathPrefix } from './public-api'
 
-const props = defineProps<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace'; mappings: Mapping[] }>()
+const props = defineProps<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace'; mappings?: Mapping[]; clients?: Client[] }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const impact = ref<SecurityImpact>()
 const loading = ref(false)
@@ -21,7 +21,7 @@ const request = new AbortController()
 const deleting = computed(() => props.action === 'delete')
 const replacing = computed(() => props.action === 'replace')
 const actionLabel = computed(() => ({ delete: '删除', disable: '停用', replace: '更换' })[props.action])
-const impactCount = computed(() => impact.value?.paths.length ?? 0)
+const impactCount = computed(() => (impact.value?.paths.length ?? 0) + (impact.value?.clients?.length ?? 0))
 const target = computed(() => targetGroups.value.find(group => group.id === targetId.value))
 const targetOptions = computed(() => targetGroups.value.map(group => ({ label: group.name, value: group.id })))
 const canSubmit = computed(() => {
@@ -30,13 +30,14 @@ const canSubmit = computed(() => {
   return !deleting.value || impactCount.value === 0
 })
 const impactRows = computed(() => {
-  const privateLabels = new Map(props.mappings.map(row => [row.path, row.label]))
+  const privateLabels = new Map((props.mappings ?? []).map(row => [row.path, row.label]))
   return impact.value?.paths.map(path => {
     const isPublic = path.startsWith(publicRoutePathPrefix)
     const label = isPublic ? publicLabels.value.get(path) : privateLabels.get(path)
     return { path, label, kind: isPublic ? '公网路由' : '映射' }
   }) ?? []
 })
+const clientLabels = computed(() => new Map((props.clients ?? []).map(client => [client.id, client.label])))
 
 async function loadImpact(notice = '') {
   loading.value = true
@@ -132,10 +133,14 @@ onUnmounted(() => request.abort())
         :message="`停用后，${impactCount} 个关联入口将拒绝新连接`"
         description="原绑定保留，网关会撤销存量连接。直连可能持续至当前授权租约到期。" />
       <p v-else>{{ deleting ? '此组没有关联入口，删除后规则无法恢复。' : '此组没有关联入口，停用后不可用于新绑定。' }}</p>
-      <ul v-if="impactCount" class="impact-list" aria-label="受影响入口" tabindex="0">
+      <ul v-if="impactCount" class="impact-list" aria-label="受影响资源" tabindex="0">
         <li v-for="row in impactRows" :key="row.path">
           <strong>{{ row.kind }}<template v-if="row.label"> · {{ row.label }}</template></strong>
           <code>{{ row.path }}</code>
+        </li>
+        <li v-for="client in impact?.clients ?? []" :key="'client:' + client">
+          <strong>客户端<template v-if="clientLabels.get(client)"> · {{ clientLabels.get(client) }}</template></strong>
+          <code>{{ client }}</code>
         </li>
       </ul>
     </template>

@@ -161,8 +161,13 @@ function activating(row: Mapping) {
       </vxe-column>
       <vxe-column v-if="!compact" title="入口" min-width="170" class-name="wrap-table-cell">
         <template #default="{ row }">
-          <a-tag>{{ row.port == null ? '访问者穿透' : '原生穿透' }}</a-tag>
           <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
+        </template>
+      </vxe-column>
+      <vxe-column v-if="!compact" title="客户端类型" min-width="135" class-name="wrap-table-cell">
+        <template #default="{ row }">
+          <a-tag v-if="row.provider === SERVER_PROVIDER" color="blue">{{ SERVER_PROVIDER_LABEL }}</a-tag>
+          <span v-else>{{ providerTypeLabel(mappingProviderType(row)) || '未知客户端' }}</span>
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" field="kind" title="协议" min-width="116">

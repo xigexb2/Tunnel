@@ -1,6 +1,9 @@
 //! 独立的 QUIC 和 KCP 监听仅允许提供端绑定一次性工作票据。
 
-use crate::{ServerHooks, Tls, WorkOrigin, WorkTransport, device_stream, work::RelayStream};
+use crate::{
+    ServerHooks, Tls, WorkOrigin, WorkTransport, device_stream, global_security_allows,
+    work::RelayStream,
+};
 use anyhow::{Context, Result, ensure};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::CertificateDer;
@@ -15,6 +18,7 @@ use tokio_rustls::TlsAcceptor;
 use tunnel_pki as pki;
 use tunnel_session::State;
 use tunnel_storage as store;
+use tunnel_storage::SecurityProtocol;
 use tunnel_transport::{self as wire, KcpIo, QuicStream, RelayTransportTuning, TransportTokenGate};
 
 mod binding;
@@ -32,22 +36,29 @@ pub struct RelayListeners {
 }
 
 enum KcpIngress {
-    Direct(KcpListener),
-    Shared(mpsc::Receiver<(tokio::io::DuplexStream, SocketAddr)>),
+    Direct(KcpListener, u16),
+    Shared(mpsc::Receiver<(tokio::io::DuplexStream, SocketAddr)>, u16),
 }
 
 impl KcpIngress {
     /// 两种套接字归属均把原始 KCP 对端地址交给同一个原生证书认证流程。
     async fn accept(&mut self) -> Result<(Box<dyn wire::Io>, SocketAddr)> {
         match self {
-            Self::Direct(listener) => {
+            Self::Direct(listener, _) => {
                 let (stream, source) = listener.accept().await?;
                 Ok((Box::new(KcpIo::new(stream)), source))
             }
-            Self::Shared(receiver) => {
+            Self::Shared(receiver, _) => {
                 let (stream, source) = receiver.recv().await.context("共享 KCP 分发器已结束")?;
                 Ok((Box::new(stream), source))
             }
+        }
+    }
+
+    /// 返回 KCP 实际监听端口，供全局安全组端口规则匹配。
+    fn local_port(&self) -> u16 {
+        match self {
+            Self::Direct(_, port) | Self::Shared(_, port) => *port,
         }
     }
 }
@@ -100,7 +111,7 @@ impl RelayListeners {
                 .await
                 .context("绑定 KCP 中继入口")?;
             tracing::info!(address = %listener.local_addr()?, "KCP 中继已绑定");
-            Some(KcpIngress::Direct(listener))
+            Some(KcpIngress::Direct(listener, address.port()))
         } else {
             None
         };
@@ -115,9 +126,11 @@ impl RelayListeners {
     pub fn attach_shared_kcp(
         &mut self,
         receiver: mpsc::Receiver<(tokio::io::DuplexStream, SocketAddr)>,
+        local_port: u16,
     ) -> Result<()> {
         ensure!(self.kcp.is_none(), "原生 KCP 已绑定独立监听器");
-        self.kcp = Some(KcpIngress::Shared(receiver));
+        ensure!(local_port != 0, "共享 KCP 监听端口无效");
+        self.kcp = Some(KcpIngress::Shared(receiver, local_port));
         Ok(())
     }
 
@@ -194,6 +207,13 @@ async fn run_quic(
                     if let Err(error) = incoming.retry() {
                         tracing::debug!(%error, "QUIC 中继重试失败");
                     }
+                    continue;
+                }
+                let source = incoming.remote_address();
+                let local_port = endpoint.local_addr()?.port();
+                if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                    tracing::debug!(source = %source, local_port, "全局安全组拒绝 QUIC 中继入口连接");
+                    incoming.refuse();
                     continue;
                 }
                 let Ok(permit) = connections.clone().try_acquire_owned() else {
@@ -293,6 +313,11 @@ async fn run_kcp(
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, source) = accepted.context("KCP 中继接入失败")?;
+                let local_port = listener.local_port();
+                if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                    tracing::debug!(source = %source, local_port, "全局安全组拒绝 KCP 中继入口连接");
+                    continue;
+                }
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let config = tls.borrow().clone();
                 let state = state.clone();

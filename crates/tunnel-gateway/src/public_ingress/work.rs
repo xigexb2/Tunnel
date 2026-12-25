@@ -236,6 +236,9 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str))
     Mapping {
         path: route.runtime_path(),
         label: route.config.label.clone(),
+        note: String::new(),
+        apply_global_security_group: true,
+        apply_client_security_group: true,
         kind: Kind::Tcp.name().into(),
         provider: provider.to_owned(),
         port: None,

@@ -204,9 +204,12 @@ async fn probe_url(url: &str, dial: &DialConfig) -> Result<IpAddr> {
     )
     .await??;
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
     let name = ServerName::try_from(host).context("DDNS 探测主机名无效")?;
     let tls = timeout(Duration::from_secs(10), connector.connect(name, tcp)).await??;

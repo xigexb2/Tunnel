@@ -18,11 +18,13 @@ import {
 import {
   buildWafRuleSecLang,
   defaultWafRuleForm,
+  parseWafRuleSecLang,
   validateWafRuleForm,
   type WafRuleForm,
 } from './waf-rule-form'
 import WafRuleEditor from './WafRuleEditor.vue'
 import WafScopeSettings from './WafScopeSettings.vue'
+import { useWafEditorMode } from './waf-editor-mode'
 
 const busy = ref(false)
 const saving = ref(false)
@@ -37,11 +39,10 @@ const selectedScope = ref('global')
 const selectedTarget = ref('')
 const draftText = ref('')
 const ruleForms = ref<Record<string, WafRuleForm>>({})
-const advancedMode = ref(false)
+const { advancedMode, advancedRuleIds, setAdvancedRule } = useWafEditorMode()
 const previewOpen = ref(false)
 const importInput = ref<HTMLInputElement>()
 const formError = ref('')
-
 const scopeOptions = computed(() => [
   { label: '全局', value: 'global' },
   { label: '系统管理 Web', value: 'management' },
@@ -91,7 +92,6 @@ function addRule() {
   const id = `rule-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const form = defaultWafRuleForm()
   ruleForms.value[id] = form
-  // 新规则先停用，管理员确认表单或高级文本后再启用。
   const rule: WafRule = {
     id,
     name: '新 WAF 规则',
@@ -104,19 +104,18 @@ function addRule() {
   draftText.value = rule.seclang
   formError.value = ''
 }
-
 function removeRule(id: string) {
   if (!catalog.value) return
   catalog.value.rules = catalog.value.rules.filter(rule => rule.id !== id)
   catalog.value.bindings = catalog.value.bindings.filter(binding => binding.rule_id !== id)
   delete ruleForms.value[id]
+  setAdvancedRule(id, false)
   if (selectedRule.value === id) {
     selectedRule.value = catalog.value.rules[0]?.id ?? ''
     if (selectedRule.value) selectRuleEditor(catalog.value.rules[0]!)
     else draftText.value = ''
   }
 }
-
 function chooseRule(id: string) {
   if (!catalog.value) return
   saveDraftText()
@@ -124,15 +123,14 @@ function chooseRule(id: string) {
   const rule = catalog.value.rules.find(item => item.id === id)
   if (rule) selectRuleEditor(rule)
 }
-
 function selectRuleEditor(rule: WafRule) {
   draftText.value = rule.seclang
   if (!ruleForms.value[rule.id]) {
-    ruleForms.value[rule.id] = defaultWafRuleForm()
-    advancedMode.value = true
-  } else {
-    advancedMode.value = false
+    const parsed = parseWafRuleSecLang(rule.seclang)
+    ruleForms.value[rule.id] = parsed ?? defaultWafRuleForm()
+    setAdvancedRule(rule.id, Boolean(rule.seclang.trim() && !parsed))
   }
+  advancedMode.value = advancedRuleIds.value.has(rule.id)
   formError.value = ''
 }
 
@@ -161,12 +159,14 @@ function updateRuleForm<K extends keyof WafRuleForm>(key: K, value: WafRuleForm[
 function toggleAdvanced(enabled: boolean) {
   saveDraftText()
   advancedMode.value = enabled
+  if (selectedRule.value) setAdvancedRule(selectedRule.value, enabled)
   formError.value = ''
   if (!enabled && selected.value && selectedForm.value) {
     const problem = validateWafRuleForm(selectedForm.value)
     if (problem) {
       formError.value = problem
       advancedMode.value = true
+      if (selectedRule.value) setAdvancedRule(selectedRule.value, true)
       return
     }
     selected.value.seclang = buildWafRuleSecLang(selected.value.id, selectedForm.value)
@@ -261,6 +261,7 @@ async function importRules(event: Event) {
     catalog.value.rules.push({ id, name: file.name.replace(/\.[^.]+$/, '') || '导入规则', enabled: false, seclang: text })
     selectedRule.value = id
     ruleForms.value[id] = defaultWafRuleForm()
+    setAdvancedRule(id, true)
     advancedMode.value = true
     draftText.value = text
     formError.value = ''

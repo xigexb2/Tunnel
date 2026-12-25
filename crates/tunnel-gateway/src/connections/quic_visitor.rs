@@ -1,7 +1,7 @@
 //! 接收 QUIC 访问者连接，并交给与 TCP/TLS 相同的业务准入流程。
 
 use super::{VISITOR_HANDSHAKE_TIMEOUT, accept_quic_visitor};
-use crate::{P2pIngress, ServerHooks, Tls};
+use crate::{P2pIngress, ServerHooks, Tls, global_security_allows};
 use anyhow::{Context, Result, ensure};
 use quinn::{
     Endpoint, EndpointConfig, TokioRuntime, TransportConfig, crypto::rustls::QuicServerConfig,
@@ -19,6 +19,7 @@ use tokio::{
 use tunnel_pki as pki;
 use tunnel_protocol::visitor_auth;
 use tunnel_session::State;
+use tunnel_storage::SecurityProtocol;
 use tunnel_transport::{QuicStream, TransportTokenGate};
 
 const MAX_CONNECTIONS: usize = 512;
@@ -81,6 +82,12 @@ impl QuicVisitor {
                         if let Err(error) = incoming.retry() {
                             tracing::debug!(%error, "QUIC 访问者地址验证失败");
                         }
+                        continue;
+                    }
+                    let source = incoming.remote_address();
+                    if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                        tracing::debug!(source = %source, local_port, "全局安全组拒绝 QUIC 访问者入口连接");
+                        incoming.refuse();
                         continue;
                     }
                     let Ok(permit) = slots.clone().try_acquire_owned() else {

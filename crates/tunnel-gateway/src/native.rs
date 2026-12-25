@@ -228,6 +228,25 @@ impl NativeIngress {
         }
     }
 
+    /// 重新计算所有运行中入口的分层安全组策略。
+    ///
+    /// 全局安全组属于系统目录，编辑或停用后必须跨账号刷新，避免沿用旧策略。
+    pub async fn refresh_all_access(&self, state: &State) {
+        let keys = self
+            .listeners
+            .lock()
+            .await
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for (owner, path) in keys {
+            match state.db.route_access(&owner, &path).await {
+                Ok(access) => self.refresh_access(state, &owner, &[path], access).await,
+                Err(error) => tracing::warn!(%error, %owner, "刷新全局安全组策略失败"),
+            }
+        }
+    }
+
     /// 数据库落库后才发布入口。换端口时先发布新入口，再撤旧监听。
     pub async fn publish(
         &self,
