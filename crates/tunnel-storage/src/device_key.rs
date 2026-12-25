@@ -203,7 +203,7 @@ async fn certificate_device(
 ) -> Result<Option<(Client, i64)>> {
     // 轮换状态由设备目录单独读取。
     let query = format!(
-        "SELECT d.id,d.label,d.note,t.state_value AS client_type,NULL AS rotate,c.expires,
+        "SELECT d.id,d.label,d.note,d.apply_global_security_group,t.state_value AS client_type,NULL AS rotate,c.expires,
          COALESCE(m.profile_id,'') AS mqtt_profile,COALESCE(m.authentication,'') AS mqtt_authentication
          FROM clients d {} JOIN certificates c ON c.device=d.id
          LEFT JOIN device_identities i ON i.device=d.id LEFT JOIN client_mqtt_access m ON m.client_id=d.id
