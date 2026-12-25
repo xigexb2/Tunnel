@@ -68,7 +68,9 @@ impl Catalog {
                 Backend::Postgres => kind == "r",
                 Backend::Mysql => {
                     let collation = entry.required_text(4)?;
-                    kind.eq_ignore_ascii_case("innodb") && collation == "utf8mb4_bin"
+                    // MySQL 的现有安装可能使用 utf8mb4_bin、utf8mb4_0900_ai_ci 等排序规则。
+                    // 排序规则不改变列结构校验，外键兼容性由迁移 DDL 单独处理。
+                    kind.eq_ignore_ascii_case("innodb") && collation.starts_with("utf8mb4_")
                 }
             };
             catalog
