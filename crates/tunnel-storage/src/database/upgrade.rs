@@ -42,6 +42,10 @@ const V005_SOURCES: &[(&str, &str)] = &[("v0.0.5", V005_SIGNATURE)];
 const V006_SOURCE_LABEL: &str = "v0.0.6";
 const V006_SIGNATURE: &str = "L0lylDjjosYJ4Egs6QQaSSfR-Q8XnmRts0pouXzUkDk";
 const V006_SOURCES: &[(&str, &str)] = &[("v0.0.6", V006_SIGNATURE)];
+// v0.0.7 已完成全部结构迁移，v0.0.8 只需在事务内切换格式签名。
+const V007_SOURCE_LABEL: &str = "v0.0.7";
+const V007_SIGNATURE: &str = "5_cOLacfewxNWiyx5jUY2blyb7dvejUl4JSErT480Ng";
+const V007_SOURCES: &[(&str, &str)] = &[("v0.0.7", V007_SIGNATURE)];
 
 #[derive(Clone, Copy)]
 enum MigrationStep {
@@ -49,6 +53,7 @@ enum MigrationStep {
     V004ToCurrent,
     V005ToCurrent,
     V006ToCurrent,
+    V007ToCurrent,
 }
 
 struct MigrationPlan {
@@ -78,6 +83,11 @@ const MIGRATIONS: &[MigrationPlan] = &[
         label: V006_SOURCE_LABEL,
         sources: V006_SOURCES,
         step: MigrationStep::V006ToCurrent,
+    },
+    MigrationPlan {
+        label: V007_SOURCE_LABEL,
+        sources: V007_SOURCES,
+        step: MigrationStep::V007ToCurrent,
     },
 ];
 /// 当前版本相对于已发布历史版本新增的全部表。安装时按 IF NOT EXISTS 重入创建。
@@ -242,6 +252,20 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
         MigrationStep::V006ToCurrent => {
             v006::run(connection, backend, ready, source_signature, source).await?
         }
+        MigrationStep::V007ToCurrent => {
+            let mut transaction = connection.begin(false).await?;
+            finish(
+                &mut transaction.session(),
+                backend,
+                source_signature,
+                MigrationStep::V007ToCurrent,
+            )
+            .await?;
+            transaction
+                .commit()
+                .await
+                .context("提交 v0.0.7 到 v0.0.8 升级失败")?;
+        }
     }
     ensure!(
         format::inspect(connection, backend).await? == Some(true),
@@ -319,8 +343,10 @@ async fn finish(
     ) {
         v006::migrate_certificate_resources(session).await?;
     }
-    // 所有历史版本都必须经过同一组结构扩展，保证客户端、映射和安全组新字段可用。
-    v007::migrate(session, backend).await?;
+    // v0.0.7 已经包含当前结构，其他历史版本必须经过同一组结构扩展。
+    if !matches!(step, MigrationStep::V007ToCurrent) {
+        v007::migrate(session, backend).await?;
+    }
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
     format::validate_catalog(session, backend, &catalog, true).await?;
@@ -331,6 +357,10 @@ async fn finish(
             source_signature,
         ),
         Backend::Sqlite => (
+            "UPDATE tunnel_schema SET signature=?,ready=1 WHERE id=1 AND signature=? AND ready=1",
+            source_signature,
+        ),
+        Backend::Mysql if matches!(step, MigrationStep::V007ToCurrent) => (
             "UPDATE tunnel_schema SET signature=?,ready=1 WHERE id=1 AND signature=? AND ready=1",
             source_signature,
         ),

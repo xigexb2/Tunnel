@@ -110,6 +110,7 @@ fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
         MigrationStep::V004ToCurrent => V004_NEW_TABLES.as_slice(),
         MigrationStep::V005ToCurrent => V005_NEW_TABLES.as_slice(),
         MigrationStep::V006ToCurrent => V006_NEW_TABLES.as_slice(),
+        MigrationStep::V007ToCurrent => &[],
     }
 }
 
