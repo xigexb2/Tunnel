@@ -129,7 +129,7 @@ impl RustAcme {
         if options.key_source == "random"
             && !matches!(
                 options.key_algorithm.as_str(),
-                "EC256" | "EC384" | "RSA2048" | "RSA3072" | "RSA4096"
+                "EC256" | "EC384" | "RSA2048" | "RSA3072" | "RSA4096" | "RSA8192"
             )
         {
             return Err(IssueError::Credential);

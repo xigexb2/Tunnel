@@ -341,7 +341,7 @@ pub(crate) fn client(proxy: Option<&AcmeProxy>) -> Result<Client> {
     }
     builder
         .timeout(Duration::from_secs(20))
-        .user_agent("xigexb-tunnel-acme/0.0.8")
+        .user_agent("xigexb-tunnel-acme/0.0.9")
         .build()
         .context("创建 DNS HTTP 客户端失败")
 }
