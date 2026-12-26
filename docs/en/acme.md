@@ -72,7 +72,7 @@ Omit these settings with HTTP-01. See [deployment instructions](../../deploy/REA
 
 | Console field | Field in `options` and behavior |
 | --- | --- |
-| DNS resolvers | `dns_resolvers`, up to four unicast IPv4 addresses with optional ports, such as `1.1.1.1:53`. |
+| DNS resolvers | `dns_resolvers`, up to 10 resolvers. Use a unicast IPv4 address or `udp://`, `tcp://`, `tls://`, `dot://`, `https://`, `doh://`, `quic://`, or `doq://` URL. |
 | Wait time | `dns_wait_seconds`, 1–300 seconds. A fixed wait skips all TXT propagation checks. Waiting too little can cause validation failure. |
 | Timeout | `dns_timeout_seconds`, 1–300 seconds for authoritative DNS queries only. |
 | TTL | `dns_ttl_seconds`, 1–86400 seconds for challenge TXT records. Cloudflare requires at least 120 seconds, GoDaddy v3 requires 600, and Porkbun, Linode, and Gandi require 300. Other provider and plan limits can apply. |

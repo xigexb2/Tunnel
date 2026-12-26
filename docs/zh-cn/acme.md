@@ -72,7 +72,7 @@ HTTP-01 请省略以下设置，公网验证入口见[部署说明](../../deploy
 
 | 管理台字段 | `options` 字段和行为 |
 | --- | --- |
-| DNS 解析服务器 | `dns_resolvers`，最多 4 个单播 IPv4 地址，可带端口，例如 `1.1.1.1:53`。 |
+| DNS 解析服务器 | `dns_resolvers`，最多 10 个解析器，可填写单播 IPv4 地址或 `udp://`、`tcp://`、`tls://`、`dot://`、`https://`、`doh://`、`quic://`、`doq://` 地址。 |
 | 等待时间 | `dns_wait_seconds`，1–300 秒。填写后改用固定等待，跳过全部 TXT 记录传播检查。等待过短可能导致验证失败。 |
 | 超时时间 | `dns_timeout_seconds`，1–300 秒，仅用于查询权威 DNS 服务器。 |
 | TTL | `dns_ttl_seconds`，1–86400 秒，设置验证 TXT 记录的 TTL。Cloudflare 至少 120 秒，GoDaddy v3 至少 600 秒，Porkbun、Linode 和 Gandi 至少 300 秒。服务商和套餐还可能有其他限制。 |
