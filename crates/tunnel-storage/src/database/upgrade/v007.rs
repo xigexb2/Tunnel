@@ -95,8 +95,14 @@ pub(super) async fn migrate(session: &mut MaintenanceSession<'_>, backend: Backe
         "BIGINT NOT NULL DEFAULT 1",
     )
     .await?;
-    add_column(session, backend, "public_certificates", "issuance_provider", "VARCHAR(16)")
-        .await?;
+    add_column(
+        session,
+        backend,
+        "public_certificates",
+        "issuance_provider",
+        "VARCHAR(16)",
+    )
+    .await?;
     add_column(
         session,
         backend,
@@ -113,8 +119,14 @@ pub(super) async fn migrate(session: &mut MaintenanceSession<'_>, backend: Backe
         "BIGINT NOT NULL DEFAULT 0",
     )
     .await?;
-    add_column(session, backend, "public_certificates", "issuance_email", "VARCHAR(254)")
-        .await?;
+    add_column(
+        session,
+        backend,
+        "public_certificates",
+        "issuance_email",
+        "VARCHAR(254)",
+    )
+    .await?;
     add_column(
         session,
         backend,

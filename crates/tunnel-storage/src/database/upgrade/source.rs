@@ -20,6 +20,11 @@ pub(super) async fn validate(
 ) -> Result<()> {
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
+    if matches!(step, MigrationStep::V008ToCurrent) {
+        // v0.0.8 与 v0.0.9 的表和索引定义一致，只核对完整目录并跳过旧版列定义校验。
+        format::validate_catalog(session, backend, &catalog, true).await?;
+        return Ok(());
+    }
     let mut expected = BTreeSet::from(["tunnel_schema"]);
     let mut changed = BTreeMap::new();
     let mut added = Vec::new();
@@ -110,7 +115,7 @@ fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
         MigrationStep::V004ToCurrent => V004_NEW_TABLES.as_slice(),
         MigrationStep::V005ToCurrent => V005_NEW_TABLES.as_slice(),
         MigrationStep::V006ToCurrent => V006_NEW_TABLES.as_slice(),
-        MigrationStep::V007ToCurrent => &[],
+        MigrationStep::V007ToCurrent | MigrationStep::V008ToCurrent => &[],
     }
 }
 

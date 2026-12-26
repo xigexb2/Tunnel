@@ -46,6 +46,10 @@ const V006_SOURCES: &[(&str, &str)] = &[("v0.0.6", V006_SIGNATURE)];
 const V007_SOURCE_LABEL: &str = "v0.0.7";
 const V007_SIGNATURE: &str = "5_cOLacfewxNWiyx5jUY2blyb7dvejUl4JSErT480Ng";
 const V007_SOURCES: &[(&str, &str)] = &[("v0.0.7", V007_SIGNATURE)];
+// v0.0.8 与当前版本的表和索引定义相同，只需在事务内登记新的格式签名。
+const V008_SOURCE_LABEL: &str = "v0.0.8";
+const V008_SIGNATURE: &str = "3qkZ3bxIDJd1n0csG91xWt0eEe3VA9tNfuxOJVborzc";
+const V008_SOURCES: &[(&str, &str)] = &[("v0.0.8", V008_SIGNATURE)];
 
 #[derive(Clone, Copy)]
 enum MigrationStep {
@@ -54,6 +58,7 @@ enum MigrationStep {
     V005ToCurrent,
     V006ToCurrent,
     V007ToCurrent,
+    V008ToCurrent,
 }
 
 struct MigrationPlan {
@@ -88,6 +93,11 @@ const MIGRATIONS: &[MigrationPlan] = &[
         label: V007_SOURCE_LABEL,
         sources: V007_SOURCES,
         step: MigrationStep::V007ToCurrent,
+    },
+    MigrationPlan {
+        label: V008_SOURCE_LABEL,
+        sources: V008_SOURCES,
+        step: MigrationStep::V008ToCurrent,
     },
 ];
 /// 当前版本相对于已发布历史版本新增的全部表。安装时按 IF NOT EXISTS 重入创建。
@@ -269,6 +279,29 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
                 .await
                 .context("提交 v0.0.7 到 v0.0.8 升级失败")?;
         }
+        MigrationStep::V008ToCurrent => {
+            source::validate(
+                &mut connection.session(),
+                backend,
+                ready == 0,
+                MigrationStep::V008ToCurrent,
+            )
+            .await
+            .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
+            tracing::info!(source, "开始单向升级数据库格式签名");
+            let mut transaction = connection.begin(false).await?;
+            finish(
+                &mut transaction.session(),
+                backend,
+                source_signature,
+                MigrationStep::V008ToCurrent,
+            )
+            .await?;
+            transaction
+                .commit()
+                .await
+                .context("提交 v0.0.8 到 v0.0.9 升级失败")?;
+        }
     }
     ensure!(
         format::inspect(connection, backend).await? == Some(true),
@@ -346,12 +379,18 @@ async fn finish(
     ) {
         v006::migrate_certificate_resources(session).await?;
     }
-    // v0.0.7 已经包含当前结构，其他历史版本必须经过同一组结构扩展。
-    if !matches!(step, MigrationStep::V007ToCurrent) {
+    // v0.0.7 及之后版本已经包含当前结构，较早历史版本必须经过结构扩展。
+    if !matches!(
+        step,
+        MigrationStep::V007ToCurrent | MigrationStep::V008ToCurrent
+    ) {
         v007::migrate(session, backend).await?;
     }
-    // 历史版本可能缺少当前新增索引，升级时统一幂等安装，随后再执行完整目录校验。
-    install_new(session, backend).await?;
+    // 结构版本早于 v0.0.7 时需要补建表和索引。v0.0.8 与当前结构相同，
+    // 必须跳过 DDL，保证 MySQL 的签名切换仍在同一事务内完成。
+    if !matches!(step, MigrationStep::V008ToCurrent) {
+        install_new(session, backend).await?;
+    }
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
     format::validate_catalog(session, backend, &catalog, true).await?;
@@ -365,10 +404,17 @@ async fn finish(
             "UPDATE tunnel_schema SET signature=?,ready=1 WHERE id=1 AND signature=? AND ready=1",
             source_signature,
         ),
-        Backend::Mysql if matches!(step, MigrationStep::V007ToCurrent) => (
-            "UPDATE tunnel_schema SET signature=?,ready=1 WHERE id=1 AND signature=? AND ready=1",
-            source_signature,
-        ),
+        Backend::Mysql
+            if matches!(
+                step,
+                MigrationStep::V007ToCurrent | MigrationStep::V008ToCurrent
+            ) =>
+        {
+            (
+                "UPDATE tunnel_schema SET signature=?,ready=1 WHERE id=1 AND signature=? AND ready=1",
+                source_signature,
+            )
+        }
         Backend::Mysql => (
             "UPDATE tunnel_schema SET signature=?,ready=1 WHERE id=1 AND signature=? AND ready=0",
             pending.as_str(),
