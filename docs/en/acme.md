@@ -2,7 +2,9 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/acme.md) · [Issue and download business certificates](examples.md#deploy-business-certificates)
 
-These settings apply to public HTTPS, WSS, and HTTP/3 business certificates. The default issuer is Let’s Encrypt and the default key is ECDSA P-256. Control connections and traffic forwarding between the managed server and native clients still require PQC.
+These settings apply to public HTTPS, WSS, and HTTP/3 business certificates. The current pure-Rust issuer uses Let’s Encrypt with a generated ECDSA P-384 key. Control connections and traffic forwarding between the managed server and native clients still require PQC.
+
+The server now uses a pure-Rust ACME core in the same process for HTTP-01. The current issuer accepts only `EC384` with a generated key. DNS-01 provider adapters, TXT propagation checks, and cleanup are still being migrated. Selecting DNS-01 currently returns an unavailable result, so this release must not be used for wildcard or other DNS-01 production issuance.
 
 ## Issuers
 
@@ -24,6 +26,7 @@ Administrators select the default issuer under **Resources → Domains and Certi
 
 - Leave `directory_url` empty for the listed default. DigiCert, GlobalSign, Sectigo, and SSL.com allow account or tenant directories under their respective domains over HTTPS port 443. Other presets use fixed directories. For `custom`, specify a trusted HTTPS directory URL. Custom directories may use another port. URLs are limited to 2048 bytes and cannot include credentials, a query string, or a fragment. Custom directories cannot point to `acme.zerossl.com`. Choose the ZeroSSL preset to use that service.
 - Set `order_timeout_seconds` to 30–420 seconds (default 420). Normal browsers do not trust staging certificates. Isolate test deployments. Instances started with `--acme-staging` do not place production orders.
+- `proxy_id` is optional and references an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy registered under **System → Proxy Configuration**. Leave it empty for a direct connection. The proxy applies only to server requests to the ACME authority. HTTP-01 validation requests still reach the public challenge endpoint directly. A failed selected proxy is not silently replaced by an unrelated proxy.
 - A manual EAB consists of an issuer-provided `kid` (1–256 characters) and `hmac` (1–1024 Base64URL characters). Changing the issuer or directory clears the old EAB. **When ZeroSSL is selected without a manual EAB, initial registration sends the ACME contact email to ZeroSSL to obtain one.** Check permissions, quotas, and terms before using a paid or tenant-specific directory.
 
 ## Multi-domain certificates
@@ -42,8 +45,8 @@ For example, with `example.com` as the primary domain, use `"additional_domains"
 
 | `key_algorithm` | Site key |
 | --- | --- |
-| `EC256` | ECDSA P-256, default |
-| `EC384` | ECDSA P-384 |
+| `EC384` | ECDSA P-384, default. The built-in issuer currently uses this algorithm |
+| `EC256` | ECDSA P-256. Legacy configurations are not supported by the built-in issuer yet |
 | `RSA2048` | 2048-bit RSA |
 | `RSA3072` | 3072-bit RSA |
 | `RSA4096` | 4096-bit RSA |
@@ -77,6 +80,8 @@ Omit these settings with HTTP-01. See [deployment instructions](../../deploy/REA
 
 ## Automatic retries
 
+An ACME order containing multiple SANs is evaluated as one unit. The protocol does not allow one failed authorization to be reset inside the same order. The server creates a new order with the same names, and the authority can normally reuse authorizations that are already `valid`, so only failed or not-yet-effective names need a new challenge. Failed jobs use a five-minute base delay with exponential backoff and jitter, capped at six hours, to avoid rate limits. An authority-provided retry time takes precedence over the local interval. `max_retries` limits attempts for the whole order, while the lease and worker slots bound concurrent issuance.
+
 Set `options.max_retries` per issuance policy from 0 to 10 (default 5). The initial attempt does not count toward the retry limit. Setting 0 stops automatic retries after a failure. The default allows up to 6 attempts per round.
 
 After each failure, the base delay doubles from 5 minutes up to 6 hours, with an additional 0–59 seconds per retry. The 5 default retries use base intervals of 5, 10, 20, 40, and 80 minutes from the preceding failure.
@@ -93,10 +98,10 @@ Check issuance and TXT cleanup separately. An issued certificate (`issued`) rema
 | --- | --- |
 | `not_needed` | HTTP-01 or no DNS challenge record was created. No cleanup needed. |
 | `pending` | Cleanup is in progress. Refresh later. |
-| `completed` | The lego cleanup process finished normally. DNS caches may still contain old values. |
+| `completed` | The built-in ACME cleanup process finished normally. DNS caches may still contain old values. |
 | `failed`, `unconfirmed` | Cleanup failed or its outcome is unknown. Check the DNS provider. |
 
-For DNS-01, lego attempts TXT cleanup both after normal completion and after failed validation. Forced termination can leave records behind. Compare the issuance time and domain against the DNS provider’s change history, including any CNAME delegation for `_acme-challenge`. Once the relevant orders have stopped, remove only TXT values confirmed to belong to this attempt. Other orders may share the same name. Keep unrelated values intact and ask the DNS administrator to verify ownership if uncertain.
+For DNS-01, the built-in ACME flow attempts TXT cleanup both after normal completion and after failed validation. Forced termination can leave records behind. Compare the issuance time and domain against the DNS provider’s change history, including any CNAME delegation for `_acme-challenge`. Once the relevant orders have stopped, remove only TXT values confirmed to belong to this attempt. Other orders may share the same name. Keep unrelated values intact and ask the DNS administrator to verify ownership if uncertain.
 
 ## Management API example
 
@@ -109,7 +114,8 @@ Add the following fields to the [domain renewal request](management-api.md#busin
   "options": {
     "authority": {
       "issuer": "letsencrypt_staging",
-      "order_timeout_seconds": 420
+      "order_timeout_seconds": 420,
+      "proxy_id": null
     },
     "key_source": "random",
     "max_retries": 5,

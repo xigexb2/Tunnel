@@ -59,7 +59,6 @@ pub(super) async fn run(
         ssh_gateway_listen,
         native_max_ports_per_provider,
         admin: admin_addr,
-        acme_lego,
         acme_staging,
         metrics,
         flow_batch_devices,
@@ -96,7 +95,7 @@ pub(super) async fn run(
     )?;
     let hooks = hooks.build()?;
     bootstrap.prepare()?;
-    let acme = acme::Renewal::load(acme_lego, acme_staging)?;
+    let acme = acme::Renewal::load(acme_staging)?;
     let disk_path = match database.database {
         crate::Driver::Sqlite => database.data.resolve()?,
         _ => std::env::current_dir().context("读取服务端工作目录")?,
@@ -172,6 +171,7 @@ pub(super) async fn run(
     admin::restore_waf_policy(&state).await?;
     state.client_protocols.start(&state);
     let proxies = admin::DownloadProxies::open(&state, device_key_cipher.clone()).await?;
+    acme.bind_proxies(proxies.clone()).await;
     admin::initialize_history(&state, flow_batch_devices).await?;
     state.restore_route_bandwidth().await?;
     state

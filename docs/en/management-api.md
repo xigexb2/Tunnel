@@ -44,7 +44,7 @@ Administrators can upload certificates, configure issuance, and download certifi
 | --- | --- |
 | `PUT /public-domains/{host}/certificate` | Submit the [complete PEM chain](examples.md#upload-and-download) as `certificate_pem` and matching unencrypted key as `private_key_pem`. Public endpoints accept ECDSA P-256, P-384, or RSA only. |
 | `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. DNS credentials remain hidden. |
-| `GET /public-domains/{host}/renewal/logs` | Requires renewal policy read access. The `items` include Unix timestamps in seconds, actual issuer, provider, domain count, algorithm, stage, issuance and [cleanup results](acme.md#issuance-logs-and-txt-cleanup), reason, and next attempt. Logs omit raw lego output, credentials, commands, and challenge tokens. |
+| `GET /public-domains/{host}/renewal/logs` | Requires renewal policy read access. The `items` include Unix timestamps in seconds, actual issuer, provider, domain count, algorithm, stage, issuance and [cleanup results](acme.md#issuance-logs-and-txt-cleanup), reason, and next attempt. Logs omit raw ACME responses, credentials, commands, and challenge tokens. |
 | `PUT /public-domains/{host}/renewal` | Use `revision: 0` for initial setup and the current revision for updates. |
 | `POST /public-domains/{host}/renewal/run` | Submit the current `revision` to schedule issuance for an enabled policy. An active request or the 5-minute cooldown may return 429. |
 | `DELETE /public-domains/{host}/renewal?revision={revision}` | Delete the policy and stored DNS credentials. |
@@ -55,6 +55,8 @@ Administrators can upload certificates, configure issuance, and download certifi
 Both download endpoints select the current certificate by default. To select a historical entry, include `historical: true` and its fingerprint. These endpoints only expose business certificates. Tunnel root CA and device identity material remain separate. If a changed certificate causes a fingerprint conflict, refresh the metadata and verify the selection before downloading.
 
 Manage the global issuer with `GET /api/v1/acme-settings` and `PUT /api/v1/acme-settings`. A domain’s `options` can specify the key source, algorithm, DNS settings, and an issuer override. [Advanced options and EAB rules](acme.md#management-api-example)
+
+`authority.proxy_id` is optional and references an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy registered under **System → Proxy Configuration**. Leave it empty for a direct connection. The proxy is used only for server requests to the ACME authority. HTTP-01 still requires direct public access to the challenge path. A domain-level `options.authority.proxy_id` can override the global selection.
 
 `options.max_retries` limits [automatic retries](acme.md#automatic-retries) after the initial attempt, from 0 to 10 with a default of 5. An exhausted policy returns `status` of `exhausted` and `next_attempt_at` of `null`. After the cooldown, `POST /api/v1/public-domains/{host}/renewal/run` starts a new round.
 

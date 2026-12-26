@@ -33,7 +33,7 @@ export function signingDraft(current?: AcmeOptions): AcmeOptions {
   return {
     max_retries: current?.max_retries ?? defaultMaxRetries,
     additional_domains: current?.additional_domains?.slice() ?? [],
-    key_source: current?.key_source ?? 'random', key_algorithm: current?.key_algorithm ?? 'EC256',
+    key_source: current?.key_source ?? 'random', key_algorithm: current?.key_algorithm ?? 'EC384',
     authority: current?.authority ?? null, validity_hours: current?.validity_hours ?? null,
     preferred_chain: current?.preferred_chain ?? null, profile: current?.profile ?? null,
     omit_common_name: current?.omit_common_name ?? true, disable_ari: current?.disable_ari ?? true,

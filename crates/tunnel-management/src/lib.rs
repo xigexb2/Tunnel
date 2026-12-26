@@ -45,7 +45,7 @@ mod frp_proxies;
 mod gateway_rotation;
 mod geox;
 mod health;
-pub use download_proxy::DownloadProxies;
+pub use download_proxy::{AcmeProxy, DownloadProxies};
 mod login_captcha;
 mod login_ip_bans;
 mod login_security;

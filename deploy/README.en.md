@@ -94,16 +94,12 @@ Configure object storage under **System → System Settings → Backup** to crea
 
 ### Automatic business certificates
 
-Public business HTTPS, WSS, and HTTP/3 accept conventional ECDSA P-256, P-384, or RSA site certificates only. Both DNS-01 and HTTP-01 default to Let’s Encrypt ACME and ECDSA P-256. Administrators can [configure a global issuer, domain overrides, and advanced options](../docs/en/acme.md). Control connections and traffic forwarding between the managed server and native clients still require PQC.
+Public business HTTPS, WSS, and HTTP/3 accept conventional ECDSA P-256, P-384, or RSA site certificates only. The built-in ACME issuer currently supports HTTP-01 with generated ECDSA P-384 keys. DNS-01 provider adapters are still being migrated. Administrators can [configure a global issuer, domain overrides, and advanced options](../docs/en/acme.md). Control connections and traffic forwarding between the managed server and native clients still require PQC.
 
-Server images built from this source include lego v5.8.2 and set `TUNNEL_ACME_LEGO=/app/lego`. Native deployments leave the issuer disabled by default. Set `TUNNEL_ACME_LEGO` or pass `run --acme-lego` with the path to the matching lego executable. The server account needs permission to run it, write to the system temporary directory, and reach the selected ACME issuer. Use an `.exe` file on Windows.
+The server includes a pure-Rust ACME issuer that runs in the same process. No external ACME executable is installed or started. Native deployments leave automatic issuance disabled by default. Set `TUNNEL_ACME_STAGING=true` to use the isolated staging directory, and keep the default for production. The server account needs permission to write its data and temporary directories and to reach the selected ACME authority.
 
-```sh
-./server --config ./server.yml run --acme-lego /opt/tunnel/lego
-```
-
-- **DNS-01** requires access to the DNS provider API. It supports wildcard names and requires no public port 80 for validation. Supply [provider credentials](../docs/en/reference.md#acme-validation-and-credentials) per domain in the console.
-- **HTTP-01** requires a specific domain and public access to `/.well-known/acme-challenge/` on `80/TCP` during issuance and renewal. Tunnel attempts a temporary listener on `0.0.0.0:80`. If port 80 is busy or the server account cannot bind it, an existing plain HTTP business listener can serve the challenge. A frontend proxy must preserve the original `Host` and complete request path. Use DNS-01 if no suitable listener is available.
+- **DNS-01** is not available in the current release. DNS provider adapters and TXT propagation checks are still being migrated, so wildcard issuance through the built-in issuer is unavailable.
+- **HTTP-01** requires a specific domain and public access to `/.well-known/acme-challenge/` on `80/TCP` during issuance and renewal. Tunnel attempts a temporary listener on `0.0.0.0:80`. If port 80 is busy or the server account cannot bind it, an existing plain HTTP business listener can serve the challenge. A frontend proxy must preserve the original `Host` and complete request path. Use a manually uploaded certificate until DNS-01 support is available if no suitable listener exists.
 
 If Nginx already serves port 80 for the domain, add the following location to its `server` block. This example assumes Nginx can reach an enabled Tunnel HTTP business listener at `127.0.0.1:62500`. Replace the address as needed. Keep the challenge path free of redirects and away from the management port.
 

@@ -213,7 +213,7 @@ function remove() {
       <template v-else>
         <dl v-if="policy" class="compact-card__facts renewal-details" aria-live="polite">
           <div><dt>签发机构</dt><dd>{{ policy.options?.authority ? issuerInfo(policy.options.authority.issuer).label : '继承全局设置' }}</dd></div>
-          <div><dt>私钥算法</dt><dd>{{ policy.options?.key_algorithm ?? 'EC256' }}</dd></div>
+          <div><dt>私钥算法</dt><dd>{{ policy.options?.key_algorithm ?? 'EC384' }}</dd></div>
           <div v-if="policy.options?.additional_domains?.length" class="extra-hosts">
             <dt>附加域名</dt><dd>{{ policy.options.additional_domains.join('、') }}</dd>
           </div>

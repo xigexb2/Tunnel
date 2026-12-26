@@ -120,10 +120,10 @@ For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator regist
 
    | Method | Requirements |
    | --- | --- |
-   | DNS-01 | Supports specific domains and wildcards such as `*.example.com`. Choose a [DNS provider](reference.md#acme-validation-and-credentials) and supply credentials that can manage challenge records for the domain. |
+   | DNS-01 | The built-in issuer is currently unavailable for DNS-01. Provider adapters will enable specific and wildcard names after migration. |
    | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
 
-2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save renewal configuration**. The server schedules issuance automatically for a missing or expired certificate. To schedule a request manually, select **Issue now** or **Reissue now**. Check [issuance logs and TXT cleanup](acme.md#issuance-logs-and-txt-cleanup), then verify the new validity dates. Switching from DNS-01 to HTTP-01 clears the saved DNS credentials. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
+2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save renewal configuration**. The server schedules issuance automatically for a missing or expired certificate. The built-in issuer currently executes HTTP-01 only. To schedule a request manually, select **Issue now** or **Reissue now**. Check the issuance logs, then verify the new validity dates. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
 3. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
 
 ### Upload and download

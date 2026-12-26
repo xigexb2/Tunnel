@@ -4,6 +4,7 @@ use super::DomainAcmeProvider;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddrV4};
+use uuid::Uuid;
 
 /// 机构可配置在全局或单域名级别，目录与外部账号绑定由机构决定。
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -12,6 +13,9 @@ pub struct AcmeAuthority {
     pub issuer: String,
     pub directory_url: Option<String>,
     pub order_timeout_seconds: u32,
+    /// 可选的系统代理标识。未设置时由 ACME 客户端直接连接机构。
+    #[serde(default)]
+    pub proxy_id: Option<Uuid>,
 }
 
 impl Default for AcmeAuthority {
@@ -20,6 +24,7 @@ impl Default for AcmeAuthority {
             issuer: "letsencrypt".into(),
             directory_url: None,
             order_timeout_seconds: 420,
+            proxy_id: None,
         }
     }
 }
@@ -52,7 +57,7 @@ impl Default for AcmeOptions {
             max_retries: 5,
             additional_domains: Vec::new(),
             key_source: "random".into(),
-            key_algorithm: "EC256".into(),
+            key_algorithm: "EC384".into(),
             authority: None,
             validity_hours: None,
             preferred_chain: None,

@@ -140,11 +140,11 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 ### ACME 验证方式和凭据
 
-由 Tunnel 终止的公网业务 HTTPS、WSS 和 HTTP/3 仅使用常规 ECDSA P-256、P-384 或 RSA 站点证书，不使用 PQC。DNS-01 和 HTTP-01 默认通过 Let’s Encrypt ACME 签发 ECDSA P-256 证书。管理员可配置[签发机构、六档密钥算法和 DNS 高级参数](acme.md)。手动上传请准备[完整 PEM 证书链和对应私钥](examples.md#上传和下载)。
+由 Tunnel 终止的公网业务 HTTPS、WSS 和 HTTP/3 仅使用常规 ECDSA P-256、P-384 或 RSA 站点证书，不使用 PQC。当前内置 ACME 仅支持 HTTP-01 和随机 ECDSA P-384，DNS-01 服务商适配仍在迁移。管理员可配置[签发机构、六档密钥算法和 DNS 高级参数](acme.md)。手动上传请准备[完整 PEM 证书链和对应私钥](examples.md#上传和下载)。
 
 受控服务端与原生客户端之间的控制和业务转发链路始终强制使用 PQC，包括 ML-DSA-87 双向证书认证与 `MLKEM1024` 密钥交换。公网证书的更换不会改变这两类链路的认证要求。
 
-HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公网 `80/TCP` 可访问验证路径。通配域名必须用 DNS-01。DNS-01 的 `provider` 及初次保存所需的 `credentials` 字段如下。
+HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公网 `80/TCP` 可访问验证路径。当前内置签发器暂不支持 DNS-01 和通配域名。DNS-01 的 `provider` 及初次保存所需的 `credentials` 字段将在适配完成后启用。
 
 | 服务商 | `provider` | 必填凭据字段 |
 | --- | --- | --- |

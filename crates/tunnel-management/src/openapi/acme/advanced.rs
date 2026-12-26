@@ -71,7 +71,9 @@ fn authority() -> Value {
                     "自定义机构须填写完整 HTTPS 目录。禁止用户信息、查询和片段。",
                     "DigiCert、GlobalSign、Sectigo、SSL.com 可指定对应机构域名的租户目录，其余预置机构使用默认目录。"
                 )},
-            "order_timeout_seconds":{"type":"integer","minimum":30,"maximum":420,"default":420}
+            "order_timeout_seconds":{"type":"integer","minimum":30,"maximum":420,"default":420},
+            "proxy_id":{"type":["string","null"],"format":"uuid",
+                "description":"可选的系统代理标识，省略或填 null 时直接连接 ACME 机构"}
         },
         "if":{"required":["issuer"],"properties":{"issuer":{"const":"custom"}}},
         "then":{"required":["directory_url"],"properties":{"directory_url":{"type":"string"}}}
@@ -84,7 +86,7 @@ fn options() -> Value {
         "properties":{
             "key_source":{"type":"string","enum":["random","reuse","custom"],"default":"random",
                 "description":"每次生成、复用当前证书私钥或使用自定义私钥。复用和自定义均需匹配算法。"},
-            "key_algorithm":{"type":"string","default":"EC256","enum":["EC256","EC384","RSA2048","RSA3072","RSA4096","RSA8192"]},
+            "key_algorithm":{"type":"string","default":"EC384","enum":["EC256","EC384","RSA2048","RSA3072","RSA4096","RSA8192"]},
             "additional_domains":{"type":"array","maxItems":99,"uniqueItems":true,"default":[],
                 "items":{"type":"string","minLength":1,"maxLength":253},
                 "description":"附加域名不重复列出主域名，连同主域名最多 100 个。通配域名须使用 DNS-01。"},

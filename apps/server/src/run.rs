@@ -99,11 +99,8 @@ pub(crate) struct RunArgs {
     /// 管理台与管理 API 的 TCP HTTP 和 UDP HTTP/3 共用地址
     #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_WEB_PORT)))]
     admin: SocketAddr,
-    /// 用于 DNS-01 证书签发及续签的 lego 可执行文件。
-    #[arg(long, env = "TUNNEL_ACME_LEGO")]
-    acme_lego: Option<PathBuf>,
     /// 使用隔离的 ACME 测试账户和 Let's Encrypt 测试环境。
-    #[arg(long, env = "TUNNEL_ACME_STAGING", requires_if("true", "acme_lego"))]
+    #[arg(long, env = "TUNNEL_ACME_STAGING")]
     acme_staging: bool,
     #[command(flatten)]
     metrics: metrics::Args,

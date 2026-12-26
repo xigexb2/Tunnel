@@ -107,4 +107,4 @@ Register the external port under **Resources → Port Resources** before creatin
 
 Under **Mappings → Route Tunnels**, select an assigned TCP port from the pool. HTTPS passthrough and TCPMUX under **Business Routes** can share a port with Web Reverse Proxy, WS, and WSS. The gateway listens on ports with enabled routes. [Shared port example](examples.md#share-one-port-across-protocols) · [TCPMUX example](examples.md#share-a-tcp-entry-point-with-tcpmux)
 
-When Tunnel terminates HTTPS, WSS, or HTTP/3, [deploy a business certificate](examples.md#deploy-business-certificates) for the domain first. For automatic ACME issuance, [prepare lego and domain validation](../../deploy/README.en.md#automatic-business-certificates) for your deployment.
+When Tunnel terminates HTTPS, WSS, or HTTP/3, [deploy a business certificate](examples.md#deploy-business-certificates) for the domain first. For automatic ACME issuance, [enable the built-in issuer and prepare domain validation](../../deploy/README.en.md#automatic-business-certificates) for your deployment.

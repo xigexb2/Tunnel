@@ -54,7 +54,7 @@ impl AcmeAuthority {
                     .as_deref()
                     .context("请填写自定义 ACME 目录地址")?;
                 let uri = parse_directory(url)?;
-                // lego 对该主机会主动向 ZeroSSL 申请邮箱绑定，必须显式选择该机构。
+                // 内置 ACME 签发器对该机构会主动申请邮箱绑定，必须显式选择该机构。
                 ensure!(
                     !uri.host()
                         .is_some_and(|host| host.eq_ignore_ascii_case("acme.zerossl.com")),

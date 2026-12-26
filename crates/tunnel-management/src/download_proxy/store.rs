@@ -17,6 +17,15 @@ const SETTINGS: &str = "settings";
 #[derive(Clone)]
 pub struct DownloadProxies(Arc<Inner>);
 
+/// 供服务端业务客户端使用的脱敏代理连接参数。密码只在调用方构造 HTTP 客户端期间存活。
+pub struct AcmeProxy {
+    pub protocol: &'static str,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<Zeroizing<String>>,
+}
+
 struct Inner {
     state: Arc<State>,
     key: Arc<DeviceKeyCipher>,
@@ -72,6 +81,18 @@ impl DownloadProxies {
             .rows
             .iter()
             .any(|row| row.id == id)
+    }
+
+    /// 读取一个启用中的系统代理，供同进程 Rust 网络客户端建立连接。
+    pub async fn acme_proxy(&self, id: Uuid) -> Result<AcmeProxy> {
+        let endpoint = self.endpoint(id).await?;
+        Ok(AcmeProxy {
+            protocol: endpoint.row.config.protocol.label(),
+            host: endpoint.row.config.host,
+            port: endpoint.row.config.port,
+            username: endpoint.row.config.username,
+            password: endpoint.password,
+        })
     }
 
     pub(super) fn tests(&self) -> &Semaphore {

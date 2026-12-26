@@ -140,11 +140,11 @@ Tunnel binds the port when the first route is enabled and releases it when the l
 
 ### ACME validation and credentials
 
-Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-256, P-384, and RSA site certificates only. These public endpoints do not use PQC. Both DNS-01 and HTTP-01 default to Let’s Encrypt ACME and ECDSA P-256. Administrators can [select issuers, six key types, and advanced DNS settings](acme.md). For manual uploads, supply the [complete PEM chain and matching private key](examples.md#upload-and-download).
+Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-256, P-384, and RSA site certificates only. These public endpoints do not use PQC. The built-in ACME issuer currently supports HTTP-01 with generated ECDSA P-384 keys. DNS-01 provider adapters are still being migrated. Administrators can [select issuers, six key types, and advanced DNS settings](acme.md). For manual uploads, supply the [complete PEM chain and matching private key](examples.md#upload-and-download).
 
 Control connections and traffic forwarding between the managed server and native clients always require PQC, including mutual ML-DSA-87 certificate authentication and `MLKEM1024` key exchange. Changing the public certificate leaves both requirements intact.
 
-Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. Wildcards require DNS-01. The following table lists the DNS-01 `provider` codes and required `credentials` fields for initial setup.
+Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. The built-in issuer does not currently support DNS-01 or wildcard issuance. The following table lists the DNS-01 `provider` codes and required `credentials` fields for future compatibility.
 
 | Provider | `provider` | Required credential fields |
 | --- | --- | --- |

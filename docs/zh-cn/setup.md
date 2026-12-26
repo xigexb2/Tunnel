@@ -107,4 +107,4 @@ KCP 中继默认使用控制地址的主机和 `9654/UDP`。跨主机部署时�
 
 在「穿透映射 → 路由穿透」从端口池选择已授权的 TCP 端口。「业务路由」中的 HTTPS 透传和 TCPMUX 可以与 Web 反向代理、WS 和 WSS 共用同一个端口。网关根据启用的路由动态监听。 [端口复用示例](examples.md#在同一端口接入多种协议) · [TCPMUX 示例](examples.md#用-tcpmux-共享-tcp-入口)
 
-由 Tunnel 终止 HTTPS、WSS 或 HTTP/3 时，先为域名[部署业务证书](examples.md#部署业务证书)。需要 ACME 自动签发时，按部署方式[准备 lego 和域名验证入口](../../deploy/README.md#业务证书自动签发)。
+由 Tunnel 终止 HTTPS、WSS 或 HTTP/3 时，先为域名[部署业务证书](examples.md#部署业务证书)。需要 ACME 自动签发时，按部署方式[启用内置签发器并准备域名验证入口](../../deploy/README.md#业务证书自动签发)。

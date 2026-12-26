@@ -6,7 +6,7 @@ mod settings;
 mod store;
 mod transport;
 
-pub use store::DownloadProxies;
+pub use store::{AcmeProxy, DownloadProxies};
 
 use crate::{Api, ApiError, accounts, write_guard};
 use axum::extract::{DefaultBodyLimit, Path, State as AppState};

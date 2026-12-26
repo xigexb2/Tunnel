@@ -44,7 +44,7 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 | --- | --- |
 | `PUT /public-domains/{host}/certificate` | `certificate_pem` 提交[完整 PEM 证书链](examples.md#上传和下载)，`private_key_pem` 提交匹配的未加密私钥。公网业务仅支持 ECDSA P-256、P-384 或 RSA。 |
 | `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，不返回 DNS 凭据。 |
-| `GET /public-domains/{host}/renewal/logs` | 按续签策略的读取权限返回 `items`。包括 Unix 秒时间、实际机构、验证方式、域名数、算法、阶段、签发和[清理结果](acme.md#签发日志和-txt-清理)、原因及下次尝试时间。日志不含原始 lego 输出、凭据、命令行或挑战令牌。 |
+| `GET /public-domains/{host}/renewal/logs` | 按续签策略的读取权限返回 `items`。包括 Unix 秒时间、实际机构、验证方式、域名数、算法、阶段、签发和[清理结果](acme.md#签发日志和-txt-清理)、原因及下次尝试时间。日志不含原始 ACME 响应、凭据、命令行或挑战令牌。 |
 | `PUT /public-domains/{host}/renewal` | 首次保存使用 `revision: 0`，后续修改使用读取到的当前版本。 |
 | `POST /public-domains/{host}/renewal/run` | 提交当前 `revision`，为启用的策略调度一次签发。正在签发或处于 5 分钟冷却期时可能返回 429。 |
 | `DELETE /public-domains/{host}/renewal?revision={revision}` | 删除策略及保存的 DNS 凭据。 |
@@ -55,6 +55,8 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 两种下载默认只查当前证书。下载历史版本时，额外提交 `historical: true` 和对应历史指纹。下载范围仅限业务证书，不含 Tunnel 根 CA 和设备身份材料。证书变更导致指纹冲突时，重新读取元数据，确认所选证书后再下载。
 
 通过 `GET /api/v1/acme-settings` 和 `PUT /api/v1/acme-settings` 管理全局签发机构。域名请求中的 `options` 可设置私钥来源、算法、DNS 参数及机构覆盖。[高级参数与 EAB 规则](acme.md#管理-api-示例)
+
+`authority.proxy_id` 可选，引用「系统 → 代理配置」中登记的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理。留空时直连。该代理只用于服务端访问 ACME 机构接口，HTTP-01 验证仍要求公网直接访问挑战路径。域名级 `options.authority.proxy_id` 可覆盖全局选择。
 
 `options.max_retries` 限定每轮首次签发失败后的[自动重试次数](acme.md#自动重试)，范围 0–10，默认 5。策略耗尽时 `status` 为 `exhausted`，`next_attempt_at` 为 `null`。冷却期结束后可通过 `POST /api/v1/public-domains/{host}/renewal/run` 开始新一轮。
 
