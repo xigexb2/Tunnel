@@ -54,9 +54,9 @@ DDNS 已接入任务表、任务列表、任务创建、任务删除、服务端
 
 ## 验证边界
 
-- `cargo check`、`cargo test` 和 `cargo build` 已在 41dev 使用 Rust 1.100.1 覆盖新增领域 crate、协议、存储、网关和管理模块。
+- `cargo check`、`cargo test` 和 `cargo build` 已在受控构建环境使用 Rust 1.100.1 覆盖新增领域 crate、协议、存储、网关和管理模块。
 - PROXY v1/v2、XTCP、WAF、Web 终端、可用性和存储升级 fixture 已通过。
 - 控制台 `pnpm build` 已通过。
-- 服务端托管 AliDNS 已在 41dev 通过真实新增、已有记录更新、权威 DNS 查询和删除清理验收。172dev 的 `client_managed` 客户端直连也已通过真实验收，使用 171dev HTTP 代理完成公网探测、AliDNS 新增、控制连接回执、权威 DNS 查询和清理。
-- WAF 已融合到 server 主进程，已验证 SecLang 编译、请求/响应阶段、持久集合、`exec`、策略原子重载、超时和长度限制。nftables 目前验证了规则渲染和 API 边界，实际内核规则恢复以及浏览器 SSH 端到端链路仍需在 41dev 的隔离环境继续验收。
-- 连接活动日志的 MySQL 真实慢查询和断线重连仍需在 41dev 的目标数据库版本上做现场压测，当前已完成代码级分页和连接生命周期修复。SQLite 现场重启后的日志区间未再出现 `slow statement`、`Packet empty` 或 `connection on-release`。
+- 服务端托管 AliDNS 已通过真实新增、已有记录更新、权威 DNS 查询和删除清理验收。`client_managed` 客户端直连也已通过真实验收，使用受控 HTTP 代理完成公网探测、AliDNS 新增、控制连接回执、权威 DNS 查询和清理。
+- WAF 已融合到 server 主进程，已验证 SecLang 编译、请求/响应阶段、持久集合、`exec`、策略原子重载、超时和长度限制。nftables 目前验证了规则渲染和 API 边界，实际内核规则恢复以及浏览器 SSH 端到端链路仍需在隔离环境继续验收。
+- 连接活动日志的 MySQL 真实慢查询和断线重连仍需在目标数据库版本上做现场压测，当前已完成代码级分页和连接生命周期修复。SQLite 现场重启后的日志区间未再出现 `slow statement`、`Packet empty` 或 `connection on-release`。

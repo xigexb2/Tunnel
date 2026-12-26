@@ -211,7 +211,7 @@ HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公�
 
 ## 二进制隧道协议
 
-Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代次为 `1`，握手要求两端声明同一代次。部署时使用配套的服务端和客户端构建。 [协议代次定义](../../crates/tunnel-protocol/src/lib.rs) · [握手校验](../../crates/tunnel-transport/src/protocol_version.rs)
+Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代次为 `1`。同一协议代次内保持双向版本兼容，旧客户端可以连接新版服务端，新客户端也可以连接旧版服务端，基础连接和转发功能应保持可用。新增能力必须先经过能力协商，旧端不会被要求处理未知能力。只有无法保持线协议兼容时才提升协议代次，并在发布说明中明确标注。数据库格式升级另行处理，升级后的数据库禁止由旧程序回接。 [协议代次定义](../../crates/tunnel-protocol/src/lib.rs) · [握手校验](../../crates/tunnel-transport/src/protocol_version.rs)
 
 | 默认端口 | 用途与结构化消息 | 原生 ALPN | WSS 子协议 |
 | --- | --- | --- | --- |

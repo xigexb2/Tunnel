@@ -211,7 +211,7 @@ By default, the management listener bans a client IP for 30 days on its eleventh
 
 ## Binary tunnel protocols
 
-Tunnel servers and clients use MessagePack `v1` frames. The current connection protocol generation is `1`. The handshake requires both peers to declare the same generation. Deploy matching server and client builds. [Generation definition](../../crates/tunnel-protocol/src/lib.rs) · [Handshake validation](../../crates/tunnel-transport/src/protocol_version.rs)
+Tunnel servers and clients use MessagePack `v1` frames. The current connection protocol generation is `1`. Builds within the same protocol generation remain bidirectionally compatible. An older client can connect to a newer server, and a newer client can connect to an older server, with basic connection and forwarding available. New capabilities must be negotiated before use, so older peers are not required to understand unknown capabilities. A protocol generation is advanced only for an unavoidable wire incompatibility and must be called out in the release notes. Database format upgrades are separate, and an upgraded database must not be reopened by an older binary. [Generation definition](../../crates/tunnel-protocol/src/lib.rs) · [Handshake validation](../../crates/tunnel-transport/src/protocol_version.rs)
 
 | Default port | Role and structured messages | Native ALPN | WSS subprotocol |
 | --- | --- | --- | --- |
