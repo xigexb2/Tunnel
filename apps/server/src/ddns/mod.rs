@@ -1,11 +1,20 @@
 //! 服务端 DDNS 调度器与服务商 HTTP 适配器。
 
 mod providers;
+mod providers_cn;
+mod providers_extra;
+mod providers_extra_impl;
+mod providers_extra_records;
+mod providers_extra_values;
+mod providers_factory;
+mod providers_public;
 
 use anyhow::{Context, Result};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
-use tunnel_ddns::{DdnsMode, DdnsProviderKind, RetryClass, RetryPolicy, apply_update};
+use tunnel_ddns::{
+    DdnsMode, DdnsProviderKind, DdnsRecordValue, RetryClass, RetryPolicy, apply_update,
+};
 use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 
@@ -43,7 +52,8 @@ pub(crate) async fn run(state: Arc<State>, cipher: Arc<DeviceKeyCipher>) {
                 .state
                 .next_attempt_at
                 .is_some_and(|at| at > tunnel_pki::now())
-                || row.state.last_confirmed.is_none()
+                || (row.task.record_kind.is_address_record() && row.state.last_confirmed.is_none())
+                || (!row.task.record_kind.is_address_record() && row.state.manual_value.is_none())
             {
                 continue;
             }
@@ -68,11 +78,19 @@ async fn update_one(
     row: tunnel_storage::DdnsTaskRow,
 ) -> Result<()> {
     let task = row.task;
-    let address = row
-        .state
-        .last_confirmed
-        .clone()
-        .context("DDNS 更新缺少确认地址")?;
+    let target = if task.record_kind.is_address_record() {
+        DdnsRecordValue::Address(
+            row.state
+                .last_confirmed
+                .clone()
+                .context("DDNS 更新缺少确认地址")?,
+        )
+    } else {
+        row.state
+            .manual_value
+            .clone()
+            .context("文本 DDNS 记录尚未配置手动值")?
+    };
     let credential_id = task
         .credential_id
         .as_deref()
@@ -87,14 +105,18 @@ async fn update_one(
         cipher.open_ddns_credentials(&task.owner, &credential.credential_id, &credential.sealed)?;
     let provider = providers::build(provider_kind, &plaintext)?;
     let marker = format!("xigexb-tunnel:{}", task.id);
-    let result = apply_update(provider.as_ref(), &task, &row.state, address, &marker).await;
+    let result = apply_update(provider.as_ref(), &task, &row.state, target, &marker).await;
     let now = tunnel_pki::now();
     let mut next = row.state;
     match result {
         Ok(result) => {
             next.state = tunnel_ddns::DdnsState::Healthy;
-            next.server_record = Some(result.value.address);
-            next.last_written = Some(result.value.address);
+            if let DdnsRecordValue::Address(address) = &result.value {
+                next.server_record = Some(address.address);
+                next.last_written = Some(address.address);
+            } else {
+                next.manual_value = Some(result.value.clone());
+            }
             next.last_provider_record_id = result.record_id;
             next.last_success_at = Some(now);
             next.next_attempt_at = None;

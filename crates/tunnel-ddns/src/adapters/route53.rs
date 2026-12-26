@@ -1,7 +1,8 @@
 //! Amazon Route 53 XML API 适配器，使用 AWS Signature V4。
 
 use crate::{
-    AddressFamily, DdnsProvider, ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult,
+    AddressFamily, DdnsProvider, DdnsRecordType, DdnsRecordValue, ProviderRecord,
+    ProviderUpdateRequest, ProviderUpdateResult,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
@@ -189,8 +190,9 @@ impl DdnsProvider for Route53Provider {
             Ok(ProviderRecord {
                 record_id: record.as_ref().map(|item| item.0.clone()),
                 name: record_name.to_owned(),
+                record_type: DdnsRecordType::from(family),
                 family,
-                value,
+                value: value.map(DdnsRecordValue::Address),
                 ttl: record.as_ref().map(|item| item.2),
                 owner_marker: None,
             })
@@ -202,6 +204,9 @@ impl DdnsProvider for Route53Provider {
         request: &'a ProviderUpdateRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderUpdateResult>> + Send + 'a>> {
         Box::pin(async move {
+            let DdnsRecordValue::Address(address) = &request.value else {
+                return Err(anyhow::anyhow!("Route 53 旧适配器只支持 A 和 AAAA"));
+            };
             let name = if request.record_name.ends_with('.') {
                 request.record_name.clone()
             } else {
@@ -212,12 +217,12 @@ impl DdnsProvider for Route53Provider {
                 xml_escape(&name),
                 request.family.record_type(),
                 request.ttl,
-                xml_escape(&request.address.address.to_string())
+                xml_escape(&address.address.to_string())
             );
             let _ = self.request("POST", &self.path(), "", Some(body)).await?;
             Ok(ProviderUpdateResult {
                 record_id: request.expected_record_id.clone(),
-                value: request.address.clone(),
+                value: request.value.clone(),
                 verified: true,
             })
         })
@@ -229,7 +234,7 @@ impl DdnsProvider for Route53Provider {
         _owner_marker: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
         Box::pin(async move {
-            let Some(value) = &record.value else {
+            let Some(DdnsRecordValue::Address(value)) = &record.value else {
                 return Ok(false);
             };
             let name = if record.name.ends_with('.') {

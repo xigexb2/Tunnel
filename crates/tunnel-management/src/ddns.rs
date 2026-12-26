@@ -5,18 +5,21 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, State as AppState},
     http::{HeaderMap, StatusCode},
-    routing::{delete, get},
+    routing::{delete, get, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_ddns::{
-    AddressFamily, DdnsMode, DdnsTask, DdnsTaskState, ProbeObservation, UpdateDecision,
+    AddressFamily, DdnsMode, DdnsRecordType, DdnsTask, DdnsTaskState, ProbeObservation,
+    UpdateDecision,
 };
 use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 use uuid::Uuid;
+
+mod ddns_records;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +32,8 @@ struct CreateInput {
     credential_id: Option<String>,
     zone: String,
     record_name: String,
+    #[serde(default)]
+    record_kind: DdnsRecordType,
     record_type: AddressFamily,
     #[serde(default = "default_enabled")]
     enabled: bool,
@@ -82,6 +87,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/ddns/credentials/{id}", delete(delete_credential))
         .route("/api/v1/ddns", get(list).post(create))
         .route("/api/v1/ddns/{id}", delete(remove))
+        .route("/api/v1/ddns/{id}/record", put(ddns_records::manual_record))
         .route(
             "/api/v1/ddns/{id}/observations",
             axum::routing::post(observe),
@@ -110,7 +116,23 @@ async fn save_credential(
     let provider = input.provider.to_ascii_lowercase();
     if !matches!(
         provider.as_str(),
-        "cloudflare" | "ali_dns" | "dnspod" | "route53" | "custom_webhook"
+        "cloudflare"
+            | "ali_dns"
+            | "dnspod"
+            | "route53"
+            | "digitalocean"
+            | "linode"
+            | "vultr"
+            | "godaddyv3"
+            | "huaweicloud"
+            | "baiducloud"
+            | "dnsla"
+            | "gname"
+            | "porkbun"
+            | "vercel"
+            | "netlify"
+            | "gandiv5"
+            | "custom_webhook"
     ) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "不支持的 DNS 服务商"));
     }
@@ -200,7 +222,7 @@ async fn create(
             "请选择本账号所属的客户端",
         ));
     }
-    if input.probe_urls.is_empty() {
+    if input.record_kind.is_address_record() && input.probe_urls.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "至少配置一个 HTTPS 公网地址探测源",
@@ -216,6 +238,7 @@ async fn create(
         credential_id: input.credential_id,
         zone: input.zone,
         record_name: input.record_name,
+        record_kind: input.record_kind,
         record_type: input.record_type,
         enabled: input.enabled,
         interval_secs: input.interval_secs,

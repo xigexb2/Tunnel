@@ -258,6 +258,10 @@ impl<'a> RuntimeControl<'a> {
             .await?;
         let mut assignments = Vec::with_capacity(rows.len());
         for row in rows {
+            // 文本记录由服务端手动维护，不下发给只能探测公网地址的客户端。
+            if !row.task.record_kind.is_address_record() {
+                continue;
+            }
             assignments.push(tunnel_protocol::ddns::Assignment {
                 task_id: row.task.id,
                 revision: row.task.revision,

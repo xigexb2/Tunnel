@@ -1,6 +1,6 @@
 //! DDNS 任务、观测结果和服务端更新决策。
 
-use crate::{AddressFamily, ObservedAddress, validate_probe_url};
+use crate::{AddressFamily, DdnsRecordType, DdnsRecordValue, ObservedAddress, validate_probe_url};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::IpAddr};
@@ -49,6 +49,10 @@ pub struct DdnsTask {
     pub credential_id: Option<String>,
     pub zone: String,
     pub record_name: String,
+    /// DNS 记录类型。缺省值保持旧任务的 A 记录语义。
+    #[serde(default)]
+    pub record_kind: DdnsRecordType,
+    /// 地址探测使用的地址族，文本记录任务仅保留该字段用于旧协议兼容。
     pub record_type: AddressFamily,
     pub enabled: bool,
     pub interval_secs: u32,
@@ -115,14 +119,35 @@ impl DdnsTask {
             "DDNS 确认次数超出范围"
         );
         ensure!(self.revision >= 0, "DDNS 版本无效");
-        ensure!(
-            !self.probe_urls.is_empty() && self.probe_urls.len() <= 8,
-            "DDNS 探测地址无效"
-        );
-        for url in &self.probe_urls {
-            validate_probe_url(url)?;
+        if self.record_kind.is_address_record() {
+            ensure!(
+                !self.probe_urls.is_empty() && self.probe_urls.len() <= 8,
+                "DDNS 探测地址无效"
+            );
+            for url in &self.probe_urls {
+                validate_probe_url(url)?;
+            }
+        } else {
+            ensure!(
+                self.mode == DdnsMode::ServerManaged,
+                "文本记录只支持服务端托管"
+            );
+            ensure!(!self.client_fallback, "文本记录不能启用客户端灾备");
+            ensure!(self.probe_urls.is_empty(), "文本记录不需要公网探测地址");
         }
         ensure!((30..=86_400).contains(&self.ttl), "DDNS TTL 无效");
+        if self.record_kind == DdnsRecordType::A {
+            ensure!(
+                self.record_type == AddressFamily::Ipv4,
+                "A 记录必须使用 IPv4"
+            );
+        }
+        if self.record_kind == DdnsRecordType::Aaaa {
+            ensure!(
+                self.record_type == AddressFamily::Ipv6,
+                "AAAA 记录必须使用 IPv6"
+            );
+        }
         if self.mode == DdnsMode::ServerManaged {
             ensure!(!self.client_fallback, "服务端托管模式不能开启客户端灾备");
         }
@@ -157,6 +182,10 @@ impl ProbeObservation {
             "DDNS 观测时间超出窗口"
         );
         ensure!(
+            task.record_kind.is_address_record(),
+            "文本记录不接受客户端地址探测"
+        );
+        ensure!(
             self.observed.family == task.record_type,
             "DDNS 地址族不匹配"
         );
@@ -178,6 +207,9 @@ pub struct DdnsTaskState {
     pub server_record: Option<IpAddr>,
     pub last_written: Option<IpAddr>,
     pub last_provider_record_id: Option<String>,
+    /// 手动维护的文本记录值，地址记录仍使用旧字段保持协议兼容。
+    #[serde(default)]
+    pub manual_value: Option<DdnsRecordValue>,
 }
 
 /// 服务端收到观测后的动作。

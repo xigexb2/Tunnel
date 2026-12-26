@@ -11,8 +11,8 @@ use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tunnel_ddns::{
-    AddressFamily as DomainAddressFamily, DdnsProvider, DdnsProviderKind, DdnsTask, DdnsTaskState,
-    ProviderCredentials, apply_update, build_provider,
+    AddressFamily as DomainAddressFamily, DdnsProvider, DdnsProviderKind, DdnsRecordValue,
+    DdnsTask, DdnsTaskState, ProviderCredentials, apply_update, build_provider,
 };
 use tunnel_protocol::{
     Request as ControlRequest,
@@ -142,8 +142,10 @@ impl Scheduler {
         match result {
             Ok(result) => {
                 state.task.state = tunnel_ddns::DdnsState::Healthy;
-                state.task.last_written = Some(result.value.address);
-                state.task.server_record = Some(result.value.address);
+                if let DdnsRecordValue::Address(address) = result.value {
+                    state.task.last_written = Some(address.address);
+                    state.task.server_record = Some(address.address);
+                }
                 state.task.last_provider_record_id = result.record_id.clone();
                 state.task.last_success_at = Some(tunnel_pki::now());
                 ControlRequest::DdnsClientUpdateResult {
@@ -252,6 +254,7 @@ async fn update_client_record(
         credential_id: None,
         zone: provider_config.zone.clone(),
         record_name: provider_config.record_name.clone(),
+        record_kind: tunnel_ddns::DdnsRecordType::A,
         record_type: domain_family(assignment.family),
         enabled: true,
         interval_secs: assignment.interval_secs,
@@ -266,7 +269,10 @@ async fn update_client_record(
         provider.as_ref(),
         &task,
         state,
-        tunnel_ddns::normalize_address(&address.to_string(), task.record_type)?,
+        DdnsRecordValue::Address(tunnel_ddns::normalize_address(
+            &address.to_string(),
+            task.record_type,
+        )?),
         &provider_config.owner_marker,
     )
     .await
@@ -312,7 +318,20 @@ fn build_client_provider(config: &ClientProvider) -> Result<Box<dyn DdnsProvider
             endpoint: required("endpoint")?,
             bearer_token: optional("bearer_token"),
         }),
-        DdnsProviderKind::Cloudflare | DdnsProviderKind::DnsPod => {
+        DdnsProviderKind::Cloudflare
+        | DdnsProviderKind::DnsPod
+        | DdnsProviderKind::Digitalocean
+        | DdnsProviderKind::Linode
+        | DdnsProviderKind::Vultr
+        | DdnsProviderKind::Godaddyv3
+        | DdnsProviderKind::Huaweicloud
+        | DdnsProviderKind::Baiducloud
+        | DdnsProviderKind::Dnsla
+        | DdnsProviderKind::Gname
+        | DdnsProviderKind::Porkbun
+        | DdnsProviderKind::Vercel
+        | DdnsProviderKind::Netlify
+        | DdnsProviderKind::Gandiv5 => {
             anyhow::bail!("客户端 DNS 暂不支持该服务商")
         }
     }

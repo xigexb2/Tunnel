@@ -6,6 +6,7 @@ mod fallback;
 mod model;
 mod probe;
 mod provider;
+mod record;
 mod retry;
 mod scheduler;
 
@@ -21,8 +22,9 @@ pub use model::{
 };
 pub use probe::{EchoResponse, ProbePlan, consensus, validate_probe_url};
 pub use provider::{
-    DdnsProvider, DdnsProviderKind, ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult,
-    apply_update,
+    DdnsProvider, DdnsProviderKind, DdnsRecord, DdnsRecordUpdateRequest, DdnsRecordUpdateResult,
+    ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult, apply_update, apply_value_update,
 };
+pub use record::{DdnsRecordType, DdnsRecordValue};
 pub use retry::{RetryClass, RetryDecision, RetryPolicy};
 pub use scheduler::{DdnsScheduler, SchedulerConfig, SchedulerLease, retry_delay};

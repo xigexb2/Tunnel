@@ -1,7 +1,8 @@
 //! 自定义 HTTPS Webhook 适配器。
 
 use crate::{
-    AddressFamily, DdnsProvider, ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult,
+    AddressFamily, DdnsProvider, DdnsRecordType, DdnsRecordValue, ProviderRecord,
+    ProviderUpdateRequest, ProviderUpdateResult,
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url};
@@ -119,8 +120,9 @@ impl DdnsProvider for WebhookProvider {
             Ok(ProviderRecord {
                 record_id: response.record_id,
                 name: response.name.unwrap_or_else(|| record_name.to_owned()),
+                record_type: DdnsRecordType::from(family),
                 family,
-                value,
+                value: value.map(DdnsRecordValue::Address),
                 ttl: response.ttl,
                 owner_marker: response.owner_marker,
             })
@@ -132,18 +134,24 @@ impl DdnsProvider for WebhookProvider {
         request: &'a ProviderUpdateRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderUpdateResult>> + Send + 'a>> {
         Box::pin(async move {
+            let DdnsRecordValue::Address(address) = &request.value else {
+                return Err(anyhow::anyhow!("Webhook 旧适配器只支持 A 和 AAAA"));
+            };
             let response = self
                 .send(&Request {
                     action: "upsert",
                     zone: &request.zone,
                     record_name: &request.record_name,
                     record_type: request.family.record_type(),
-                    address: Some(&request.address.address.to_string()),
+                    address: Some(&address.address.to_string()),
                     expected_record_id: request.expected_record_id.as_deref(),
                     expected_value: request
                         .expected_value
                         .as_ref()
-                        .map(|value| value.address.to_string())
+                        .and_then(|value| match value {
+                            DdnsRecordValue::Address(value) => Some(value.address.to_string()),
+                            DdnsRecordValue::Text { .. } => None,
+                        })
                         .as_deref(),
                     owner_marker: &request.owner_marker,
                     ttl: Some(request.ttl),
@@ -155,13 +163,10 @@ impl DdnsProvider for WebhookProvider {
                 .map(|raw| crate::normalize_address(raw, request.family))
                 .transpose()?
                 .context("DDNS Webhook 未返回地址")?;
-            ensure!(
-                value == request.address,
-                "DDNS Webhook 返回地址与请求不一致"
-            );
+            ensure!(value == *address, "DDNS Webhook 返回地址与请求不一致");
             Ok(ProviderUpdateResult {
                 record_id: response.record_id,
-                value,
+                value: DdnsRecordValue::Address(value),
                 verified: response.verified.unwrap_or(false),
             })
         })
@@ -184,7 +189,10 @@ impl DdnsProvider for WebhookProvider {
                     expected_value: record
                         .value
                         .as_ref()
-                        .map(|value| value.address.to_string())
+                        .and_then(|value| match value {
+                            DdnsRecordValue::Address(value) => Some(value.address.to_string()),
+                            DdnsRecordValue::Text { .. } => None,
+                        })
                         .as_deref(),
                     owner_marker,
                     ttl: None,

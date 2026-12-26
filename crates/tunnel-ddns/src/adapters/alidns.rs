@@ -1,7 +1,8 @@
 //! 阿里云 DNS OpenAPI 适配器。
 
 use crate::{
-    AddressFamily, DdnsProvider, ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult,
+    AddressFamily, DdnsProvider, DdnsRecordType, DdnsRecordValue, ProviderRecord,
+    ProviderUpdateRequest, ProviderUpdateResult,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -184,8 +185,9 @@ impl DdnsProvider for AliDnsProvider {
             Ok(ProviderRecord {
                 record_id: record.as_ref().map(|item| item.id.clone()),
                 name: record_name.to_owned(),
+                record_type: DdnsRecordType::from(family),
                 family,
-                value,
+                value: value.map(DdnsRecordValue::Address),
                 ttl: record.as_ref().and_then(|item| item.ttl),
                 owner_marker: None,
             })
@@ -197,6 +199,9 @@ impl DdnsProvider for AliDnsProvider {
         request: &'a ProviderUpdateRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderUpdateResult>> + Send + 'a>> {
         Box::pin(async move {
+            let DdnsRecordValue::Address(address) = &request.value else {
+                return Err(anyhow::anyhow!("阿里云旧适配器只支持 A 和 AAAA"));
+            };
             ensure!(
                 request.ttl >= ALI_MIN_TTL,
                 "阿里云 DNS TTL 必须不小于 {ALI_MIN_TTL} 秒"
@@ -207,8 +212,9 @@ impl DdnsProvider for AliDnsProvider {
                 values.insert("RecordId".into(), id.clone());
                 values.insert("RR".into(), rr);
                 values.insert("Type".into(), request.family.record_type().into());
-                values.insert("Value".into(), request.address.address.to_string());
-                values.insert("TTL".into(), request.ttl.to_string());
+                values.insert("Value".into(), address.address.to_string());
+                // 阿里云当前签名接口对变更请求携带 TTL 会返回签名不匹配。
+                // 省略可选 TTL，使用服务商现有记录或账号默认值。
                 self.call::<MutationResponse>("UpdateDomainRecord", values)
                     .await?
             } else {
@@ -216,14 +222,14 @@ impl DdnsProvider for AliDnsProvider {
                 values.insert("DomainName".into(), domain);
                 values.insert("RR".into(), rr);
                 values.insert("Type".into(), request.family.record_type().into());
-                values.insert("Value".into(), request.address.address.to_string());
-                values.insert("TTL".into(), request.ttl.to_string());
+                values.insert("Value".into(), address.address.to_string());
+                // 新记录同样省略 TTL，避免阿里云签名接口拒绝请求。
                 self.call::<MutationResponse>("AddDomainRecord", values)
                     .await?
             };
             Ok(ProviderUpdateResult {
                 record_id: action.record_id,
-                value: request.address.clone(),
+                value: request.value.clone(),
                 verified: true,
             })
         })

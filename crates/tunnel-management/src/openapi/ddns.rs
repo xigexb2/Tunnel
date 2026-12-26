@@ -13,10 +13,14 @@ pub(super) fn schemas(schemas: &mut Value) {
         "type":"string",
         "enum":["ipv4","ipv6"]
     });
+    schemas["DdnsRecordType"] = json!({
+        "type":"string",
+        "enum":["A","AAAA","TXT","CNAME","MX","SRV","CAA","NS","PTR"]
+    });
     let probe_urls = json!({
         "type":"array",
         "items":{"type":"string","format":"uri","pattern":"^https://"},
-        "minItems":1,
+        "minItems":0,
         "maxItems":8
     });
     schemas["DdnsTaskInput"] = object(
@@ -28,8 +32,8 @@ pub(super) fn schemas(schemas: &mut Value) {
             "credential_id",
             "zone",
             "record_name",
+            "record_kind",
             "record_type",
-            "probe_urls",
         ],
         json!({
             "client_id":uuid_schema(),
@@ -39,6 +43,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "credential_id":{"type":"string","maxLength":96},
             "zone":{"type":"string"},
             "record_name":{"type":"string"},
+            "record_kind":reference("DdnsRecordType"),
             "record_type":reference("DdnsAddressFamily"),
             "enabled":{"type":"boolean"},
             "interval_secs":{"type":"integer"},
@@ -60,6 +65,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "credential_id",
             "zone",
             "record_name",
+            "record_kind",
             "record_type",
             "enabled",
             "interval_secs",
@@ -80,6 +86,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "credential_id":{"type":["string","null"],"maxLength":96},
             "zone":{"type":"string"},
             "record_name":{"type":"string"},
+            "record_kind":reference("DdnsRecordType"),
             "record_type":reference("DdnsAddressFamily"),
             "enabled":{"type":"boolean"},
             "interval_secs":{"type":"integer"},
@@ -115,7 +122,7 @@ pub(super) fn schemas(schemas: &mut Value) {
         &["credential_id", "provider", "credentials"],
         json!({
             "credential_id":{"type":"string","maxLength":96},
-            "provider":{"enum":["cloudflare","ali_dns","dnspod","route53","custom_webhook"]},
+            "provider":{"enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","dnsla","gname","porkbun","vercel","netlify","gandiv5","custom_webhook"]},
             "credentials":{"type":"object"},
             "revision":reference("Decimal")
         }),
@@ -129,6 +136,21 @@ pub(super) fn schemas(schemas: &mut Value) {
             "updated_at":{"type":"integer"}
         }),
     );
+    schemas["DdnsManualRecordInput"] = object(
+        &[],
+        json!({
+            "address":{"type":"string","maxLength":64},
+            "value":{
+                "type":"object",
+                "required":["kind","record_type","value"],
+                "properties":{
+                    "kind":{"const":"text"},
+                    "record_type":reference("DdnsRecordType"),
+                    "value":{"type":"string","maxLength":4096}
+                }
+            }
+        }),
+    );
 }
 
 pub(super) fn register(document: &mut Value) {
@@ -140,6 +162,9 @@ pub(super) fn register(document: &mut Value) {
     }));
     paths.insert("/ddns/{id}".into(), serde_json::json!({
         "delete": Access::Write.operation("deleteDdnsTask", "删除 DDNS 任务", &[], None, object(&["deleted"], serde_json::json!({"deleted":{"type":"boolean"}})))
+    }));
+    paths.insert("/ddns/{id}/record".into(), serde_json::json!({
+        "put": Access::Write.operation("setDdnsRecord", "手动设置 DDNS 记录", &[], Some(reference("DdnsManualRecordInput")), serde_json::json!({"type":"object"}))
     }));
     paths.insert("/ddns/{id}/observations".into(), serde_json::json!({
         "post": Access::Write.operation("submitDdnsObservation", "提交客户端公网地址观测", &[], Some(reference("DdnsObservation")), serde_json::json!({"type":"object"}))

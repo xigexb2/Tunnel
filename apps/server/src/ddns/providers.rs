@@ -5,14 +5,44 @@ use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::{net::IpAddr, time::Duration};
 use tunnel_ddns::{
-    AddressFamily, DdnsProvider, DdnsProviderKind, ObservedAddress, ProviderCredentials,
-    ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult, build_provider,
+    AddressFamily, DdnsProvider, DdnsProviderKind, DdnsRecordType, DdnsRecordValue,
+    ObservedAddress, ProviderRecord, ProviderUpdateRequest, ProviderUpdateResult,
 };
 
 pub(super) fn build(kind: DdnsProviderKind, plaintext: &str) -> Result<Box<dyn DdnsProvider>> {
     let credentials: Value = serde_json::from_str(plaintext).context("DNS 服务商凭据 JSON 无效")?;
     ensure!(credentials.is_object(), "DNS 服务商凭据必须是 JSON 对象");
-    if let Some(provider) = build_specialized(kind, &credentials)? {
+    if let Some(provider) = super::providers_factory::build_specialized(kind, &credentials)? {
+        return Ok(provider);
+    }
+    if let Some(provider) = super::providers_extra::build(
+        kind,
+        &credentials,
+        Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("xigexb-tunnel-ddns/0.0.8")
+            .build()?,
+    )? {
+        return Ok(provider);
+    }
+    if let Some(provider) = super::providers_public::build(
+        kind,
+        &credentials,
+        Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("xigexb-tunnel-ddns/0.0.8")
+            .build()?,
+    )? {
+        return Ok(provider);
+    }
+    if let Some(provider) = super::providers_cn::build(
+        kind,
+        &credentials,
+        Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("xigexb-tunnel-ddns/0.0.8")
+            .build()?,
+    )? {
         return Ok(provider);
     }
     let provider = HttpProvider {
@@ -24,54 +54,6 @@ pub(super) fn build(kind: DdnsProviderKind, plaintext: &str) -> Result<Box<dyn D
             .build()?,
     };
     Ok(Box::new(provider))
-}
-
-fn build_specialized(
-    kind: DdnsProviderKind,
-    credentials: &Value,
-) -> Result<Option<Box<dyn DdnsProvider>>> {
-    let value = match kind {
-        DdnsProviderKind::AliDns => Some(build_provider(ProviderCredentials::AliDns {
-            endpoint: optional_string(credentials, "endpoint")
-                .unwrap_or_else(|| "https://alidns.aliyuncs.com/".to_owned()),
-            access_key_id: required_string(credentials, "access_key_id")?,
-            access_key_secret: required_string(credentials, "access_key_secret")?,
-        })?),
-        DdnsProviderKind::Route53 => Some(build_provider(ProviderCredentials::Route53 {
-            endpoint: optional_string(credentials, "endpoint")
-                .unwrap_or_else(|| "https://route53.amazonaws.com".to_owned()),
-            hosted_zone_id: required_string(credentials, "hosted_zone_id")?,
-            access_key_id: required_string(credentials, "access_key_id")?,
-            secret_access_key: required_string(credentials, "secret_access_key")?,
-            region: optional_string(credentials, "region")
-                .unwrap_or_else(|| "us-east-1".to_owned()),
-        })?),
-        DdnsProviderKind::CustomWebhook => Some(build_provider(ProviderCredentials::Webhook {
-            endpoint: required_string(credentials, "endpoint")?,
-            bearer_token: optional_string(credentials, "bearer_token"),
-        })?),
-        DdnsProviderKind::Cloudflare | DdnsProviderKind::DnsPod => None,
-    };
-    Ok(value)
-}
-
-fn required_string(credentials: &Value, key: &str) -> Result<String> {
-    credentials
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .with_context(|| format!("DNS 服务商凭据缺少 {key}"))
-}
-
-fn optional_string(credentials: &Value, key: &str) -> Option<String> {
-    credentials
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 struct HttpProvider {
@@ -155,6 +137,7 @@ impl HttpProvider {
             ProviderRecord {
                 record_id: None,
                 name: name.to_owned(),
+                record_type: DdnsRecordType::from(family),
                 family,
                 value: None,
                 ttl: None,
@@ -163,10 +146,12 @@ impl HttpProvider {
             |record| ProviderRecord {
                 record_id: record["id"].as_str().map(str::to_owned),
                 name: record["name"].as_str().unwrap_or(name).to_owned(),
+                record_type: DdnsRecordType::from(family),
                 family,
                 value: record["content"]
                     .as_str()
-                    .and_then(|value| parse_address(value, family).ok()),
+                    .and_then(|value| parse_address(value, family).ok())
+                    .map(DdnsRecordValue::Address),
                 ttl: record["ttl"].as_u64().map(|value| value as u32),
                 owner_marker: record["comment"].as_str().map(str::to_owned),
             },
@@ -212,7 +197,7 @@ impl HttpProvider {
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| request.expected_record_id.clone()),
-            value: request.address.clone(),
+            value: request.value.clone(),
             verified: record["content"]
                 .as_str()
                 .is_some_and(|value| value == request.address.address.to_string()),
@@ -256,6 +241,7 @@ impl HttpProvider {
             ProviderRecord {
                 record_id: None,
                 name: name.to_owned(),
+                record_type: DdnsRecordType::from(family),
                 family,
                 value: None,
                 ttl: None,
@@ -264,10 +250,12 @@ impl HttpProvider {
             |record| ProviderRecord {
                 record_id: record["id"].as_str().map(str::to_owned),
                 name: name.to_owned(),
+                record_type: DdnsRecordType::from(family),
                 family,
                 value: record["value"]
                     .as_str()
-                    .and_then(|value| parse_address(value, family).ok()),
+                    .and_then(|value| parse_address(value, family).ok())
+                    .map(DdnsRecordValue::Address),
                 ttl: record["ttl"].as_str().and_then(|value| value.parse().ok()),
                 owner_marker: record["remark"].as_str().map(str::to_owned),
             },
@@ -300,7 +288,7 @@ impl HttpProvider {
             .or_else(|| request.expected_record_id.clone());
         Ok(ProviderUpdateResult {
             record_id: id,
-            value: request.address.clone(),
+            value: request.value.clone(),
             verified: true,
         })
     }
@@ -322,6 +310,18 @@ impl DdnsProvider for HttpProvider {
                 DdnsProviderKind::DnsPod => self.dnspod_read(zone, record_name, family).await,
                 DdnsProviderKind::AliDns
                 | DdnsProviderKind::Route53
+                | DdnsProviderKind::Digitalocean
+                | DdnsProviderKind::Linode
+                | DdnsProviderKind::Vultr
+                | DdnsProviderKind::Godaddyv3
+                | DdnsProviderKind::Huaweicloud
+                | DdnsProviderKind::Baiducloud
+                | DdnsProviderKind::Dnsla
+                | DdnsProviderKind::Gname
+                | DdnsProviderKind::Porkbun
+                | DdnsProviderKind::Vercel
+                | DdnsProviderKind::Netlify
+                | DdnsProviderKind::Gandiv5
                 | DdnsProviderKind::CustomWebhook => {
                     anyhow::bail!("当前部署未启用该 DNS 服务商 HTTP 适配器")
                 }
@@ -341,6 +341,18 @@ impl DdnsProvider for HttpProvider {
                 DdnsProviderKind::DnsPod => self.dnspod_update(request).await,
                 DdnsProviderKind::AliDns
                 | DdnsProviderKind::Route53
+                | DdnsProviderKind::Digitalocean
+                | DdnsProviderKind::Linode
+                | DdnsProviderKind::Vultr
+                | DdnsProviderKind::Godaddyv3
+                | DdnsProviderKind::Huaweicloud
+                | DdnsProviderKind::Baiducloud
+                | DdnsProviderKind::Dnsla
+                | DdnsProviderKind::Gname
+                | DdnsProviderKind::Porkbun
+                | DdnsProviderKind::Vercel
+                | DdnsProviderKind::Netlify
+                | DdnsProviderKind::Gandiv5
                 | DdnsProviderKind::CustomWebhook => {
                     anyhow::bail!("当前部署未启用该 DNS 服务商 HTTP 适配器")
                 }
