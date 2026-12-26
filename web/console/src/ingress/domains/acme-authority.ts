@@ -26,13 +26,20 @@ const issuers = {
 } satisfies Record<string, IssuerInfo>
 
 export type AcmeIssuer = keyof typeof issuers
-export type AcmeAuthority = { issuer: AcmeIssuer; directory_url: string | null; order_timeout_seconds: number }
+export type AcmeAuthority = {
+  issuer: AcmeIssuer
+  directory_url: string | null
+  order_timeout_seconds: number
+  /** 可选的系统代理，留空时直接访问 ACME 服务。 */
+  proxy_id: string | null
+}
 export type AcmeEab = { kid: string; hmac: string }
 export type AuthorityInput = { authority: AcmeAuthority; eab?: AcmeEab | null }
 export type AuthorityDraft = {
   issuer: AcmeIssuer
   directory_url: string
   order_timeout_seconds: number | null
+  proxy_id: string | null
   eab_mode: 'keep' | 'set' | 'omit'
   eab: AcmeEab
   original: AcmeAuthority
@@ -44,9 +51,12 @@ export const issuerInfo = (issuer: AcmeIssuer): IssuerInfo => issuers[issuer]
 
 /** 服务端只返回是否已保存 EAB，编辑时不构造占位密钥。 */
 export function authorityDraft(authority?: AcmeAuthority | null, eabConfigured = false): AuthorityDraft {
-  const original: AcmeAuthority = authority ?? { issuer: 'letsencrypt', directory_url: null, order_timeout_seconds: 420 }
+  const original: AcmeAuthority = authority
+    ? { ...authority, proxy_id: authority.proxy_id ?? null }
+    : { issuer: 'letsencrypt', directory_url: null, order_timeout_seconds: 420, proxy_id: null }
   return {
     issuer: original.issuer, directory_url: original.directory_url ?? '', order_timeout_seconds: original.order_timeout_seconds,
+    proxy_id: original.proxy_id,
     eab_mode: eabConfigured ? 'keep' : issuerInfo(original.issuer).eab === 'required' ? 'set' : 'omit',
     eab: { kid: '', hmac: '' }, original: { ...original }, eab_configured: eabConfigured,
   }
@@ -100,7 +110,12 @@ export function authorityInput(draft: AuthorityDraft): AuthorityInput {
   if (seconds == null || !Number.isInteger(seconds) || seconds < 30 || seconds > 420) {
     throw new Error('签发超时须为 30 至 420 秒的整数')
   }
-  const authority = { issuer: draft.issuer, directory_url, order_timeout_seconds: seconds }
+  const authority = {
+    issuer: draft.issuer,
+    directory_url,
+    order_timeout_seconds: seconds,
+    proxy_id: draft.proxy_id || null,
+  }
   if (draft.eab_mode === 'keep' && canKeepEab(draft) && info.eab !== 'none') return { authority }
   if (draft.eab_mode !== 'set') {
     if (info.eab === 'required') throw new Error('该机构需要外部账户绑定，请填写 EAB 凭据')

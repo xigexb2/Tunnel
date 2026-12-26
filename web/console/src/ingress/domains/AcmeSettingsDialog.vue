@@ -24,6 +24,7 @@ const dirty = computed(() => {
   const value = draft.value
   return value.issuer !== item.authority.issuer || value.directory_url.trim() !== (item.authority.directory_url ?? '')
     || value.order_timeout_seconds !== item.authority.order_timeout_seconds
+    || value.proxy_id !== (item.authority.proxy_id ?? null)
     || value.eab_mode !== authorityDraft(item.authority, item.eab_configured).eab_mode
     || Boolean(value.eab.kid || value.eab.hmac)
 })

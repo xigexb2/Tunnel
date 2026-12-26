@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, useId } from 'vue'
+import { proxyOptions, type DownloadProxy } from '../../settings/proxies/api'
 import {
   canKeepEab, changeDirectory, issuerInfo, issuerOptions, type AcmeIssuer, type AuthorityDraft,
 } from './acme-authority'
@@ -9,6 +10,18 @@ const draft = defineModel<AuthorityDraft>({ required: true })
 const id = useId()
 const info = computed(() => issuerInfo(draft.value.issuer))
 const keep = computed(() => canKeepEab(draft.value))
+const proxies = ref<DownloadProxy[]>([])
+const proxyError = ref('')
+const lifetime = new AbortController()
+const proxyChoices = computed(() => {
+  const choices = proxies.value.map(row => ({
+    value: row.id,
+    label: row.name + (row.status === 'disabled' ? '（已停用）' : row.status === 'expired' ? '（已过期）' : ''),
+  }))
+  const selected = draft.value.proxy_id
+  if (selected && !choices.some(option => option.value === selected)) choices.push({ value: selected, label: '当前代理' })
+  return choices
+})
 const eabOptions = computed(() => [
   ...(keep.value ? [{ value: 'keep', label: '沿用已保存的 EAB' }] : []),
   ...(info.value.eab === 'optional' ? [{ value: 'omit', label: keep.value ? '移除已保存的 EAB' : '不提供 EAB' }] : []),
@@ -26,6 +39,18 @@ function editDirectory(directory: string) {
 function changeEab(mode: AuthorityDraft['eab_mode']) {
   draft.value = { ...draft.value, eab_mode: mode, eab: { kid: '', hmac: '' } }
 }
+
+async function loadProxyChoices() {
+  proxyError.value = ''
+  try {
+    proxies.value = await proxyOptions(lifetime.signal)
+  } catch {
+    if (!lifetime.signal.aborted) proxyError.value = '暂时无法读取系统代理。'
+  }
+}
+
+onMounted(() => { void loadProxyChoices() })
+onScopeDispose(() => lifetime.abort())
 </script>
 
 <template>
@@ -40,6 +65,15 @@ function changeEab(mode: AuthorityDraft['eab_mode']) {
           :precision="0" :disabled="disabled" />
       </a-form-item>
     </div>
+    <a-form-item label="ACME 请求代理" :html-for="id + '-proxy'"
+      extra="留空时直接连接。代理配置复用系统代理，并由服务端发起请求。">
+      <a-select :id="id + '-proxy'" v-model:value="draft.proxy_id" :options="proxyChoices" allow-clear show-search
+        option-filter-prop="label" placeholder="直接连接" :disabled="disabled" />
+      <div v-if="proxyError" class="proxy-error">
+        <span>{{ proxyError }}</span>
+        <a-button size="small" type="link" :disabled="disabled" @click="loadProxyChoices">重试</a-button>
+      </div>
+    </a-form-item>
     <a-alert v-if="draft.issuer === 'letsencrypt_staging'" type="warning" show-icon
       message="测试证书不受浏览器信任，仅用于验证签发流程。" />
     <a-form-item v-if="info.tenant || draft.issuer === 'custom'" label="ACME 目录地址" :html-for="id + '-directory'"
@@ -81,6 +115,7 @@ function changeEab(mode: AuthorityDraft['eab_mode']) {
 .issuer-row :deep(.ant-input-number) { inline-size: 100%; }
 .authority-fields :deep(.ant-alert) { margin-block-end: 16px; }
 .authority-fields :deep(.ant-form-item-extra) { overflow-wrap: anywhere; }
+.proxy-error { color: var(--console-muted); }
 @media (max-width: 540px) {
   .issuer-row { grid-template-columns: minmax(0, 1fr); }
 }
