@@ -36,7 +36,7 @@ pub enum DdnsState {
 pub type ProbeId = String;
 
 /// 服务端保存的 DDNS 任务定义。
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct DdnsTask {
     pub id: Uuid,
     pub owner: String,
@@ -49,8 +49,7 @@ pub struct DdnsTask {
     pub credential_id: Option<String>,
     pub zone: String,
     pub record_name: String,
-    /// DNS 记录类型。缺省值保持旧任务的 A 记录语义。
-    #[serde(default)]
+    /// DNS 记录类型。缺省时按旧任务的地址族恢复 A 或 AAAA。
     pub record_kind: DdnsRecordType,
     /// 地址探测使用的地址族，文本记录任务仅保留该字段用于旧协议兼容。
     pub record_type: AddressFamily,
@@ -67,6 +66,68 @@ pub struct DdnsTask {
     pub client_fallback: bool,
     #[serde(default = "default_ttl")]
     pub ttl: u32,
+}
+
+/// 兼容 v0.0.8 仅保存地址族的任务配置。缺少新字段时按旧地址族恢复记录类型。
+#[derive(Deserialize)]
+struct DdnsTaskWire {
+    id: Uuid,
+    owner: String,
+    client_id: Uuid,
+    name: String,
+    mode: DdnsMode,
+    provider: String,
+    #[serde(default)]
+    credential_id: Option<String>,
+    zone: String,
+    record_name: String,
+    #[serde(default)]
+    record_kind: Option<DdnsRecordType>,
+    record_type: AddressFamily,
+    enabled: bool,
+    interval_secs: u32,
+    min_change_interval_secs: u32,
+    confirm_samples: u16,
+    revision: i64,
+    #[serde(default)]
+    probe_urls: Vec<String>,
+    #[serde(default)]
+    client_fallback: bool,
+    #[serde(default = "default_ttl")]
+    ttl: u32,
+}
+
+impl<'de> Deserialize<'de> for DdnsTask {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let task = DdnsTaskWire::deserialize(deserializer)?;
+        let record_kind = task
+            .record_kind
+            .unwrap_or_else(|| DdnsRecordType::from(task.record_type));
+        Ok(Self {
+            id: task.id,
+            owner: task.owner,
+            client_id: task.client_id,
+            name: task.name,
+            mode: task.mode,
+            provider: task.provider,
+            credential_id: task.credential_id,
+            zone: task.zone,
+            record_name: task.record_name,
+            record_kind,
+            record_type: task.record_type,
+            enabled: task.enabled,
+            interval_secs: task.interval_secs,
+            min_change_interval_secs: task.min_change_interval_secs,
+            confirm_samples: task.confirm_samples,
+            revision: task.revision,
+            probe_urls: task.probe_urls,
+            client_fallback: task.client_fallback,
+            ttl: task.ttl,
+        })
+    }
 }
 
 fn default_ttl() -> u32 {
