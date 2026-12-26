@@ -1,0 +1,10 @@
+# syntax=docker/dockerfile:1.7
+
+ARG RUST_IMAGE=rust:1.100.1-alpine3.23
+
+FROM ${RUST_IMAGE}
+WORKDIR /build
+# 客户端需要这些工具编译 AWS-LC、ring 和 zlib-ng 等原生依赖。
+RUN apk add --no-cache build-base cmake pkgconf git ca-certificates
+ENV CARGO_BUILD_JOBS=8
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true

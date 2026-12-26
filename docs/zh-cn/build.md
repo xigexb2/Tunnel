@@ -4,12 +4,37 @@
 
 安装仓库锁定的 Rust 工具链、Node.js 24 和 `package.json` 指定的 pnpm 版本。从仓库根目录先构建管理台，再编译 Rust 程序。前端构建生成 `web/console/dist/`，并原子写入 `web/console/dist-embed/console.json`。Cargo 从该资源包读取并嵌入服务端二进制。 [Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
 
+项目提供三个可复用的构建基础镜像。管理台镜像固定 Node.js 24 和 pnpm 12.23.0，客户端镜像固定 Rust 1.100.1 及 CMake 原生工具链，服务端镜像在同一 Rust 工具链上预置 libxml2 2.14.6。客户端构建不需要管理台和 libxml2。镜像版本发生变化时重新构建并推送新 tag，源码变化只使对应的编译层失效。
+
+在允许执行构建的 41dev 上准备基础镜像。171dev 和 172dev 不作为默认编译环境。构建机应限制并行度，完成验证后清理未使用的 `target` 和 `.ignore` 中间文件。
+
+```sh
+python deploy/release/build_base_images.py plan
+python deploy/release/build_base_images.py build --platform linux/amd64 --push
+python deploy/release/build_base_images.py verify
+```
+
+默认基础镜像为 `xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0`、`xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23` 和 `xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6`。推送前使用 Docker Hub 登录状态，不要把凭据写入仓库或构建参数。
+
 AWS-LC 编译需要目标平台的 C 工具链。Linux 安装 GCC 或 Clang 及系统开发头文件，macOS 安装 Xcode Command Line Tools，Windows MSVC 安装 Visual Studio C++ Build Tools。Windows x64 构建还可安装 NASM 以使用本地汇编器。交叉编译时同时准备对应目标的 C 工具链。
 
 ```sh
 pnpm --dir web/console install --frozen-lockfile
 pnpm --dir web/console build
 cargo build --release --locked -p server -p client
+```
+
+使用预制基础镜像构建容器时，客户端和服务端分别复用自己的 builder。BuildKit 会持久化 Cargo registry、Git 依赖、target 和 pnpm store。`Cargo.lock`、目标架构、Rust 工具链、WAF feature 或 libxml2 版本发生变化时对应缓存会重新生成。
+
+```sh
+DOCKER_BUILDKIT=1 docker buildx build --target client \
+  --build-arg CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
+  --tag xigexb/xigexb-tunnelc:latest .
+
+DOCKER_BUILDKIT=1 docker buildx build --target server \
+  --build-arg CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
+  --build-arg SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
+  --tag xigexb/xigexb-tunnels:latest .
 ```
 
 Windows、Linux、macOS 的 x64 和 ARM64 原生构建与容器构建共用体积优化的 Release 配置。产物禁用调试信息并剥离符号。原生发布只取 `server` 和 `client` 可执行文件，Windows 上文件名为 `server.exe` 和 `client.exe`。交叉编译时追加 `--target <目标三元组>`，产物位于 `target/<目标三元组>/release/`。

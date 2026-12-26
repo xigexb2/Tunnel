@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1.7
+
+ARG NODE_IMAGE=node:24-bookworm-slim
+ARG PNPM_VERSION=12.23.0
+
+FROM ${NODE_IMAGE}
+ARG PNPM_VERSION
+ENV PNPM_HOME=/pnpm
+ENV PATH=${PNPM_HOME}:${PATH}
+WORKDIR /build
+RUN npm install --global pnpm@${PNPM_VERSION} && pnpm --version
