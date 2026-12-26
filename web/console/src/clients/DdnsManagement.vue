@@ -5,13 +5,20 @@ import { ApiError, type Client } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import {
   createDdnsTask, listDdnsCredentials, listDdnsTasks, removeDdnsCredential, removeDdnsTask, saveDdnsCredential,
-  type DdnsAddressFamily, type DdnsCredential, type DdnsMode, type DdnsProvider, type DdnsTask, type DdnsTaskInput,
+  manualDdnsRecord, type DdnsAddressFamily, type DdnsCredential, type DdnsMode, type DdnsProvider,
+  type DdnsRecordType, type DdnsTask, type DdnsTaskInput,
 } from './ddns-api'
 
 const props = defineProps<{ devices: Client[]; canConfigure: boolean }>()
 const providers: Array<{ value: DdnsProvider; label: string }> = [
   { value: 'cloudflare', label: 'Cloudflare' }, { value: 'ali_dns', label: '阿里云 DNS' },
   { value: 'dnspod', label: '腾讯云 DNSPod' }, { value: 'route53', label: 'Amazon Route 53' },
+  { value: 'digitalocean', label: 'DigitalOcean' }, { value: 'linode', label: 'Linode' },
+  { value: 'vultr', label: 'Vultr' }, { value: 'godaddyv3', label: 'GoDaddy v3' },
+  { value: 'huaweicloud', label: '华为云 DNS' }, { value: 'baiducloud', label: '百度智能云 DNS' },
+  { value: 'dnsla', label: 'DNS.LA' }, { value: 'gname', label: 'Gname' },
+  { value: 'porkbun', label: 'Porkbun' }, { value: 'vercel', label: 'Vercel' },
+  { value: 'netlify', label: 'Netlify' }, { value: 'gandiv5', label: 'Gandi LiveDNS' },
   { value: 'custom_webhook', label: '自定义 Webhook' },
 ]
 const modes: Array<{ value: DdnsMode; label: string }> = [
@@ -20,6 +27,12 @@ const modes: Array<{ value: DdnsMode; label: string }> = [
 ]
 const families: Array<{ value: DdnsAddressFamily; label: string }> = [
   { value: 'ipv4', label: 'IPv4' }, { value: 'ipv6', label: 'IPv6' },
+]
+const recordKinds: Array<{ value: DdnsRecordType; label: string }> = [
+  { value: 'A', label: 'A（IPv4）' }, { value: 'AAAA', label: 'AAAA（IPv6）' },
+  { value: 'TXT', label: 'TXT' }, { value: 'CNAME', label: 'CNAME' },
+  { value: 'MX', label: 'MX' }, { value: 'SRV', label: 'SRV' },
+  { value: 'CAA', label: 'CAA' }, { value: 'NS', label: 'NS' }, { value: 'PTR', label: 'PTR' },
 ]
 const credentials = ref<DdnsCredential[]>([])
 const tasks = ref<DdnsTask[]>([])
@@ -31,9 +44,13 @@ const credentialDrawer = ref(false)
 const saving = ref(false)
 const taskError = ref('')
 const credentialError = ref('')
+const manualDrawer = ref(false)
+const manualTask = ref<DdnsTask | null>(null)
+const manualValue = ref('')
+const manualError = ref('')
 const taskForm = reactive<DdnsTaskInput>({
   client_id: '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined,
-  zone: '', record_name: '', record_type: 'ipv4', enabled: true, interval_secs: 300,
+  zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300,
   min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120,
 })
 const probeText = ref('https://api.ipify.org')
@@ -62,9 +79,20 @@ watch(() => props.devices, () => { if (taskForm.client_id && !props.devices.some
 watch(() => taskForm.provider, provider => {
   if (selectedCredential.value?.provider !== provider) taskForm.credential_id = undefined
 })
+watch(() => taskForm.record_kind, recordKind => {
+  if (recordKind === 'A') taskForm.record_type = 'ipv4'
+  if (recordKind === 'AAAA') taskForm.record_type = 'ipv6'
+  if (recordKind !== 'A' && recordKind !== 'AAAA') {
+    taskForm.mode = 'server_managed'
+    taskForm.client_fallback = false
+    probeText.value = ''
+  } else if (!probeText.value) {
+    probeText.value = 'https://api.ipify.org'
+  }
+})
 function openTask() {
   taskError.value = ''
-  Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, client_fallback: false, ttl: 120 })
+  Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, client_fallback: false, ttl: 120 })
   probeText.value = 'https://api.ipify.org'; taskDrawer.value = true
 }
 function openCredential() {
@@ -92,8 +120,9 @@ async function saveTask() {
   taskError.value = ''
   if (!taskForm.client_id) { taskError.value = '请选择客户端'; return }
   if (!taskForm.name.trim() || !taskForm.zone.trim() || !taskForm.record_name.trim()) { taskError.value = '请填写任务名称、DNS 区域和记录名'; return }
-  const probeUrls = probeText.value.split(/[\s,，]+/u).map(item => item.trim()).filter(Boolean)
-  if (!probeUrls.length) { taskError.value = '至少填写一个 HTTPS 探测地址'; return }
+  const isAddressRecord = taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'
+  const probeUrls = isAddressRecord ? probeText.value.split(/[\s,，]+/u).map(item => item.trim()).filter(Boolean) : []
+  if (isAddressRecord && !probeUrls.length) { taskError.value = '至少填写一个 HTTPS 探测地址'; return }
   if (taskForm.mode === 'hybrid') taskForm.client_fallback = true
   if (taskForm.mode === 'server_managed') taskForm.client_fallback = false
   saving.value = true
@@ -101,6 +130,29 @@ async function saveTask() {
     const input: DdnsTaskInput = { ...taskForm, name: taskForm.name.trim(), zone: taskForm.zone.trim(), record_name: taskForm.record_name.trim(), probe_urls: probeUrls }
     await createDdnsTask(input); taskDrawer.value = false; message.success('DDNS 任务已创建'); await load()
   } catch (reason) { taskError.value = errorText(reason, 'DDNS 任务保存失败') } finally { saving.value = false }
+}
+function openManual(row: DdnsTask) {
+  manualTask.value = row
+  manualValue.value = ''
+  manualError.value = ''
+  manualDrawer.value = true
+}
+async function saveManual() {
+  const task = manualTask.value
+  if (!task) return
+  const value = manualValue.value.trim()
+  if (!value) { manualError.value = '请输入记录值'; return }
+  manualError.value = ''
+  saving.value = true
+  try {
+    const isAddressRecord = task.record_kind === 'A' || task.record_kind === 'AAAA'
+    await manualDdnsRecord(task.id, isAddressRecord ? { address: value } : {
+      value: { kind: 'text', record_type: task.record_kind, value },
+    })
+    manualDrawer.value = false
+    message.success('DDNS 记录更新任务已提交')
+    await load()
+  } catch (reason) { manualError.value = errorText(reason, 'DDNS 记录更新失败') } finally { saving.value = false }
 }
 function removeTask(row: DdnsTask) {
   if (!canSubmit.value) return
@@ -129,11 +181,11 @@ void load()
         <business-table :data="tasks" :loading="loading" empty-text="暂无 DDNS 任务">
           <vxe-column title="任务名称" field="name" min-width="180" class-name="wrap-table-cell" />
           <vxe-column title="客户端" min-width="150"><template #default="{ row }">{{ clientLabel(row.client_id) }}</template></vxe-column>
-          <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ recordLabel(row) }}（{{ row.record_type.toUpperCase() }}）</template></vxe-column>
+          <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ recordLabel(row) }}（{{ row.record_kind ?? row.record_type.toUpperCase() }}）</template></vxe-column>
           <vxe-column title="托管模式" width="120"><template #default="{ row }">{{ modeLabel(row.mode) }}</template></vxe-column>
           <vxe-column title="服务商" width="140" field="provider" />
           <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
-          <vxe-column v-if="canConfigure" title="操作" width="90"><template #default="{ row }"><a-button danger type="link" size="small" :disabled="saving" @click="removeTask(row)">删除</a-button></template></vxe-column>
+          <vxe-column v-if="canConfigure" title="操作" width="160"><template #default="{ row }"><a-button type="link" size="small" :disabled="saving" @click="openManual(row)">手动更新</a-button><a-button danger type="link" size="small" :disabled="saving" @click="removeTask(row)">删除</a-button></template></vxe-column>
         </business-table>
       </a-tab-pane>
       <a-tab-pane key="credentials" tab="DNS 凭据">
@@ -152,7 +204,8 @@ void load()
           <a-form-item label="任务名称" required><a-input v-model:value="taskForm.name" maxlength="120" placeholder="例如 家庭公网 IPv4" /></a-form-item>
           <a-form-item label="客户端" required><a-select v-model:value="taskForm.client_id" :options="clientOptions" show-search option-filter-prop="label" placeholder="选择原生客户端" /></a-form-item>
           <a-form-item label="托管模式" required><a-select v-model:value="taskForm.mode" :options="modes" /></a-form-item>
-          <a-form-item label="地址类型" required><a-select v-model:value="taskForm.record_type" :options="families" /></a-form-item>
+          <a-form-item label="记录类型" required><a-select v-model:value="taskForm.record_kind" :options="recordKinds" /></a-form-item>
+          <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="地址类型" required><a-select v-model:value="taskForm.record_type" :options="families" /></a-form-item>
           <a-form-item label="DNS 服务商" required><a-select v-model:value="taskForm.provider" :options="providers" /></a-form-item>
           <a-form-item label="DNS 凭据"><a-select v-model:value="taskForm.credential_id" :options="credentialOptions" allow-clear placeholder="选择已保存凭据" /><template #extra>先在“DNS 凭据”页保存服务商凭据。</template></a-form-item>
           <a-form-item label="DNS 区域" required><a-input v-model:value="taskForm.zone" placeholder="example.com" /></a-form-item>
@@ -162,10 +215,17 @@ void load()
           <a-form-item label="确认采样次数"><a-input-number v-model:value="taskForm.confirm_samples" :min="1" :max="10" /></a-form-item>
           <a-form-item label="DNS TTL（秒）"><a-input-number v-model:value="taskForm.ttl" :min="30" :max="86400" /></a-form-item>
         </div>
-        <a-form-item label="HTTPS 公网探测地址" extra="多个地址使用换行、空格或逗号分隔，至少一个。"><a-textarea v-model:value="probeText" :rows="3" placeholder="https://api.ipify.org" /></a-form-item>
+        <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="HTTPS 公网探测地址" extra="多个地址使用换行、空格或逗号分隔，至少一个。"><a-textarea v-model:value="probeText" :rows="3" placeholder="https://api.ipify.org" /></a-form-item>
         <a-checkbox v-model:checked="taskForm.enabled">启用任务</a-checkbox>
         <a-checkbox v-model:checked="taskForm.client_fallback" :disabled="taskForm.mode !== 'client_managed' && taskForm.mode !== 'hybrid'">允许客户端灾备</a-checkbox>
         <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存任务</a-button></div>
+      </a-form>
+    </BusinessDrawer>
+    <BusinessDrawer v-if="canConfigure && manualDrawer" :title="`手动更新 ${manualTask?.record_kind ?? ''} 记录`" :width="560" :busy="saving" :dirty="false" @close="manualDrawer = false">
+      <a-form layout="vertical" @submit.prevent="saveManual">
+        <a-alert v-if="manualError" type="error" show-icon :message="manualError" />
+        <a-form-item label="记录值" required extra="服务端会先读取远端记录，值一致时不会调用更新接口。"><a-textarea v-model:value="manualValue" :rows="5" :placeholder="manualTask?.record_kind === 'TXT' ? '文本内容' : '记录值'" /></a-form-item>
+        <div class="ddns-footer"><a-button :disabled="saving" @click="manualDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">提交更新</a-button></div>
       </a-form>
     </BusinessDrawer>
     <BusinessDrawer v-if="canConfigure && credentialDrawer" title="保存 DNS 凭据" :width="560" :busy="saving" :dirty="false" @close="credentialDrawer = false">
