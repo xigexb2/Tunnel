@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 
 ARG CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
 ARG CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23

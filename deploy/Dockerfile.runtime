@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 
 ARG SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
 
