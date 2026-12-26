@@ -4,6 +4,8 @@
 
 安装仓库锁定的 Rust 工具链、Node.js 24 和 `package.json` 指定的 pnpm 版本。从仓库根目录先构建管理台，再编译 Rust 程序。前端构建生成 `web/console/dist/`，并原子写入 `web/console/dist-embed/console.json`。Cargo 从该资源包读取并嵌入服务端二进制。 [Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
 
+构建基础镜像将 crates.io sparse 索引指向字节 Rust 镜像 `https://rsproxy.cn/index/`，npm 与 pnpm registry 指向淘宝镜像 `https://registry.npmmirror.com`。本地验证时使用相同镜像，避免构建环境与验证环境的依赖来源不一致。
+
 项目提供三个可复用的构建基础镜像。管理台镜像固定 Node.js 24 和 pnpm 12.23.0，客户端镜像固定 Rust 1.100.1 及 CMake 原生工具链，服务端镜像在同一 Rust 工具链上预置 libxml2 2.14.6。客户端构建不需要管理台和 libxml2。镜像版本发生变化时重新准备新 tag，源码变化只使对应的编译层失效。
 
 在指定的构建环境准备基础镜像。构建与验证使用专用构建环境，已部署的业务节点不作为默认编译环境。构建机应限制并行度，完成验证后清理未使用的 `target` 和 `.ignore` 中间文件。无法访问 Docker Hub 时，从公司私服拉取基础镜像。

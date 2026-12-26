@@ -59,3 +59,5 @@ COPY --from=libxml2-shared /opt/libxml2-shared /opt/libxml2-shared
 ENV PKG_CONFIG_PATH=/usr/lib/pkgconfig
 ENV CARGO_BUILD_JOBS=8
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+ENV CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://rsproxy.cn/index/

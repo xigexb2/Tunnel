@@ -7,3 +7,5 @@ WORKDIR /build
 RUN apk add --no-cache build-base cmake pkgconf git ca-certificates
 ENV CARGO_BUILD_JOBS=8
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+ENV CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://rsproxy.cn/index/

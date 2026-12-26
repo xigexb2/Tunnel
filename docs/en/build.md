@@ -4,6 +4,8 @@
 
 Install the Rust toolchain pinned by the repository, Node.js 24, and the pnpm version specified in `package.json`. From the repository root, build the console before compiling the Rust binaries. The console build writes `web/console/dist/` and atomically publishes `web/console/dist-embed/console.json`. Cargo embeds that asset bundle into the server binary. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
 
+The builder images use the ByteDance Rust sparse mirror at `https://rsproxy.cn/index/` for crates.io and the Taobao npm mirror at `https://registry.npmmirror.com` for npm and pnpm. Use the same mirrors for local verification so dependency sources stay consistent across builds.
+
 The project provides three reusable builder images. The console image fixes Node.js 24 and pnpm 12.23.0. The client image fixes Rust 1.100.1 and the native CMake toolchain. The server image adds libxml2 2.14.6 to the same Rust toolchain. Client builds do not require the console or libxml2. Prepare a new tag when the builder environment changes. Source changes only invalidate the affected compile layers.
 
 Prepare the builder images in the designated build environment. Keep validation and compilation on the approved build environment, and do not use deployment nodes as compilation hosts. Limit parallelism and remove unused `target` and `.ignore` intermediates after validation. When Docker Hub is unavailable, pull the builder images from the company registry.

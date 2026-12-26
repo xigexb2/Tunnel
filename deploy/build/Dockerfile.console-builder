@@ -1,10 +1,16 @@
 
 ARG NODE_IMAGE=mirrors.sweetsbyte.com/docker/library/node:24-bookworm-slim
 ARG PNPM_VERSION=12.23.0
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
 FROM ${NODE_IMAGE}
 ARG PNPM_VERSION
+ARG NPM_REGISTRY
 ENV PNPM_HOME=/pnpm
 ENV PATH=${PNPM_HOME}:${PATH}
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
 WORKDIR /build
-RUN npm install --global pnpm@${PNPM_VERSION} && pnpm --version
+RUN npm config set registry "${NPM_REGISTRY}" && \
+    npm install --global pnpm@${PNPM_VERSION} && \
+    pnpm config set registry "${NPM_REGISTRY}" && \
+    pnpm --version

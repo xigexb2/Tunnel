@@ -4,9 +4,12 @@ ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-buil
 ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
 
 FROM ${CONSOLE_BUILDER_IMAGE} AS web
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
 WORKDIR /build
 COPY web/console/package.json web/console/pnpm-lock.yaml web/console/pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=tunnel-pnpm-store,target=/pnpm/store \
+    pnpm config set registry "${NPM_REGISTRY}" && \
     pnpm config set store-dir /pnpm/store && \
     pnpm install --frozen-lockfile
 COPY web/console/ ./
