@@ -4,17 +4,17 @@
 
 安装仓库锁定的 Rust 工具链、Node.js 24 和 `package.json` 指定的 pnpm 版本。从仓库根目录先构建管理台，再编译 Rust 程序。前端构建生成 `web/console/dist/`，并原子写入 `web/console/dist-embed/console.json`。Cargo 从该资源包读取并嵌入服务端二进制。 [Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
 
-项目提供三个可复用的构建基础镜像。管理台镜像固定 Node.js 24 和 pnpm 12.23.0，客户端镜像固定 Rust 1.100.1 及 CMake 原生工具链，服务端镜像在同一 Rust 工具链上预置 libxml2 2.14.6。客户端构建不需要管理台和 libxml2。镜像版本发生变化时重新构建并推送新 tag，源码变化只使对应的编译层失效。
+项目提供三个可复用的构建基础镜像。管理台镜像固定 Node.js 24 和 pnpm 12.23.0，客户端镜像固定 Rust 1.100.1 及 CMake 原生工具链，服务端镜像在同一 Rust 工具链上预置 libxml2 2.14.6。客户端构建不需要管理台和 libxml2。镜像版本发生变化时重新准备新 tag，源码变化只使对应的编译层失效。
 
-在允许执行构建的 41dev 上准备基础镜像。171dev 和 172dev 不作为默认编译环境。构建机应限制并行度，完成验证后清理未使用的 `target` 和 `.ignore` 中间文件。
+在指定的构建环境准备基础镜像。构建与验证使用专用构建环境，已部署的业务节点不作为默认编译环境。构建机应限制并行度，完成验证后清理未使用的 `target` 和 `.ignore` 中间文件。无法访问 Docker Hub 时，从公司私服拉取基础镜像。
 
 ```sh
-python deploy/release/build_base_images.py plan
-python deploy/release/build_base_images.py build --platform linux/amd64 --push
-python deploy/release/build_base_images.py verify
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
 ```
 
-默认基础镜像为 `xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0`、`xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23` 和 `xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6`。推送前使用 Docker Hub 登录状态，不要把凭据写入仓库或构建参数。
+基础镜像由固定版本的 Node.js、pnpm、Rust 和 libxml2 组成。版本变化时重新准备基础镜像，源码变化只使对应的编译层失效。正式服务端和客户端镜像仍按部署文档使用 Docker Hub 地址。
 
 AWS-LC 编译需要目标平台的 C 工具链。Linux 安装 GCC 或 Clang 及系统开发头文件，macOS 安装 Xcode Command Line Tools，Windows MSVC 安装 Visual Studio C++ Build Tools。Windows x64 构建还可安装 NASM 以使用本地汇编器。交叉编译时同时准备对应目标的 C 工具链。
 
@@ -28,12 +28,12 @@ cargo build --release --locked -p server -p client
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
+  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
   --tag xigexb/xigexb-tunnelc:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
+  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
+  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
   --tag xigexb/xigexb-tunnels:latest --load .
 ```
 

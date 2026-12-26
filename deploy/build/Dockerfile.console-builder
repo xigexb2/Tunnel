@@ -1,5 +1,5 @@
 
-ARG NODE_IMAGE=node:24-bookworm-slim
+ARG NODE_IMAGE=mirrors.sweetsbyte.com/docker/library/node:24-bookworm-slim
 ARG PNPM_VERSION=12.23.0
 
 FROM ${NODE_IMAGE}

@@ -1,5 +1,5 @@
 
-ARG RUST_IMAGE=rust:1.100.1-alpine3.23
+ARG RUST_IMAGE=mirrors.sweetsbyte.com/docker/library/rust:1.100.1-alpine3.23
 ARG LIBXML2_VERSION=2.14.6
 ARG LIBXML2_SHA256=7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a
 ARG LIBXML2_BUILD_JOBS=8

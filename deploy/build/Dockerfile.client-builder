@@ -1,5 +1,5 @@
 
-ARG RUST_IMAGE=rust:1.100.1-alpine3.23
+ARG RUST_IMAGE=mirrors.sweetsbyte.com/docker/library/rust:1.100.1-alpine3.23
 
 FROM ${RUST_IMAGE}
 WORKDIR /build

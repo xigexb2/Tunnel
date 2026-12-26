@@ -11,7 +11,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_REGISTRY = "docker.io"
+DEFAULT_PULL_REGISTRY = "mirrors.sweetsbyte.com/docker"
+DEFAULT_PUSH_REGISTRY = "mirrors.sweetsbyte.com/docker-public-local"
 DEFAULT_NAMESPACE = "xigexb"
 DEFAULT_LIBXML2_VERSION = "2.14.6"
 DEFAULT_LIBXML2_SHA256 = "7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a"
@@ -83,7 +84,17 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "build", "verify"))
     parser.add_argument("--image", choices=("all", "console", "client", "server"), default="all")
-    parser.add_argument("--registry", default=os.environ.get("TUNNEL_IMAGE_REGISTRY", DEFAULT_REGISTRY))
+    parser.add_argument("--registry", default=os.environ.get("TUNNEL_IMAGE_REGISTRY", ""), help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--pull-registry",
+        default=os.environ.get("TUNNEL_PULL_REGISTRY", DEFAULT_PULL_REGISTRY),
+        help="基础镜像拉取仓库",
+    )
+    parser.add_argument(
+        "--push-registry",
+        default=os.environ.get("TUNNEL_PUSH_REGISTRY", DEFAULT_PUSH_REGISTRY),
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--namespace", default=os.environ.get("TUNNEL_IMAGE_NAMESPACE", DEFAULT_NAMESPACE))
     parser.add_argument("--builder", default=os.environ.get("TUNNEL_BUILDX_BUILDER", ""))
     parser.add_argument("--platform", default=os.environ.get("TUNNEL_BUILD_PLATFORMS", "linux/amd64"))
@@ -102,8 +113,15 @@ def selected_images(name: str) -> tuple[BaseImage, ...]:
     return tuple(image for image in IMAGES if image.name == name)
 
 
+def selected_registry(args: argparse.Namespace, pushing: bool) -> str:
+    """选择构建或校验所用的仓库地址。"""
+    if args.registry:
+        return args.registry
+    return args.push_registry if pushing else args.pull_registry
+
+
 def build_command(args: argparse.Namespace, image: BaseImage) -> list[str]:
-    reference = image_reference(args.registry, args.namespace, image, args.tag_suffix)
+    reference = image_reference(selected_registry(args, args.push), args.namespace, image, args.tag_suffix)
     command = ["docker", "buildx", "build"]
     if args.builder:
         command.extend(["--builder", args.builder])
@@ -131,7 +149,7 @@ def build_command(args: argparse.Namespace, image: BaseImage) -> list[str]:
 
 def verify_command(args: argparse.Namespace, image: BaseImage) -> list[str]:
     """生成只读的远端镜像清单检查命令。"""
-    reference = image_reference(args.registry, args.namespace, image, args.tag_suffix)
+    reference = image_reference(selected_registry(args, False), args.namespace, image, args.tag_suffix)
     return ["docker", "buildx", "imagetools", "inspect", reference]
 
 
@@ -142,7 +160,7 @@ def main() -> None:
         raise SystemExit(f"未知基础镜像：{args.image}")
     if args.command == "plan":
         for image in images:
-            reference = image_reference(args.registry, args.namespace, image, args.tag_suffix)
+            reference = image_reference(selected_registry(args, False), args.namespace, image, args.tag_suffix)
             print(f"{image.name}\t{reference}\t{image.dockerfile}\t{image.description}")
         return
 
