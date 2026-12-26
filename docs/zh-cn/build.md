@@ -29,12 +29,12 @@ cargo build --release --locked -p server -p client
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --target client \
   --build-arg CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
-  --tag xigexb/xigexb-tunnelc:latest .
+  --tag xigexb/xigexb-tunnelc:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --target server \
   --build-arg CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
   --build-arg SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
-  --tag xigexb/xigexb-tunnels:latest .
+  --tag xigexb/xigexb-tunnels:latest --load .
 ```
 
 Windows、Linux、macOS 的 x64 和 ARM64 原生构建与容器构建共用体积优化的 Release 配置。产物禁用调试信息并剥离符号。原生发布只取 `server` 和 `client` 可执行文件，Windows 上文件名为 `server.exe` 和 `client.exe`。交叉编译时追加 `--target <目标三元组>`，产物位于 `target/<目标三元组>/release/`。

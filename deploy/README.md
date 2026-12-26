@@ -189,15 +189,32 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 从源码部署
 
-如需自行构建，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
+如需自行构建，先在 41dev 生成并推送固定版本的构建基础镜像。客户端和服务端使用不同的 builder，客户端不会构建 WAF 的 libxml2。171dev 和 172dev 不作为默认编译环境。
 
 ```sh
-docker build -f deploy/Dockerfile --target server -t xigexb/xigexb-tunnels:latest .
-docker build -f deploy/Dockerfile --target client -t xigexb/xigexb-tunnelc:latest .
+python deploy/release/build_base_images.py build --platform linux/amd64 --push
+python deploy/release/build_base_images.py verify
 ```
+
+基础镜像版本变化时才重新执行上述构建。源码变化会复用工具链、Cargo registry、Git 依赖、target 和 pnpm store 缓存。基础镜像包括 `xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0`、`xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23` 和 `xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6`。
+
+基础镜像准备完成后，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
+
+```sh
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
+  --build-arg CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
+  --build-arg SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
+  --tag xigexb/xigexb-tunnels:latest --load .
+
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
+  --build-arg CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
+  --tag xigexb/xigexb-tunnelc:latest --load .
+```
+
+构建容器时限制 BuildKit 并行度，完成验证后清理没有使用的中间缓存。服务端 builder 固定包含 libxml2 2.14.6，运行镜像保留兼容外部服务端二进制的动态库。客户端运行镜像使用 scratch，不包含 Rust、Node.js、pnpm 或 libxml2。
 
 使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
 
-如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)
+如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。准备可复用 builder 时先在 41dev 完成构建和验证。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)
 
 在本地或自有构建机使用同一提交构建管理台及两端程序，运行 `v1_wire` 线格式测试和端到端协议验收。按报告中的 SHA-256 追溯制品。 [协议验收命令](smoke/README.md)

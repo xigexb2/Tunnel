@@ -29,12 +29,12 @@ Container builds use separate client and server builders. BuildKit persists Carg
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --target client \
   --build-arg CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
-  --tag xigexb/xigexb-tunnelc:latest .
+  --tag xigexb/xigexb-tunnelc:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --target server \
   --build-arg CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
   --build-arg SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
-  --tag xigexb/xigexb-tunnels:latest .
+  --tag xigexb/xigexb-tunnels:latest --load .
 ```
 
 Native x64 and ARM64 builds for Windows, Linux, and macOS share the size-optimized Release settings with container builds. Release binaries omit debug information and strip symbols. For native distribution, use only the `server` and `client` executables, named `server.exe` and `client.exe` on Windows. When cross-compiling, add `--target <target-triple>` and use the output in `target/<target-triple>/release/`.

@@ -189,15 +189,32 @@ Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign
 
 ## Deploy from source
 
-To build locally, run these commands from the repository root. They use the same image names as the Compose templates.
+Prepare and push the fixed builder images on 41dev before compiling. The client and server use separate builders, so the client build does not compile the WAF libxml2 dependency. Do not use 171dev or 172dev as the default compilation hosts.
 
 ```sh
-docker build -f deploy/Dockerfile --target server -t xigexb/xigexb-tunnels:latest .
-docker build -f deploy/Dockerfile --target client -t xigexb/xigexb-tunnelc:latest .
+python deploy/release/build_base_images.py build --platform linux/amd64 --push
+python deploy/release/build_base_images.py verify
 ```
+
+Run this step again only when a builder environment changes. Source changes reuse the toolchain, Cargo registry, Git dependencies, target files, and pnpm store caches. The builder images are `xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0`, `xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23`, and `xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6`.
+
+After the builder images are available, run these commands from the repository root. They use the same image names as the Compose templates.
+
+```sh
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
+  --build-arg CONSOLE_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
+  --build-arg SERVER_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
+  --tag xigexb/xigexb-tunnels:latest --load .
+
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
+  --build-arg CLIENT_BUILDER_IMAGE=xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
+  --tag xigexb/xigexb-tunnelc:latest --load .
+```
+
+Limit BuildKit parallelism on shared builders and remove unused intermediate caches after validation. The server builder includes libxml2 2.14.6, and the server runtime keeps the shared library for externally built server binaries. The client runtime uses scratch and contains no Rust, Node.js, pnpm, or libxml2.
 
 When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. A server package must provide the `server` binary and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, with WAF functionality embedded in the server process.
 
-If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
+If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. Prepare reusable builders on 41dev first. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
 
 Build the console and both binaries from the same commit on a local or self-hosted machine. Run the `v1_wire` format test and end-to-end protocol checks. Use the SHA-256 hashes in the report to identify the artifacts. [Protocol smoke commands](smoke/README.md)
