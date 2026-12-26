@@ -3,7 +3,7 @@ import { api } from '../api'
 export type DdnsMode = 'server_managed' | 'client_managed' | 'hybrid'
 export type DdnsAddressFamily = 'ipv4' | 'ipv6'
 export type DdnsRecordType = 'A' | 'AAAA' | 'TXT' | 'CNAME' | 'MX' | 'SRV' | 'CAA' | 'NS' | 'PTR'
-export type DdnsProvider = 'cloudflare' | 'ali_dns' | 'dnspod' | 'route53' | 'digitalocean' | 'linode' | 'vultr' | 'godaddyv3' | 'huaweicloud' | 'baiducloud' | 'dnsla' | 'gname' | 'porkbun' | 'vercel' | 'netlify' | 'gandiv5' | 'custom_webhook'
+export type DdnsProvider = 'cloudflare' | 'ali_dns' | 'dnspod' | 'route53' | 'digitalocean' | 'linode' | 'vultr' | 'godaddyv3' | 'huaweicloud' | 'baiducloud' | 'porkbun' | 'vercel' | 'netlify' | 'gandiv5' | 'custom_webhook'
 export type DdnsCredential = { credential_id: string; provider: DdnsProvider; revision: string; updated_at: number }
 export type DdnsCredentialInput = { credential_id: string; provider: DdnsProvider; credentials: Record<string, string>; revision?: string }
 export type DdnsTask = {

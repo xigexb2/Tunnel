@@ -122,7 +122,7 @@ pub(super) fn schemas(schemas: &mut Value) {
         &["credential_id", "provider", "credentials"],
         json!({
             "credential_id":{"type":"string","maxLength":96},
-            "provider":{"enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","dnsla","gname","porkbun","vercel","netlify","gandiv5","custom_webhook"]},
+            "provider":{"enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","porkbun","vercel","netlify","gandiv5","custom_webhook"]},
             "credentials":{"type":"object"},
             "revision":reference("Decimal")
         }),

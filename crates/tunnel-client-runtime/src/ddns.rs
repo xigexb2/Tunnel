@@ -326,8 +326,6 @@ fn build_client_provider(config: &ClientProvider) -> Result<Box<dyn DdnsProvider
         | DdnsProviderKind::Godaddyv3
         | DdnsProviderKind::Huaweicloud
         | DdnsProviderKind::Baiducloud
-        | DdnsProviderKind::Dnsla
-        | DdnsProviderKind::Gname
         | DdnsProviderKind::Porkbun
         | DdnsProviderKind::Vercel
         | DdnsProviderKind::Netlify

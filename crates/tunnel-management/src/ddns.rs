@@ -126,8 +126,6 @@ async fn save_credential(
             | "godaddyv3"
             | "huaweicloud"
             | "baiducloud"
-            | "dnsla"
-            | "gname"
             | "porkbun"
             | "vercel"
             | "netlify"

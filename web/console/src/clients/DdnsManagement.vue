@@ -16,7 +16,6 @@ const providers: Array<{ value: DdnsProvider; label: string }> = [
   { value: 'digitalocean', label: 'DigitalOcean' }, { value: 'linode', label: 'Linode' },
   { value: 'vultr', label: 'Vultr' }, { value: 'godaddyv3', label: 'GoDaddy v3' },
   { value: 'huaweicloud', label: '华为云 DNS' }, { value: 'baiducloud', label: '百度智能云 DNS' },
-  { value: 'dnsla', label: 'DNS.LA' }, { value: 'gname', label: 'Gname' },
   { value: 'porkbun', label: 'Porkbun' }, { value: 'vercel', label: 'Vercel' },
   { value: 'netlify', label: 'Netlify' }, { value: 'gandiv5', label: 'Gandi LiveDNS' },
   { value: 'custom_webhook', label: '自定义 Webhook' },
