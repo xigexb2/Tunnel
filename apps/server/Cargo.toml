@@ -20,12 +20,14 @@ chrono-tz = "0.10"
 clap.workspace = true
 flate2 = "1"
 futures-util.workspace = true
+hmac.workspace = true
 http = "1"
 http-body-util = "0.1.5"
 httparse = "1"
 hyper = { version = "1.13.0", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["server-auto", "tokio"] }
 kcp = "0.5.3"
+md-5 = "0.10"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 percent-encoding.workspace = true
 quinn.workspace = true

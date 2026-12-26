@@ -154,7 +154,6 @@ HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公�
 | Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
 | 华为云 DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
 | 百度智能云 DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
-| 京东云 DNS | `jdcloud` | `access_key_id`, `access_key_secret` |
 | DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
 | Gname | `gname` | `access_key_id`, `access_key_secret` |
 | DigitalOcean | `digitalocean` | `api_token` |

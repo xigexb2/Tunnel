@@ -27,7 +27,29 @@ pub(crate) fn build(
         DomainAcmeProvider::Linode | DomainAcmeProvider::Vultr => Ok(Box::new(
             super::dns_public::TokenDns::new(provider, credentials, client)?,
         )),
-        // Route 53 需要先发现 HostedZoneId，暂不接受不安全的固定路径写入。
+        DomainAcmeProvider::Dnsla => Ok(Box::new(super::dns_cn::DnsLaProvider::new(
+            credentials,
+            client,
+        )?)),
+        DomainAcmeProvider::Gname => Ok(Box::new(super::dns_cn::GnameProvider::new(
+            credentials,
+            client,
+        )?)),
+        DomainAcmeProvider::Baiducloud => Ok(Box::new(super::dns_baidu::BaiduCloudProvider::new(
+            credentials,
+            client,
+        )?)),
+        DomainAcmeProvider::Huaweicloud => Ok(Box::new(
+            super::dns_huawei::HuaweiCloudProvider::new(credentials, client)?,
+        )),
+        DomainAcmeProvider::Godaddyv3
+        | DomainAcmeProvider::Porkbun
+        | DomainAcmeProvider::Vercel
+        | DomainAcmeProvider::Netlify
+        | DomainAcmeProvider::Gandiv5 => super::dns_extra::build(provider, credentials, client),
+        DomainAcmeProvider::Route53 => Ok(Box::new(
+            super::dns_route53::Route53Provider::with_client(credentials, client)?,
+        )),
         _ => Err(anyhow!("当前 DNS TXT 适配器未实现")),
     }
 }

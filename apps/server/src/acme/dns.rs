@@ -13,6 +13,10 @@ use tokio::time::sleep;
 mod dns_resolver;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const PROXY_DOH_FALLBACKS: [&str; 2] = [
+    "https://dns.alidns.com/dns-query",
+    "https://cloudflare-dns.com/dns-query",
+];
 static QUERY_ID: AtomicU16 = AtomicU16::new(1);
 
 pub(crate) fn next_query_id() -> u16 {
@@ -126,10 +130,13 @@ pub(crate) async fn wait_for_txt(
             .filter(|endpoint| matches!(endpoint, dns_resolver::ResolverEndpoint::Https { .. }))
             .collect();
         endpoints = if doh_endpoints.is_empty() {
-            dns_resolver::resolver_endpoints(&[
-                "https://cloudflare-dns.com/dns-query".into(),
-                "https://dns.google/dns-query".into(),
-            ])?
+            // 223.5.5.5 对应阿里 DNS，这里使用它的 DoH 域名以便安全复用 HTTP 代理。
+            dns_resolver::resolver_endpoints(
+                &PROXY_DOH_FALLBACKS
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )?
         } else {
             doh_endpoints
         };

@@ -4,7 +4,7 @@
 
 These settings apply to public HTTPS, WSS, and HTTP/3 business certificates. The current pure-Rust issuer uses Let’s Encrypt with a generated ECDSA P-384 key. Control connections and traffic forwarding between the managed server and native clients still require PQC.
 
-The server now uses a pure-Rust ACME core in the same process for HTTP-01. The current issuer accepts only `EC384` with a generated key. DNS-01 provider adapters, TXT propagation checks, and cleanup are still being migrated. Selecting DNS-01 currently returns an unavailable result, so this release must not be used for wildcard or other DNS-01 production issuance.
+The server now uses a pure-Rust ACME core in the same process for HTTP-01 and DNS-01. DNS-01 is wired for Cloudflare, AliDNS, DNSPod, DigitalOcean, Linode, Vultr, Route 53, Huawei Cloud, Baidu Cloud, DNS.LA, Gname, GoDaddy, Porkbun, Vercel, Netlify, and Gandi.
 
 ## Issuers
 
@@ -72,7 +72,7 @@ Omit these settings with HTTP-01. See [deployment instructions](../../deploy/REA
 
 | Console field | Field in `options` and behavior |
 | --- | --- |
-| DNS resolvers | `dns_resolvers`, up to 10 resolvers. Use a unicast IPv4 address or `udp://`, `tcp://`, `tls://`, `dot://`, `https://`, `doh://`, `quic://`, or `doq://` URL. |
+| DNS resolvers | `dns_resolvers`, up to 10 resolvers. Use a unicast IPv4 address or `udp://`, `tcp://`, `tls://`, `dot://`, `https://`, `doh://`, `quic://`, or `doq://` URL. When a system proxy is selected without a DoH resolver, AliDNS DoH (the service corresponding to 223.5.5.5) and Cloudflare DoH are used as fallbacks. |
 | Wait time | `dns_wait_seconds`, 1–300 seconds. A fixed wait skips all TXT propagation checks. Waiting too little can cause validation failure. |
 | Timeout | `dns_timeout_seconds`, 1–300 seconds for authoritative DNS queries only. |
 | TTL | `dns_ttl_seconds`, 1–86400 seconds for challenge TXT records. Cloudflare requires at least 120 seconds, GoDaddy v3 requires 600, and Porkbun, Linode, and Gandi require 300. Other provider and plan limits can apply. |

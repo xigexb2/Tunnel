@@ -4,7 +4,7 @@
 
 这些设置用于公网 HTTPS、WSS 和 HTTP/3 业务证书。当前纯 Rust 签发器使用 Let’s Encrypt 和随机 ECDSA P-384 密钥。受控服务端和原生客户端之间的控制、业务转发仍强制使用 PQC。
 
-当前服务端已使用纯 Rust ACME 核心并在同一进程内执行 HTTP-01。当前签发器只接受 `EC384` 和随机密钥。DNS-01 的服务商适配、TXT 传播检查和清理正在迁移，现阶段选择 DNS-01 会返回不可用，不应把本版本用于通配域名或依赖 DNS-01 的生产签发。
+当前服务端已使用纯 Rust ACME 核心并在同一进程内执行 HTTP-01 和 DNS-01。DNS-01 支持已接入 Cloudflare、阿里云 DNS、DNSPod、DigitalOcean、Linode、Vultr、Route 53、华为云、百度智能云、DNS.LA、Gname、GoDaddy、Porkbun、Vercel、Netlify 和 Gandi。
 
 ## 签发机构
 
@@ -72,7 +72,7 @@ HTTP-01 请省略以下设置，公网验证入口见[部署说明](../../deploy
 
 | 管理台字段 | `options` 字段和行为 |
 | --- | --- |
-| DNS 解析服务器 | `dns_resolvers`，最多 10 个解析器，可填写单播 IPv4 地址或 `udp://`、`tcp://`、`tls://`、`dot://`、`https://`、`doh://`、`quic://`、`doq://` 地址。 |
+| DNS 解析服务器 | `dns_resolvers`，最多 10 个解析器，可填写单播 IPv4 地址或 `udp://`、`tcp://`、`tls://`、`dot://`、`https://`、`doh://`、`quic://`、`doq://` 地址。选择系统代理且没有 DoH 解析器时，使用阿里 DNS（223.5.5.5 对应的 DoH 服务）和 Cloudflare DoH 作为备用。 |
 | 等待时间 | `dns_wait_seconds`，1–300 秒。填写后改用固定等待，跳过全部 TXT 记录传播检查。等待过短可能导致验证失败。 |
 | 超时时间 | `dns_timeout_seconds`，1–300 秒，仅用于查询权威 DNS 服务器。 |
 | TTL | `dns_ttl_seconds`，1–86400 秒，设置验证 TXT 记录的 TTL。Cloudflare 至少 120 秒，GoDaddy v3 至少 600 秒，Porkbun、Linode 和 Gandi 至少 300 秒。服务商和套餐还可能有其他限制。 |

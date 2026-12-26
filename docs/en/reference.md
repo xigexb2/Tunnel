@@ -154,7 +154,6 @@ Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path m
 | Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
 | Huawei Cloud DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
 | Baidu Cloud DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
-| JD Cloud DNS | `jdcloud` | `access_key_id`, `access_key_secret` |
 | DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
 | Gname | `gname` | `access_key_id`, `access_key_secret` |
 | DigitalOcean | `digitalocean` | `api_token` |

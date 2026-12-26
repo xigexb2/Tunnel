@@ -14,8 +14,13 @@ use std::{
 use tokio::{fs, sync::RwLock};
 mod account;
 mod dns;
+mod dns_baidu;
 mod dns_cloud;
+mod dns_cn;
+mod dns_extra;
+mod dns_huawei;
 mod dns_public;
+mod dns_route53;
 mod dns_signed;
 mod files;
 mod http_client;

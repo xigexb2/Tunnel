@@ -117,10 +117,10 @@ impl Credentials {
         let count = fields.iter().filter(|field| field.is_some()).count();
         let required = match provider {
             Http01 => count == 0,
-            Cloudflare | Digitalocean | Godaddyv3 | Linode | Vultr | Vercel | Netlify | Gandiv5 => {
+            Cloudflare | Digitalocean | Linode | Vultr | Vercel | Netlify | Gandiv5 => {
                 count == 1 && self.api_token.is_some()
             }
-            Alidns | Route53 | Huaweicloud | Baiducloud | Jdcloud | Dnsla | Gname | Porkbun => {
+            Alidns | Route53 | Huaweicloud | Baiducloud | Dnsla | Gname | Godaddyv3 | Porkbun => {
                 count == 2 && self.access_key_id.is_some() && self.access_key_secret.is_some()
             }
             Tencentcloud => count == 2 && self.secret_id.is_some() && self.secret_key.is_some(),

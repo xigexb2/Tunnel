@@ -61,7 +61,7 @@ pub(super) fn register(document: &mut Value) {
     schemas["DomainRenewalProvider"] = json!({
         "type":"string","enum":[
             "http01","cloudflare","alidns","tencentcloud","route53","huaweicloud","baiducloud",
-            "jdcloud","dnsla","gname","digitalocean","godaddyv3","porkbun","linode","vultr",
+            "dnsla","gname","digitalocean","godaddyv3","porkbun","linode","vultr",
             "vercel","netlify","gandiv5"
         ],
         "description":"http01 使用 HTTP-01 验证，需要公网 80 端口可访问。其余服务商使用 DNS-01，支持通配域名。"
@@ -81,9 +81,9 @@ pub(super) fn register(document: &mut Value) {
     schemas["DomainRenewalCredentials"]["additionalProperties"] = json!(false);
     schemas["DomainRenewalCredentials"]["description"] = json!(concat!(
         "HTTP-01 省略凭据或传空对象。DNS-01 首次保存或更换服务商时必须提供对应字段，服务商不变时可省略整个对象保留原凭据。",
-        "cloudflare、digitalocean、godaddyv3、linode、vultr、vercel、netlify、gandiv5 使用 api_token。",
+        "cloudflare、digitalocean、linode、vultr、vercel、netlify、gandiv5 使用 api_token。",
         "tencentcloud 使用 secret_id 和 secret_key。",
-        "alidns、route53、baiducloud、jdcloud、dnsla、gname、porkbun 使用 access_key_id 和 access_key_secret。",
+        "alidns、route53、baiducloud、dnsla、gname、godaddyv3、porkbun 使用 access_key_id 和 access_key_secret。",
         "huaweicloud 使用 access_key_id、access_key_secret 和 region。"
     ));
     schemas["DomainRenewalPolicy"] = object(

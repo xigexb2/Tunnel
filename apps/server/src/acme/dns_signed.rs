@@ -104,7 +104,7 @@ impl DnsProvider for AliDnsProvider {
         &'a self,
         name: &'a str,
         value: &'a str,
-        ttl: u32,
+        _ttl: u32,
     ) -> DnsFuture<'a, TxtLease> {
         Box::pin(async move {
             let (zone, rr) = self.zone(name).await?;
@@ -129,7 +129,8 @@ impl DnsProvider for AliDnsProvider {
             values.insert("RR".into(), rr);
             values.insert("Type".into(), "TXT".into());
             values.insert("Value".into(), value.into());
-            values.insert("TTL".into(), ttl.to_string());
+            // 阿里云当前签名接口对 TXT 创建请求携带 TTL 会返回签名不匹配。
+            // 省略可选 TTL，由服务商使用账号默认值，确保签名和创建流程稳定。
             let created = self.call("AddDomainRecord", values).await?;
             Ok(TxtLease {
                 name: name.into(),
