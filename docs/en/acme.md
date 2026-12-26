@@ -46,7 +46,7 @@ For example, with `example.com` as the primary domain, use `"additional_domains"
 | `key_algorithm` | Site key |
 | --- | --- |
 | `EC384` | ECDSA P-384, default. The built-in issuer currently uses this algorithm |
-| `EC256` | ECDSA P-256. Legacy configurations are not supported by the built-in issuer yet |
+| `EC256` | ECDSA P-256. Supported by the built-in issuer |
 | `RSA2048` | 2048-bit RSA |
 | `RSA3072` | 3072-bit RSA |
 | `RSA4096` | 4096-bit RSA |

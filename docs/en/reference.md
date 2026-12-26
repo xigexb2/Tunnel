@@ -132,7 +132,7 @@ On a given port, HTTPS passthrough and TLS termination for HTTPS or WSS must use
 
 HTTP and HTTPS reverse proxies can serve the same host and path. An HTTPS route with forced redirects also handles plaintext requests, so it conflicts with an HTTP route with the same matching criteria.
 
-During the [one-way upgrade from official v0.0.1-v0.0.6](setup.md#upgrade-from-official-v001-v006), HTTP and TCPMUX retain `listen_port`, WS/WSS retain `port`, and HTTPS passthrough uses the port from the old `--https-proxy` address. The gateway rebuilds matching keys for TLS Web and passthrough routes while preserving route IDs, authentication, targets, and security groups. Port grants follow existing ownership. Shared listeners retain access for the original accounts only. TCP and UDP are checked independently. Overlapping domains for TLS termination and passthrough on the same port block the upgrade.
+During the [one-way upgrade from official v0.0.1-v0.0.8](setup.md#upgrade-from-official-v001-v008), HTTP and TCPMUX retain `listen_port`, WS/WSS retain `port`, and HTTPS passthrough uses the port from the old `--https-proxy` address. The gateway rebuilds matching keys for TLS Web and passthrough routes while preserving route IDs, authentication, targets, and security groups. Port grants follow existing ownership. Shared listeners retain access for the original accounts only. TCP and UDP are checked independently. Overlapping domains for TLS termination and passthrough on the same port block the upgrade.
 
 Existing deployments may initially retain `--http-proxy`, `--https-proxy`, `--https-terminate`, `--public-listen-always`, and their YAML or environment equivalents. After upgrade, `native_bind` and enabled routes control dynamic listeners. Existing installations keep the original identities and administrator. The old `--managed-pki-seed`, `TUNNEL_MANAGED_PKI_SEED`, `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and YAML `admin_password` and `admin_password_file` settings do not reinitialize identities or read old password files. Remove old options and initial passwords after verification. Retain database settings, certificates, and volumes.
 
@@ -140,11 +140,11 @@ Tunnel binds the port when the first route is enabled and releases it when the l
 
 ### ACME validation and credentials
 
-Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-256, P-384, and RSA site certificates only. These public endpoints do not use PQC. The built-in ACME issuer currently supports HTTP-01 with generated ECDSA P-384 keys. DNS-01 provider adapters are still being migrated. Administrators can [select issuers, six key types, and advanced DNS settings](acme.md). For manual uploads, supply the [complete PEM chain and matching private key](examples.md#upload-and-download).
+Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-256, P-384, and RSA site certificates only. These public endpoints do not use PQC. The in-process ACME issuer supports HTTP-01 and DNS-01 with generated ECDSA, RSA2048, RSA3072, RSA4096, and RSA8192 keys. Administrators can [select issuers, six key types, and advanced DNS settings](acme.md). For manual uploads, supply the [complete PEM chain and matching private key](examples.md#upload-and-download).
 
 Control connections and traffic forwarding between the managed server and native clients always require PQC, including mutual ML-DSA-87 certificate authentication and `MLKEM1024` key exchange. Changing the public certificate leaves both requirements intact.
 
-Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. The built-in issuer does not currently support DNS-01 or wildcard issuance. The following table lists the DNS-01 `provider` codes and required `credentials` fields for future compatibility.
+Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. DNS-01 uses the providers and credentials in the following table to write TXT records and supports wildcard issuance.
 
 | Provider | `provider` | Required credential fields |
 | --- | --- | --- |
