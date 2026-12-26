@@ -95,9 +95,9 @@ fn options() -> Value {
             "preferred_chain":{"type":["string","null"],"minLength":1,"maxLength":128,"pattern":"^[!-~](?:[ -~]*[!-~])?$"},
             "profile":{"type":["string","null"],"minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_.-]+$"},
             "omit_common_name":{"type":"boolean","default":true,"description":"省略证书通用名。若显式填写通用名，主域名最多 64 字节。"},
-            "dns_resolvers":{"type":"array","maxItems":4,"default":[],
-                "items":{"type":"string","maxLength":21,"pattern":resolver_pattern()},
-                "description":"DNS-01 专用，填写单播 IPv4 地址，可附加 1–65535 端口"},
+            "dns_resolvers":{"type":"array","maxItems":10,"default":[],
+                "items":{"type":"string","maxLength":2048,"pattern":resolver_pattern()},
+                "description":"DNS-01 专用，最多 10 个解析器，支持 IPv4、UDP、TCP、DoT、DoH 和 DoQ"},
             "dns_wait_seconds":{"type":["integer","null"],"minimum":1,"maximum":300},
             "dns_timeout_seconds":{"type":["integer","null"],"minimum":1,"maximum":300},
             "dns_ttl_seconds":{"type":["integer","null"],"minimum":1,"maximum":86400,
@@ -111,9 +111,11 @@ fn options() -> Value {
 
 fn resolver_pattern() -> &'static str {
     concat!(
-        r"^(?:[1-9][0-9]?|1[0-9]{2}|2[01][0-9]|22[0-3])",
+        r"^(?:(?:udp|tcp|tls|dot|quic|doq)://[^\s/?#]+(?::[0-9]{1,5})?|",
+        r"(?:https|doh)://[^\s?#]+|",
+        r"(?:[1-9][0-9]?|1[0-9]{2}|2[01][0-9]|22[0-3])",
         r"(?:\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}",
-        r"(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+        r"(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)$"
     )
 }
 

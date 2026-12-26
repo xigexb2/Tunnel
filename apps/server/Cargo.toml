@@ -65,6 +65,7 @@ tunnel-transport = { path = "../../crates/tunnel-transport" }
 tunnel-frp = { path = "../../crates/tunnel-frp" }
 tunnel-waf = { path = "../../crates/tunnel-waf" }
 url = "2"
+webpki-roots = "1"
 uuid.workspace = true
 yamux = "=0.13.10"
 zeroize = { version = "1", features = ["serde"] }

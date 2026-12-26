@@ -166,9 +166,9 @@ impl AcmeOptions {
             return Ok(());
         };
         ensure!(
-            self.dns_resolvers.len() <= 4
+            self.dns_resolvers.len() <= 10
                 && self.dns_resolvers.iter().all(|value| valid_resolver(value)),
-            "最多填写 4 个单播 IPv4 解析器，可附带非零端口"
+            "最多填写 10 个 DNS 解析器，支持 IPv4 直连或受控 DNS URL"
         );
         ensure!(
             [self.dns_wait_seconds, self.dns_timeout_seconds]
@@ -196,6 +196,48 @@ fn domain_scope(host: &str) -> Result<String> {
 }
 
 fn valid_resolver(value: &str) -> bool {
+    if let Some((scheme, rest)) = value.split_once("://") {
+        if !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "udp" | "tcp" | "tls" | "dot" | "https" | "doh" | "quic" | "doq"
+        ) {
+            return false;
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+            let Some((host, suffix)) = stripped.split_once(']') else {
+                return false;
+            };
+            let port = suffix.strip_prefix(':').unwrap_or_default();
+            (host, port)
+        } else if let Some((host, port)) = authority.rsplit_once(':') {
+            if host.contains(':') {
+                return false;
+            }
+            (host, port)
+        } else {
+            (authority, "")
+        };
+        if host.is_empty() || host.chars().any(char::is_whitespace) {
+            return false;
+        }
+        let default_port = match scheme.to_ascii_lowercase().as_str() {
+            "tls" | "dot" | "quic" | "doq" => 853,
+            "https" | "doh" => 443,
+            _ => 53,
+        };
+        let port = if port.is_empty() {
+            default_port
+        } else if let Ok(port) = port.parse::<u16>() {
+            port
+        } else {
+            return false;
+        };
+        return port != 0;
+    }
     let address = if let Ok(address) = value.parse::<Ipv4Addr>() {
         address
     } else if let Ok(socket) = value.parse::<SocketAddrV4>() {
@@ -245,6 +287,37 @@ mod tests {
                 .normalize_domains("xigexb.top", DomainAcmeProvider::Cloudflare)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn dns_resolver_schemes_are_accepted() {
+        let options = AcmeOptions {
+            dns_resolvers: vec![
+                "1.1.1.1:53".into(),
+                "tcp://8.8.8.8:53".into(),
+                "tls://dns.google:853".into(),
+                "https://cloudflare-dns.com/dns-query".into(),
+            ],
+            ..Default::default()
+        };
+        assert!(options.validate(DomainAcmeProvider::Cloudflare).is_ok());
+
+        let options = AcmeOptions {
+            dns_resolvers: vec!["ftp://dns.google:53".into()],
+            ..Default::default()
+        };
+        assert!(options.validate(DomainAcmeProvider::Cloudflare).is_err());
+    }
+
+    #[test]
+    fn dns_resolvers_are_limited_to_ten() {
+        let mut options = AcmeOptions {
+            dns_resolvers: (1..=10).map(|octet| format!("1.1.1.{octet}")).collect(),
+            ..Default::default()
+        };
+        assert!(options.validate(DomainAcmeProvider::Cloudflare).is_ok());
+        options.dns_resolvers.push("1.1.1.11".into());
+        assert!(options.validate(DomainAcmeProvider::Cloudflare).is_err());
     }
 
     #[test]

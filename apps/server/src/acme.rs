@@ -1,31 +1,33 @@
 //! 在服务端进程内执行 ACME 签发，不启动外部客户端进程。
 
 use anyhow::Result;
-use base64::Engine;
 use instant_acme::{
-    Account, AccountCredentials, AuthorizationStatus, ChallengeType, ExternalAccountKey,
-    Identifier, NewAccount, NewOrder, OrderStatus, RetryPolicy,
+    AuthorizationStatus, ChallengeType, Identifier, NewOrder, OrderStatus, RetryPolicy,
 };
-use sha2::Digest;
 use std::{
     future::{Future, pending},
-    net::Ipv4Addr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::Arc,
     time::Duration,
 };
 use tokio::{fs, sync::RwLock};
+mod account;
+mod dns;
+mod dns_cloud;
+mod dns_public;
+mod dns_signed;
+mod files;
 mod http_client;
+mod signing;
 
-use http_client::AcmeHttpClient;
+use files::{ChallengeCleanup, DnsCleanup, set_private_directory, valid_email, valid_host};
 use tunnel_management::{
     DownloadProxies,
     acme::{Availability, IssueError, IssueRequest, IssuedCertificate, Issuer},
 };
 use tunnel_session::State;
-use tunnel_storage::{DomainAcmeProvider, normalize_public_domain};
-use zeroize::Zeroizing;
+use tunnel_storage::DomainAcmeProvider;
 
 /// 纯 Rust ACME 签发器。账户密钥和挑战文件都由当前进程管理。
 pub(crate) struct Renewal {
@@ -80,36 +82,50 @@ impl RustAcme {
         })
     }
     async fn issue_once(&self, request: IssueRequest) -> Result<IssuedCertificate, IssueError> {
+        let mut cleanup = None;
+        let result = self.issue_inner(request, &mut cleanup).await;
+        if let Some(mut cleanup) = cleanup {
+            if cleanup.cleanup().await.is_err() && result.is_ok() {
+                return Err(IssueError::Provider);
+            }
+        }
+        result
+    }
+
+    async fn issue_inner(
+        &self,
+        request: IssueRequest,
+        cleanup: &mut Option<DnsCleanup>,
+    ) -> Result<IssuedCertificate, IssueError> {
         let IssueRequest {
             host,
             email,
             provider,
-            credentials: _,
+            credentials,
             diagnostics,
             mut options,
             eab,
             private_key_pem,
         } = request;
-        if provider != DomainAcmeProvider::Http01 {
-            return Err(IssueError::Credential);
-        }
         if !valid_host(&host)
             || !valid_email(&email)
-            || host.starts_with("*.")
-            || options
-                .additional_domains
-                .iter()
-                .any(|name| name.starts_with("*."))
+            || (provider == DomainAcmeProvider::Http01
+                && (host.starts_with("*.")
+                    || options
+                        .additional_domains
+                        .iter()
+                        .any(|name| name.starts_with("*."))))
         {
             return Err(IssueError::Credential);
         }
         options
             .validate(provider)
             .map_err(|_| IssueError::Credential)?;
-        // instant-acme 当前为订单生成 P-384 密钥，先严格限定为 EC384，避免算法标记与私钥不一致。
-        if options.key_source != "random"
-            || options.key_algorithm != "EC384"
-            || private_key_pem.is_some()
+        if options.key_source == "random"
+            && !matches!(
+                options.key_algorithm.as_str(),
+                "EC256" | "EC384" | "RSA2048" | "RSA3072" | "RSA4096"
+            )
         {
             return Err(IssueError::Credential);
         }
@@ -123,48 +139,116 @@ impl RustAcme {
         let account = self
             .account(&directory, &email, eab.as_ref(), authority.proxy_id)
             .await?;
+        let validation_proxy = if provider == DomainAcmeProvider::Http01 {
+            None
+        } else {
+            self.proxy(authority.proxy_id).await?
+        };
+        let dns_provider = if provider == DomainAcmeProvider::Http01 {
+            None
+        } else {
+            Some(Arc::from(
+                dns_cloud::build(
+                    provider,
+                    &credentials,
+                    dns_cloud::client(validation_proxy.as_ref())
+                        .map_err(|_| IssueError::Unavailable)?,
+                )
+                .map_err(|_| IssueError::Credential)?,
+            ))
+        };
+        if let Some(provider_impl) = dns_provider.clone() {
+            *cleanup = Some(DnsCleanup::new(provider_impl));
+        }
         let mut names = Vec::with_capacity(options.additional_domains.len() + 1);
         names.push(host.clone());
         names.extend(options.additional_domains.iter().cloned());
         let identifiers: Vec<_> = names.iter().cloned().map(Identifier::Dns).collect();
+        let mut new_order = NewOrder::new(&identifiers);
+        if let Some(profile) = options.profile.as_deref() {
+            new_order = new_order.profile(profile);
+        }
         let mut order = account
-            .new_order(&NewOrder::new(&identifiers))
+            .new_order(&new_order)
             .await
             .map_err(|_| IssueError::Provider)?;
         let challenge_root = self
             .state_dir
             .join(format!("challenge-{}", uuid::Uuid::new_v4()));
         let _cleanup = ChallengeCleanup::create(&challenge_root).await?;
-        let guard = tunnel_gateway::acme_http::register_names(
-            &host,
-            &options.additional_domains,
-            &challenge_root,
-        )
-        .await
-        .map_err(|_| IssueError::Unavailable)?;
+        let guard = if provider == DomainAcmeProvider::Http01 {
+            Some(
+                tunnel_gateway::acme_http::register_names(
+                    &host,
+                    &options.additional_domains,
+                    &challenge_root,
+                )
+                .await
+                .map_err(|_| IssueError::Unavailable)?,
+            )
+        } else {
+            None
+        };
         let mut authzs = order.authorizations();
         while let Some(result) = authzs.next().await {
             let mut authz = result.map_err(|_| IssueError::Provider)?;
             if authz.status == AuthorizationStatus::Valid {
                 continue;
             }
-            let mut challenge = authz
-                .challenge(ChallengeType::Http01)
-                .ok_or(IssueError::Provider)?;
-            let token = challenge.token.clone();
-            let value = challenge.key_authorization().as_str().to_owned();
-            fs::write(
-                challenge_root
-                    .join(".well-known/acme-challenge")
-                    .join(token),
-                value,
-            )
-            .await
-            .map_err(|_| IssueError::Unavailable)?;
-            challenge
-                .set_ready()
+            if provider == DomainAcmeProvider::Http01 {
+                let mut challenge = authz
+                    .challenge(ChallengeType::Http01)
+                    .ok_or(IssueError::Provider)?;
+                let token = challenge.token.clone();
+                let value = challenge.key_authorization().as_str().to_owned();
+                fs::write(
+                    challenge_root
+                        .join(".well-known/acme-challenge")
+                        .join(token),
+                    value,
+                )
+                .await
+                .map_err(|_| IssueError::Unavailable)?;
+                challenge
+                    .set_ready()
+                    .await
+                    .map_err(|_| IssueError::Provider)?;
+            } else {
+                let provider_impl = dns_provider.as_ref().ok_or(IssueError::Provider)?;
+                let mut challenge = authz
+                    .challenge(ChallengeType::Dns01)
+                    .ok_or(IssueError::Provider)?;
+                let domain = challenge.identifier().to_string();
+                let domain = domain.strip_prefix("*.").unwrap_or(&domain);
+                let name = format!("_acme-challenge.{domain}");
+                let value = challenge.key_authorization().dns_value();
+                let ttl = options.dns_ttl_seconds.unwrap_or(300);
+                let lease = dns::retry_with_backoff(
+                    || provider_impl.upsert_txt(&name, &value, ttl),
+                    3,
+                    Duration::from_secs(1),
+                    Duration::from_secs(8),
+                )
                 .await
                 .map_err(|_| IssueError::Provider)?;
+                if let Some(cleanup) = cleanup.as_mut() {
+                    cleanup.push(lease.clone());
+                }
+                dns::wait_for_txt(
+                    &name,
+                    &value,
+                    &options.dns_resolvers,
+                    options.dns_wait_seconds,
+                    options.dns_timeout_seconds,
+                    validation_proxy.as_ref(),
+                )
+                .await
+                .map_err(|_| IssueError::Timeout)?;
+                challenge
+                    .set_ready()
+                    .await
+                    .map_err(|_| IssueError::Provider)?;
+            }
         }
         drop(authzs);
         diagnostics.lock().unwrap_or_else(|p| p.into_inner()).stage = "validation".into();
@@ -180,139 +264,32 @@ impl RustAcme {
         {
             return Err(IssueError::Provider);
         }
-        let generated_key = order
-            .finalize()
+        let (csr, signing_key) = signing::signing_request(
+            &names,
+            &options.key_algorithm,
+            options.omit_common_name,
+            private_key_pem,
+        )?;
+        order
+            .finalize_csr(&csr)
             .await
             .map_err(|_| IssueError::Certificate)?;
         let certificate_pem = order
             .poll_certificate(&retry_policy)
             .await
             .map_err(|_| IssueError::Certificate)?;
+        let suggested_renewal_at = if options.disable_ari {
+            None
+        } else {
+            self.ari_suggested_at(&account, &certificate_pem).await
+        };
         drop(guard);
         Ok(IssuedCertificate {
             certificate_pem,
-            private_key_pem: Zeroizing::new(generated_key),
-            suggested_renewal_at: None,
+            private_key_pem: signing_key,
+            suggested_renewal_at,
         })
     }
-    async fn account(
-        &self,
-        directory: &str,
-        email: &str,
-        eab: Option<&tunnel_management::acme::AcmeEab>,
-        proxy_id: Option<uuid::Uuid>,
-    ) -> Result<Account, IssueError> {
-        let id = format!("{:x}", sha2::Sha256::digest(directory.as_bytes()));
-        let path = self.state_dir.join(format!("account-{id}.json"));
-        let proxy = self.proxy(proxy_id).await?;
-        let http = AcmeHttpClient::new(proxy).map_err(|_| IssueError::Unavailable)?;
-        let builder = Account::builder_with_http(Box::new(http));
-        if let Ok(data) = fs::read(&path).await {
-            if let Ok(credentials) = serde_json::from_slice::<AccountCredentials>(&data) {
-                if let Ok(account) = builder.from_credentials(credentials).await {
-                    return Ok(account);
-                }
-            }
-        }
-        let contact = format!("mailto:{email}");
-        let contact = [contact.as_str()];
-        let external = eab.and_then(|value| {
-            let key = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(value.hmac.as_bytes())
-                .ok()?;
-            Some(ExternalAccountKey::new(value.kid.to_string(), &key))
-        });
-        let proxy = self.proxy(proxy_id).await?;
-        let http = AcmeHttpClient::new(proxy).map_err(|_| IssueError::Unavailable)?;
-        let builder = Account::builder_with_http(Box::new(http));
-        let (account, credentials) = builder
-            .create(
-                &NewAccount {
-                    contact: &contact,
-                    terms_of_service_agreed: true,
-                    only_return_existing: false,
-                },
-                directory.to_owned(),
-                external.as_ref(),
-            )
-            .await
-            .map_err(|_| IssueError::Provider)?;
-        let data = serde_json::to_vec(&credentials).map_err(|_| IssueError::Unavailable)?;
-        write_private_file(&path, &data).await?;
-        Ok(account)
-    }
-
-    async fn proxy(
-        &self,
-        proxy_id: Option<uuid::Uuid>,
-    ) -> Result<Option<tunnel_management::AcmeProxy>, IssueError> {
-        let Some(id) = proxy_id else {
-            return Ok(None);
-        };
-        let proxies = self.proxies.read().await;
-        let store = proxies.as_ref().ok_or(IssueError::Unavailable)?;
-        store
-            .acme_proxy(id)
-            .await
-            .map(Some)
-            .map_err(|_| IssueError::Unavailable)
-    }
-}
-
-/// 挑战目录的所有权绑定到当前签发任务，异常返回和取消时都执行清理。
-struct ChallengeCleanup {
-    path: PathBuf,
-}
-
-impl ChallengeCleanup {
-    async fn create(path: &Path) -> Result<Self, IssueError> {
-        fs::create_dir_all(path.join(".well-known/acme-challenge"))
-            .await
-            .map_err(|_| IssueError::Unavailable)?;
-        set_private_directory(path).map_err(|_| IssueError::Unavailable)?;
-        Ok(Self {
-            path: path.to_owned(),
-        })
-    }
-}
-
-impl Drop for ChallengeCleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-async fn write_private_file(path: &Path, data: &[u8]) -> Result<(), IssueError> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, data)
-        .await
-        .map_err(|_| IssueError::Unavailable)?;
-    set_private_file(&temporary).map_err(|_| IssueError::Unavailable)?;
-    fs::rename(temporary, path)
-        .await
-        .map_err(|_| IssueError::Unavailable)
-}
-
-fn set_private_directory(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
-fn set_private_file(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 impl Issuer for RustAcme {
@@ -330,15 +307,4 @@ impl Issuer for RustAcme {
     ) -> Pin<Box<dyn Future<Output = Result<IssuedCertificate, IssueError>> + Send + '_>> {
         Box::pin(self.issue_once(request))
     }
-}
-fn valid_host(host: &str) -> bool {
-    host.contains('.')
-        && host.parse::<Ipv4Addr>().is_err()
-        && normalize_public_domain(host).is_ok_and(|name| name == host)
-}
-fn valid_email(email: &str) -> bool {
-    email.len() <= 254
-        && email.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty() && valid_host(&domain.to_ascii_lowercase())
-        })
 }

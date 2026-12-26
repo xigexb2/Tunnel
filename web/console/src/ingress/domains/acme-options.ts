@@ -53,8 +53,18 @@ function numberInRange(value: number | null, min: number, max: number, label: st
 
 function resolvers(raw: string) {
   const values = raw.trim() ? raw.trim().split(/[\s,，]+/) : []
-  if (values.length > 4) throw new Error('最多填写 4 个 DNS 解析服务器')
+  if (values.length > 10) throw new Error('最多填写 10 个 DNS 解析服务器')
   for (const endpoint of values) {
+    if (endpoint.includes('://')) {
+      let parsed: URL
+      try { parsed = new URL(endpoint) } catch { throw new Error('DNS 解析服务器 URL 无效') }
+      if (!['udp:', 'tcp:', 'tls:', 'dot:', 'https:', 'doh:', 'quic:', 'doq:'].includes(parsed.protocol)
+        || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash
+        || (parsed.port !== '' && (!/^\d+$/.test(parsed.port) || Number(parsed.port) < 1 || Number(parsed.port) > 65535))) {
+        throw new Error('DNS 解析服务器协议或地址无效')
+      }
+      continue
+    }
     const [host, port, ...extra] = endpoint.split(':')
     const parts = host?.split('.') ?? []
     const first = Number(parts[0])
