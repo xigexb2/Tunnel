@@ -1,6 +1,6 @@
-ARG CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0@sha256:ec8cada8e139959dddd6ac808831bcf7f0df260a7a3aaa4c2bd65f3beafcb57c
-ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1@sha256:3d20e961fd34a90d6f3411cde9ccf00666e495460098f401d93bfddfa09cc01d
-ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4@sha256:7d31f226462db02209534b92c1fe2eb4ddd32de56868a4a515da1f64d9fa7ca6
+ARG CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0-net1@sha256:a04fa7d97d3f5d3081cc70ed997813ed7936e36752146a11ffc96c9a97f44319
+ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1-net1@sha256:476cb836e7c87cc6f047e8c0f7de1680f14fae4b90f43231b7c1a32fe354b67f
+ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4-net1@sha256:0b33e66a225d478eda7544c7ba8b6d8632320cd1fd0717477039c26abd70b139
 ARG ALPINE_IMAGE=mirrors.sweetsbyte.com/docker/library/alpine:3.25.1
 ARG BUSYBOX_IMAGE=mirrors.sweetsbyte.com/docker/library/busybox:1.37.0
 
