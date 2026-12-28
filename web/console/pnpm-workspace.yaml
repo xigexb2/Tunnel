@@ -1,3 +1,11 @@
 allowBuilds:
   core-js: false
-  esbuild: true
+# Vue 模板检查依赖旧版编译器接口，限定在 vue-tsc 的依赖树内。
+overrides:
+  'vue-tsc@3.4.5>typescript:peer': '-'
+packageExtensions:
+  'vue-tsc@3.4.5':
+    dependencies:
+      typescript: '6.0.3'
+minimumReleaseAgeExclude:
+  - markdown-it@15.2.2
