@@ -19,6 +19,7 @@ from typing import BinaryIO
 
 
 ROLES = ("server", "client")
+MACOS_SDK = "27.3"
 MACHINES = {
     "linux": {"amd64": 62, "arm64": 183},
     "macos": {"amd64": 0x01000007, "arm64": 0x0100000C},
@@ -35,14 +36,44 @@ MANIFEST_TYPES = {
 
 
 def native_roles(system: str) -> tuple[str, ...]:
-    """macOS 仅分发客户端，Linux 与 Windows 同时分发两种角色。"""
-    return ("client",) if system == "macos" else ROLES
+    """所有已支持的系统与架构都必须同时交付服务端和客户端"""
+    if system not in MACHINES:
+        raise ValueError(f"不支持的发布系统 {system}")
+    return ROLES
 
 
 def native_name(version: str, system: str, arch: str, role: str) -> str:
     """将正式版本、平台和角色转成唯一归档文件名。"""
     extension = "zip" if system == "windows" else "tar.gz"
     return f"xigexb-tunnel-{version}-{system}-{arch}-{role}.{extension}"
+
+
+def _check_macos_sdk(stream: BinaryIO, header: bytes, name: str) -> None:
+    """直接核对 Mach-O 构建版本，防止旧 SDK 的同架构产物混入归档。"""
+    count, size = struct.unpack_from("<II", header, 16)
+    if not 0 < count <= size // 8 or not 32 <= size <= 4 * 1024 * 1024:
+        raise ValueError(f"{name} 的 Mach-O 加载命令范围无效")
+    # 顺序读取，兼容从 tar.gz 解出的不可回退文件流。
+    commands = header[32:] + stream.read(size - 32)
+    offset = 0
+    found = False
+    for _ in range(count):
+        if offset + 8 > len(commands):
+            raise ValueError(f"{name} 的 Mach-O 加载命令不完整")
+        kind, length = struct.unpack_from("<II", commands, offset)
+        if length < 8 or length % 8 or offset + length > len(commands):
+            raise ValueError(f"{name} 的 Mach-O 加载命令长度无效")
+        if kind == 0x32:  # LC_BUILD_VERSION
+            if found or length < 24:
+                raise ValueError(f"{name} 的构建版本记录无效")
+            platform, _, sdk, tools = struct.unpack_from("<IIII", commands, offset + 8)
+            version = f"{sdk >> 16}.{(sdk >> 8) & 255}"
+            if platform != 1 or version != MACOS_SDK or length != 24 + tools * 8:
+                raise ValueError(f"{name} 需要 macOS SDK {MACOS_SDK}，实际平台 {platform}、SDK {version}")
+            found = True
+        offset += length
+    if not found or offset != size:
+        raise ValueError(f"{name} 缺少有效的 macOS SDK 构建记录")
 
 
 def check_machine(stream: BinaryIO, system: str, arch: str, name: str) -> None:
@@ -54,7 +85,11 @@ def check_machine(stream: BinaryIO, system: str, arch: str, name: str) -> None:
     if system == "linux" and header.startswith(b"\x7fELF\x02\x01"):
         machine = struct.unpack_from("<H", header, 18)[0]
     elif system == "macos" and header.startswith(b"\xcf\xfa\xed\xfe"):
-        machine = struct.unpack_from("<I", header, 4)[0]
+        # 仅接受目标架构的 64 位 Mach-O 可执行文件，拒绝同架构的对象文件及动态库。
+        machine, file_type = struct.unpack_from("<I4xI", header, 4)
+        if file_type != 2:
+            raise ValueError(f"{name} 不是 Mach-O 可执行文件")
+        _check_macos_sdk(stream, header, name)
     elif system == "windows" and header.startswith(b"MZ"):
         offset = struct.unpack_from("<I", header, 60)[0]
         if not 64 <= offset <= 1024 * 1024:
@@ -175,7 +210,8 @@ def verify_packages(
             staging.unlink(missing_ok=True)
     elif target.is_symlink() or not target.is_file() or target.read_bytes() != content:
         raise ValueError("SHA256SUMS 缺失或与正式发布清单不一致")
-    print(f"程序包 10，部署包 1，来源记录 7，校验文件 {target}")
+    native_count = sum(len(files) for files in variants.values())
+    print(f"程序包 {native_count}，部署包 1，来源记录 {len(variants) + 1}，校验文件 {target}")
 
 
 def _regctl(*args: str) -> bytes:
