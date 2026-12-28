@@ -7,6 +7,7 @@ FROM scratch AS rust-dist
 FROM scratch AS xwin-archive
 FROM scratch AS windows-cache
 FROM scratch AS libxml2-download
+FROM scratch AS macos-sdk
 
 FROM ${BASE_IMAGE} AS tools
 ENV PATH=/usr/lib/llvm23/bin:/usr/lib/ninja-build/bin:${PATH}
@@ -53,8 +54,11 @@ RUN --mount=type=bind,from=libxml2-download,target=/cache \
 LABEL org.xigexb.builder.libxml2="${LIBXML2_VERSION}"
 
 FROM tools AS macos-client
-# SDK 从外部挂载，避免在镜像分发系统框架或将宿主库链接到目标程序。
+# SDK 由授权的独立构建上下文提供。两个架构和同架构的服务端共用这一层。
+COPY --link --from=macos-sdk / /opt/macos-sdk/
+COPY --chmod=755 check-macos-sdk.py /opt/tunnel/bin/check-macos-sdk
 ENV SDKROOT=/opt/macos-sdk MACOSX_DEPLOYMENT_TARGET=11.0
+LABEL org.xigexb.builder.macos-sdk="27.3" org.xigexb.builder.macos-sdk-bundled="1"
 RUN for arch in aarch64 x86_64; do \
         printf '%s\n' '#!/bin/sh' 'set -eu' \
             'test -r "$SDKROOT/usr/lib/libSystem.tbd" || { echo "缺少 macOS SDK" >&2; exit 1; }' \
@@ -80,7 +84,7 @@ RUN --mount=type=bind,from=rust-dist,target=/cache \
 ARG ROLE
 RUN --network=none set -eu; \
     case "$ROLE/$TARGET_OS" in \
-        client/macos) exit 0 ;; \
+        client/macos) exec /opt/tunnel/bin/check-macos-sdk --probe ;; \
         server/windows) test -s "$TUNNEL_LIBXML2_LIB_DIR/xml2.lib" ;; \
         client/windows) ;; *) exit 1 ;; \
     esac; \
