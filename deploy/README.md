@@ -178,7 +178,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-按[正式发布规范](../docs/zh-cn/release.md)选择程序包。Linux 和 Windows 提供服务端和客户端，macOS 仅提供客户端，均分为 `amd64` 和 `arm64`。历史版本请以对应发行页的附件为准。
+按[正式发布规范](../docs/zh-cn/release.md)选择程序包。Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供服务端和客户端。历史版本请以对应发行页的附件为准。
 
 首次部署在工作目录执行 `./server init-ca`，生成 `cert/root.pem` 和 `cert/root.key`。设置 `TUNNEL_HOST` 和 `TUNNEL_INIT_ADMIN_PASSWORD` 后启动服务端，程序自动签发 Tunnel CA 并写入数据库。 [自定义路径与参数](../docs/zh-cn/setup.md#首次启动服务端)
 
@@ -193,21 +193,13 @@ docker run -d --restart always --name tunnel-client --network host \
 
 下文的 `--load` 命令用于本地单平台验证。正式发布时，所有构建都在预制容器中完成。客户端和服务端运行镜像均须覆盖 `linux/amd64` 和 `linux/arm64`，各自的 `latest` 与版本标签须指向同一多架构索引摘要。
 
-管理台构建镜像包含 Node.js 26.15.1、npm 12.2.3 和 pnpm 12.31.0。客户端和服务端构建镜像使用 Alpine 3.25.1、Rust 1.101.0 和 CMake。服务端构建镜像还预置了 WAF 所需的 libxml2 2.15.4。从私服拉取以下基础镜像。
+运行镜像构建使用 `deploy/Dockerfile` 中固定摘要的管理台、客户端和服务端构建镜像。构建环境变更时，先按[构建说明](../docs/zh-cn/build.md)核验构建镜像、锁定新摘要并同步 Dockerfile。原生构建脚本的 `--local-images` 仅使用本地验证镜像，产物单独存放，不会更新正式锁文件。
 
-```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4
-```
+Linux、Windows 和 macOS 服务端构建镜像都包含 libxml2 2.15.4。Windows 和 macOS 服务端静态链接各自目标架构的 XML 库。Windows 客户端和服务端构建镜像内置 SDK、MSVC CRT 及运行时 DLL。macOS 客户端构建镜像内置 [macOS SDK 27.3](../docs/zh-cn/build.md#macos-sdk-与目标架构)，服务端镜像从对应架构的客户端构建镜像继承 SDK。编译两端程序无需宿主机 SDK。所有构建镜像均支持匿名只读访问，上传需提供写入凭据。SDK 的使用与分发须符合实际授权。
 
-三个私服构建镜像均支持 `linux/amd64` 和 `linux/arm64`。每个镜像的 `latest` 与上面对应的版本标签指向同一个多架构镜像索引。工具链和依赖版本未变时，可直接复用镜像。需要固定构建环境时，请使用版本标签。
+原生程序包和 Compose 包在断网容器中压缩和校验。详见[正式发布规范](../docs/zh-cn/release.md)。
 
-自行构建服务端基础镜像时，`deploy/build/Dockerfile.server-builder` 默认从 GNOME 下载源码包。也可将[官方源码包 libxml2-2.15.4.tar.xz](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz) 原样保存为 `/path/to/dir/libxml2.tar.xz`，给 `docker buildx build` 添加 `--build-context libxml2-download=/path/to/dir`。两种方式都会在解压前按 `LIBXML2_SHA256` 校验 SHA-256，校验失败即停止构建。
-
-源码变化时，BuildKit 可复用 Cargo registry、Git 依赖、target 和 pnpm store 缓存。
-
-基础镜像准备完成后，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
+确认对应构建镜像可用后，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
@@ -221,6 +213,6 @@ DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
 
 使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
 
-如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。准备可复用 builder 时先在指定构建环境完成构建和验证。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)
+使用 `docker image save` 和 `docker image load` 传输单平台镜像时，确保目标架构匹配。部署原生程序时，解压对应平台的归档并按原生命令启动。
 
-在本地或自有构建机使用同一提交构建管理台及两端程序，运行 `v1_wire` 线格式测试和端到端协议验收。按报告中的 SHA-256 追溯制品。 [协议验收命令](smoke/README.md)
+在预制容器中使用同一提交构建管理台及两端程序，运行 `v1_wire` 线格式测试和端到端协议验收。按报告中的 SHA-256 追溯制品。 [协议验收命令](smoke/README.md)

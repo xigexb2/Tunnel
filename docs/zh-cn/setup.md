@@ -17,7 +17,7 @@
 
 ## 准备安装包或镜像
 
-按[正式发布规范](release.md)，Linux 和 Windows 提供客户端和服务端，macOS 仅提供客户端。每种组合均有 `amd64` 和 `arm64` 两个独立程序包。两端的容器镜像均支持 `linux/amd64` 和 `linux/arm64`。历史版本可下载的文件以对应的 GitHub Release 为准。
+按[正式发布规范](release.md)，Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供客户端和服务端程序包。两端的容器镜像均支持 `linux/amd64` 和 `linux/arm64`。历史版本可下载的文件以对应的 GitHub Release 为准。
 
 - **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
 - **Docker 镜像**使用 Linux 宿主机网络。先按 [Compose 部署](../../deploy/README.md#服务端) 填写 `.env` 并准备 `cert/` 和 `data/`。 [构建两端镜像](../../deploy/README.md#从源码部署)

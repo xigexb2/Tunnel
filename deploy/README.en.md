@@ -178,7 +178,7 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Choose an archive using the [release requirements](../docs/en/release.md). Linux and Windows have server and client archives. macOS has client archives only. Each is available for `amd64` and `arm64`. For older versions, check the assets on the release page.
+Choose an archive using the [release requirements](../docs/en/release.md). Linux, Windows, and macOS each require separate server and client archives for both `amd64` and `arm64`. For older versions, check the assets on the release page.
 
 On first installation, run `./server init-ca` in the working directory to generate `cert/root.pem` and `cert/root.key`. Set `TUNNEL_HOST` and `TUNNEL_INIT_ADMIN_PASSWORD`, then start the server. It issues the Tunnel CA and stores it in the database. [Custom paths and options](../docs/en/setup.md#start-the-server-for-the-first-time)
 
@@ -193,21 +193,13 @@ Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign
 
 The `--load` commands below are for local, single-platform checks. All official builds run in prebuilt containers. Both runtime images must cover `linux/amd64` and `linux/arm64`. For each image, `latest` and the version tag must have the same multi-platform index digest.
 
-The console builder includes Node.js 26.15.1, npm 12.2.3, and pnpm 12.31.0. The client and server builders use Alpine 3.25.1, Rust 1.101.0, and CMake. The server builder also includes libxml2 2.15.4 for the WAF. Pull the following builders from the private registry.
+Runtime builds use the console, client, and server builder digests pinned in `deploy/Dockerfile`. When the build environment changes, follow the [build instructions](../docs/en/build.md) to verify the builder images, lock the new digests, and update the Dockerfile. The native build script's `--local-images` option uses local builders, keeps verification output separate, and leaves the official lockfile unchanged.
 
-```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4
-```
+Linux, Windows, and macOS server builders include libxml2 2.15.4. Windows and macOS servers statically link the XML library for their target architecture. Windows client and server builders include the SDK, MSVC CRT, and runtime DLLs. The macOS client builder includes [macOS SDK 27.3](../docs/en/build.md#macos-sdk-and-target-architectures). The matching server builder inherits it. Both applications compile without a host SDK. All builder images allow anonymous read-only access. Uploads require write credentials. SDK use and distribution are subject to the applicable license.
 
-All three builders in the private registry support `linux/amd64` and `linux/arm64`. For each builder, `latest` and the corresponding version tag above point to the same multi-platform image index. Reuse these images while the toolchain and dependencies stay the same. Use the version tags to pin the build environment.
+An offline container compresses and verifies native and Compose archives. See the [release requirements](../docs/en/release.md).
 
-When rebuilding the server builder, `deploy/build/Dockerfile.server-builder` downloads the source archive from GNOME by default. To supply it locally, save the unmodified [official libxml2-2.15.4.tar.xz archive](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz) as `/path/to/dir/libxml2.tar.xz` and add `--build-context libxml2-download=/path/to/dir` to `docker buildx build`. Both paths verify the SHA-256 digest against `LIBXML2_SHA256` before extraction and stop the build on a mismatch.
-
-When source files change, BuildKit can reuse the Cargo registry, Git dependencies, target files, and pnpm store caches.
-
-After the builder images are available, run these commands from the repository root. They use the same image names as the Compose templates.
+Once the required builder images are available, run these commands from the repository root. They use the same image names as the Compose templates.
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
@@ -221,6 +213,6 @@ Limit BuildKit parallelism on shared builders and remove unused intermediate cac
 
 When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. A server package must provide the `server` binary and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, with WAF functionality embedded in the server process.
 
-If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. Prepare reusable builders in the approved build environment first. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
+When transferring single-platform images with `docker image save` and `docker image load`, ensure the target architecture matches. For native deployments, extract the archive for the target platform and follow the native startup instructions.
 
-Build the console and both binaries from the same commit on a local or self-hosted machine. Run the `v1_wire` format test and end-to-end protocol checks. Use the SHA-256 hashes in the report to identify the artifacts. [Protocol smoke commands](smoke/README.md)
+Use prebuilt containers to build the console and both binaries from the same commit. Run the `v1_wire` format test and end-to-end protocol checks. Use the SHA-256 hashes in the report to identify the artifacts. [Protocol smoke commands](smoke/README.md)

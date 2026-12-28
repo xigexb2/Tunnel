@@ -17,7 +17,7 @@ The gateway rejects unregistered source formats, unknown or inconsistent older s
 
 ## Prepare binaries or images
 
-The [release requirements](release.md) cover both client and server on Linux and Windows, and the client only on macOS. Each combination has separate `amd64` and `arm64` archives. Both container images support `linux/amd64` and `linux/arm64`. For historical versions, check the assets on the corresponding GitHub Release.
+The [release requirements](release.md) specify separate client and server archives for both `amd64` and `arm64` on Linux, Windows, and macOS. Both container images support `linux/amd64` and `linux/arm64`. For historical versions, check the assets on the corresponding GitHub Release.
 
 - **Native binaries.** Select `server` and `client` binaries for the target operating system and architecture. The server binary includes the web console. Copy the configuration templates into the deployment directories. The commands below assume `server` and `client` are on your `PATH`. To run them from the current directory, use `./server` and `./client`, or `.\server.exe` and `.\client.exe` in Windows PowerShell. [Build from source](build.md)
 - **Docker images.** Use the Linux host-network templates. Follow the [Compose steps](../../deploy/README.en.md#server) to set up `.env`, `cert/`, and `data/`. [Build both images](../../deploy/README.en.md#deploy-from-source)

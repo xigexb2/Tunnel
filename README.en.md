@@ -41,6 +41,10 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-87 certifica
 
 **Existing official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, or `v0.0.8` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v008).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
 
+For native deployments, use the [release contents](docs/en/release.md#release-contents) to select `server` and `client` for Linux, Windows, or macOS. Future official releases cover both `amd64` and `arm64`. For older versions, check the assets on the release page.
+
+For macOS client and server builds, use builder images with [macOS SDK 27.3](docs/en/build.md#macos-sdk-and-target-architectures) built in. The host needs no separate SDK installation. Images support anonymous pulls. SDK use and distribution are subject to the applicable license.
+
 The server defaults to SQLite and creates `data/state.db` on first startup. [PostgreSQL and MySQL](deploy/README.en.md#optional-databases) are also available. Use matching server and client builds.
 
 1. Set the gateway address and initial administrator password. Check that `xigexb/xigexb-tunnels:latest` or your server binary supports `init-ca`. On first installation, follow the [Compose guide](deploy/README.en.md#server) and run `docker compose run --rm init-ca`, or run `./server init-ca` for a native deployment. Start the server to issue the Tunnel CA. [Generate a root CA](docs/en/setup.md#generate-a-root-ca) · [Build from source](docs/en/build.md)
