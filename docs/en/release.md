@@ -6,7 +6,7 @@ These requirements apply to future official releases. For historical versions, c
 
 ## Release contents
 
-Package each operating system, architecture, and role separately for a total of **six client archives and four server archives**. Only the client ships on macOS.
+Linux, Windows, and macOS each require both the client and the server on `amd64` and `arm64`. Package each operating system, architecture, and role separately for a total of **six client archives and six server archives**. Stop the release if any combination is missing.
 
 | `RELEASE_OS` | `RELEASE_ARCH` | `client` | `server` | Format |
 | --- | --- | --- | --- | --- |
@@ -14,8 +14,8 @@ Package each operating system, architecture, and role separately for a total of 
 | `linux` | `arm64` | Required | Required | `.tar.gz` |
 | `windows` | `amd64` | Required | Required | `.zip` |
 | `windows` | `arm64` | Required | Required | `.zip` |
-| `macos` | `amd64` | Required | Omitted | `.tar.gz` |
-| `macos` | `arm64` | Required | Omitted | `.tar.gz` |
+| `macos` | `amd64` | Required | Required | `.tar.gz` |
+| `macos` | `arm64` | Required | Required | `.tar.gz` |
 
 Name each native archive `xigexb-tunnel-vX.Y.Z-<os>-<arch>-<role>` and append the extension in the table. Each archive contains the executable, its matching YAML configuration, and `LICENSE`. Also publish `xigexb-tunnel-vX.Y.Z-compose.tar.gz`. Its Compose templates track `latest`.
 
@@ -25,14 +25,15 @@ Both Docker Hub repositories, `xigexb/xigexb-tunnelc` for the client and `xigexb
 
 1. On `dev`, check the versions in `Cargo.toml`, `Cargo.lock`, and `web/console/package.json`. Update the Chinese and English release notes and website documentation. After the build and functional checks pass, merge `dev` into `main` and tag that commit as `vX.Y.Z`.
 2. Build all artifacts from a clean checkout of the same commit. Set `RELEASE_REVISION` to its full 40-character lowercase SHA. The host uses Python 3.11 or later, Git, and Docker to coordinate builds and packaging. Keep `.git` and the release tag in the checkout. The default output directory is `.ignore/release-output`. Use `RELEASE_OUTPUT` to select a separate writable directory for this release.
-3. Build the console, native binaries, and runtime images in [prebuilt containers](build.md). Host toolchains are for development only. Use `pnpm install --frozen-lockfile` for the console and `--locked` for Rust. Isolate caches by role, target platform, toolchain, and lockfile. Before cross-compiling, check the target SDK, compiler, linker, and native libraries. Never link Linux libraries into Windows or macOS executables.
+3. Build the console, native binaries, and runtime images in [prebuilt containers](build.md). A dedicated offline container compresses and verifies archives. Use `pnpm install --frozen-lockfile` for the console and `--locked` for Rust. Isolate caches by role, target platform, toolchain, and lockfile. Before cross-compiling, check the target SDK, compiler, linker, and native libraries. Never link Linux libraries into Windows or macOS executables.
+4. Check the required builder and `packager` versions against the digests in the [image lockfile](../../deploy/build/images.lock.json). Pause official builds if a digest is missing. Use `--local-images` to test native builds, packaging, and archive verification locally. Their output always goes to `.ignore/local-build-output`. Rebuild with locked images for an official release.
 
 ## Build and package in containers
 
 Run the [native build script](../../deploy/release/build_native.py) from the repository root on the host. Linux builds use Linux containers matching the target architecture. Windows and macOS builds use `linux/amd64` containers for cross-compilation.
 
-- For Windows, set `XWIN_CACHE_DIR` to a cache containing the licensed Windows SDK and MSVC CRT for the preinstalled `cargo-xwin`.
-- For macOS, set `MACOS_SDK_DIR` to the root of the licensed SDK. The script mounts it read-only at `/opt/macos-sdk`.
+- Both Windows builders include Windows SDK 10.0.26100.9457, MSVC CRT 14.52.37029, and runtime DLLs. Cross-compile directly with `cargo-xwin` and `clang-cl` without mounting an external Windows toolchain. Linux and Windows servers both use libxml2 2.15.4. Windows links this library statically.
+- Use separate macOS client and server builders for each architecture. Supply the licensed [macOS SDK 27.3](build.md#macos-sdk-and-target-architectures) through `MACOS_SDK_DIR` when preparing the client builder. The matching server builder inherits the SDK and includes a static libxml2 2.15.4 library. Preparing the server builder and compiling either role require no host SDK mount. All builder images allow anonymous read-only access. Uploads require write credentials. Check the applicable license before distributing images containing the SDK.
 - Append `--dry-run` to preview the plan. The preview skips SDK and cache availability checks. The `--jobs` option limits CPUs and parallel jobs per container and defaults to 8. Use `TUNNEL_BUILD_JOB_LIMIT` to lower the per-build limit. Allocate resources across all concurrent builds.
 
 ```sh
@@ -44,18 +45,19 @@ python deploy/release/build_native.py --os macos --arch amd64
 python deploy/release/build_native.py --os macos --arch arm64
 ```
 
-Linux and Windows builds prepare the console before compiling the server and client. Targets can share console assets generated from the same commit and builder image. macOS builds include only the client. The script sets `RELEASE_OS`, `RELEASE_ARCH`, and the Rust target triple in `RELEASE_TARGET`, then calls `package.py native --cross-compiled` automatically. This checks executable architectures and skips execution. Record runtime checks on the target platform separately.
+Each target prepares the console before compiling the server and client. Targets can share console assets generated from the same commit and builder image. The script sets `RELEASE_OS`, `RELEASE_ARCH`, and the Rust target triple in `RELEASE_TARGET`. The [packaging script](../../deploy/release/packager.py) mounts the binary directory read-only in an offline container. The container runs `package.py native --cross-compiled` to check executable architectures and compress the archives. This step skips execution. Record runtime checks on the target platform separately.
 
 ## Pre-release verification
 
-Collect the archives and provenance records from all six platforms, create the deployment archive, and verify the complete set.
+Collect the archives and provenance records from all six platforms. Run these commands from the repository root to create the Compose archive and verify the complete set in offline containers.
 
 ```sh
 python deploy/release/package.py compose
 python deploy/release/package.py verify-packages
+python deploy/release/package.py verify-archives
 ```
 
-Verification checks the current commit, version tag, lockfile, archive contents, executable architectures, and provenance records. On success, it creates `SHA256SUMS` covering 11 archives and seven `provenance-*.json` files. Upload those 18 files and the checksum file to a draft GitHub Release for a total of **19 assets**.
+`verify-packages` checks the current commit, version tag, lockfile, archive contents, executable architectures, and provenance records. For macOS, it also checks the Mach-O file type and `LC_BUILD_VERSION` to confirm the executable targets macOS and uses SDK 27.3. On success, it creates `SHA256SUMS` covering 13 archives (12 native packages and one Compose archive) and seven `provenance-*.json` files. The `verify-archives` command rechecks the archives and existing checksum file with read-only access. Upload those 20 files and the checksum file to a draft GitHub Release for a total of **21 assets**.
 
 Start with the build arguments for each role in the [deployment guide](../../deploy/README.en.md#deploy-from-source). For release builds, replace `--load` in each single-platform example with `--platform linux/amd64,linux/arm64 --output type=oci,dest=<file-path>`. Give each role its own output path and use the release version tag. Use a dedicated registry tool to push each complete multi-platform index and its child images to the corresponding repository. The following command reads the remote indexes with `regctl`. Use `REGCTL` to specify its path.
 
@@ -63,7 +65,7 @@ Start with the build arguments for each role in the [deployment guide](../../dep
 python deploy/release/package.py verify-images
 ```
 
-Once both version indexes contain the required architectures, point each repository's `latest` to its verified version index. Then recheck the archives, the existing `SHA256SUMS`, the version images, and the `latest` digests together.
+Once both version indexes contain the required architectures, point each repository's `latest` to its verified version index. During combined verification, an offline container checks the archives and existing `SHA256SUMS`. The host uses `regctl` to check the remote version images and `latest` digests. Registry credentials stay on the host.
 
 ```sh
 python deploy/release/package.py verify-release
