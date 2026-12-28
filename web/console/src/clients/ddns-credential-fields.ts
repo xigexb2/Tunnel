@@ -50,7 +50,7 @@ export const ddnsCredentialFields: Record<DdnsProvider, DdnsCredentialField[]> =
   ],
   huaweicloud: [
     ...accessKey('Secret Access Key'),
-    field('region', '区域（Region）', { required: true, placeholder: '例如 cn-hangzhou', help: '填写华为云 DNS 所在区域代码。' }),
+    field('region', '区域（Region）', { required: true, placeholder: '例如 cn-north-4', help: '填写华为云 DNS 所在区域代码，例如 cn-north-4 或 cn-east-3。' }),
   ],
   baiducloud: accessKey('Secret Access Key'),
   porkbun: [

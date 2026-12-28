@@ -184,6 +184,7 @@ async fn detail(
 /// 为历史活动补全过去未保存的穿透业务名称，避免页面回退显示路径标识。
 async fn enrich_activity_labels(db: &Database, rows: &mut [ActivityLog]) -> anyhow::Result<()> {
     let mut labels = HashMap::<(String, String), Option<String>>::new();
+    let mut clients = HashMap::<String, HashMap<String, String>>::new();
     for row in rows.iter_mut().filter(|row| row.mapping_label.is_empty()) {
         let key = (row.owner.clone(), row.mapping_path.clone());
         let label = match labels.get(&key) {
@@ -198,7 +199,43 @@ async fn enrich_activity_labels(db: &Database, rows: &mut [ActivityLog]) -> anyh
             row.mapping_label = label;
         }
     }
+    for row in rows.iter_mut() {
+        if row.provider_label.is_empty() && !row.provider.is_empty() {
+            row.provider_label =
+                activity_client_label(db, &mut clients, &row.owner, &row.provider).await?;
+        }
+        if row.visitor_label.is_empty() && !row.visitor.is_empty() {
+            row.visitor_label =
+                activity_client_label(db, &mut clients, &row.owner, &row.visitor).await?;
+        }
+    }
     Ok(())
+}
+
+/// 按账号缓存客户端名称，避免活动分页中每条记录重复查询客户端目录。
+async fn activity_client_label(
+    db: &Database,
+    clients: &mut HashMap<String, HashMap<String, String>>,
+    owner: &str,
+    client_id: &str,
+) -> anyhow::Result<String> {
+    if client_id == tunnel_storage::SERVER_PROVIDER {
+        return Ok("服务器直连".to_owned());
+    }
+    if !clients.contains_key(owner) {
+        let labels = db
+            .clients(owner)
+            .await?
+            .into_iter()
+            .map(|client| (client.id, client.label))
+            .collect();
+        clients.insert(owner.to_owned(), labels);
+    }
+    Ok(clients
+        .get(owner)
+        .and_then(|labels| labels.get(client_id))
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// 按活动记录的业务类型读取当前名称，删除后的业务允许继续保留空值。

@@ -61,7 +61,7 @@ const credentialFields = computed(() => ddnsCredentialFields[credentialProvider.
 const credentialHelp = computed(() => ddnsCredentialHelp[credentialProvider.value])
 const selectedCredential = computed(() => credentials.value.find(item => item.credential_id === taskForm.credential_id))
 const credentialOptions = computed(() => credentials.value.filter(item => item.provider === taskForm.provider)
-  .map(item => ({ value: item.credential_id, label: `${item.credential_id}（${item.provider}）` })))
+  .map(item => ({ value: item.credential_id, label: `${item.credential_id}（${providerLabel(item.provider)}）` })))
 const clientOptions = computed(() => props.devices.filter(item => item.client_type === 'native')
   .map(item => ({ value: item.id, label: item.label })))
 const canSubmit = computed(() => props.canConfigure && !saving.value)
@@ -168,6 +168,7 @@ function removeTask(row: DdnsTask) {
     onOk: async () => { saving.value = true; try { await removeDdnsTask(row.id); message.success('DDNS 任务已删除'); await load() } catch (reason) { error.value = errorText(reason, 'DDNS 任务删除失败') } finally { saving.value = false } } })
 }
 function modeLabel(mode: DdnsMode) { return modes.find(item => item.value === mode)?.label ?? mode }
+function providerLabel(provider: DdnsProvider) { return providers.find(item => item.value === provider)?.label ?? '未知服务商' }
 function clientLabel(id: string) { return props.devices.find(item => item.id === id)?.label ?? id }
 function recordLabel(row: DdnsTask) {
   const name = row.record_name.trim().replace(/\.$/u, '')
@@ -191,7 +192,7 @@ void load()
           <vxe-column title="客户端" min-width="150"><template #default="{ row }">{{ clientLabel(row.client_id) }}</template></vxe-column>
           <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ recordLabel(row) }}（{{ row.record_kind ?? row.record_type.toUpperCase() }}）</template></vxe-column>
           <vxe-column title="托管模式" width="120"><template #default="{ row }">{{ modeLabel(row.mode) }}</template></vxe-column>
-          <vxe-column title="服务商" width="140" field="provider" />
+          <vxe-column title="服务商" width="140"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
           <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column v-if="canConfigure" title="操作" width="160"><template #default="{ row }"><a-button type="link" size="small" :disabled="saving" @click="openManual(row)">手动更新</a-button><a-button danger type="link" size="small" :disabled="saving" @click="removeTask(row)">删除</a-button></template></vxe-column>
         </business-table>
@@ -199,7 +200,7 @@ void load()
       <a-tab-pane key="credentials" tab="DNS 凭据">
         <business-table :data="credentials" :loading="loading" empty-text="暂无 DNS 凭据">
           <vxe-column title="凭据编号" field="credential_id" min-width="180" />
-          <vxe-column title="服务商" field="provider" width="160" />
+          <vxe-column title="服务商" width="160"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
           <vxe-column title="状态" width="110"><template #default><a-tag color="green">已加密保存</a-tag></template></vxe-column>
           <vxe-column v-if="canConfigure" title="操作" width="90"><template #default="{ row }"><a-button danger type="link" size="small" :disabled="saving" @click="removeCredential(row)">删除</a-button></template></vxe-column>
         </business-table>
