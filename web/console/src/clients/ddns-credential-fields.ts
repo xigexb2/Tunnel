@@ -1,0 +1,85 @@
+import type { DdnsProvider } from './ddns-api'
+
+/** DNS 凭据字段描述，表单会按服务商要求组装为凭据对象。 */
+export type DdnsCredentialField = {
+  key: string
+  label: string
+  required?: boolean
+  secret?: boolean
+  placeholder?: string
+  help?: string
+}
+
+const field = (
+  key: string,
+  label: string,
+  options: Omit<DdnsCredentialField, 'key' | 'label'> = {},
+): DdnsCredentialField => ({ key, label, ...options })
+
+const token = (label = 'API Token', help = '填写服务商生成的访问令牌。') => [
+  field('api_token', label, { required: true, secret: true, placeholder: '粘贴访问令牌', help }),
+]
+
+const accessKey = (secretLabel = 'Access Key Secret') => [
+  field('access_key_id', 'Access Key ID', { required: true, placeholder: '例如 AKIA…' }),
+  field('access_key_secret', secretLabel, { required: true, secret: true, placeholder: '粘贴密钥' }),
+]
+
+export const ddnsCredentialFields: Record<DdnsProvider, DdnsCredentialField[]> = {
+  cloudflare: [
+    field('api_token', 'API Token', { required: true, secret: true, placeholder: '粘贴 Cloudflare API Token', help: '在 Cloudflare 用户资料的 API Tokens 中创建，权限至少需要 Zone · DNS · Edit。' }),
+    field('zone_id', '区域 ID（可选）', { placeholder: '留空时由服务端自动查找', help: '只有同名区域较多或自动查找失败时才需要填写。' }),
+  ],
+  ali_dns: accessKey('Access Key Secret'),
+  dnspod: [
+    field('id', 'SecretId', { required: true, placeholder: '填写腾讯云 SecretId' }),
+    field('token', 'SecretKey', { required: true, secret: true, placeholder: '粘贴腾讯云 SecretKey' }),
+  ],
+  route53: [
+    field('hosted_zone_id', 'Hosted Zone ID', { required: true, placeholder: '例如 Z1234567890ABC', help: '在 AWS Route 53 托管区域列表中复制。' }),
+    field('access_key_id', 'Access Key ID', { required: true, placeholder: '填写 AWS Access Key ID' }),
+    field('secret_access_key', 'Secret Access Key', { required: true, secret: true, placeholder: '粘贴 AWS Secret Access Key' }),
+    field('region', '区域（Region，可选）', { placeholder: '默认 us-east-1' }),
+  ],
+  digitalocean: token('Personal Access Token'),
+  linode: token('Personal Access Token'),
+  vultr: token('API Key'),
+  godaddyv3: [
+    field('access_key_id', 'API Key', { required: true, placeholder: '填写 GoDaddy API Key' }),
+    field('access_key_secret', 'API Secret', { required: true, secret: true, placeholder: '粘贴 GoDaddy API Secret' }),
+  ],
+  huaweicloud: [
+    ...accessKey('Secret Access Key'),
+    field('region', '区域（Region）', { required: true, placeholder: '例如 cn-hangzhou', help: '填写华为云 DNS 所在区域代码。' }),
+  ],
+  baiducloud: accessKey('Secret Access Key'),
+  porkbun: [
+    field('access_key_id', 'API Key', { required: true, placeholder: '填写 Porkbun API Key' }),
+    field('access_key_secret', 'Secret API Key', { required: true, secret: true, placeholder: '粘贴 Porkbun Secret API Key' }),
+  ],
+  vercel: token('Token'),
+  netlify: token('Personal Access Token'),
+  gandiv5: token('Personal Access Token'),
+  custom_webhook: [
+    field('endpoint', 'Webhook 地址', { required: true, placeholder: 'https://dns.example.com/ddns', help: '必须是 HTTPS 地址，服务端会向此地址发送 DDNS 请求。' }),
+    field('bearer_token', 'Bearer Token（可选）', { secret: true, placeholder: '粘贴 Webhook 访问令牌' }),
+  ],
+}
+
+export const ddnsCredentialHelp: Record<DdnsProvider, string> = {
+  cloudflare: '使用 Cloudflare API Token，不需要手写 JSON。',
+  ali_dns: '在阿里云 RAM 中创建 AccessKey，填写 AccessKey ID 和 AccessKey Secret。',
+  dnspod: '在腾讯云 API 密钥管理中获取 SecretId 和 SecretKey。',
+  route53: '使用 AWS IAM 访问密钥，并填写目标 Hosted Zone ID。',
+  digitalocean: '在 DigitalOcean API 页面创建 Personal Access Token。',
+  linode: '在 Linode Cloud Manager 的 API Tokens 页面创建 Personal Access Token。',
+  vultr: '在 Vultr API 页面复制 API Key。',
+  godaddyv3: '在 GoDaddy Developer Portal 创建 API Key 和 API Secret。',
+  huaweicloud: '在华为云 IAM 中创建访问密钥，并填写 DNS 服务所在区域。',
+  baiducloud: '在百度智能云安全认证中获取 Access Key 和 Secret Access Key。',
+  porkbun: '在 Porkbun API Access 中获取 API Key 和 Secret API Key。',
+  vercel: '在 Vercel Account Settings 的 Tokens 页面创建 Token。',
+  netlify: '在 Netlify User settings 的 Applications 页面创建 Personal Access Token。',
+  gandiv5: '在 Gandi Personal Access Token 页面创建令牌。',
+  custom_webhook: '填写接收 DDNS 请求的 HTTPS 地址，Bearer Token 按你的 Webhook 服务要求填写。',
+}

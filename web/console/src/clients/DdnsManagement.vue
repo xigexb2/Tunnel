@@ -8,6 +8,7 @@ import {
   manualDdnsRecord, type DdnsAddressFamily, type DdnsCredential, type DdnsMode, type DdnsProvider,
   type DdnsRecordType, type DdnsTask, type DdnsTaskInput,
 } from './ddns-api'
+import { ddnsCredentialFields, ddnsCredentialHelp } from './ddns-credential-fields'
 
 const props = defineProps<{ devices: Client[]; canConfigure: boolean }>()
 const providers: Array<{ value: DdnsProvider; label: string }> = [
@@ -55,7 +56,9 @@ const taskForm = reactive<DdnsTaskInput>({
 const probeText = ref('https://api.ipify.org')
 const credentialId = ref('')
 const credentialProvider = ref<DdnsProvider>('cloudflare')
-const credentialsText = ref('{}')
+const credentialValues = reactive<Record<string, string>>({})
+const credentialFields = computed(() => ddnsCredentialFields[credentialProvider.value])
+const credentialHelp = computed(() => ddnsCredentialHelp[credentialProvider.value])
 const selectedCredential = computed(() => credentials.value.find(item => item.credential_id === taskForm.credential_id))
 const credentialOptions = computed(() => credentials.value.filter(item => item.provider === taskForm.provider)
   .map(item => ({ value: item.credential_id, label: `${item.credential_id}（${item.provider}）` })))
@@ -89,23 +92,29 @@ watch(() => taskForm.record_kind, recordKind => {
     probeText.value = 'https://api.ipify.org'
   }
 })
+watch(credentialProvider, clearCredentialValues)
+
+function clearCredentialValues() {
+  for (const key of Object.keys(credentialValues)) delete credentialValues[key]
+  for (const field of credentialFields.value) credentialValues[field.key] = ''
+}
+
 function openTask() {
   taskError.value = ''
   Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, client_fallback: false, ttl: 120 })
   probeText.value = 'https://api.ipify.org'; taskDrawer.value = true
 }
 function openCredential() {
-  credentialError.value = ''; credentialId.value = ''; credentialProvider.value = 'cloudflare'; credentialsText.value = '{}'; credentialDrawer.value = true
+  credentialError.value = ''; credentialId.value = ''; credentialProvider.value = 'cloudflare'; clearCredentialValues(); credentialDrawer.value = true
 }
 async function saveCredentialForm() {
   credentialError.value = ''
   if (!credentialId.value.trim()) { credentialError.value = '请输入凭据编号'; return }
-  let credentialsValue: Record<string, string>
-  try {
-    const parsed: unknown = JSON.parse(credentialsText.value)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
-    credentialsValue = Object.fromEntries(Object.entries(parsed).map(([key, value]) => [key, String(value)]))
-  } catch { credentialError.value = '凭据必须是 JSON 对象，例如 {"api_token":"..."}'; return }
+  const missing = credentialFields.value.filter(field => field.required && !credentialValues[field.key]?.trim())
+  if (missing.length) { credentialError.value = `请填写${missing.map(field => field.label).join('、')}`; return }
+  const credentialsValue = Object.fromEntries(credentialFields.value
+    .map(field => [field.key, credentialValues[field.key]?.trim() ?? ''])
+    .filter(([, value]) => Boolean(value)))
   saving.value = true
   try { await saveDdnsCredential({ credential_id: credentialId.value.trim(), provider: credentialProvider.value, credentials: credentialsValue }); credentialDrawer.value = false; message.success('DDNS 凭据已保存'); await load() }
   catch (reason) { credentialError.value = errorText(reason, 'DDNS 凭据保存失败') } finally { saving.value = false }
@@ -230,9 +239,17 @@ void load()
     <BusinessDrawer v-if="canConfigure && credentialDrawer" title="保存 DNS 凭据" :width="560" :busy="saving" :dirty="false" @close="credentialDrawer = false">
       <a-form layout="vertical" @submit.prevent="saveCredentialForm">
         <a-alert v-if="credentialError" type="error" show-icon :message="credentialError" />
-        <a-form-item label="凭据编号" required><a-input v-model:value="credentialId" maxlength="96" placeholder="例如 cloudflare-home" /></a-form-item>
+        <a-form-item label="凭据编号" required extra="给这组凭据起一个便于选择的名称，例如 cloudflare-home。"><a-input v-model:value="credentialId" maxlength="96" placeholder="例如 cloudflare-home" /></a-form-item>
         <a-form-item label="DNS 服务商" required><a-select v-model:value="credentialProvider" :options="providers" /></a-form-item>
-        <a-form-item label="凭据 JSON" required extra="凭据会在服务端加密保存，不会在列表中显示。字段由服务商决定。"><a-textarea v-model:value="credentialsText" :rows="8" spellcheck="false" placeholder='{"api_token":"..."}' /></a-form-item>
+        <fieldset class="credential-fields">
+          <legend>服务商凭据</legend>
+          <p class="credential-help">{{ credentialHelp }} 表单会自动转换为服务端要求的凭据字段，您不需要手写 JSON。凭据会在服务端加密保存，不会在列表中显示。</p>
+          <a-form-item v-for="field in credentialFields" :key="field.key" :label="field.label" :required="field.required">
+            <a-input-password v-if="field.secret" v-model:value="credentialValues[field.key]" :maxlength="512" autocomplete="new-password" :placeholder="field.placeholder" :visibility-toggle="true" />
+            <a-input v-else v-model:value="credentialValues[field.key]" :maxlength="512" autocomplete="off" :placeholder="field.placeholder" />
+            <template #extra><span>字段 {{ field.key }}<template v-if="field.help">。{{ field.help }}</template></span></template>
+          </a-form-item>
+        </fieldset>
         <div class="ddns-footer"><a-button :disabled="saving" @click="credentialDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存凭据</a-button></div>
       </a-form>
     </BusinessDrawer>
@@ -247,6 +264,9 @@ void load()
 .ddns-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .ddns-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .ddns-grid :deep(.ant-form-item), .ddns-page :deep(.ant-form-item) { margin: 0; }
+.credential-fields { min-inline-size: 0; margin: 0; padding: 4px 14px 14px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); }
+.credential-fields legend { inline-size: auto; padding-inline: 5px; color: var(--console-text); font-weight: 600; }
+.credential-help { margin: 0 0 14px; color: var(--console-muted); line-height: 1.6; }
 .ddns-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--console-border); }
 @media (max-width: 680px) { .ddns-head { flex-direction: column; } .ddns-actions { justify-content: flex-start; } .ddns-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
