@@ -27,6 +27,7 @@ pub(super) fn schemas(schemas: &mut Value) {
         &[
             "client_id",
             "name",
+            "remark",
             "provider",
             "credential_id",
             "zone",
@@ -37,6 +38,7 @@ pub(super) fn schemas(schemas: &mut Value) {
         json!({
             "client_id":uuid_schema(),
             "name":{"type":"string"},
+            "remark":{"type":"string","maxLength":500},
             "mode":reference("DdnsMode"),
             "provider":{"type":"string"},
             "credential_id":{"type":"string","maxLength":96},
@@ -58,6 +60,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "owner",
             "client_id",
             "name",
+            "remark",
             "mode",
             "provider",
             "credential_id",
@@ -78,6 +81,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "owner":{"type":"string"},
             "client_id":uuid_schema(),
             "name":{"type":"string"},
+            "remark":{"type":"string","maxLength":500},
             "mode":reference("DdnsMode"),
             "provider":{"type":"string"},
             "credential_id":{"type":["string","null"],"maxLength":96},

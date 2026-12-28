@@ -189,6 +189,7 @@ export type DdnsTask = {
   name: string;   owner: string
   probe_urls: Array<string>;   provider: string
   record_kind: DdnsRecordType;   record_name: string
+  remark: string
   record_type: DdnsAddressFamily;   revision: Decimal
   ttl: number;   zone: string
 }
@@ -197,7 +198,7 @@ export type DdnsTaskInput = {
   client_id: string;   confirm_samples?: number
   credential_id: string;   enabled?: boolean
   interval_secs?: number;   min_change_interval_secs?: number
-  mode?: DdnsMode;   name: string
+  mode?: DdnsMode;   name: string;   remark: string
   probe_urls?: Array<string>;   provider: string
   record_kind: DdnsRecordType;   record_name: string
   record_type: DdnsAddressFamily;   ttl?: number

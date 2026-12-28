@@ -27,6 +27,8 @@ struct CreateInput {
     client_id: Uuid,
     name: String,
     #[serde(default)]
+    remark: String,
+    #[serde(default)]
     mode: DdnsMode,
     provider: String,
     #[serde(default)]
@@ -238,6 +240,7 @@ async fn create(
         owner: account.username.clone(),
         client_id: input.client_id,
         name: input.name,
+        remark: input.remark,
         mode: input.mode,
         provider: input.provider,
         credential_id: input.credential_id,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Modal, message } from 'ant-design-vue'
+import { Modal, Switch, message } from 'ant-design-vue'
 import { ApiError, type Client } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import {
@@ -45,7 +45,7 @@ const manualTask = ref<DdnsTask | null>(null)
 const manualValue = ref('')
 const manualError = ref('')
 const taskForm = reactive<DdnsTaskInput>({
-  client_id: '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined,
+  client_id: '', name: '', remark: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined,
   zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300,
   min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120,
 })
@@ -107,7 +107,7 @@ function clearCredentialValues() {
 
 function openTask() {
   taskError.value = ''
-  Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120 })
+  Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', remark: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120 })
   probeText.value = defaultProbeUrls.join('\n'); taskDrawer.value = true
 }
 function openCredential() {
@@ -144,6 +144,7 @@ async function saveTask() {
       mode: 'server_managed',
       client_fallback: false,
       name: taskForm.name.trim(),
+      remark: taskForm.remark.trim(),
       zone: taskForm.zone.trim(),
       record_name: taskForm.record_name.trim(),
       probe_urls: probeUrls,
@@ -200,6 +201,7 @@ void load()
       <a-tab-pane key="tasks" tab="DDNS 任务">
         <business-table :data="tasks" :loading="loading" empty-text="暂无 DDNS 任务">
           <vxe-column title="任务名称" field="name" min-width="180" class-name="wrap-table-cell" />
+          <vxe-column title="备注" field="remark" min-width="180" class-name="wrap-table-cell" />
           <vxe-column title="客户端" min-width="150"><template #default="{ row }">{{ clientLabel(row.client_id) }}</template></vxe-column>
           <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ recordLabel(row) }}（{{ row.record_kind ?? row.record_type.toUpperCase() }}）</template></vxe-column>
           <vxe-column title="服务商" width="140"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
@@ -228,13 +230,14 @@ void load()
           <a-form-item label="DNS 凭据"><a-select v-model:value="taskForm.credential_id" :options="credentialOptions" allow-clear placeholder="选择已保存凭据" /><template #extra>先在“DNS 凭据”页保存服务商凭据。</template></a-form-item>
           <a-form-item label="DNS 区域" required><a-input v-model:value="taskForm.zone" placeholder="example.com" /></a-form-item>
           <a-form-item label="记录名" required><a-input v-model:value="taskForm.record_name" placeholder="home.example.com" /></a-form-item>
+          <a-form-item class="ddns-remark" label="备注" extra="用于说明这条 DDNS 任务的用途或维护信息。"><a-textarea v-model:value="taskForm.remark" :rows="2" maxlength="500" show-count placeholder="例如 家庭宽带主线路" /></a-form-item>
           <a-form-item label="更新间隔（秒）"><a-input-number v-model:value="taskForm.interval_secs" :min="30" :max="86400" /></a-form-item>
           <a-form-item label="最小变更间隔（秒）"><a-input-number v-model:value="taskForm.min_change_interval_secs" :min="0" :max="604800" /></a-form-item>
           <a-form-item label="确认采样次数"><a-input-number v-model:value="taskForm.confirm_samples" :min="1" :max="10" /></a-form-item>
           <a-form-item label="DNS TTL（秒）"><a-input-number v-model:value="taskForm.ttl" :min="30" :max="86400" /></a-form-item>
         </div>
         <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="HTTPS 公网探测地址" extra="服务端统一探测并更新 DNS。支持纯文本 IP、JSON 的 address 或 ip 字段，以及带说明文字的 IP。多个地址使用换行、空格或逗号分隔，按顺序作为备用地址。"><a-textarea v-model:value="probeText" :rows="9" placeholder="https://api.ipify.org" /></a-form-item>
-        <a-checkbox v-model:checked="taskForm.enabled">启用任务</a-checkbox>
+        <a-form-item label="启用任务" html-for="ddns-task-enabled"><Switch id="ddns-task-enabled" v-model:checked="taskForm.enabled" /></a-form-item>
         <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存任务</a-button></div>
       </a-form>
     </BusinessDrawer>
@@ -273,6 +276,7 @@ void load()
 .ddns-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .ddns-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .ddns-grid :deep(.ant-form-item), .ddns-page :deep(.ant-form-item) { margin: 0; }
+.ddns-remark { grid-column: 1 / -1; }
 .credential-fields { min-inline-size: 0; margin: 0; padding: 4px 14px 14px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); }
 .credential-fields legend { inline-size: auto; padding-inline: 5px; color: var(--console-text); font-weight: 600; }
 .credential-help { margin: 0 0 14px; color: var(--console-muted); line-height: 1.6; }

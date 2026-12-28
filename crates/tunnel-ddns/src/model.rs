@@ -42,6 +42,9 @@ pub struct DdnsTask {
     pub owner: String,
     pub client_id: Uuid,
     pub name: String,
+    /// 管理台展示的任务备注。
+    #[serde(default)]
+    pub remark: String,
     pub mode: DdnsMode,
     pub provider: String,
     /// 服务端凭据编号，明文凭据只存在独立加密表中。
@@ -75,6 +78,8 @@ struct DdnsTaskWire {
     owner: String,
     client_id: Uuid,
     name: String,
+    #[serde(default)]
+    remark: String,
     provider: String,
     #[serde(default)]
     credential_id: Option<String>,
@@ -108,6 +113,7 @@ impl<'de> Deserialize<'de> for DdnsTask {
             owner: task.owner,
             client_id: task.client_id,
             name: task.name,
+            remark: task.remark,
             // 兼容旧数据库中的客户端或混合配置，读取后统一归一为服务端托管。
             mode: DdnsMode::ServerManaged,
             provider: task.provider,
@@ -143,6 +149,7 @@ impl DdnsTask {
             !self.name.is_empty() && self.name.len() <= 120,
             "DDNS 名称无效"
         );
+        ensure!(self.remark.len() <= 500, "DDNS 备注过长");
         ensure!(
             !self.provider.is_empty() && self.provider.len() <= 64,
             "DNS 服务商无效"

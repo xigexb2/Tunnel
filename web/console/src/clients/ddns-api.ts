@@ -7,7 +7,7 @@ export type DdnsProvider = 'cloudflare' | 'ali_dns' | 'dnspod' | 'route53' | 'di
 export type DdnsCredential = { credential_id: string; provider: DdnsProvider; revision: string; updated_at: number }
 export type DdnsCredentialInput = { credential_id: string; provider: DdnsProvider; credentials: Record<string, string>; revision?: string }
 export type DdnsTask = {
-  id: string; client_id: string; name: string; mode: DdnsMode; provider: DdnsProvider
+  id: string; client_id: string; name: string; remark: string; mode: DdnsMode; provider: DdnsProvider
   credential_id: string | null; zone: string; record_name: string; record_kind: DdnsRecordType; record_type: DdnsAddressFamily
   enabled: boolean; interval_secs: number; min_change_interval_secs: number; confirm_samples: number
   revision: string | number; probe_urls: string[]; client_fallback: boolean; ttl: number
@@ -15,7 +15,7 @@ export type DdnsTask = {
 }
 export type DdnsTaskRow = { task: DdnsTask; state: NonNullable<DdnsTask['state']>; updated_at: number }
 export type DdnsTaskInput = {
-  client_id: string; name: string; mode: DdnsMode; provider: DdnsProvider; credential_id?: string
+  client_id: string; name: string; remark: string; mode: DdnsMode; provider: DdnsProvider; credential_id?: string
   zone: string; record_name: string; record_kind: DdnsRecordType; record_type: DdnsAddressFamily; enabled: boolean
   interval_secs: number; min_change_interval_secs: number; confirm_samples: number
   probe_urls: string[]; client_fallback: boolean; ttl: number
