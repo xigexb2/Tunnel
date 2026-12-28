@@ -178,6 +178,8 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
+按[正式发布规范](../docs/zh-cn/release.md)选择程序包。Linux 和 Windows 提供服务端和客户端，macOS 仅提供客户端，均分为 `amd64` 和 `arm64`。历史版本请以对应发行页的附件为准。
+
 首次部署在工作目录执行 `./server init-ca`，生成 `cert/root.pem` 和 `cert/root.key`。设置 `TUNNEL_HOST` 和 `TUNNEL_INIT_ADMIN_PASSWORD` 后启动服务端，程序自动签发 Tunnel CA 并写入数据库。 [自定义路径与参数](../docs/zh-cn/setup.md#首次启动服务端)
 
 在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
@@ -189,30 +191,33 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 从源码部署
 
-如需自行构建，客户端和服务端使用不同的 builder，客户端不会构建 WAF 的 libxml2。已部署的业务节点不作为默认编译环境。无法访问 Docker Hub 时，从公司私服拉取基础镜像。
+下文的 `--load` 命令用于本地单平台验证。正式发布时，所有构建都在预制容器中完成。客户端和服务端运行镜像均须覆盖 `linux/amd64` 和 `linux/arm64`，各自的 `latest` 与版本标签须指向同一多架构索引摘要。
+
+管理台构建镜像包含 Node.js 26.15.1、npm 12.2.3 和 pnpm 12.31.0。客户端和服务端构建镜像使用 Alpine 3.25.1、Rust 1.101.0 和 CMake。服务端构建镜像还预置了 WAF 所需的 libxml2 2.15.4。从私服拉取以下基础镜像。
 
 ```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4
 ```
 
-基础镜像版本变化时才需要重新准备。源码变化会复用工具链、Cargo registry、Git 依赖、target 和 pnpm store 缓存。
+三个私服构建镜像均支持 `linux/amd64` 和 `linux/arm64`。每个镜像的 `latest` 与上面对应的版本标签指向同一个多架构镜像索引。工具链和依赖版本未变时，可直接复用镜像。需要固定构建环境时，请使用版本标签。
+
+自行构建服务端基础镜像时，`deploy/build/Dockerfile.server-builder` 默认从 GNOME 下载源码包。也可将[官方源码包 libxml2-2.15.4.tar.xz](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz) 原样保存为 `/path/to/dir/libxml2.tar.xz`，给 `docker buildx build` 添加 `--build-context libxml2-download=/path/to/dir`。两种方式都会在解压前按 `LIBXML2_SHA256` 校验 SHA-256，校验失败即停止构建。
+
+源码变化时，BuildKit 可复用 Cargo registry、Git 依赖、target 和 pnpm store 缓存。
 
 基础镜像准备完成后，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
   --tag xigexb/xigexb-tunnels:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
   --tag xigexb/xigexb-tunnelc:latest --load .
 ```
 
-构建容器时限制 BuildKit 并行度，完成验证后清理没有使用的中间缓存。服务端 builder 固定包含 libxml2 2.14.6，运行镜像保留兼容外部服务端二进制的动态库。客户端运行镜像使用 scratch，不包含 Rust、Node.js、pnpm 或 libxml2。
+构建容器时限制 BuildKit 并行度，完成验证后清理没有使用的中间缓存。服务端运行镜像保留兼容外部服务端二进制的动态库。客户端运行镜像使用 scratch，不包含 Rust、Node.js、pnpm 或 libxml2。
 
 使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
 

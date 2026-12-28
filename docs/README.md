@@ -6,6 +6,7 @@
 | 部署 / Deployment | [部署入口](../deploy/README.md) | [Deployment guide](../deploy/README.en.md) |
 | 运维 / Operations | [运行与恢复](zh-cn/operations.md) | [Operations and recovery](en/operations.md) |
 | 开发 / Development | [源码导览与构建](zh-cn/build.md) | [Source layout and builds](en/build.md) |
+| 发布 / Releases | [正式发布规范](zh-cn/release.md) | [Release requirements](en/release.md) |
 | API / API | [管理 API](zh-cn/management-api.md) | [Management API](en/management-api.md) |
 | 官网 / Website | [官方文档](https://tunnel-projects.xigexb.top/docs/) | [Official docs](https://tunnel-projects.xigexb.top/en/docs/) |
 

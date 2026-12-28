@@ -2,21 +2,63 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/build.md)
 
-Install the Rust toolchain pinned by the repository, Node.js 24, and the pnpm version specified in `package.json`. From the repository root, build the console before compiling the Rust binaries. The console build writes `web/console/dist/` and atomically publishes `web/console/dist-embed/console.json`. Cargo embeds that asset bundle into the server binary. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
+**All official release builds run in prebuilt containers.** Host installations of Rust, Node.js, and package managers are for development, debugging, and local checks only. Follow the [release requirements](release.md) for six client archives, four server archives, and two dual-platform runtime images.
+
+## Prebuilt environments
+
+Before building the server, run `pnpm --dir web/console install --frozen-lockfile` and `pnpm --dir web/console build` in the console builder. This produces `web/console/dist/` and atomically writes `web/console/dist-embed/console.json`. Cargo embeds that bundle into the server. Use `--locked` for Rust builds. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
 
 The builder images use the ByteDance Rust sparse mirror at `https://rsproxy.cn/index/` for crates.io and the Taobao npm mirror at `https://registry.npmmirror.com` for npm and pnpm. Use the same mirrors for local verification so dependency sources stay consistent across builds.
 
-The project provides three reusable builder images. The console image fixes Node.js 24 and pnpm 12.23.0. The client image fixes Rust 1.100.1 and the native CMake toolchain. The server image adds libxml2 2.14.6 to the same Rust toolchain. Client builds do not require the console or libxml2. Prepare a new tag when the builder environment changes. Source changes only invalidate the affected compile layers.
+The console builder includes Node.js 26.15.1, npm 12.2.3, and pnpm 12.31.0. The client and server builders use Alpine 3.25.1, Rust 1.101.0, and CMake. The server builder also includes libxml2 2.15.4 for the WAF.
 
-Prepare the builder images in the designated build environment. Keep validation and compilation on the approved build environment, and do not use deployment nodes as compilation hosts. Limit parallelism and remove unused `target` and `.ignore` intermediates after validation. When Docker Hub is unavailable, pull the builder images from the company registry.
+Limit parallelism in the build environment and clean up unused intermediates in `target` and `.ignore` after verification. Pull the following builders from the private registry.
 
 ```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4
 ```
 
-The builder images use fixed Node.js, pnpm, Rust, and libxml2 versions. Recreate them when the builder environment changes. Source changes only invalidate the affected compile layers. Formal server and client images continue to use the Docker Hub addresses from the deployment guide.
+All three builders in the private registry support `linux/amd64` and `linux/arm64`. For each builder, `latest` and the corresponding version tag above point to the same multi-platform image index. Reuse these images while the toolchain and dependencies stay the same. Use the version tags to pin the build environment.
+
+When rebuilding the server builder, `deploy/build/Dockerfile.server-builder` downloads the source archive from GNOME by default. To supply it locally, save the unmodified [official libxml2-2.15.4.tar.xz archive](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz) as `/path/to/dir/libxml2.tar.xz` and add `--build-context libxml2-download=/path/to/dir` to `docker buildx build`. Both paths verify the SHA-256 digest against `LIBXML2_SHA256` before extraction and stop the build on a mismatch.
+
+## Target-specific builders
+
+The [native build script](../../deploy/release/build_native.py) uses ten separate target images. Each repository follows the pattern `mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-<role>-<os>-<arch>`, where the architecture is `amd64` or `arm64`. The table distinguishes the target operating system from the platform running the container.
+
+| Target OS | Role | Container platform | Version tag |
+| --- | --- | --- | --- |
+| `linux` | `client` | `linux/<arch>` | `rust1.101.0-alpine3.25.1` |
+| `linux` | `server` | `linux/<arch>` | `rust1.101.0-alpine3.25.1-libxml2.2.15.4` |
+| `windows` | `client`, `server` | `linux/amd64` | `rust1.101.0-alpine3.25.1-xwin1` |
+| `macos` | `client` | `linux/amd64` | `rust1.101.0-alpine3.25.1-darwin1` |
+
+Each Linux target image comes from the corresponding role's dual-platform base image. For macOS or Windows, check the target SDK, compiler, linker, and native dependencies in the prebuilt container. Follow the [release requirements](release.md) to mount the required SDK or cache. Never link Linux static or shared libraries into binaries for other operating systems. If a target environment is missing, prepare and verify its container before continuing the release build.
+
+Isolate caches by role, target platform, toolchain, and lockfile. Separate compiled outputs by WAF features and libxml2 version as well. Use the Docker Hub repositories in the [deployment guide](../../deploy/README.en.md) for server and client runtime images.
+
+## Maintain private builder images
+
+Run the [base image script](../../deploy/release/build_base_images.py) only when the build environment changes. By default, it handles three general-purpose builders and ten target images. Select a subset with `--image base`, `--image native`, or a name such as `--image server-linux-arm64`. Review the plan, push and verify the version tags, then update each repository's `latest`. Stop if any step fails.
+
+```sh
+python deploy/release/build_base_images.py plan
+python deploy/release/build_base_images.py build --push
+python deploy/release/build_base_images.py lock
+python deploy/release/build_base_images.py verify
+python deploy/release/build_base_images.py promote
+python deploy/release/build_base_images.py verify --with-latest
+```
+
+Maintain version tags in the [builder target list](../../deploy/release/builder_targets.py). Use a new tag whenever the toolchain, base OS, or native libraries change. For a rebuild with the same tool versions, advance the revision, for example from `xwin1` to `xwin2`. The script reuses existing locked versions and stops if the digest changes or an existing tag has no lock entry.
+
+`lock` checks platforms, roles, target architectures and Linux child manifests before adding new SHA-256 digests to the [image lockfile](../../deploy/build/images.lock.json). Review the changes, update the default references in both runtime Dockerfiles and commit the definitions, versions and digests together. Native and runtime builds use pinned digests. For a rollback, check out the earlier definitions and lockfile from Git, verify them again and run `promote`. Keep historical version tags.
+
+Append `--dry-run` to preview `build`, `lock`, `verify`, or `promote`. To update `latest`, the script uses `regctl` to copy the verified version digest within each repository. These commands manage private builders only. Follow the [release requirements](release.md) to push and verify public runtime images.
+
+## Local development
 
 AWS-LC needs a C toolchain for the target platform. Install GCC or Clang and system development headers on Linux, Xcode Command Line Tools on macOS, or the Visual Studio C++ Build Tools for Windows MSVC. On Windows x64, you can also install NASM to assemble locally. For cross-compilation, install the target C toolchain as well.
 
@@ -26,20 +68,19 @@ pnpm --dir web/console build
 cargo build --release --locked -p server -p client
 ```
 
-Container builds use separate client and server builders. BuildKit persists Cargo registry data, Git dependencies, target files, and the pnpm store. The affected cache is regenerated when `Cargo.lock`, the target architecture, the Rust toolchain, WAF features, or the libxml2 version changes.
+## Single-platform image checks
+
+The following `--load` commands load images for the current platform locally. An official release requires one image index per role covering both `linux/amd64` and `linux/arm64`. Follow the [release requirements](release.md) to compare the digests of the version tag and `latest`.
 
 ```sh
-DOCKER_BUILDKIT=1 docker buildx build --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
   --tag xigexb/xigexb-tunnelc:latest --load .
 
-DOCKER_BUILDKIT=1 docker buildx build --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
   --tag xigexb/xigexb-tunnels:latest --load .
 ```
 
-Native x64 and ARM64 builds for Windows, Linux, and macOS share the size-optimized Release settings with container builds. Release binaries omit debug information and strip symbols. For native distribution, use only the `server` and `client` executables, named `server.exe` and `client.exe` on Windows. When cross-compiling, add `--target <target-triple>` and use the output in `target/<target-triple>/release/`.
+Native and container binaries use the same size-optimized Release settings, omit debug information, and strip symbols. For cross-compilation, add `--target <target-triple>` and use the output in `target/<target-triple>/release/`. Build only `-p client` for macOS. Build `-p server -p client` for Linux and Windows. Windows executables have an `.exe` extension.
 
 ## Deploy the build outputs
 

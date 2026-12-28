@@ -2,21 +2,63 @@
 
 [文档首页](README.md) · [English](../en/build.md)
 
-安装仓库锁定的 Rust 工具链、Node.js 24 和 `package.json` 指定的 pnpm 版本。从仓库根目录先构建管理台，再编译 Rust 程序。前端构建生成 `web/console/dist/`，并原子写入 `web/console/dist-embed/console.json`。Cargo 从该资源包读取并嵌入服务端二进制。 [Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
+**正式发布全部使用预制容器构建。** 本机安装的 Rust、Node.js 和包管理器仅供开发、调试和辅助检查。按[正式发布规范](release.md)准备 6 个客户端包、4 个服务端包及两组双架构运行镜像。
+
+## 预制构建环境
+
+构建服务端之前，先在管理台构建容器内运行 `pnpm --dir web/console install --frozen-lockfile` 和 `pnpm --dir web/console build`。前端构建生成 `web/console/dist/` 并原子写入 `web/console/dist-embed/console.json`，Cargo 将该资源包嵌入服务端。Rust 构建使用 `--locked`。[Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
 
 构建基础镜像将 crates.io sparse 索引指向字节 Rust 镜像 `https://rsproxy.cn/index/`，npm 与 pnpm registry 指向淘宝镜像 `https://registry.npmmirror.com`。本地验证时使用相同镜像，避免构建环境与验证环境的依赖来源不一致。
 
-项目提供三个可复用的构建基础镜像。管理台镜像固定 Node.js 24 和 pnpm 12.23.0，客户端镜像固定 Rust 1.100.1 及 CMake 原生工具链，服务端镜像在同一 Rust 工具链上预置 libxml2 2.14.6。客户端构建不需要管理台和 libxml2。镜像版本发生变化时重新准备新 tag，源码变化只使对应的编译层失效。
+管理台构建镜像包含 Node.js 26.15.1、npm 12.2.3 和 pnpm 12.31.0。客户端和服务端构建镜像使用 Alpine 3.25.1、Rust 1.101.0 和 CMake。服务端构建镜像还预置了 WAF 所需的 libxml2 2.15.4。
 
-在指定的构建环境准备基础镜像。构建与验证使用专用构建环境，已部署的业务节点不作为默认编译环境。构建机应限制并行度，完成验证后清理未使用的 `target` 和 `.ignore` 中间文件。无法访问 Docker Hub 时，从公司私服拉取基础镜像。
+在专用构建环境中限制并行度，验证后清理未使用的 `target` 和 `.ignore` 中间文件。从私服拉取以下基础镜像。
 
 ```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4
 ```
 
-基础镜像由固定版本的 Node.js、pnpm、Rust 和 libxml2 组成。版本变化时重新准备基础镜像，源码变化只使对应的编译层失效。正式服务端和客户端镜像仍按部署文档使用 Docker Hub 地址。
+三个私服构建镜像均支持 `linux/amd64` 和 `linux/arm64`。每个镜像的 `latest` 与上面对应的版本标签指向同一个多架构镜像索引。工具链和依赖版本未变时，可直接复用镜像。需要固定构建环境时，请使用版本标签。
+
+自行构建服务端基础镜像时，`deploy/build/Dockerfile.server-builder` 默认从 GNOME 下载源码包。也可将[官方源码包 libxml2-2.15.4.tar.xz](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz) 原样保存为 `/path/to/dir/libxml2.tar.xz`，给 `docker buildx build` 添加 `--build-context libxml2-download=/path/to/dir`。两种方式都会在解压前按 `LIBXML2_SHA256` 校验 SHA-256，校验失败即停止构建。
+
+## 各目标的构建镜像
+
+[原生包构建脚本](../../deploy/release/build_native.py)使用 10 个独立的目标镜像。仓库命名为 `mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-<角色>-<系统>-<架构>`，其中架构为 `amd64` 或 `arm64`。镜像运行平台与最终程序的目标系统分别见下表。
+
+| 目标系统 | 角色 | 容器运行平台 | 版本标签 |
+| --- | --- | --- | --- |
+| `linux` | `client` | `linux/<架构>` | `rust1.101.0-alpine3.25.1` |
+| `linux` | `server` | `linux/<架构>` | `rust1.101.0-alpine3.25.1-libxml2.2.15.4` |
+| `windows` | `client`、`server` | `linux/amd64` | `rust1.101.0-alpine3.25.1-xwin1` |
+| `macos` | `client` | `linux/amd64` | `rust1.101.0-alpine3.25.1-darwin1` |
+
+Linux 的目标镜像取自对应角色的双架构基础镜像。为 macOS 或 Windows 构建时，须先核对预制容器内的目标 SDK、编译器、链接器和原生依赖，按[发布规范](release.md)挂载所需 SDK 或缓存。不得将 Linux 的静态库或动态库链接到其他系统的程序。缺少目标环境时，须先补齐并验证容器，再继续正式构建。
+
+构建缓存按角色、目标平台、工具链和锁文件隔离。编译产物还要区分 WAF 功能选项和 libxml2 版本。正式服务端和客户端运行镜像使用[部署文档](../../deploy/README.md)中的 Docker Hub 地址。
+
+## 维护私服构建镜像
+
+仅在构建环境变更时运行[基础镜像脚本](../../deploy/release/build_base_images.py)。默认处理 3 个通用基础镜像和 10 个目标镜像。可用 `--image base`、`--image native` 或 `--image server-linux-arm64` 选择范围。先查看计划，再按顺序推送并核对版本标签，确认通过后才更新各仓库的 `latest`。任何一步失败时停止。
+
+```sh
+python deploy/release/build_base_images.py plan
+python deploy/release/build_base_images.py build --push
+python deploy/release/build_base_images.py lock
+python deploy/release/build_base_images.py verify
+python deploy/release/build_base_images.py promote
+python deploy/release/build_base_images.py verify --with-latest
+```
+
+版本标签由[构建目标清单](../../deploy/release/builder_targets.py)维护。工具链、基础系统或原生依赖变更时使用新标签。同一工具版本下重做环境时增加修订号，例如将 `xwin1` 改为 `xwin2`。已锁定的同版本镜像直接复用，发现摘要变化或同名未登记版本时停止推送。
+
+`lock` 检查平台、角色、目标架构和 Linux 子清单后，将新版本的 SHA-256 追加到[镜像锁文件](../../deploy/build/images.lock.json)。核对变更并同步两个运行镜像 Dockerfile 的默认引用，将镜像定义、版本和摘要一起提交。原生程序与运行镜像构建均使用固定摘要。回退时从 Git 取回对应版本的构建定义和锁文件，重新校验后执行 `promote`。保留历史版本标签。
+
+`build`、`lock`、`verify` 和 `promote` 均支持 `--dry-run` 预览。更新 `latest` 时，脚本使用 `regctl` 复制各仓库已经核对过的版本摘要。上述命令仅管理私服构建环境，正式运行镜像另按[发布规范](release.md)推送和验收。
+
+## 本地开发辅助
 
 AWS-LC 编译需要目标平台的 C 工具链。Linux 安装 GCC 或 Clang 及系统开发头文件，macOS 安装 Xcode Command Line Tools，Windows MSVC 安装 Visual Studio C++ Build Tools。Windows x64 构建还可安装 NASM 以使用本地汇编器。交叉编译时同时准备对应目标的 C 工具链。
 
@@ -26,20 +68,19 @@ pnpm --dir web/console build
 cargo build --release --locked -p server -p client
 ```
 
-使用预制基础镜像构建容器时，客户端和服务端分别复用自己的 builder。BuildKit 会持久化 Cargo registry、Git 依赖、target 和 pnpm store。`Cargo.lock`、目标架构、Rust 工具链、WAF feature 或 libxml2 版本发生变化时对应缓存会重新生成。
+## 单平台镜像验证
+
+下面的 `--load` 命令用于将当前平台的镜像加载到本地。正式发布还须为两个角色各生成一份包含 `linux/amd64` 和 `linux/arm64` 的镜像索引，并按[发布规范](release.md)核对版本标签与 `latest` 的摘要。
 
 ```sh
-DOCKER_BUILDKIT=1 docker buildx build --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
   --tag xigexb/xigexb-tunnelc:latest --load .
 
-DOCKER_BUILDKIT=1 docker buildx build --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
   --tag xigexb/xigexb-tunnels:latest --load .
 ```
 
-Windows、Linux、macOS 的 x64 和 ARM64 原生构建与容器构建共用体积优化的 Release 配置。产物禁用调试信息并剥离符号。原生发布只取 `server` 和 `client` 可执行文件，Windows 上文件名为 `server.exe` 和 `client.exe`。交叉编译时追加 `--target <目标三元组>`，产物位于 `target/<目标三元组>/release/`。
+原生程序和容器中的程序共用体积优化的 Release 配置，禁用调试信息并剥离符号。交叉编译时追加 `--target <目标三元组>`，产物位于 `target/<目标三元组>/release/`。macOS 仅构建 `-p client`。Linux 和 Windows 构建 `-p server -p client`，Windows 可执行文件带 `.exe` 后缀。
 
 ## 部署编译产物
 

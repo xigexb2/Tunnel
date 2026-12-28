@@ -178,6 +178,8 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
+Choose an archive using the [release requirements](../docs/en/release.md). Linux and Windows have server and client archives. macOS has client archives only. Each is available for `amd64` and `arm64`. For older versions, check the assets on the release page.
+
 On first installation, run `./server init-ca` in the working directory to generate `cert/root.pem` and `cert/root.key`. Set `TUNNEL_HOST` and `TUNNEL_INIT_ADMIN_PASSWORD`, then start the server. It issues the Tunnel CA and stores it in the database. [Custom paths and options](../docs/en/setup.md#start-the-server-for-the-first-time)
 
 Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
@@ -189,30 +191,33 @@ Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign
 
 ## Deploy from source
 
-Use separate client and server builders. The client does not compile the WAF libxml2 dependency. Deployment nodes are not default compilation hosts. When Docker Hub is unavailable, pull the builder images from the company registry.
+The `--load` commands below are for local, single-platform checks. All official builds run in prebuilt containers. Both runtime images must cover `linux/amd64` and `linux/arm64`. For each image, `latest` and the version tag must have the same multi-platform index digest.
+
+The console builder includes Node.js 26.15.1, npm 12.2.3, and pnpm 12.31.0. The client and server builders use Alpine 3.25.1, Rust 1.101.0, and CMake. The server builder also includes libxml2 2.15.4 for the WAF. Pull the following builders from the private registry.
 
 ```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
+docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4
 ```
 
-Prepare the builder images again only when the builder environment changes. Source changes reuse the toolchain, Cargo registry, Git dependencies, target files, and pnpm store caches.
+All three builders in the private registry support `linux/amd64` and `linux/arm64`. For each builder, `latest` and the corresponding version tag above point to the same multi-platform image index. Reuse these images while the toolchain and dependencies stay the same. Use the version tags to pin the build environment.
+
+When rebuilding the server builder, `deploy/build/Dockerfile.server-builder` downloads the source archive from GNOME by default. To supply it locally, save the unmodified [official libxml2-2.15.4.tar.xz archive](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz) as `/path/to/dir/libxml2.tar.xz` and add `--build-context libxml2-download=/path/to/dir` to `docker buildx build`. Both paths verify the SHA-256 digest against `LIBXML2_SHA256` before extraction and stop the build on a mismatch.
+
+When source files change, BuildKit can reuse the Cargo registry, Git dependencies, target files, and pnpm store caches.
 
 After the builder images are available, run these commands from the repository root. They use the same image names as the Compose templates.
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
   --tag xigexb/xigexb-tunnels:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
   --tag xigexb/xigexb-tunnelc:latest --load .
 ```
 
-Limit BuildKit parallelism on shared builders and remove unused intermediate caches after validation. The server builder includes libxml2 2.14.6, and the server runtime keeps the shared library for externally built server binaries. The client runtime uses scratch and contains no Rust, Node.js, pnpm, or libxml2.
+Limit BuildKit parallelism on shared builders and remove unused intermediate caches after validation. The server runtime keeps the shared library for externally built server binaries. The client runtime uses scratch and contains no Rust, Node.js, pnpm, or libxml2.
 
 When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. A server package must provide the `server` binary and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, with WAF functionality embedded in the server process.
 
