@@ -40,3 +40,10 @@ RUN --mount=type=bind,from=rust-dist,target=/cache \
 ENV CARGO_BUILD_JOBS=8
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+COPY --chmod=755 builder-env.sh /opt/tunnel/bin/builder-env
+RUN --network=none set -eu; cd /opt/tunnel/bin; \
+    for cmd in cargo rustup; do ln -s builder-env "$cmd"; done
+ENV PATH=/opt/tunnel/bin:${PATH}
+LABEL org.xigexb.builder.sources="rsproxy.cn" org.xigexb.builder.network="1"
+ENTRYPOINT ["/opt/tunnel/bin/builder-env"]
+CMD ["/bin/sh"]
