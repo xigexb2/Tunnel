@@ -1,17 +1,21 @@
 # 交叉构建容器在 Linux AMD64 运行，目标系统和架构由标签与工具链共同约束。
-ARG BASE_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1
+ARG BASE_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1-net1@sha256:476cb836e7c87cc6f047e8c0f7de1680f14fae4b90f43231b7c1a32fe354b67f
 ARG TARGET_OS=windows
+ARG TARGET_CPU=amd64
+ARG ROLE=client
 FROM scratch AS rust-dist
 FROM scratch AS xwin-archive
+FROM scratch AS windows-cache
+FROM scratch AS libxml2-download
 
 FROM ${BASE_IMAGE} AS tools
-ENV PATH=/usr/lib/llvm23/bin:${PATH}
+ENV PATH=/usr/lib/llvm23/bin:/usr/lib/ninja-build/bin:${PATH}
 RUN apk add --no-cache clang23 clang23-libclang llvm23 lld23 ninja-build python3 perl xz && \
     clang --version && llvm-ar --version && lld-link --version && ld64.lld --version
 
 FROM tools AS windows
 RUN --mount=type=bind,from=xwin-archive,target=/cache \
-    set -eu; apk add --no-cache nasm; \
+    set -eu; apk add --no-cache nasm curl; \
     if [ -f /cache/cargo-xwin.tar.gz ]; then \
         cp /cache/cargo-xwin.tar.gz /tmp/cargo-xwin.tar.gz; \
     else \
@@ -21,7 +25,34 @@ RUN --mount=type=bind,from=xwin-archive,target=/cache \
     tar -xz -C /usr/local/bin -f /tmp/cargo-xwin.tar.gz cargo-xwin; \
     rm /tmp/cargo-xwin.tar.gz; cargo xwin --version; clang-cl --version; command -v llvm-lib
 
-FROM tools AS macos
+FROM windows AS windows-amd64
+ENV XWIN_ARCH=x86_64
+FROM windows AS windows-arm64
+ENV XWIN_ARCH=aarch64
+
+FROM windows-${TARGET_CPU} AS windows-client
+ENV XWIN_CACHE_DIR=/opt/windows XWIN_VERSION=18 XWIN_CRT_VERSION=14.52 XWIN_SDK_VERSION=10.0.26100 \
+    MSVC_REDIST_DIR=/opt/windows/redist
+RUN --mount=type=bind,from=windows-cache,target=/cache \
+    --mount=type=bind,source=windows-toolchain.py,target=/tmp/windows-toolchain.py \
+    python3 -B /tmp/windows-toolchain.py && ninja --version
+COPY --chmod=755 windows-clang.sh /opt/win-tools/clang
+ENV PATH=/opt/win-tools:${PATH}
+LABEL org.xigexb.builder.windows-sdk="10.0.26100.9457" \
+      org.xigexb.builder.msvc-crt="14.52.37029" org.xigexb.builder.msvc-headers="14.52.37029" \
+      org.xigexb.builder.msvc-redist="14.52.37029"
+
+FROM windows-client AS windows-server
+ARG LIBXML2_VERSION=2.15.4
+ARG LIBXML2_SHA256=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+ARG LIBXML2_BUILD_JOBS=8
+ENV TUNNEL_LIBXML2_LIB_DIR=/opt/libxml2/lib
+RUN --mount=type=bind,from=libxml2-download,target=/cache \
+    --mount=type=bind,source=windows-libxml2.sh,target=/tmp/windows-libxml2.sh \
+    sh /tmp/windows-libxml2.sh
+LABEL org.xigexb.builder.libxml2="${LIBXML2_VERSION}"
+
+FROM tools AS macos-client
 # SDK 从外部挂载，避免在镜像分发系统框架或将宿主库链接到目标程序。
 ENV SDKROOT=/opt/macos-sdk MACOSX_DEPLOYMENT_TARGET=11.0
 RUN for arch in aarch64 x86_64; do \
@@ -35,7 +66,7 @@ ENV CC_aarch64_apple_darwin=aarch64-apple-cc CC_x86_64_apple_darwin=x86_64-apple
     CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=aarch64-apple-cc \
     CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-cc
 
-FROM ${TARGET_OS} AS cross
+FROM ${TARGET_OS}-${ROLE} AS cross
 ARG TARGET_OS
 ARG TARGET_CPU
 RUN --mount=type=bind,from=rust-dist,target=/cache \
@@ -47,7 +78,19 @@ RUN --mount=type=bind,from=rust-dist,target=/cache \
     rustup target list --installed | grep -Fx "$cpu-$suffix"; \
     printf '%s\n' "$cpu-$suffix" >/etc/tunnel-rust-target
 ARG ROLE
-RUN case "$ROLE/$TARGET_OS" in client/windows|client/macos|server/windows) true ;; *) exit 1 ;; esac
+RUN --network=none set -eu; \
+    case "$ROLE/$TARGET_OS" in \
+        client/macos) exit 0 ;; \
+        server/windows) test -s "$TUNNEL_LIBXML2_LIB_DIR/xml2.lib" ;; \
+        client/windows) ;; *) exit 1 ;; \
+    esac; \
+    test -s "$MSVC_REDIST_DIR/vcruntime140.dll"; \
+    target=$(cat /etc/tunnel-rust-target); \
+    test "$target" = "$XWIN_ARCH-pc-windows-msvc"; \
+    cargo new --quiet --vcs none /tmp/check; cd /tmp/check; \
+    cargo xwin build --release --offline --target "$target"; \
+    llvm-readobj --file-headers "target/$target/release/check.exe" | grep -Fx "Arch: $XWIN_ARCH"; \
+    cd /; rm -rf /tmp/check
 LABEL org.xigexb.builder.target-os="${TARGET_OS}" \
       org.xigexb.builder.target-cpu="${TARGET_CPU}" \
       org.xigexb.builder.role="${ROLE}"
