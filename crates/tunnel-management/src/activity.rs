@@ -9,10 +9,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{net::IpAddr, sync::Arc};
+use std::{collections::HashMap, net::IpAddr, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::activity::{ActivityFilter, ActivityPage};
+use tunnel_storage::{
+    Database,
+    activity::{ActivityFilter, ActivityLog, ActivityPage},
+};
 
 /// 注册活动日志和安全组活动日志查询路由。
 pub(super) fn router() -> Router<Arc<State>> {
@@ -114,9 +117,12 @@ async fn list(
     let account = auth(&state, &headers, Permission::Read).await?;
     let owner = (account.role != "admin").then_some(account.username.as_str());
     let (filter, page, page_size) = query.filter(owner, None)?;
-    let page = state
+    let mut page = state
         .db
         .activity_logs(&filter, page, page_size)
+        .await
+        .map_err(failure)?;
+    enrich_activity_labels(&state.db, &mut page.items)
         .await
         .map_err(failure)?;
     Ok(Json(activity_response(page)))
@@ -131,9 +137,12 @@ async fn list_for_group(
     let account = auth(&state, &headers, Permission::Read).await?;
     let owner = (account.role != "admin").then_some(account.username.as_str());
     let (filter, page, page_size) = query.filter(owner, Some(id))?;
-    let page = state
+    let mut page = state
         .db
         .activity_logs(&filter, page, page_size)
+        .await
+        .map_err(failure)?;
+    enrich_activity_labels(&state.db, &mut page.items)
         .await
         .map_err(failure)?;
     Ok(Json(activity_response(page)))
@@ -157,7 +166,7 @@ async fn detail(
     Path(id): Path<String>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let row = state
+    let mut row = state
         .db
         .activity_log(&id)
         .await
@@ -166,7 +175,49 @@ async fn detail(
     if account.role != "admin" && row.owner != account.username {
         return Err(ApiError(StatusCode::NOT_FOUND, "活动日志不存在"));
     }
+    enrich_activity_labels(&state.db, std::slice::from_mut(&mut row))
+        .await
+        .map_err(failure)?;
     Ok(Json(json!(row)))
+}
+
+/// 为历史活动补全过去未保存的穿透业务名称，避免页面回退显示路径标识。
+async fn enrich_activity_labels(db: &Database, rows: &mut [ActivityLog]) -> anyhow::Result<()> {
+    let mut labels = HashMap::<(String, String), Option<String>>::new();
+    for row in rows.iter_mut().filter(|row| row.mapping_label.is_empty()) {
+        let key = (row.owner.clone(), row.mapping_path.clone());
+        let label = match labels.get(&key) {
+            Some(label) => label.clone(),
+            None => {
+                let label = activity_mapping_label(db, row).await?;
+                labels.insert(key, label.clone());
+                label
+            }
+        };
+        if let Some(label) = label.filter(|value| !value.is_empty()) {
+            row.mapping_label = label;
+        }
+    }
+    Ok(())
+}
+
+/// 按活动记录的业务类型读取当前名称，删除后的业务允许继续保留空值。
+async fn activity_mapping_label(
+    db: &Database,
+    row: &ActivityLog,
+) -> anyhow::Result<Option<String>> {
+    if row.public_route == "public" {
+        if let Some(id) = row.mapping_path.strip_prefix("/_xigexb/public/") {
+            return Ok(db
+                .public_route(&row.owner, id)
+                .await?
+                .map(|route| route.config.label));
+        }
+    }
+    Ok(db
+        .mapping(&row.owner, &row.mapping_path)
+        .await?
+        .map(|mapping| mapping.label))
 }
 
 #[derive(Debug, Deserialize)]

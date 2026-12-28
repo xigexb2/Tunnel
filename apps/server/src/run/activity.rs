@@ -46,10 +46,12 @@ async fn persist(db: &Database, event: ActivityEvent) -> anyhow::Result<()> {
                 .activity_security_group(&event.owner, &event.path)
                 .await?;
             let rule = load_rule(db, &event, group.as_ref()).await?;
+            let mapping_label = load_mapping_label(db, &event).await?;
             db.insert_activity(&create(
                 &event,
                 "connecting",
                 None,
+                &mapping_label,
                 group.as_ref(),
                 rule.as_ref(),
             ))
@@ -65,10 +67,12 @@ async fn persist(db: &Database, event: ActivityEvent) -> anyhow::Result<()> {
                 .activity_security_group(&event.owner, &event.path)
                 .await?;
             let rule = load_rule(db, &event, group.as_ref()).await?;
+            let mapping_label = load_mapping_label(db, &event).await?;
             db.insert_activity(&create(
                 &event,
                 "blocked",
                 None,
+                &mapping_label,
                 group.as_ref(),
                 rule.as_ref(),
             ))
@@ -119,6 +123,7 @@ fn create(
     event: &ActivityEvent,
     status: &str,
     established_at: Option<i64>,
+    mapping_label: &str,
     group: Option<&(String, String)>,
     rule: Option<&RuleData>,
 ) -> ActivityCreate {
@@ -155,7 +160,7 @@ fn create(
         id: event.id.to_string(),
         owner: event.owner.clone(),
         mapping_path: event.path.clone(),
-        mapping_label: String::new(),
+        mapping_label: mapping_label.to_owned(),
         mapping_kind: format!("{:?}", event.kind).to_ascii_lowercase(),
         transport: event.transport.map_or_else(String::new, |value| {
             format!("{value:?}").to_ascii_lowercase()
@@ -192,6 +197,24 @@ fn create(
         established_at: established_at.or(event.established_at_ms),
         status: status.to_owned(),
     }
+}
+
+/// 在连接活动创建时读取穿透业务名称，保存为历史快照。
+async fn load_mapping_label(db: &Database, event: &ActivityEvent) -> anyhow::Result<String> {
+    if event.public_route {
+        if let Some(id) = event.path.strip_prefix("/_xigexb/public/") {
+            return Ok(db
+                .public_route(&event.owner, id)
+                .await?
+                .map(|route| route.config.label)
+                .unwrap_or_default());
+        }
+    }
+    Ok(db
+        .mapping(&event.owner, &event.path)
+        .await?
+        .map(|mapping| mapping.label)
+        .unwrap_or_default())
 }
 
 struct RuleData {

@@ -70,7 +70,7 @@ function statusLabel(value: ActivityStatus) {
   return statuses.find(item => item.value === value)?.label ?? value
 }
 function mappingLabel(row: ActivityRow) {
-  return row.mapping_label || row.mapping_path || row.public_route || '—'
+  return row.mapping_label || '未命名业务'
 }
 
 async function load(target = 0, submitted = query()) {
