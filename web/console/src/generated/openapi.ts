@@ -172,14 +172,14 @@ export type DdnsAddressFamily = ("ipv4" | "ipv6")
 
 export type DdnsMode = ("server_managed")
 
-export type DdnsRecordType = ("A" | "AAAA" | "TXT" | "CNAME" | "MX" | "SRV" | "CAA" | "NS" | "PTR")
-
 export type DdnsObservation = {
   client_id: string;   config_revision: number
   observed: Record<string, unknown>;   observed_at: number
   probe_id: string;   sequence: number
   task_id: string
 }
+
+export type DdnsRecordType = ("A" | "AAAA" | "TXT" | "CNAME" | "MX" | "SRV" | "CAA" | "NS" | "PTR")
 
 export type DdnsTask = {
   client_id: string;   confirm_samples: number
@@ -189,20 +189,20 @@ export type DdnsTask = {
   name: string;   owner: string
   probe_urls: Array<string>;   provider: string
   record_kind: DdnsRecordType;   record_name: string
-  remark: string
-  record_type: DdnsAddressFamily;   revision: Decimal
-  ttl: number;   zone: string
+  record_type: DdnsAddressFamily;   remark: string
+  revision: Decimal;   ttl: number
+  zone: string
 }
 
 export type DdnsTaskInput = {
   client_id: string;   confirm_samples?: number
-  credential_id: string;   enabled?: boolean
+  credential_id?: string;   enabled?: boolean
   interval_secs?: number;   min_change_interval_secs?: number
-  mode?: DdnsMode;   name: string;   remark: string
+  mode?: DdnsMode;   name: string
   probe_urls?: Array<string>;   provider: string
   record_kind: DdnsRecordType;   record_name: string
-  record_type: DdnsAddressFamily;   ttl?: number
-  zone: string
+  record_type: DdnsAddressFamily;   remark?: string
+  ttl?: number;   zone: string
 }
 
 export type Decimal = string

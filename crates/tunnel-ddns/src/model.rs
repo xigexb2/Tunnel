@@ -146,10 +146,10 @@ impl DdnsTask {
             "DDNS 归属无效"
         );
         ensure!(
-            !self.name.is_empty() && self.name.len() <= 120,
+            !self.name.trim().is_empty() && self.name.chars().count() <= 120,
             "DDNS 名称无效"
         );
-        ensure!(self.remark.len() <= 500, "DDNS 备注过长");
+        ensure!(self.remark.chars().count() <= 500, "DDNS 备注过长");
         ensure!(
             !self.provider.is_empty() && self.provider.len() <= 64,
             "DNS 服务商无效"
