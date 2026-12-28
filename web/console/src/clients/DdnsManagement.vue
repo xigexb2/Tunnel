@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Modal, Switch, message } from 'ant-design-vue'
+import { Modal, Switch, TabPane, Tabs, message } from 'ant-design-vue'
 import { ApiError, type Client } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import {
@@ -197,8 +197,8 @@ void load()
       <div><h2>动态 DNS</h2><p>为客户端配置公网地址探测和 DNS 记录自动更新。凭据与任务分开管理。</p></div>
       <div class="ddns-actions"><a-button :loading="loading" @click="load">刷新</a-button><a-button v-if="canConfigure" @click="openCredential">管理 DNS 凭据</a-button><a-button v-if="canConfigure" type="primary" @click="openTask">新建 DDNS 任务</a-button></div>
     </div>
-    <a-tabs v-model:active-key="active">
-      <a-tab-pane key="tasks" tab="DDNS 任务">
+    <Tabs v-model:active-key="active">
+      <TabPane key="tasks" tab="DDNS 任务">
         <business-table :data="tasks" :loading="loading" empty-text="暂无 DDNS 任务">
           <vxe-column title="任务名称" field="name" min-width="180" class-name="wrap-table-cell" />
           <vxe-column title="备注" field="remark" min-width="180" class-name="wrap-table-cell" />
@@ -208,22 +208,24 @@ void load()
           <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column v-if="canConfigure" title="操作" width="160"><template #default="{ row }"><a-button type="link" size="small" :disabled="saving" @click="openManual(row)">手动更新</a-button><a-button danger type="link" size="small" :disabled="saving" @click="removeTask(row)">删除</a-button></template></vxe-column>
         </business-table>
-      </a-tab-pane>
-      <a-tab-pane key="credentials" tab="DNS 凭据">
+      </TabPane>
+      <TabPane key="credentials" tab="DNS 凭据">
         <business-table :data="credentials" :loading="loading" empty-text="暂无 DNS 凭据">
           <vxe-column title="凭据编号" field="credential_id" min-width="180" />
           <vxe-column title="服务商" width="160"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
           <vxe-column title="状态" width="110"><template #default><a-tag color="green">已加密保存</a-tag></template></vxe-column>
           <vxe-column v-if="canConfigure" title="操作" width="90"><template #default="{ row }"><a-button danger type="link" size="small" :disabled="saving" @click="removeCredential(row)">删除</a-button></template></vxe-column>
         </business-table>
-      </a-tab-pane>
-    </a-tabs>
+      </TabPane>
+    </Tabs>
     <BusinessDrawer v-if="canConfigure && taskDrawer" title="新建 DDNS 任务" :width="640" :busy="saving" :dirty="false" @close="taskDrawer = false">
       <a-form layout="vertical" @submit.prevent="saveTask">
         <a-alert v-if="taskError" type="error" show-icon :message="taskError" />
         <div class="ddns-grid">
           <a-form-item label="任务名称" required><a-input v-model:value="taskForm.name" maxlength="120" placeholder="例如 家庭公网 IPv4" /></a-form-item>
-          <a-form-item label="客户端" required><a-select v-model:value="taskForm.client_id" :options="clientOptions" show-search option-filter-prop="label" placeholder="选择原生客户端" /></a-form-item>
+          <a-form-item label="客户端" required :extra="clientOptions.length ? undefined : '请先在「客户端列表」新建原生客户端。'">
+            <a-select v-model:value="taskForm.client_id" :options="clientOptions" :disabled="!clientOptions.length" show-search option-filter-prop="label" placeholder="选择原生客户端" />
+          </a-form-item>
           <a-form-item label="记录类型" required><a-select v-model:value="taskForm.record_kind" :options="recordKinds" /></a-form-item>
           <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="地址类型" required><a-select v-model:value="taskForm.record_type" :options="families" /></a-form-item>
           <a-form-item label="DNS 服务商" required><a-select v-model:value="taskForm.provider" :options="providers" /></a-form-item>
@@ -237,8 +239,10 @@ void load()
           <a-form-item label="DNS TTL（秒）"><a-input-number v-model:value="taskForm.ttl" :min="30" :max="86400" /></a-form-item>
         </div>
         <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="HTTPS 公网探测地址" extra="服务端统一探测并更新 DNS。支持纯文本 IP、JSON 的 address 或 ip 字段，以及带说明文字的 IP。多个地址使用换行、空格或逗号分隔，按顺序作为备用地址。"><a-textarea v-model:value="probeText" :rows="9" placeholder="https://api.ipify.org" /></a-form-item>
-        <a-form-item label="启用任务" html-for="ddns-task-enabled"><Switch id="ddns-task-enabled" v-model:checked="taskForm.enabled" /></a-form-item>
-        <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存任务</a-button></div>
+        <a-form-item label="启用任务" html-for="ddns-task-enabled">
+          <Switch id="ddns-task-enabled" v-model:checked="taskForm.enabled" checked-children="开启" un-checked-children="关闭" :disabled="saving" />
+        </a-form-item>
+        <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :disabled="!clientOptions.length" :loading="saving">保存任务</a-button></div>
       </a-form>
     </BusinessDrawer>
     <BusinessDrawer v-if="canConfigure && manualDrawer" :title="`手动更新 ${manualTask?.record_kind ?? ''} 记录`" :width="560" :busy="saving" :dirty="false" @close="manualDrawer = false">

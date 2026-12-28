@@ -32,8 +32,8 @@ export const ddnsCredentialFields: Record<DdnsProvider, DdnsCredentialField[]> =
   ],
   ali_dns: accessKey('Access Key Secret'),
   dnspod: [
-    field('id', 'SecretId', { required: true, placeholder: '填写腾讯云 SecretId' }),
-    field('token', 'SecretKey', { required: true, secret: true, placeholder: '粘贴腾讯云 SecretKey' }),
+    field('id', 'DNSPod Token ID', { required: true, placeholder: '填写 DNSPod 令牌 ID' }),
+    field('token', 'DNSPod Token', { required: true, secret: true, placeholder: '粘贴 DNSPod 令牌' }),
   ],
   route53: [
     field('hosted_zone_id', 'Hosted Zone ID', { required: true, placeholder: '例如 Z1234567890ABC', help: '在 AWS Route 53 托管区域列表中复制。' }),
@@ -69,7 +69,7 @@ export const ddnsCredentialFields: Record<DdnsProvider, DdnsCredentialField[]> =
 export const ddnsCredentialHelp: Record<DdnsProvider, string> = {
   cloudflare: '使用 Cloudflare API Token，不需要手写 JSON。',
   ali_dns: '在阿里云 RAM 中创建 AccessKey，填写 AccessKey ID 和 AccessKey Secret。',
-  dnspod: '在腾讯云 API 密钥管理中获取 SecretId 和 SecretKey。',
+  dnspod: '在 DNSPod 控制台的 API 密钥管理中创建 DNSPod Token，分别填写 ID 和 Token。',
   route53: '使用 AWS IAM 访问密钥，并填写目标 Hosted Zone ID。',
   digitalocean: '在 DigitalOcean API 页面创建 Personal Access Token。',
   linode: '在 Linode Cloud Manager 的 API Tokens 页面创建 Personal Access Token。',
