@@ -1,4 +1,4 @@
-//! DDNS 任务管理接口，服务端托管 DNS 更新并保留客户端灾备开关。
+//! DDNS 任务管理接口，统一由服务端托管 DNS 更新。
 
 use crate::{Api, ApiError, ClientIp, auth, failure, write_guard};
 use axum::{
@@ -26,6 +26,7 @@ mod ddns_records;
 struct CreateInput {
     client_id: Uuid,
     name: String,
+    #[serde(default)]
     mode: DdnsMode,
     provider: String,
     #[serde(default)]
@@ -218,6 +219,12 @@ async fn create(
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "请选择本账号所属的客户端",
+        ));
+    }
+    if input.mode != DdnsMode::ServerManaged || input.client_fallback {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "DDNS 仅支持服务端托管更新",
         ));
     }
     if input.record_kind.is_address_record() && input.probe_urls.is_empty() {

@@ -7,11 +7,10 @@ use tokio::time::Instant;
 use tunnel_ddns;
 use tunnel_protocol::{
     Request, Response,
-    ddns::ClientProvider,
     device_extensions::{Config, LEASE_SECONDS, VirtualNetwork},
 };
 use tunnel_session::State;
-use tunnel_storage::{Client, DdnsTaskRow};
+use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
 
@@ -160,30 +159,8 @@ impl<'a> RuntimeControl<'a> {
                     .await?;
                 tracing::debug!(task = %task_id, ?decision, "已处理客户端 DDNS 公网地址观测");
             }
-            Request::DdnsClientUpdateResult {
-                task_id,
-                address,
-                family,
-                record_id,
-                success,
-            } if self.ddns_enabled => {
-                let family = match family {
-                    tunnel_protocol::ddns::AddressFamily::Ipv4 => tunnel_ddns::AddressFamily::Ipv4,
-                    tunnel_protocol::ddns::AddressFamily::Ipv6 => tunnel_ddns::AddressFamily::Ipv6,
-                };
-                let address = tunnel_ddns::normalize_address(address, family)?;
-                state
-                    .db
-                    .record_ddns_client_result(
-                        self.owner,
-                        self.device.id.parse()?,
-                        *task_id,
-                        address,
-                        record_id.clone(),
-                        *success,
-                        tunnel_pki::now(),
-                    )
-                    .await?;
+            Request::DdnsClientUpdateResult { task_id, .. } if self.ddns_enabled => {
+                tracing::debug!(task = %task_id, "忽略客户端 DDNS 更新回执，任务统一由服务端更新");
             }
             Request::DeviceLogs {
                 batch_id,
@@ -272,66 +249,10 @@ impl<'a> RuntimeControl<'a> {
                 },
                 interval_secs: row.task.interval_secs,
                 sequence: row.state.last_sequence.saturating_add(1),
-                client_provider: client_provider(state, &row).await?,
+                // 客户端只负责探测公网地址，DNS 凭据和更新操作始终保留在服务端。
+                client_provider: None,
             });
         }
         Ok(assignments)
     }
-}
-
-/// 为客户端自助更新组装短时凭据。服务端托管任务不会把凭据下发到设备。
-async fn client_provider(state: &State, row: &DdnsTaskRow) -> Result<Option<ClientProvider>> {
-    if matches!(row.task.mode, tunnel_ddns::DdnsMode::ServerManaged) {
-        return Ok(None);
-    }
-    let Some(credential_id) = row.task.credential_id.as_deref() else {
-        return Ok(None);
-    };
-    let Some(cipher) = state.domain_key_cipher.as_ref() else {
-        return Ok(None);
-    };
-    let Some(credential) = state
-        .db
-        .ddns_credential(row.task.owner.as_str(), credential_id)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let credentials = match cipher.open_ddns_credentials(
-        &row.task.owner,
-        &credential.credential_id,
-        &credential.sealed,
-    ) {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::debug!(task = %row.task.id, %error, "客户端 DDNS 凭据解密失败");
-            return Ok(None);
-        }
-    };
-    let takeover = matches!(row.task.mode, tunnel_ddns::DdnsMode::ClientManaged)
-        || (row.task.client_fallback && client_takeover(&row.state));
-    Ok(Some(ClientProvider {
-        kind: credential.provider,
-        credentials: credentials.as_str().to_owned(),
-        zone: row.task.zone.clone(),
-        record_name: row.task.record_name.clone(),
-        ttl: row.task.ttl,
-        owner_marker: format!("xigexb-tunnel:{}", row.task.id),
-        takeover,
-        record_id: row.state.last_provider_record_id.clone(),
-        last_written: row.state.last_written,
-    }))
-}
-
-fn client_takeover(state: &tunnel_ddns::DdnsTaskState) -> bool {
-    if state.state == tunnel_ddns::DdnsState::Conflict {
-        return true;
-    }
-    state.state == tunnel_ddns::DdnsState::Backoff
-        && state
-            .failure_code
-            .as_deref()
-            .and_then(|value| value.strip_prefix("retry:"))
-            .and_then(|value| value.parse::<u16>().ok())
-            .is_some_and(|attempt| attempt >= 3)
 }

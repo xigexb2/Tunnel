@@ -5,7 +5,7 @@ import { ApiError, type Client } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import {
   createDdnsTask, listDdnsCredentials, listDdnsTasks, removeDdnsCredential, removeDdnsTask, saveDdnsCredential,
-  manualDdnsRecord, type DdnsAddressFamily, type DdnsCredential, type DdnsMode, type DdnsProvider,
+  manualDdnsRecord, type DdnsAddressFamily, type DdnsCredential, type DdnsProvider,
   type DdnsRecordType, type DdnsTask, type DdnsTaskInput,
 } from './ddns-api'
 import { ddnsCredentialFields, ddnsCredentialHelp } from './ddns-credential-fields'
@@ -20,10 +20,6 @@ const providers: Array<{ value: DdnsProvider; label: string }> = [
   { value: 'porkbun', label: 'Porkbun' }, { value: 'vercel', label: 'Vercel' },
   { value: 'netlify', label: 'Netlify' }, { value: 'gandiv5', label: 'Gandi LiveDNS' },
   { value: 'custom_webhook', label: '自定义 Webhook' },
-]
-const modes: Array<{ value: DdnsMode; label: string }> = [
-  { value: 'server_managed', label: '服务端托管' }, { value: 'client_managed', label: '客户端托管' },
-  { value: 'hybrid', label: '混合托管' },
 ]
 const families: Array<{ value: DdnsAddressFamily; label: string }> = [
   { value: 'ipv4', label: 'IPv4' }, { value: 'ipv6', label: 'IPv6' },
@@ -53,7 +49,19 @@ const taskForm = reactive<DdnsTaskInput>({
   zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300,
   min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120,
 })
-const probeText = ref('https://api.ipify.org')
+/** 服务端按顺序尝试的公网探测入口，覆盖纯文本、JSON 和带说明文字的响应。 */
+const defaultProbeUrls = [
+  'https://api.ipify.org',
+  'https://api64.ipify.org',
+  'https://ifconfig.me/ip',
+  'https://icanhazip.com',
+  'https://ipinfo.io/json',
+  'https://api.ip.sb/ip',
+  'https://ping0.cc/geo',
+  'https://ipleak.net/json',
+  'https://myip.ipip.net',
+]
+const probeText = ref(defaultProbeUrls.join('\n'))
 const credentialId = ref('')
 const credentialProvider = ref<DdnsProvider>('cloudflare')
 const credentialValues = reactive<Record<string, string>>({})
@@ -85,11 +93,9 @@ watch(() => taskForm.record_kind, recordKind => {
   if (recordKind === 'A') taskForm.record_type = 'ipv4'
   if (recordKind === 'AAAA') taskForm.record_type = 'ipv6'
   if (recordKind !== 'A' && recordKind !== 'AAAA') {
-    taskForm.mode = 'server_managed'
-    taskForm.client_fallback = false
     probeText.value = ''
   } else if (!probeText.value) {
-    probeText.value = 'https://api.ipify.org'
+    probeText.value = defaultProbeUrls.join('\n')
   }
 })
 watch(credentialProvider, clearCredentialValues)
@@ -101,8 +107,8 @@ function clearCredentialValues() {
 
 function openTask() {
   taskError.value = ''
-  Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, client_fallback: false, ttl: 120 })
-  probeText.value = 'https://api.ipify.org'; taskDrawer.value = true
+  Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120 })
+  probeText.value = defaultProbeUrls.join('\n'); taskDrawer.value = true
 }
 function openCredential() {
   credentialError.value = ''; credentialId.value = ''; credentialProvider.value = 'cloudflare'; clearCredentialValues(); credentialDrawer.value = true
@@ -131,11 +137,17 @@ async function saveTask() {
   const isAddressRecord = taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'
   const probeUrls = isAddressRecord ? probeText.value.split(/[\s,，]+/u).map(item => item.trim()).filter(Boolean) : []
   if (isAddressRecord && !probeUrls.length) { taskError.value = '至少填写一个 HTTPS 探测地址'; return }
-  if (taskForm.mode === 'hybrid') taskForm.client_fallback = true
-  if (taskForm.mode === 'server_managed') taskForm.client_fallback = false
   saving.value = true
   try {
-    const input: DdnsTaskInput = { ...taskForm, name: taskForm.name.trim(), zone: taskForm.zone.trim(), record_name: taskForm.record_name.trim(), probe_urls: probeUrls }
+    const input: DdnsTaskInput = {
+      ...taskForm,
+      mode: 'server_managed',
+      client_fallback: false,
+      name: taskForm.name.trim(),
+      zone: taskForm.zone.trim(),
+      record_name: taskForm.record_name.trim(),
+      probe_urls: probeUrls,
+    }
     await createDdnsTask(input); taskDrawer.value = false; message.success('DDNS 任务已创建'); await load()
   } catch (reason) { taskError.value = errorText(reason, 'DDNS 任务保存失败') } finally { saving.value = false }
 }
@@ -167,7 +179,6 @@ function removeTask(row: DdnsTask) {
   Modal.confirm({ title: `删除 DDNS 任务“${row.name}”？`, content: '删除后服务端将停止调度该任务。', okText: '删除', cancelText: '取消', okType: 'danger', centered: true,
     onOk: async () => { saving.value = true; try { await removeDdnsTask(row.id); message.success('DDNS 任务已删除'); await load() } catch (reason) { error.value = errorText(reason, 'DDNS 任务删除失败') } finally { saving.value = false } } })
 }
-function modeLabel(mode: DdnsMode) { return modes.find(item => item.value === mode)?.label ?? mode }
 function providerLabel(provider: DdnsProvider) { return providers.find(item => item.value === provider)?.label ?? '未知服务商' }
 function clientLabel(id: string) { return props.devices.find(item => item.id === id)?.label ?? id }
 function recordLabel(row: DdnsTask) {
@@ -191,7 +202,6 @@ void load()
           <vxe-column title="任务名称" field="name" min-width="180" class-name="wrap-table-cell" />
           <vxe-column title="客户端" min-width="150"><template #default="{ row }">{{ clientLabel(row.client_id) }}</template></vxe-column>
           <vxe-column title="记录" min-width="220"><template #default="{ row }">{{ recordLabel(row) }}（{{ row.record_kind ?? row.record_type.toUpperCase() }}）</template></vxe-column>
-          <vxe-column title="托管模式" width="120"><template #default="{ row }">{{ modeLabel(row.mode) }}</template></vxe-column>
           <vxe-column title="服务商" width="140"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
           <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
           <vxe-column v-if="canConfigure" title="操作" width="160"><template #default="{ row }"><a-button type="link" size="small" :disabled="saving" @click="openManual(row)">手动更新</a-button><a-button danger type="link" size="small" :disabled="saving" @click="removeTask(row)">删除</a-button></template></vxe-column>
@@ -212,7 +222,6 @@ void load()
         <div class="ddns-grid">
           <a-form-item label="任务名称" required><a-input v-model:value="taskForm.name" maxlength="120" placeholder="例如 家庭公网 IPv4" /></a-form-item>
           <a-form-item label="客户端" required><a-select v-model:value="taskForm.client_id" :options="clientOptions" show-search option-filter-prop="label" placeholder="选择原生客户端" /></a-form-item>
-          <a-form-item label="托管模式" required><a-select v-model:value="taskForm.mode" :options="modes" /></a-form-item>
           <a-form-item label="记录类型" required><a-select v-model:value="taskForm.record_kind" :options="recordKinds" /></a-form-item>
           <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="地址类型" required><a-select v-model:value="taskForm.record_type" :options="families" /></a-form-item>
           <a-form-item label="DNS 服务商" required><a-select v-model:value="taskForm.provider" :options="providers" /></a-form-item>
@@ -224,9 +233,8 @@ void load()
           <a-form-item label="确认采样次数"><a-input-number v-model:value="taskForm.confirm_samples" :min="1" :max="10" /></a-form-item>
           <a-form-item label="DNS TTL（秒）"><a-input-number v-model:value="taskForm.ttl" :min="30" :max="86400" /></a-form-item>
         </div>
-        <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="HTTPS 公网探测地址" extra="多个地址使用换行、空格或逗号分隔，至少一个。"><a-textarea v-model:value="probeText" :rows="3" placeholder="https://api.ipify.org" /></a-form-item>
+        <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="HTTPS 公网探测地址" extra="服务端统一探测并更新 DNS。支持纯文本 IP、JSON 的 address 或 ip 字段，以及带说明文字的 IP。多个地址使用换行、空格或逗号分隔，按顺序作为备用地址。"><a-textarea v-model:value="probeText" :rows="9" placeholder="https://api.ipify.org" /></a-form-item>
         <a-checkbox v-model:checked="taskForm.enabled">启用任务</a-checkbox>
-        <a-checkbox v-model:checked="taskForm.client_fallback" :disabled="taskForm.mode !== 'client_managed' && taskForm.mode !== 'hybrid'">允许客户端灾备</a-checkbox>
         <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存任务</a-button></div>
       </a-form>
     </BusinessDrawer>

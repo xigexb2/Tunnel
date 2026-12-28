@@ -17,7 +17,7 @@ pub struct ProbePlan {
 impl ProbePlan {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            !self.urls.is_empty() && self.urls.len() <= 8,
+            !self.urls.is_empty() && self.urls.len() <= 9,
             "DDNS 探测源数量无效"
         );
         ensure!(

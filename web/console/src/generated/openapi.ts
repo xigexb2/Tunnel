@@ -170,7 +170,9 @@ export type CredentialEnvelope = {
 
 export type DdnsAddressFamily = ("ipv4" | "ipv6")
 
-export type DdnsMode = ("server_managed" | "client_managed" | "hybrid")
+export type DdnsMode = ("server_managed")
+
+export type DdnsRecordType = ("A" | "AAAA" | "TXT" | "CNAME" | "MX" | "SRV" | "CAA" | "NS" | "PTR")
 
 export type DdnsObservation = {
   client_id: string;   config_revision: number
@@ -180,24 +182,24 @@ export type DdnsObservation = {
 }
 
 export type DdnsTask = {
-  client_fallback: boolean;   client_id: string
-  confirm_samples: number;   credential_id: (string | null)
-  enabled: boolean;   id: string
-  interval_secs: number;   min_change_interval_secs: number
-  mode: DdnsMode;   name: string
-  owner: string;   probe_urls: Array<string>
-  provider: string;   record_name: string
+  client_id: string;   confirm_samples: number
+  credential_id: (string | null);   enabled: boolean
+  id: string;   interval_secs: number
+  min_change_interval_secs: number;   mode: DdnsMode
+  name: string;   owner: string
+  probe_urls: Array<string>;   provider: string
+  record_kind: DdnsRecordType;   record_name: string
   record_type: DdnsAddressFamily;   revision: Decimal
   ttl: number;   zone: string
 }
 
 export type DdnsTaskInput = {
-  client_fallback?: boolean;   client_id: string
-  confirm_samples?: number;   credential_id: string
-  enabled?: boolean;   interval_secs?: number
-  min_change_interval_secs?: number;   mode: DdnsMode
-  name: string;   probe_urls: Array<string>
-  provider: string;   record_name: string
+  client_id: string;   confirm_samples?: number
+  credential_id: string;   enabled?: boolean
+  interval_secs?: number;   min_change_interval_secs?: number
+  mode?: DdnsMode;   name: string
+  probe_urls?: Array<string>;   provider: string
+  record_kind: DdnsRecordType;   record_name: string
   record_type: DdnsAddressFamily;   ttl?: number
   zone: string
 }

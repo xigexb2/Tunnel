@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 pub(super) fn schemas(schemas: &mut Value) {
     schemas["DdnsMode"] = json!({
         "type":"string",
-        "enum":["server_managed","client_managed","hybrid"]
+        "enum":["server_managed"]
     });
     schemas["DdnsAddressFamily"] = json!({
         "type":"string",
@@ -21,13 +21,12 @@ pub(super) fn schemas(schemas: &mut Value) {
         "type":"array",
         "items":{"type":"string","format":"uri","pattern":"^https://"},
         "minItems":0,
-        "maxItems":8
+        "maxItems":9
     });
     schemas["DdnsTaskInput"] = object(
         &[
             "client_id",
             "name",
-            "mode",
             "provider",
             "credential_id",
             "zone",
@@ -50,7 +49,6 @@ pub(super) fn schemas(schemas: &mut Value) {
             "min_change_interval_secs":{"type":"integer"},
             "confirm_samples":{"type":"integer"},
             "probe_urls":probe_urls,
-            "client_fallback":{"type":"boolean"},
             "ttl":{"type":"integer"}
         }),
     );
@@ -73,7 +71,6 @@ pub(super) fn schemas(schemas: &mut Value) {
             "confirm_samples",
             "revision",
             "probe_urls",
-            "client_fallback",
             "ttl",
         ],
         json!({
@@ -94,7 +91,6 @@ pub(super) fn schemas(schemas: &mut Value) {
             "confirm_samples":{"type":"integer"},
             "revision":reference("Decimal"),
             "probe_urls":probe_urls,
-            "client_fallback":{"type":"boolean"},
             "ttl":{"type":"integer"}
         }),
     );
