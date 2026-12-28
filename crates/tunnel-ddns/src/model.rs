@@ -61,8 +61,8 @@ pub struct DdnsTask {
     /// 服务端下发给客户端的 HTTPS 探测地址，首项通常是 Tunnel 自身回显端点。
     #[serde(default)]
     pub probe_urls: Vec<String>,
-    /// 失败时是否允许客户端直连 DNS 服务商，默认关闭避免双写。
-    #[serde(default)]
+    /// 兼容旧配置字段。当前 DDNS 统一由服务端更新，该字段必须为 false。
+    #[serde(default, skip_serializing)]
     pub client_fallback: bool,
     #[serde(default = "default_ttl")]
     pub ttl: u32,
@@ -75,7 +75,6 @@ struct DdnsTaskWire {
     owner: String,
     client_id: Uuid,
     name: String,
-    mode: DdnsMode,
     provider: String,
     #[serde(default)]
     credential_id: Option<String>,
@@ -91,8 +90,6 @@ struct DdnsTaskWire {
     revision: i64,
     #[serde(default)]
     probe_urls: Vec<String>,
-    #[serde(default)]
-    client_fallback: bool,
     #[serde(default = "default_ttl")]
     ttl: u32,
 }
@@ -111,7 +108,8 @@ impl<'de> Deserialize<'de> for DdnsTask {
             owner: task.owner,
             client_id: task.client_id,
             name: task.name,
-            mode: task.mode,
+            // 兼容旧数据库中的客户端或混合配置，读取后统一归一为服务端托管。
+            mode: DdnsMode::ServerManaged,
             provider: task.provider,
             credential_id: task.credential_id,
             zone: task.zone,
@@ -124,7 +122,7 @@ impl<'de> Deserialize<'de> for DdnsTask {
             confirm_samples: task.confirm_samples,
             revision: task.revision,
             probe_urls: task.probe_urls,
-            client_fallback: task.client_fallback,
+            client_fallback: false,
             ttl: task.ttl,
         })
     }
@@ -182,7 +180,7 @@ impl DdnsTask {
         ensure!(self.revision >= 0, "DDNS 版本无效");
         if self.record_kind.is_address_record() {
             ensure!(
-                !self.probe_urls.is_empty() && self.probe_urls.len() <= 8,
+                !self.probe_urls.is_empty() && self.probe_urls.len() <= 9,
                 "DDNS 探测地址无效"
             );
             for url in &self.probe_urls {
@@ -191,9 +189,9 @@ impl DdnsTask {
         } else {
             ensure!(
                 self.mode == DdnsMode::ServerManaged,
-                "文本记录只支持服务端托管"
+                "DDNS 仅支持服务端托管"
             );
-            ensure!(!self.client_fallback, "文本记录不能启用客户端灾备");
+            ensure!(!self.client_fallback, "DDNS 仅支持服务端更新");
             ensure!(self.probe_urls.is_empty(), "文本记录不需要公网探测地址");
         }
         ensure!((30..=86_400).contains(&self.ttl), "DDNS TTL 无效");
@@ -209,12 +207,11 @@ impl DdnsTask {
                 "AAAA 记录必须使用 IPv6"
             );
         }
-        if self.mode == DdnsMode::ServerManaged {
-            ensure!(!self.client_fallback, "服务端托管模式不能开启客户端灾备");
-        }
-        if self.mode == DdnsMode::Hybrid {
-            ensure!(self.client_fallback, "混合托管模式必须开启客户端灾备");
-        }
+        ensure!(
+            self.mode == DdnsMode::ServerManaged,
+            "DDNS 仅支持服务端托管"
+        );
+        ensure!(!self.client_fallback, "DDNS 仅支持服务端更新");
         Ok(())
     }
 }

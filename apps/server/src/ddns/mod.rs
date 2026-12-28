@@ -12,9 +12,7 @@ mod providers_public;
 use anyhow::{Context, Result};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{MissedTickBehavior, interval};
-use tunnel_ddns::{
-    DdnsMode, DdnsProviderKind, DdnsRecordValue, RetryClass, RetryPolicy, apply_update,
-};
+use tunnel_ddns::{DdnsProviderKind, DdnsRecordValue, RetryClass, RetryPolicy, apply_update};
 use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 
@@ -36,13 +34,7 @@ pub(crate) async fn run(state: Arc<State>, cipher: Arc<DeviceKeyCipher>) {
             }
         };
         for row in rows {
-            if !row.task.enabled || matches!(row.task.mode, DdnsMode::ClientManaged) {
-                continue;
-            }
-            if row.task.mode == DdnsMode::Hybrid
-                && row.task.client_fallback
-                && client_takeover(&row.state)
-            {
+            if !row.task.enabled {
                 continue;
             }
             if !matches!(
@@ -155,19 +147,6 @@ async fn update_one(
         .update_ddns_state(&task.owner, task.id, &next, now)
         .await?;
     Ok(())
-}
-
-fn client_takeover(state: &tunnel_ddns::DdnsTaskState) -> bool {
-    if state.state == tunnel_ddns::DdnsState::Conflict {
-        return true;
-    }
-    state.state == tunnel_ddns::DdnsState::Backoff
-        && state
-            .failure_code
-            .as_deref()
-            .and_then(|value| value.strip_prefix("retry:"))
-            .and_then(|value| value.parse::<u16>().ok())
-            .is_some_and(|attempt| attempt >= 3)
 }
 
 fn classify(error: &anyhow::Error) -> RetryClass {
