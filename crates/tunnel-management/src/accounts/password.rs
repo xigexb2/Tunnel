@@ -2,10 +2,7 @@
 
 use crate::{ApiError, credential_input::Password, failure};
 use anyhow::Result;
-use argon2::{
-    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
-    password_hash::{Salt, SaltString, rand_core::OsRng},
-};
+use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use tunnel_storage::Account;
 
 const MEMORY_KIB: u32 = 128 * 1024;
@@ -25,12 +22,12 @@ pub fn hash(value: &str) -> Result<String> {
 
 fn hash_verified(value: &str) -> Result<String> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, PARAMS)
-        .hash_password(value.as_bytes(), &SaltString::generate(&mut OsRng))
+        .hash_password(value.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-fn current_hash(hash: &str) -> Option<PasswordHash<'_>> {
+fn current_hash(hash: &str) -> Option<PasswordHash> {
     let hash = PasswordHash::new(hash).ok()?;
     (hash.algorithm == Algorithm::Argon2id.ident()
         && hash.version == Some(Version::V0x13.into())
@@ -38,15 +35,18 @@ fn current_hash(hash: &str) -> Option<PasswordHash<'_>> {
         && hash.params.get_decimal("m") == Some(MEMORY_KIB)
         && hash.params.get_decimal("t") == Some(ITERATIONS)
         && hash.params.get_decimal("p") == Some(LANES)
-        && hash.salt.is_some_and(|salt| {
-            salt.decode_b64(&mut [0; Salt::MAX_LENGTH])
-                .is_ok_and(|bytes| bytes.len() >= MIN_SALT_BYTES)
-        })
-        && hash.hash.is_some_and(|output| output.len() == OUTPUT_BYTES))
+        && hash
+            .salt
+            .as_ref()
+            .is_some_and(|salt| salt.len() >= MIN_SALT_BYTES)
+        && hash
+            .hash
+            .as_ref()
+            .is_some_and(|output| output.len() == OUTPUT_BYTES))
     .then_some(hash)
 }
 
-fn verify_current(hash: &PasswordHash<'_>, supplied: &str) -> bool {
+fn verify_current(hash: &PasswordHash, supplied: &str) -> bool {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, PARAMS)
         .verify_password(supplied.as_bytes(), hash)
         .is_ok()

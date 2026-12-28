@@ -8,11 +8,11 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-maxminddb = "0.33"
+maxminddb = "0.34.1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-url = "2"
+url = "2.5.9"
 uuid.workspace = true

@@ -11,4 +11,4 @@ anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_yaml_ng = "0.10.0"
-toml = { version = "0.8.23", default-features = false, features = ["parse"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

@@ -3,7 +3,7 @@
 use super::dns::{DnsFuture, DnsProvider, TxtLease};
 use anyhow::{Context, Result, anyhow, ensure};
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Client, Method, Request};
 use sha2::{Digest, Sha256};

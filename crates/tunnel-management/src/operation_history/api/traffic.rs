@@ -166,7 +166,7 @@ impl ReportSelection {
         if let Some(pattern) = &self.keyword_pattern {
             context.update(pattern);
         }
-        format!("{:x}", context.finalize())
+        data_encoding::HEXLOWER.encode(&context.finalize())
     }
 
     fn cursor(&self, row: &ReportRow) -> String {

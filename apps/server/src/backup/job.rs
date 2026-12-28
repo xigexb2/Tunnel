@@ -229,7 +229,7 @@ impl Backup {
                 }
             }
         }
-        Ok(format!("{:x}", fingerprint.finalize()))
+        Ok(data_encoding::HEXLOWER.encode(&fingerprint.finalize()))
     }
 
     fn stage(&self, id: Uuid) -> PathBuf {

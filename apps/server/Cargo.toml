@@ -12,42 +12,46 @@ instant-acme.workspace = true
 aws-lc-rs.workspace = true
 axum = { workspace = true, features = ["http2"] }
 base64.workspace = true
-bytes = "1"
-cap-fs-ext = "3.4.5"
-cap-std = "3.4.5"
-chrono = "0.4"
-chrono-tz = "0.10"
+bytes = "1.12.2"
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
+chrono = "0.4.46"
+chrono-tz = "0.10.4"
 clap.workspace = true
-flate2 = "1"
+data-encoding.workspace = true
+flate2 = "1.2.0"
 futures-util.workspace = true
 hmac.workspace = true
-http = "1"
+http = "1.6.0"
 http-body-util = "0.1.5"
-httparse = "1"
-hyper = { version = "1.13.0", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1.21", features = ["server-auto", "tokio"] }
-kcp = "0.5.3"
-md-5 = "0.10"
-object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+httparse = "1.10.1"
+hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["server-auto", "tokio"] }
+kcp = "0.6.0"
+md-5 = "0.11.0"
+object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 percent-encoding.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
-reed-solomon-erasure = "6"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "socks"] }
+reed-solomon-erasure = "6.0.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "query", "socks"] }
 x509-parser.workspace = true
-russh = { version = "0.65.4", default-features = false, features = ["ring"] }
+russh = { version = "0.67.1", default-features = false, features = [
+    "ring", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh",
+    "kex-mlkem", "kex-mlkem-nistp", "key-ecdsa", "key-encryption", "hash-sha1",
+] }
 rustls = { workspace = true, features = ["tls12"] }
 rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-snap = "1"
+snap = "1.1.2"
 tokio = { workspace = true, features = ["process"] }
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
-tokio-util = { version = "0.7", features = ["codec", "compat", "io-util", "rt"] }
-tar = "0.4"
-tower = { version = "0.5", features = ["util"] }
+tokio-util = { version = "0.7.20", features = ["codec", "compat", "io-util", "rt"] }
+tar = "0.4.47"
+tower = { version = "0.5.3", features = ["util"] }
 tracing.workspace = true
 tunnel-config = { path = "../../crates/tunnel-config" }
 tunnel-ddns = { path = "../../crates/tunnel-ddns" }
@@ -66,14 +70,14 @@ tunnel-storage-mysql = { path = "../../crates/tunnel-storage-mysql" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }
 tunnel-frp = { path = "../../crates/tunnel-frp" }
 tunnel-waf = { path = "../../crates/tunnel-waf" }
-url = "2"
-webpki-roots = "1"
+url = "2.5.9"
+webpki-roots = "1.0.12"
 uuid.workspace = true
-yamux = "=0.13.10"
-zeroize = { version = "1", features = ["serde"] }
+yamux = "=0.14.1"
+zeroize = { version = "1.9.2", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = "0.2.192"
 
 [build-dependencies]
 base64.workspace = true

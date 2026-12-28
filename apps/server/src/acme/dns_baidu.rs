@@ -2,7 +2,7 @@
 
 use super::dns::{DnsFuture, DnsProvider, TxtLease};
 use anyhow::{Context, Result, anyhow, ensure};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

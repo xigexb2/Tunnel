@@ -74,7 +74,7 @@ pub fn auth_key(token: &str, timestamp: i64) -> String {
     let mut digest = Md5::new();
     digest.update(token.as_bytes());
     digest.update(timestamp.to_string().as_bytes());
-    format!("{:x}", digest.finalize())
+    data_encoding::HEXLOWER.encode(&digest.finalize())
 }
 
 /// 以恒定时间比较指定时间的 FRP 认证字段

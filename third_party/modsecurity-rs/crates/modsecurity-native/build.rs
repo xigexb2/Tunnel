@@ -10,7 +10,8 @@ const LIBXML2_MINIMUM: &str = "2.14";
 fn main() {
     // Windows 构建不假定存在未随工程分发的 xml2.lib。调用方会使用
     // 上游已经提供的无 libxml2 实现，Linux 和 macOS 继续链接系统库。
-    if std::env::var_os("CARGO_FEATURE_LIBXML2").is_some() && !cfg!(windows) {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo 未提供目标操作系统");
+    if std::env::var_os("CARGO_FEATURE_LIBXML2").is_some() && target_os != "windows" {
         check_libxml2();
         println!("cargo:rustc-link-lib=xml2");
     }

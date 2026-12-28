@@ -5,21 +5,15 @@ use sysinfo::{MemoryRefreshKind, System};
 use tunnel_protocol::device_resources::{Deployment, Report, Scope};
 
 pub(super) struct Sampler {
-    host: System,
-    ready_at: Instant,
+    host: Option<System>,
     #[cfg(target_os = "linux")]
     group: super::cgroup::Sampler,
 }
 
 impl Sampler {
     pub(super) fn warm() -> Self {
-        let mut host = System::new();
-        host.refresh_cpu_usage();
         Self {
-            host,
-            ready_at: Instant::now()
-                + sysinfo::MINIMUM_CPU_UPDATE_INTERVAL
-                + Duration::from_millis(10),
+            host: None,
             #[cfg(target_os = "linux")]
             group: super::cgroup::Sampler::warm(),
         }
@@ -27,19 +21,37 @@ impl Sampler {
 
     pub(super) fn report(&mut self) -> Report {
         // 首次 CPU 差分的等待期用于采集内存和磁盘，后续直接复用上次计数器。
-        let (disk_used_bytes, disk_total_bytes) = disk_usage().unzip();
-        self.host
-            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-        if let Some(delay) = self.ready_at.checked_duration_since(Instant::now()) {
-            std::thread::sleep(delay);
+        let mut ready_at = None;
+        if self.host.is_none()
+            && let Ok(mut system) = System::new()
+        {
+            system.refresh_cpu_usage();
+            ready_at = Some(
+                Instant::now() + sysinfo::MINIMUM_CPU_UPDATE_INTERVAL + Duration::from_millis(10),
+            );
+            self.host = Some(system);
         }
-        self.host.refresh_cpu_usage();
-        let count = self.host.cpus().len();
-        let cores = (1..=65536).contains(&count).then_some(count as f32);
-        let cpu = self.host.global_cpu_usage();
-        let total = self.host.total_memory();
-        let used = self.host.used_memory();
-        let memory = (total != 0 && used <= total).then_some((used, total));
+        let (disk_used_bytes, disk_total_bytes) = disk_usage().unzip();
+        // 主机采样不可用时仍保留独立采集的磁盘和资源组指标。
+        let mut cores = None;
+        let mut cpu_percent = None;
+        let mut memory = None;
+        if let Some(system) = &mut self.host {
+            system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+            if let Some(delay) =
+                ready_at.and_then(|time| time.checked_duration_since(Instant::now()))
+            {
+                std::thread::sleep(delay);
+            }
+            system.refresh_cpu_usage();
+            let count = system.cpus().len();
+            cores = (1..=65536).contains(&count).then_some(count as f32);
+            let cpu = system.global_cpu_usage();
+            cpu_percent = (cores.is_some() && cpu.is_finite()).then(|| cpu.clamp(0.0, 100.0));
+            let total = system.total_memory();
+            let used = system.used_memory();
+            memory = (total != 0 && used <= total).then_some((used, total));
+        }
         let (memory_used_bytes, memory_total_bytes) = memory.unzip();
         let report = Report {
             deployment: Deployment::Native,
@@ -53,7 +65,7 @@ impl Sampler {
             } else {
                 Scope::Unknown
             },
-            cpu_percent: (cores.is_some() && cpu.is_finite()).then(|| cpu.clamp(0.0, 100.0)),
+            cpu_percent,
             cpu_cores: cores,
             memory_used_bytes,
             memory_total_bytes,
@@ -79,9 +91,9 @@ fn disk_usage() -> Option<(u64, u64)> {
 fn disk_usage() -> Option<(u64, u64)> {
     use sysinfo::{DiskRefreshKind, Disks};
     let cwd = std::env::current_dir().ok()?;
-    let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage());
+    let disks =
+        Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage()).ok()?;
     let disk = disks
-        .list()
         .iter()
         .filter(|disk| cwd.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len())?;

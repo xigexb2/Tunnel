@@ -33,7 +33,7 @@ impl RustAcme {
         eab: Option<&tunnel_management::acme::AcmeEab>,
         proxy_id: Option<uuid::Uuid>,
     ) -> Result<Account, IssueError> {
-        let id = format!("{:x}", sha2::Sha256::digest(directory.as_bytes()));
+        let id = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(directory.as_bytes()));
         let path = self.state_dir.join(format!("account-{id}.json"));
         let proxy = self.proxy(proxy_id).await?;
         let http = AcmeHttpClient::new(proxy).map_err(|_| IssueError::Unavailable)?;

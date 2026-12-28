@@ -80,7 +80,7 @@ pub fn issue(
 
 /// 返回握手及设备登记共用的 SHA-256 叶证书指纹，使用小写十六进制编码。
 pub fn fingerprint(leaf: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(leaf))
+    data_encoding::HEXLOWER.encode(&Sha256::digest(leaf))
 }
 
 /// 复核客户端证书链、有效期、认证用途及私钥归属，返回可绑定到实例的指纹。
