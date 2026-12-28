@@ -1,22 +1,27 @@
+ARG CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0@sha256:ec8cada8e139959dddd6ac808831bcf7f0df260a7a3aaa4c2bd65f3beafcb57c
+ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1@sha256:3d20e961fd34a90d6f3411cde9ccf00666e495460098f401d93bfddfa09cc01d
+ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4@sha256:7d31f226462db02209534b92c1fe2eb4ddd32de56868a4a515da1f64d9fa7ca6
+ARG ALPINE_IMAGE=mirrors.sweetsbyte.com/docker/library/alpine:3.25.1
+ARG BUSYBOX_IMAGE=mirrors.sweetsbyte.com/docker/library/busybox:1.37.0
 
-ARG CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
-
-FROM ${CONSOLE_BUILDER_IMAGE} AS web
+# 管理台只输出静态资源，多个目标架构共用原生构建结果。
+FROM --platform=$BUILDPLATFORM ${CONSOLE_BUILDER_IMAGE} AS web
+ARG BUILDPLATFORM
+ARG CONSOLE_BUILDER_IMAGE
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
 WORKDIR /build
 COPY web/console/package.json web/console/pnpm-lock.yaml web/console/pnpm-workspace.yaml ./
-RUN --mount=type=cache,id=tunnel-pnpm-store,target=/pnpm/store \
+RUN --mount=type=cache,id=tunnel-console-pnpm-store-${BUILDPLATFORM}-${CONSOLE_BUILDER_IMAGE},target=/pnpm/store \
     pnpm config set registry "${NPM_REGISTRY}" && \
-    pnpm config set store-dir /pnpm/store && \
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --store-dir /pnpm/store
 COPY web/console/ ./
 RUN pnpm build
 
+# 用完整镜像引用隔离工具链版本。对同一目标的编译和复制加锁，避免并行构建串用产物。
 FROM ${SERVER_BUILDER_IMAGE} AS server-build
 ARG TARGETPLATFORM
+ARG SERVER_BUILDER_IMAGE
 WORKDIR /build
 COPY rust-toolchain.toml ./
 COPY Cargo.toml Cargo.lock ./
@@ -25,14 +30,15 @@ COPY crates/ crates/
 COPY third_party/h3/ third_party/h3/
 COPY third_party/modsecurity-rs/ third_party/modsecurity-rs/
 COPY --from=web /build/dist-embed/console.json ./web/console/dist-embed/console.json
-RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry \
-    --mount=type=cache,id=tunnel-server-cargo-git-${TARGETPLATFORM},target=/usr/local/cargo/git \
-    --mount=type=cache,id=tunnel-server-target-${TARGETPLATFORM},target=/build/target \
+RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=tunnel-server-cargo-git-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=tunnel-server-target-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/build/target,sharing=locked \
     cargo build --profile container --locked --package server && \
     install -Dm0755 target/container/server /out/server
 
 FROM ${CLIENT_BUILDER_IMAGE} AS client-build
 ARG TARGETPLATFORM
+ARG CLIENT_BUILDER_IMAGE
 WORKDIR /build
 COPY rust-toolchain.toml ./
 COPY Cargo.toml Cargo.lock ./
@@ -40,13 +46,13 @@ COPY apps/ apps/
 COPY crates/ crates/
 COPY third_party/h3/ third_party/h3/
 COPY third_party/modsecurity-rs/ third_party/modsecurity-rs/
-RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry \
-    --mount=type=cache,id=tunnel-client-cargo-git-${TARGETPLATFORM},target=/usr/local/cargo/git \
-    --mount=type=cache,id=tunnel-client-target-${TARGETPLATFORM},target=/build/target \
+RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=tunnel-client-cargo-git-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=tunnel-client-target-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/build/target,sharing=locked \
     cargo build --profile container --locked --package client && \
     install -Dm0755 target/container/client /out/client
 
-FROM --platform=$BUILDPLATFORM busybox:1.37.0 AS runtime-dirs
+FROM --platform=$BUILDPLATFORM ${BUSYBOX_IMAGE} AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
     install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/logs
 
@@ -55,11 +61,14 @@ COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001
 
-FROM alpine:3.23 AS server
+FROM ${ALPINE_IMAGE} AS server
 RUN apk add --no-cache sqlite postgresql18-client mariadb-client mariadb-connector-c && \
     install -d -m 0700 -o 10001 -g 10001 /app/backups
 # 预置服务端 WAF 使用的固定版本动态库，兼容外部构建的动态二进制。
 COPY --from=server-build /opt/libxml2-shared/lib/libxml2.so* /usr/lib/
+# 按最终镜像的动态库环境检查备份与恢复工具。
+RUN test -s /usr/lib/libxml2.so && sqlite3 --version && pg_dump --version && psql --version && \
+    mariadb-dump --no-defaults --version && mariadb --no-defaults --version
 COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001

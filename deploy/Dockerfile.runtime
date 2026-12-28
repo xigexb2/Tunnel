@@ -1,9 +1,10 @@
-
-ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
+ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4@sha256:7d31f226462db02209534b92c1fe2eb4ddd32de56868a4a515da1f64d9fa7ca6
+ARG ALPINE_IMAGE=mirrors.sweetsbyte.com/docker/library/alpine:3.25.1
+ARG BUSYBOX_IMAGE=mirrors.sweetsbyte.com/docker/library/busybox:1.37.0
 
 FROM ${SERVER_BUILDER_IMAGE} AS server-builder
 
-FROM --platform=$BUILDPLATFORM busybox:1.37.0 AS runtime-dirs
+FROM --platform=$BUILDPLATFORM ${BUSYBOX_IMAGE} AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
     install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/logs
 
@@ -12,11 +13,14 @@ COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001
 
-FROM alpine:3.23 AS server
+FROM ${ALPINE_IMAGE} AS server
 RUN apk add --no-cache sqlite postgresql18-client mariadb-client mariadb-connector-c && \
     install -d -m 0700 -o 10001 -g 10001 /app/backups
 # 预置服务端 WAF 使用的固定版本动态库，兼容外部构建的动态二进制。
 COPY --from=server-builder /opt/libxml2-shared/lib/libxml2.so* /usr/lib/
+# 按最终镜像的动态库环境检查备份与恢复工具。
+RUN test -s /usr/lib/libxml2.so && sqlite3 --version && pg_dump --version && psql --version && \
+    mariadb-dump --no-defaults --version && mariadb --no-defaults --version
 COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001
