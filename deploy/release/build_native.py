@@ -4,10 +4,8 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -15,12 +13,16 @@ from pathlib import Path
 from typing import Iterator
 
 if __package__:
-    from . import package
-    from .builder_targets import console_builder, native_builder
+    from . import container_runner, package, packager
+    from .builder_targets import MACOS_SDK_ROOT, console_builder, native_builder, network_options
+    from .container_runner import mount as _mount
     from .release_checks import MACHINES, native_roles
 else:
+    import container_runner
     import package
-    from builder_targets import console_builder, native_builder
+    import packager
+    from builder_targets import MACOS_SDK_ROOT, console_builder, native_builder, network_options
+    from container_runner import mount as _mount
     from release_checks import MACHINES, native_roles
 
 
@@ -30,14 +32,6 @@ ARCHES = {"amd64": "x86_64", "arm64": "aarch64"}
 SUFFIXES = {"linux": "unknown-linux-musl", "windows": "pc-windows-msvc", "macos": "apple-darwin"}
 RUST_PATHS = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "apps", "crates",
               "third_party/h3", "third_party/modsecurity-rs")
-
-
-def _mount(source: Path, dest: str, *, readonly: bool = False) -> list[str]:
-    """仅挂载专用输入或输出路径，避免把源码树、凭据和其他任务一并交给容器。"""
-    if "," in str(source):
-        raise ValueError("Docker 挂载目录不得包含逗号")
-    options = ",readonly" if readonly else ""
-    return ["--mount", f"type=bind,source={source},target={dest}{options}"]
 
 
 def _volume(key: str, dest: str) -> list[str]:
@@ -50,22 +44,6 @@ def _cache_key(revision: str, image: str, target: str, *paths: str) -> str:
         ["git", "rev-parse", *(f"{revision}:{path}" for path in paths)], cwd=ROOT, timeout=30
     )
     return hashlib.sha256(f"{image}:{target}:".encode() + objects).hexdigest()[:20]
-
-
-def _external(name: str, preview: bool) -> Path:
-    """外部 SDK 与许可缓存由操作人员提供，不写入镜像或发布归档。"""
-    if preview:
-        return Path(f"<{name}>")
-    value = os.environ.get(name)
-    if not value:
-        raise ValueError(f"请先设置 {name}")
-    source = Path(value).resolve(strict=True)
-    if not source.is_dir() or not any(source.iterdir()):
-        raise ValueError(f"{name} 必须是已准备好的非空目录")
-    local = ROOT / ".local"
-    if source == WORK or source.is_relative_to(local) or ROOT.is_relative_to(source):
-        raise ValueError(f"{name} 必须使用独立目录")
-    return source
 
 
 def _snapshot(revision: str, paths: tuple[str, ...], tar: Path, preview: bool) -> None:
@@ -90,26 +68,22 @@ def _run(
 ) -> None:
     """限制单次容器使用的 CPU，并在取消或超时时只清理本次任务记录的容器。"""
     cid = tar.with_suffix(".cid")
+    options = network_options()
+    if args.local_images:
+        options.append("--pull=never")
+    if args.host_network:
+        options.extend(["--network", "host"])
     command = [
         "docker", "run", "--rm", "-i", "--cidfile", str(cid), "--platform", platform,
         "--cpus", str(args.jobs), "--workdir", "/build",
         "--env", f"CARGO_BUILD_JOBS={args.jobs}", "--env", f"CMAKE_BUILD_PARALLEL_LEVEL={args.jobs}",
-        *mounts, image, "sh", "-ec", f"tar -xf -; {script}",
+        *options, *mounts, image, "sh", "-ec", f"tar -xf -; {script}",
     ]
     if args.dry_run:
         print(f"{shlex.join(command)} < {tar.name}")
         return
-    try:
-        with tar.open("rb") as stream:
-            subprocess.run(command, cwd=ROOT, stdin=stream, check=True, timeout=6 * 3600)
-    except (KeyboardInterrupt, subprocess.TimeoutExpired):
-        if cid.is_file():
-            identifier = cid.read_text(encoding="ascii").strip()
-            if re.fullmatch("[0-9a-f]{64}", identifier):
-                subprocess.run(["docker", "rm", "-f", identifier], timeout=60, check=False)
-        raise
-    finally:
-        cid.unlink(missing_ok=True)
+    with tar.open("rb") as stream:
+        container_runner.run(command, cid, 6 * 3600, stdin=stream)
 
 
 @contextmanager
@@ -138,7 +112,7 @@ def _console_lock(path: Path) -> Iterator[None]:
 
 def _console(args: argparse.Namespace, revision: str, work: Path) -> Path:
     """按提交和管理台镜像隔离资源包；安装依赖、打包和生成嵌入文件均在容器内。"""
-    image = console_builder()
+    image = console_builder(local=args.local_images, preview=args.dry_run)
     key = hashlib.sha256(f"{image}:{revision}".encode()).hexdigest()
     cache = WORK / "native-console"
     bundle = cache / f"{key}.json"
@@ -173,10 +147,10 @@ def _console(args: argparse.Namespace, revision: str, work: Path) -> Path:
 
 def _compile(
     args: argparse.Namespace, revision: str, role: str, target: str, tar: Path, out: Path,
-    bundle: Path | None,
+    bundle: Path,
 ) -> None:
     """按目标和角色选择预制镜像，不覆盖镜像内的 Cargo 工具或镜像源配置。"""
-    image = native_builder(role, args.os, args.arch)
+    image = native_builder(role, args.os, args.arch, local=args.local_images, preview=args.dry_run)
     platform = f"linux/{args.arch}" if args.os == "linux" else "linux/amd64"
     key = _cache_key(revision, image, target, "Cargo.lock", "rust-toolchain.toml")
     mounts = _mount(out, "/out")
@@ -185,15 +159,17 @@ def _compile(
     steps = []
     if args.os != "linux":
         steps.append(f'test "$(cat /etc/tunnel-rust-target)" = {target}')
-    if role == "server" and bundle is not None:
+    if args.os == "macos":
+        # 两个角色均使用镜像内置的 SDK，不允许宿主挂载覆盖工具链。
+        steps.extend([
+            f'test "$SDKROOT" = {MACOS_SDK_ROOT}',
+            'test -s "$SDKROOT/SDKSettings.json"',
+            'test -s "$SDKROOT/usr/lib/libSystem.tbd"',
+            "/opt/tunnel/bin/check-macos-sdk",
+        ])
+    if role == "server":
         mounts += _mount(bundle, "/console.json", readonly=True)
         steps.extend(["mkdir -p web/console/dist-embed", "cp /console.json web/console/dist-embed/"])
-    if args.os == "windows":
-        mounts += _mount(_external("XWIN_CACHE_DIR", args.dry_run), "/xwin")
-        mounts.extend(["--env", "XWIN_CACHE_DIR=/xwin"])
-    elif args.os == "macos":
-        mounts += _mount(_external("MACOS_SDK_DIR", args.dry_run), "/opt/macos-sdk", readonly=True)
-        mounts.extend(["--env", "SDKROOT=/opt/macos-sdk"])
     cargo = "cargo xwin" if args.os == "windows" else "cargo"
     binary = f"{role}.exe" if args.os == "windows" else role
     # target 在容器销毁时释放。只把当前角色的产物带出容器。
@@ -208,9 +184,9 @@ def _compile(
 def _build(args: argparse.Namespace, revision: str, work: Path) -> None:
     target = f"{ARCHES[args.arch]}-{SUFFIXES[args.os]}"
     roles = native_roles(args.os)
-    if args.os != "linux":
-        _external("XWIN_CACHE_DIR" if args.os == "windows" else "MACOS_SDK_DIR", args.dry_run)
-    bundle = _console(args, revision, work) if "server" in roles else None
+    # 在耗时编译前确认打包器可用，编译结束后再次比对实际归档镜像。
+    packager_image = packager.IMAGE.for_build(local=args.local_images, preview=args.dry_run)
+    bundle = _console(args, revision, work)
     tar = work / "rust.tar"
     _snapshot(revision, RUST_PATHS, tar, args.dry_run)
     out = work / "target" / target / "release"
@@ -219,14 +195,13 @@ def _build(args: argparse.Namespace, revision: str, work: Path) -> None:
     for role in roles:
         _compile(args, revision, role, target, tar, out, bundle)
     env = {
-        "RELEASE_REVISION": revision, "RELEASE_OS": args.os, "RELEASE_ARCH": args.arch,
+        "RELEASE_OS": args.os, "RELEASE_ARCH": args.arch,
         "RELEASE_TARGET": target, "RELEASE_TARGET_DIR": str(work / "target"),
     }
-    command = [sys.executable, "-B", "deploy/release/package.py", "native", "--cross-compiled"]
-    if args.dry_run:
-        print(shlex.join([f"{k}={v}" for k, v in env.items()] + command))
-    else:
-        subprocess.run(command, cwd=ROOT, env={**os.environ, **env}, check=True, timeout=600)
+    packager.run(
+        "native", revision, package.release_version(), local=args.local_images, preview=args.dry_run,
+        native=env, cross_compiled=True, expected_image=packager_image,
+    )
 
 
 def main() -> None:
@@ -235,6 +210,8 @@ def main() -> None:
     parser.add_argument("--os", required=True, choices=tuple(MACHINES))
     parser.add_argument("--arch", required=True, choices=tuple(ARCHES))
     parser.add_argument("--jobs", type=int, default=8, help="单个容器的 CPU 和 Cargo 并发上限")
+    parser.add_argument("--local-images", action="store_true", help="仅使用本地验证镜像，产物写入 .ignore/local-build-output")
+    parser.add_argument("--host-network", action="store_true", help="显式使用宿主网络以访问回环代理")
     parser.add_argument("--dry-run", action="store_true", help="仅预览命令，不启动容器或写入发布目录")
     args = parser.parse_args()
     ceiling = int(os.environ.get("TUNNEL_BUILD_JOB_LIMIT", "40"))
