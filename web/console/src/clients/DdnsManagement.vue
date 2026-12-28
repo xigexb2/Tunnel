@@ -248,7 +248,7 @@ void load()
           <a-form-item v-for="field in credentialFields" :key="field.key" :label="field.label" :required="field.required">
             <a-input-password v-if="field.secret" v-model:value="credentialValues[field.key]" :maxlength="512" autocomplete="new-password" :placeholder="field.placeholder" :visibility-toggle="true" />
             <a-input v-else v-model:value="credentialValues[field.key]" :maxlength="512" autocomplete="off" :placeholder="field.placeholder" />
-            <template #extra><span>字段 {{ field.key }}<template v-if="field.help">。{{ field.help }}</template></span></template>
+            <template #extra><span v-if="field.help">{{ field.help }}</span></template>
           </a-form-item>
         </fieldset>
         <div class="ddns-footer"><a-button :disabled="saving" @click="credentialDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存凭据</a-button></div>
