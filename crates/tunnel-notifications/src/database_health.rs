@@ -206,6 +206,7 @@ async fn direct(worker: &NotificationWorker, target: &Target, active: bool, id: 
     } else {
         ("recovery", &target.recovery_template)
     };
+    tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", stage = phase, "正在发送数据库健康通知");
     let mut smtp = SmtpProgress::default();
     if !matches!(
         worker
@@ -221,6 +222,8 @@ async fn direct(worker: &NotificationWorker, target: &Target, active: bool, id: 
         SendResult::Success
     ) {
         tracing::warn!("数据库健康通知未确认收到");
+    } else {
+        tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", stage = phase, "数据库健康通知已送达");
     }
 }
 

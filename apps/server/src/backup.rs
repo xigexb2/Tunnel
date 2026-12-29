@@ -175,6 +175,11 @@ impl Backup {
                 Ok(id)
             })
             .await?;
+        if day.is_some() {
+            tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, stage = "scheduled", "定时备份已入队");
+        } else {
+            tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, stage = "manual", "手动备份已入队");
+        }
         self.changed.notify_one();
         Ok(id)
     }

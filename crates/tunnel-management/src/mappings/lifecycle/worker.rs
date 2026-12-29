@@ -59,6 +59,7 @@ async fn advance(
             return Ok(());
         }
     }
+    tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", revision = change.version.revision, "正在向客户端下发映射配置");
     let prepared = state
         .exchange_snapshot(
             &row.provider,
@@ -188,6 +189,7 @@ async fn advance(
             .publish(state, &change.owner, row.clone(), reserved)
             .await;
     }
+    tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", revision = change.version.revision, "客户端已确认，映射配置已生效");
     state
         .history
         .operation(&change.owner, &row.path, "mapping_apply", "success");
@@ -246,7 +248,7 @@ async fn defer(state: &State, change: &MappingChange, error: SnapshotError) -> a
             return delay(state, change, "提供端会话已更换").await;
         }
         // 拒绝和能力不匹配同样绑定代次，旧连接退出后不得结束当前操作。
-        state
+        let changed = state
             .db
             .set_mapping_change_phase(
                 change,
@@ -257,6 +259,10 @@ async fn defer(state: &State, change: &MappingChange, error: SnapshotError) -> a
                 &generation.to_string(),
             )
             .await?;
+        drop(controls);
+        if changed {
+            tracing::warn!(target: "tunnel_console::management", runtime_event = "console.step", revision = change.version.revision, "客户端未接受映射配置，任务终止");
+        }
         return Ok(());
     }
     delay(state, change, detail).await

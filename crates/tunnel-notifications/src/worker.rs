@@ -34,13 +34,12 @@ async fn prune_history(state: Arc<State>) {
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        if state
-            .db
-            .prune_notifications(tunnel_pki::now())
-            .await
-            .is_err()
-        {
-            tracing::warn!("通知历史清理暂时不可用");
+        match state.db.prune_notifications(tunnel_pki::now()).await {
+            Ok(0) => {}
+            Ok(count) => {
+                tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", count, "已清理过期通知记录")
+            }
+            Err(_) => tracing::warn!("通知历史清理暂时不可用"),
         }
     }
 }
@@ -141,6 +140,7 @@ impl NotificationWorker {
             }
         } else {
             lease.delivery.attempts += 1;
+            tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", delivery = %lease.delivery.id, count = lease.delivery.attempts, "开始投递通知");
             let budget = deadline
                 .saturating_sub(tunnel_pki::now())
                 .clamp(0, ATTEMPT_LIMIT_SECS) as u64;
@@ -151,9 +151,26 @@ impl NotificationWorker {
         };
         let now = tunnel_pki::now();
         let elapsed = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
-        let _ = db
+        // 只记录发送器分类和尝试编号，投递主体、接收方和渠道配置均不进入运行日志。
+        let (stage, code) = match &outcome {
+            DeliveryOutcome::Succeeded => ("sent", "ok"),
+            DeliveryOutcome::Retry { code, .. } => ("retry", *code),
+            DeliveryOutcome::Failed { code } => ("failed", *code),
+            DeliveryOutcome::Uncertain { code } => ("uncertain", *code),
+            DeliveryOutcome::Suppressed { code } => ("suppressed", *code),
+        };
+        let saved = db
             .finish_notification(&lease, outcome, now, elapsed, email.then_some(smtp))
             .await?;
+        if !saved {
+            tracing::warn!(target: "tunnel_console::management", runtime_event = "console.step", delivery = %lease.delivery.id, stage, "投递租约已失效，未登记本次结果");
+        } else if stage == "sent" {
+            tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", delivery = %lease.delivery.id, elapsed_ms = elapsed, "通知投递已完成");
+        } else if stage == "suppressed" {
+            tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", delivery = %lease.delivery.id, code, "配置已变更，本次通知已取消");
+        } else {
+            tracing::warn!(target: "tunnel_console::management", runtime_event = "console.step", delivery = %lease.delivery.id, stage, code, elapsed_ms = elapsed, "通知未确认送达");
+        }
         Ok(())
     }
 

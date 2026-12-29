@@ -56,8 +56,13 @@ pub(crate) async fn run(state: Arc<State>, cipher: Arc<DeviceKeyCipher>) {
             let cipher = cipher.clone();
             tokio::spawn(async move {
                 let _slot = slot;
+                let id = row.task.id;
+                tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", task = %id, "开始执行动态 DNS 更新任务");
                 if let Err(error) = update_one(&state, &cipher, row).await {
-                    tracing::warn!(%error, "DDNS 服务商更新失败");
+                    // 服务商错误可能带有请求地址或认证参数，终端和文件都只保留受控分类。
+                    let code = class_name(classify(&error));
+                    tracing::warn!(target: "tunnel_console::server", runtime_event = "console.step", task = %id, code, "动态 DNS 更新未完成");
+                    tracing::warn!(task = %id, code, "DDNS 服务商更新失败");
                 }
             });
         }
@@ -97,6 +102,7 @@ async fn update_one(
         cipher.open_ddns_credentials(&task.owner, &credential.credential_id, &credential.sealed)?;
     let provider = providers::build(provider_kind, &plaintext)?;
     let marker = format!("xigexb-tunnel:{}", task.id);
+    tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", task = %task.id, provider = credential.provider.as_str(), "正在核对并更新 DNS 服务商记录");
     let result = apply_update(provider.as_ref(), &task, &row.state, target, &marker).await;
     let now = tunnel_pki::now();
     let mut next = row.state;
@@ -135,17 +141,25 @@ async fn update_one(
             } else {
                 class_name(class).to_owned()
             });
-            state
+            let saved = state
                 .db
                 .update_ddns_state(&task.owner, task.id, &next, now)
                 .await?;
+            if saved && let Some(at) = next.next_attempt_at {
+                tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", task = %task.id, count = attempt, next_attempt_at = at, "动态 DNS 已安排重试");
+            }
             return Err(error);
         }
     }
-    state
+    if state
         .db
         .update_ddns_state(&task.owner, task.id, &next, now)
-        .await?;
+        .await?
+    {
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", task = %task.id, "动态 DNS 更新完成，已保存记录状态");
+    } else {
+        tracing::warn!(target: "tunnel_console::server", runtime_event = "console.step", task = %task.id, "动态 DNS 任务已变更，未写入更新结果");
+    }
     Ok(())
 }
 

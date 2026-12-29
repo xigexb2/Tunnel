@@ -71,7 +71,10 @@ impl MaterialRotation {
             }
             if let Some(trust) = &self.trust {
                 match trust.advance(db, self.managed.as_ref()).await {
-                    Ok(Some(generation)) => return generation,
+                    Ok(Some(generation)) => {
+                        tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", "网关信任材料已更新，准备重新加载");
+                        return generation;
+                    }
                     Ok(None) => {}
                     Err(error) => tracing::warn!(%error, "CA 轮换暂时无法推进"),
                 }
@@ -174,18 +177,22 @@ impl MaterialRotation {
         } else {
             ("verifying", None, None)
         };
-        db.record_material_progress(
-            operation,
-            Progress {
-                status,
-                target: Some(cipher.active_id()),
-                cursor,
-                scanned: batch.scanned as i64,
-                changed: batch.updated as i64,
-                code,
-            },
-        )
-        .await?;
+        let saved = db
+            .record_material_progress(
+                operation,
+                Progress {
+                    status,
+                    target: Some(cipher.active_id()),
+                    cursor,
+                    scanned: batch.scanned as i64,
+                    changed: batch.updated as i64,
+                    code,
+                },
+            )
+            .await?;
+        if saved {
+            tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", stage = status, count = batch.scanned, "通知密钥轮换批次已处理");
+        }
         Ok(())
     }
 }

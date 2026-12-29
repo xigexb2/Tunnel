@@ -184,6 +184,7 @@ impl GatewayRotation {
             return Ok(());
         }
         let context = self.clone();
+        tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", stage = op.trigger_kind.as_str(), "开始轮换网关叶证书");
         let renew = op.action == "renew";
         let previous_expiry = identity.expires_at;
         let signed = tokio::task::spawn_blocking(move || {
@@ -261,6 +262,7 @@ impl GatewayRotation {
             return Ok(());
         }
         self.publish_identity(candidate).await;
+        tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", "网关叶证书已切换，新连接将使用新证书");
         db.advance_gateway_rotation(id, "activating", "succeeded", None, None)
             .await?;
         Ok(())
@@ -298,6 +300,7 @@ async fn finish_failure(
     code: &str,
     error: anyhow::Error,
 ) -> Result<()> {
+    tracing::warn!(target: "tunnel_console::management", runtime_event = "console.step", stage = phase, code, "网关叶证书轮换失败");
     tracing::warn!(operation_id = id, %error, "网关叶证书轮换失败");
     db.advance_gateway_rotation(id, phase, "failed", None, Some(code))
         .await?;

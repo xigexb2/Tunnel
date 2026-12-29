@@ -112,6 +112,7 @@ impl Backup {
         let record = prior.record_mut(id)?.clone();
         ensure!(record.status == Status::Completed, "只能恢复已完成的备份");
         self.mark(id, &target, Phase::Prepared)?;
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, "开始下载并校验恢复归档");
         let result = self
             .apply_restore(&record, &stage, &target, &prior, database)
             .await;
@@ -162,6 +163,7 @@ impl Backup {
         // 回滚 SQL 和阶段记录均落盘后，才允许写入目标数据库。
         sync_directory(stage)?;
         self.mark(record.id, target, Phase::Applying)?;
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %record.id, "归档校验完成，开始恢复数据库");
         database::restore(&self.args, &stage.join(archive::DATABASE)).await?;
         let mut restored = Catalog::load_locked(database).await?;
         // 策略和应用数据回到备份时点，独立归档索引继续描述现存对象。
@@ -170,7 +172,9 @@ impl Backup {
         restored.schedule_changed_at = Some(chrono::Utc::now());
         finish_restore(&mut restored, record.id, true);
         database.set_backup_catalog(&restored.encode()?).await?;
-        self.mark(record.id, target, Phase::Finished)
+        self.mark(record.id, target, Phase::Finished)?;
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %record.id, "备份恢复已完成");
+        Ok(())
     }
 
     async fn rollback(
@@ -182,6 +186,7 @@ impl Backup {
     ) -> Result<()> {
         ensure_private_directory(stage)?;
         self.validate_rollback(stage).await?;
+        tracing::warn!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, "开始回滚未完成的备份恢复");
         database::restore(&self.args, &stage.join("rollback.sql"))
             .await
             .context("恢复原数据库失败，继续保留回滚点")?;
@@ -189,6 +194,7 @@ impl Backup {
         finish_restore(&mut prior, id, false);
         database.set_backup_catalog(&prior.encode()?).await?;
         self.mark(id, target, Phase::Finished)?;
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, "数据库已回滚到恢复前的状态");
         self.clear_restore(stage)
     }
 

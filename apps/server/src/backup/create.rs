@@ -42,6 +42,7 @@ impl Backup {
         let record = catalog.record_mut(id)?.clone();
         ensure!(record.status == Status::Running, "备份任务未处于运行状态");
         let started = Instant::now();
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, "开始导出数据库备份");
         let result = self.create_archive(db, &record).await;
         if let Err(error) = &result {
             tracing::warn!(backup = %id, %error, "创建备份失败");
@@ -72,10 +73,13 @@ impl Backup {
             }
         }
         self.telemetry.finished(id, started.elapsed());
-        if result.is_ok()
-            && let Err(error) = self.prune(db).await
-        {
-            tracing::warn!(backup = %id, %error, "清理过期备份目录失败");
+        if let Ok((size, _)) = result {
+            tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, size, elapsed_ms = started.elapsed().as_millis() as u64, "备份已上传并登记");
+            if let Err(error) = self.prune(db).await {
+                tracing::warn!(backup = %id, %error, "清理过期备份目录失败");
+            }
+        } else {
+            tracing::warn!(target: "tunnel_console::server", runtime_event = "console.step", backup = %id, "备份失败，已登记失败状态");
         }
         Ok(())
     }
@@ -104,6 +108,7 @@ impl Backup {
         fs::remove_file(stage.0.join(EXPORT_SQL)).context("清理明文备份 SQL 失败")?;
         let name = record.object();
         let path = stage.0.join(EXPORT_ARCHIVE);
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", backup = %record.id, "备份归档完成，开始上传对象存储");
         let uploaded = timeout(UPLOAD_LIMIT, store.put(&name, &path))
             .await
             .context("上传 S3 备份超过总时限")
@@ -122,6 +127,7 @@ impl Backup {
         // 其他后台任务尚未开始，若请求已登记新的任务则在后续成功归档时清理。
         if !catalog.busy() && self.expire(&mut catalog).await {
             catalog.save(db).await?;
+            tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", "已清理过期备份索引");
         }
         Ok(())
     }
