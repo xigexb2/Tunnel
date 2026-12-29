@@ -2,9 +2,9 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
-import { listDdnsCredentials, removeDdnsCredential, saveDdnsCredential, type DdnsCredential, type DdnsProvider } from './ddns-api'
+import { listDdnsCredentials, removeDdnsCredential, saveDdnsCredential, type DdnsCredential, type DnsCredentialProvider } from './ddns-api'
 import { ddnsCredentialFields, ddnsCredentialHelp } from './ddns-credential-fields'
-import { providerLabel, providers } from './dns-providers'
+import { credentialProviders, credentialUsage, providerLabel } from './dns-providers'
 
 const props = defineProps<{ canConfigure: boolean }>()
 const credentials = ref<DdnsCredential[]>([])
@@ -15,7 +15,7 @@ const saving = ref(false)
 const error = ref('')
 const credentialError = ref('')
 const credentialId = ref('')
-const credentialProvider = ref<DdnsProvider>('cloudflare')
+const credentialProvider = ref<DnsCredentialProvider>('cloudflare')
 const credentialValues = reactive<Record<string, string>>({})
 const credentialFields = computed(() => ddnsCredentialFields[credentialProvider.value])
 const credentialHelp = computed(() => ddnsCredentialHelp[credentialProvider.value])
@@ -31,7 +31,10 @@ async function load() {
   } finally { loading.value = false }
 }
 
-watch(credentialProvider, clearCredentialValues)
+watch(credentialProvider, () => {
+  credentialError.value = ''
+  clearCredentialValues()
+})
 
 function clearCredentialValues() {
   for (const key of Object.keys(credentialValues)) delete credentialValues[key]
@@ -90,7 +93,7 @@ async function saveCredentialForm() {
 function removeCredential(row: DdnsCredential) {
   if (!props.canConfigure || saving.value) return
   Modal.confirm({
-    title: '删除凭据 ' + row.credential_id + '？', content: '请先确认动态 DNS 任务不再使用这组凭据。',
+    title: '删除凭据 ' + row.credential_id + '？', content: '动态 DNS 任务、SSL证书签发或域名续签仍在使用的凭据无法删除。',
     okText: '删除', cancelText: '取消', okType: 'danger', centered: true,
     onOk: async () => {
       saving.value = true
@@ -112,7 +115,7 @@ void load()
   <section class="ddns-page" aria-label="DNS 凭据">
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <div class="ddns-head">
-      <p>管理动态 DNS 任务使用的服务商凭据。密钥由服务端加密保存，编辑时需重新填写。</p>
+      <p>统一管理动态 DNS 和SSL证书签发、续签使用的凭据。密钥由服务端加密保存，编辑时需重新填写。</p>
       <div class="ddns-actions">
         <a-button :loading="loading" :disabled="saving" @click="load">刷新</a-button>
         <a-button v-if="canConfigure" type="primary" :disabled="saving || loading" @click="openCredential()">新建 DNS 凭据</a-button>
@@ -120,7 +123,8 @@ void load()
     </div>
     <business-table :data="credentials" :loading="loading" empty-text="暂无 DNS 凭据">
       <vxe-column title="凭据编号" field="credential_id" min-width="180" />
-      <vxe-column title="服务商" width="160"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
+      <vxe-column title="服务商" min-width="225"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
+      <vxe-column title="可用范围" min-width="185"><template #default="{ row }">{{ credentialUsage(row.provider) }}</template></vxe-column>
       <vxe-column title="状态" width="110"><template #default><a-tag color="green">已加密保存</a-tag></template></vxe-column>
       <vxe-column v-if="canConfigure" title="操作" width="150">
         <template #default="{ row }">
@@ -133,7 +137,10 @@ void load()
       <a-form layout="vertical" :model="credentialValues" @finish="saveCredentialForm">
         <a-alert v-if="credentialError" type="error" show-icon :message="credentialError" />
         <a-form-item label="凭据编号" required extra="可使用英文字母、数字、短横线和下划线，最多 96 位。"><a-input v-model:value="credentialId" :disabled="saving || !!editing" maxlength="96" placeholder="例如 cloudflare-home" /></a-form-item>
-        <a-form-item label="DNS 服务商" required><a-select v-model:value="credentialProvider" :disabled="saving || !!editing" :options="providers" /></a-form-item>
+        <a-form-item label="DNS 服务商" required :extra="'可用于' + credentialUsage(credentialProvider)">
+          <a-select v-model:value="credentialProvider" :disabled="saving || !!editing" :options="credentialProviders" show-search option-filter-prop="label" />
+        </a-form-item>
+        <a-alert v-if="editing" type="info" show-icon message="保存后，所有引用此凭据的任务将在下次执行时使用新密钥。" />
         <fieldset class="credential-fields" :disabled="saving">
           <legend>服务商凭据</legend>
           <p class="credential-help">{{ credentialHelp }}</p>

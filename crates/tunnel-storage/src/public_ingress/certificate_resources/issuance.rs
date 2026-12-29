@@ -15,6 +15,7 @@ pub struct CertificateIssuance {
     pub enabled: bool,
     pub email: String,
     pub dns_provider: Option<String>,
+    pub credential_id: Option<String>,
     pub credentials_configured: bool,
     pub revision: i64,
     pub domains: Vec<String>,
@@ -55,7 +56,7 @@ impl Database {
         }))
     }
 
-    /// 配置和运行状态使用同一份快照，只返回凭据是否存在。
+    /// 配置和运行状态使用同一份快照，只返回共享凭据编号和配置状态。
     pub async fn public_certificate_issuance(
         &self,
         id: &str,
@@ -63,7 +64,7 @@ impl Database {
     ) -> Result<Option<CertificateIssuance>> {
         let sql = self.sql(
             "SELECT c.issuance_provider,c.issuance_enabled,c.issuance_email,c.issuance_dns_provider,
-                    (c.issuance_sealed_credentials IS NOT NULL) AS configured,
+                    c.issuance_sealed_credentials,
                     c.issuance_revision,s.state_value
              FROM public_certificates c LEFT JOIN runtime_state s ON s.namespace=? AND s.state_key=?
              WHERE c.id=? AND c.owner=? AND c.issuance_provider IS NOT NULL",
@@ -86,12 +87,18 @@ impl Database {
                 .transpose()?
                 .unwrap_or_default();
             let status = schedule.status(tunnel_pki::now()).to_owned();
+            let credentials: Option<String> =
+                row.try_get_unchecked("issuance_sealed_credentials")?;
             Ok(Some(CertificateIssuance {
                 provider: row.try_get_unchecked("issuance_provider")?,
                 enabled: row.try_get::<i64, _>("issuance_enabled")? != 0,
                 email: row.try_get_unchecked("issuance_email")?,
                 dns_provider: row.try_get_unchecked("issuance_dns_provider")?,
-                credentials_configured: row.try_get_unchecked::<bool, _>("configured")?,
+                credential_id: credentials
+                    .as_deref()
+                    .and_then(crate::acme_credential_id)
+                    .map(str::to_owned),
+                credentials_configured: credentials.is_some(),
                 revision: row.try_get("issuance_revision")?,
                 domains: schedule.domains,
                 status,
@@ -167,7 +174,7 @@ impl Database {
         }))
     }
 
-    /// 凭据参数为空时仅允许复用相同服务商的已加密凭据。
+    /// DNS-01 只存同账号下的凭据引用，改用 HTTP-01 时清除原引用。
     pub async fn save_public_certificate_issuance(
         &self,
         id: &str,
@@ -176,7 +183,7 @@ impl Database {
         enabled: bool,
         email: &str,
         dns_provider: Option<&str>,
-        sealed_credentials: Option<Option<&str>>,
+        credential_id: Option<&str>,
         domains: &[String],
         expected_revision: i64,
     ) -> Result<bool> {
@@ -201,15 +208,14 @@ impl Database {
         if previous.running(tunnel_pki::now()) {
             return Ok(false);
         }
-        let credentials = match (method, sealed_credentials) {
-            (DomainAcmeProvider::Http01, _) => None,
-            (_, Some(Some(value))) if !value.is_empty() => Some(value),
-            (_, None)
-                if config.provider.as_deref() == Some(provider)
-                    && config.dns_provider.as_deref() == dns_provider
-                    && config.credentials.is_some() =>
-            {
-                config.credentials.as_deref()
+        let credentials = match (method, credential_id) {
+            (DomainAcmeProvider::Http01, None) => None,
+            (provider, Some(key)) => {
+                let Some(reference) = self.dns_reference(&mut tx, owner, key, provider).await?
+                else {
+                    return Ok(false);
+                };
+                Some(reference)
             }
             _ => return Ok(false),
         };

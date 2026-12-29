@@ -1,4 +1,4 @@
-//! 独立SSL证书使用自己的任务租约和凭据作用域，不创建域名或变更域名绑定。
+//! 独立SSL证书使用自己的任务租约，DNS-01 从所属账号读取共享凭据。
 
 use super::{
     Credentials, IssueError, IssueRequest, Issuer, global,
@@ -118,7 +118,7 @@ async fn issue(
             host: primary.clone(),
             email: job.email.clone(),
             provider: job.provider,
-            credentials: credentials(&cipher, job)?,
+            credentials: credentials(state, &cipher, job).await?,
             options: options.clone(),
             eab,
             private_key_pem: None,
@@ -163,7 +163,8 @@ fn covers(domains: &[String], host: &str) -> bool {
     })
 }
 
-fn credentials(
+async fn credentials(
+    state: &State,
     cipher: &DeviceKeyCipher,
     job: &CertificateAcmeJob,
 ) -> Result<Credentials, IssueError> {
@@ -174,6 +175,10 @@ fn credentials(
         .sealed_credentials
         .as_deref()
         .ok_or(IssueError::Credential)?;
+    if let Some(id) = tunnel_storage::acme_credential_id(sealed) {
+        return Credentials::resolve_reference(state, &job.owner, job.provider, id).await;
+    }
+    // 既有独立密文仅支持读取，配置改为引用后不得回退到旧密钥。
     let plaintext = cipher
         .open_public_certificate_issuance_credentials(&job.owner, &job.certificate_id, sealed)
         .map_err(|_| IssueError::Credential)?;

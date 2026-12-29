@@ -32,9 +32,10 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 ## 动态 DNS 与 DNS 凭据
 
-在「资源 → DNS 凭据」管理服务商凭据，在「客户端 → 动态 DNS」创建任务并选择对应服务商的凭据。任务由服务端执行。凭据列表只显示元数据，编辑时需重新填写密钥。
+在「资源 → DNS 凭据」统一保存服务商认证信息。动态 DNS 任务、SSL证书签发和域名续签可引用同一账号的凭据。列表只返回元数据。修改凭据时重新填写密钥，后续任务读取更新后的值。
 
-管理接口使用 `GET /ddns/credentials` 查询列表，`POST /ddns/credentials` 新建或修改。新建时省略 `revision`，修改时提交上次读取的版本字符串。编号和服务商不可修改。版本冲突、重复新建或删除仍被任务引用的凭据返回 409。
+- `GET /ddns/credentials` 查询当前账号的凭据。用 `POST /ddns/credentials` 提交 `credential_id`、`provider` 和[服务商要求的 `credentials` 字段](reference.md#acme-验证方式和凭据)。新建时省略 `revision`，修改时提交上次读取的版本字符串。编号和服务商不可修改，重复新建或版本冲突返回 409。
+- `DELETE /ddns/credentials/{id}` 删除凭据。动态 DNS 任务、SSL证书签发配置或域名续签策略仍引用该凭据时返回 409。先移除引用或改选其他凭据，再删除。
 
 ## 业务路由
 
@@ -48,15 +49,17 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 | 方法和路径 | 用途 |
 | --- | --- |
-| `GET /public-certificates/{id}/issuance` | 管理员读取独立签发配置和任务状态，凭据只返回是否已设置。 |
-| `PUT /public-certificates/{id}/issuance` | 管理员提交有序的 `domains`（1 到 100 项，主域名在首位）、`provider`、`enabled`、`email`、`revision`，DNS-01 另填 `dns_provider` 和所需凭据。初始版本填 0。保存不会下单。 |
+| `GET /public-certificates/{id}/issuance` | 管理员读取独立签发配置和任务状态，`config.credential_id` 为所选凭据编号。 |
+| `GET /public-certificates/{id}/issuance/credentials` | 列出证书所属账号下可用于 DNS-01 的凭据。 |
+| `PUT /public-certificates/{id}/issuance` | 提交有序的 `domains`（1 到 100 项，主域名在首位）、`provider`、`enabled`、`email`、`revision`，DNS-01 另填 `dns_provider` 和 `credential_id`。初始版本填 0。保存不会下单。 |
 | `POST /public-certificates/{id}/issuance/run` | 管理员仅提交已保存的 `revision`，启动签发和后续自动续签。 |
 | `PUT /public-domains/{host}/certificate` | `certificate_pem` 提交[完整 PEM 证书链](examples.md#上传和下载)，`private_key_pem` 提交匹配的未加密私钥。公网业务仅支持 ECDSA P-256、P-384 或 RSA。 |
-| `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，不返回 DNS 凭据。 |
+| `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，`policy.credential_id` 为所选凭据编号。 |
+| `GET /public-domains/{host}/renewal/credentials` | 列出域名所属账号下可用于 DNS-01 的凭据。 |
 | `GET /public-domains/{host}/renewal/logs` | 按续签策略的读取权限返回 `items`。包括 Unix 秒时间、实际机构、验证方式、域名数、算法、阶段、签发和[清理结果](acme.md#签发日志和-txt-清理)、原因及下次尝试时间。日志不含原始 ACME 响应、凭据、命令行或挑战令牌。 |
 | `PUT /public-domains/{host}/renewal` | 首次保存使用 `revision: 0`，后续修改使用读取到的当前版本。 |
 | `POST /public-domains/{host}/renewal/run` | 提交当前 `revision`，为启用的策略调度一次签发。正在签发或处于 5 分钟冷却期时可能返回 429。 |
-| `DELETE /public-domains/{host}/renewal?revision={revision}` | 删除策略及保存的 DNS 凭据。 |
+| `DELETE /public-domains/{host}/renewal?revision={revision}` | 删除策略并解除凭据引用，共享 DNS 凭据保留。 |
 | `GET /public-domains/{host}/certificate/history` | 按新到旧列出最多 5 份历史记录，不含当前证书。 |
 | `POST /public-domain-certificates/fullchain` | 提交 `host` 和证书 `fingerprint`，下载 `fullchain.pem`。 |
 | `POST /public-domain-certificates/private-key` | 使用挑战加密提交 `host`、`fingerprint` 和当前管理员的 `password` 或双因素 `code`，下载 `privkey.key`。 |
@@ -75,14 +78,23 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 {
   "provider": "http01",
   "email": "ops@example.com",
-  "credentials": {},
   "enabled": true,
   "renew_before_days": 10,
   "revision": 0
 }
 ```
 
-DNS-01 首次保存或更换服务商时须提供[对应凭据](reference.md#acme-验证方式和凭据)。服务商不变时，省略整个 `credentials` 对象可保留原值。`renew_before_days` 控制提前续签天数（1–60，默认 10）。告警事件 `public_domain_certificate_expiry` 使用 `policy.certificate_expiry_days` 设置提前提醒天数（1–90，默认 14），独立于签发策略。[管理台操作](examples.md#部署业务证书)
+两种 DNS-01 凭据列表都返回 `items`，每项含 `credential_id` 和 `provider`。例如选择编号为 `office-dns` 的 Cloudflare 凭据时，按下表填写对应的顶层字段。服务商名称以列表返回值为准。
+
+| 配置 | `provider` | `dns_provider` | `credential_id` |
+| --- | --- | --- | --- |
+| SSL证书 DNS-01 签发 | `"dns01"` | `"cloudflare"` | `"office-dns"` |
+| 域名 DNS-01 续签 | `"cloudflare"` | 省略 | `"office-dns"` |
+| 两种配置的 HTTP-01 验证 | `"http01"` | 省略 | 省略 |
+
+签发和续签接口均不接受 `credentials` 对象。使用旧版内置密文的 DNS-01 配置仍可执行，读取时 `credential_id` 为空。再次保存 DNS-01 配置时须选择共享凭据。
+
+`renew_before_days` 控制提前续签天数（1–60，默认 10）。告警事件 `public_domain_certificate_expiry` 使用 `policy.certificate_expiry_days` 设置提前提醒天数（1–90，默认 14），独立于签发策略。[管理台操作](examples.md#部署业务证书)
 
 ## 目标健康检查和告警规则
 

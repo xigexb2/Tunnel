@@ -32,9 +32,10 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 ## Dynamic DNS and DNS credentials
 
-Manage provider credentials under **Resources → DNS credentials**. In **Clients → Dynamic DNS**, select a credential for the task's provider. The server runs the task. The credential list shows metadata only. Supply fresh secrets when editing.
+Store provider secrets under **Resources → DNS credentials**. Dynamic DNS tasks, SSL certificate issuance, and domain renewal policies can reference the same credential within one account. Lists return metadata only. Supply the secrets again when editing a credential. Subsequent jobs read the updated values.
 
-Use `GET /ddns/credentials` to list credentials and `POST /ddns/credentials` to create or update one. Omit `revision` on creation and send the last revision string on update. The ID and provider are fixed. Stale writes, duplicate IDs and deletion of referenced credentials return 409.
+- Use `GET /ddns/credentials` to list the account's credentials. Send `credential_id`, `provider`, and the [provider-specific `credentials` fields](reference.md#acme-validation-and-credentials) to `POST /ddns/credentials`. Omit `revision` on creation and send the last revision string on update. The ID and provider are fixed. Duplicate IDs and stale writes return 409.
+- Use `DELETE /ddns/credentials/{id}` to delete a credential. If a dynamic DNS task, SSL certificate issuance configuration, or domain renewal policy still references it, the server returns 409. Remove or replace those references first.
 
 ## Business routes
 
@@ -48,15 +49,17 @@ Administrators can upload certificates, configure issuance, and download certifi
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /public-certificates/{id}/issuance` | Administrators can read settings and job status. Credentials remain hidden. |
-| `PUT /public-certificates/{id}/issuance` | Submit ordered `domains` (1–100 names, primary first), `provider`, `enabled`, `email` and `revision` (initially 0). For DNS-01 include `dns_provider` and required credentials. Saving places no order. |
+| `GET /public-certificates/{id}/issuance` | Administrators can read settings and job status. The selected credential ID is in `config.credential_id`. |
+| `GET /public-certificates/{id}/issuance/credentials` | List DNS-01 credentials available to the certificate owner. |
+| `PUT /public-certificates/{id}/issuance` | Submit ordered `domains` (1–100 names, primary first), `provider`, `enabled`, `email` and `revision` (initially 0). For DNS-01 include `dns_provider` and `credential_id`. Saving places no order. |
 | `POST /public-certificates/{id}/issuance/run` | Submit only the saved `revision` to start issuance and subsequent automatic renewal. |
 | `PUT /public-domains/{host}/certificate` | Submit the [complete PEM chain](examples.md#upload-and-download) as `certificate_pem` and matching unencrypted key as `private_key_pem`. Public endpoints accept ECDSA P-256, P-384, or RSA only. |
-| `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. DNS credentials remain hidden. |
+| `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. The selected credential ID is in `policy.credential_id`. |
+| `GET /public-domains/{host}/renewal/credentials` | List DNS-01 credentials available to the domain owner. |
 | `GET /public-domains/{host}/renewal/logs` | Requires renewal policy read access. The `items` include Unix timestamps in seconds, actual issuer, provider, domain count, algorithm, stage, issuance and [cleanup results](acme.md#issuance-logs-and-txt-cleanup), reason, and next attempt. Logs omit raw ACME responses, credentials, commands, and challenge tokens. |
 | `PUT /public-domains/{host}/renewal` | Use `revision: 0` for initial setup and the current revision for updates. |
 | `POST /public-domains/{host}/renewal/run` | Submit the current `revision` to schedule issuance for an enabled policy. An active request or the 5-minute cooldown may return 429. |
-| `DELETE /public-domains/{host}/renewal?revision={revision}` | Delete the policy and stored DNS credentials. |
+| `DELETE /public-domains/{host}/renewal?revision={revision}` | Delete the policy and its credential reference. The shared credential remains available. |
 | `GET /public-domains/{host}/certificate/history` | List up to 5 historical entries, newest first, excluding the current certificate. |
 | `POST /public-domain-certificates/fullchain` | Submit `host` and the certificate `fingerprint` to download `fullchain.pem`. |
 | `POST /public-domain-certificates/private-key` | Use the encrypted challenge flow to submit `host`, `fingerprint`, and the administrator’s current `password` or two-factor `code`. The download is `privkey.key`. |
@@ -75,14 +78,23 @@ For initial HTTP-01 issuance, send the following to `PUT /api/v1/public-domains/
 {
   "provider": "http01",
   "email": "ops@example.com",
-  "credentials": {},
   "enabled": true,
   "renew_before_days": 10,
   "revision": 0
 }
 ```
 
-For DNS-01, supply the [provider credentials](reference.md#acme-validation-and-credentials) when first saving or changing providers. Omit the whole `credentials` object to retain the existing values for the same provider. Set the renewal lead time with `renew_before_days` (1–60 days, default 10). The separate `public_domain_certificate_expiry` alert uses `policy.certificate_expiry_days` (1–90 days, default 14). [Console instructions](examples.md#deploy-business-certificates)
+Both DNS-01 credential lists return `items` with a `credential_id` and a `provider` per entry. Use the provider name returned by that list. The following examples show the top-level fields for a Cloudflare credential named `office-dns`.
+
+| Configuration | `provider` | `dns_provider` | `credential_id` |
+| --- | --- | --- | --- |
+| SSL certificate issuance with DNS-01 | `"dns01"` | `"cloudflare"` | `"office-dns"` |
+| Domain renewal with DNS-01 | `"cloudflare"` | Omit | `"office-dns"` |
+| HTTP-01 for either endpoint | `"http01"` | Omit | Omit |
+
+Neither issuance nor renewal accepts a `credentials` object. Existing DNS-01 configurations with embedded encrypted secrets can still run and return a null `credential_id`. Select a shared credential the next time you save a DNS-01 configuration.
+
+Set the renewal lead time with `renew_before_days` (1–60 days, default 10). The separate `public_domain_certificate_expiry` alert uses `policy.certificate_expiry_days` (1–90 days, default 14). [Console instructions](examples.md#deploy-business-certificates)
 
 ## Target health checks and alert rules
 

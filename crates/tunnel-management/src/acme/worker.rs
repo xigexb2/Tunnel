@@ -171,12 +171,15 @@ async fn issue(
         .domain_key_cipher
         .as_ref()
         .ok_or(IssueError::Unavailable)?;
-    let mut credentials = if job.policy.provider == DomainAcmeProvider::Http01 {
+    let credentials = if job.policy.provider == DomainAcmeProvider::Http01 {
         if job.host.starts_with("*.") {
             return Err(IssueError::Provider);
         }
         Credentials::default()
+    } else if let Some(id) = &job.policy.credential_id {
+        Credentials::resolve_reference(state, &job.owner, job.policy.provider, id).await?
     } else {
+        // 保留未重新保存的策略原有续签能力，新策略不再写入独立密文。
         let plaintext = cipher
             .open_domain_acme_credentials(
                 &job.owner,
@@ -185,12 +188,14 @@ async fn issue(
                 &job.sealed_credentials,
             )
             .map_err(|_| IssueError::Credential)?;
-        serde_json::from_str::<Credentials>(&plaintext).map_err(|_| IssueError::Credential)?
+        let mut credentials: Credentials =
+            serde_json::from_str(&plaintext).map_err(|_| IssueError::Credential)?;
+        credentials.normalize();
+        if !credentials.valid_for(job.policy.provider) {
+            return Err(IssueError::Credential);
+        }
+        credentials
     };
-    credentials.normalize();
-    if !credentials.valid_for(job.policy.provider) {
-        return Err(IssueError::Credential);
-    }
     // 密文只绑定持久化的域名策略，继承全局配置必须在解封后进行。
     let secrets = Secrets::open(state, &job.owner, &job.host, &job.policy)
         .map_err(|_| IssueError::Credential)?;

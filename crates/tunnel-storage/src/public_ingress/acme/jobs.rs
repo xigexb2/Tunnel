@@ -89,7 +89,7 @@ impl Database {
         );
         let update = self.adapt_sql(&update);
         let job = format!(
-            "SELECT host,owner,claim_id,sealed_credentials,{POLICY_COLUMNS}
+            "SELECT host,owner,claim_id,{POLICY_COLUMNS}
              FROM public_domain_acme_policies WHERE host=? AND owner=? AND claim_id=?"
         );
         let select = self.adapt_sql(&job);

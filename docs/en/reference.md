@@ -144,26 +144,30 @@ Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-2
 
 Control connections and traffic forwarding between the managed server and native clients always require PQC, including mutual ML-DSA-87 certificate authentication and `MLKEM1024` key exchange. Changing the public certificate leaves both requirements intact.
 
-Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. DNS-01 uses the providers and credentials in the following table to write TXT records and supports wildcard issuance.
+For HTTP-01, send `provider: "http01"` and omit DNS provider and credential fields. The challenge path must be reachable on public `80/TCP`. DNS-01 validates domains through TXT records and supports wildcard issuance.
 
-| Provider | `provider` | Required credential fields |
+The table lists providers that support DNS-01. Maintain authentication fields under **Resources → DNS credentials**. Select a credential when configuring issuance or renewal. API requests use `credential_id` and the [corresponding ACME provider name](management-api.md#business-certificates-and-renewal).
+
+| Provider | Credential provider ID | Credential fields for DNS-01 |
 | --- | --- | --- |
 | Cloudflare | `cloudflare` | `api_token` |
-| Alibaba Cloud DNS | `alidns` | `access_key_id`, `access_key_secret` |
+| Alibaba Cloud DNS | `ali_dns` | `access_key_id`, `access_key_secret` |
 | Tencent Cloud DNSPod | `tencentcloud` | `secret_id`, `secret_key` |
-| Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
+| Amazon Route 53 | `route53` | `access_key_id`, `secret_access_key` |
 | Huawei Cloud DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
 | Baidu Cloud DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
 | DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
 | Gname | `gname` | `access_key_id`, `access_key_secret` |
 | DigitalOcean | `digitalocean` | `api_token` |
-| GoDaddy v3 | `godaddyv3` | `api_token` |
+| GoDaddy v3 | `godaddyv3` | `access_key_id`, `access_key_secret` |
 | Porkbun | `porkbun` | `access_key_id`, `access_key_secret` |
 | Linode | `linode` | `api_token` |
 | Vultr | `vultr` | `api_token` |
 | Vercel | `vercel` | `api_token` |
 | Netlify | `netlify` | `api_token` |
 | Gandi LiveDNS | `gandiv5` | `api_token` |
+
+Alibaba Cloud uses `ali_dns` for credential storage and `alidns` for issuance and renewal. Route 53 dynamic DNS tasks also need `hosted_zone_id`. DNS-01 finds the zone automatically. For Tencent Cloud DNSPod validation, use a Tencent Cloud SecretId and SecretKey (`tencentcloud`). Traditional DNSPod tokens (`dnspod`) and custom webhooks work only with dynamic DNS. The `tencentcloud`, `dnsla`, and `gname` credentials are for DNS-01 only.
 
 Each credential must contain 1–256 visible ASCII characters without spaces. Huawei Cloud’s `region` uses 1–64 lowercase letters, digits, or hyphens, beginning and ending with a letter or digit, for example `cn-north-4`. Send only fields required by the selected provider. Limit permissions to the DNS zones and actions needed for validation. [Issue and download](examples.md#deploy-business-certificates) · [Management API](management-api.md#business-certificates-and-renewal)
 

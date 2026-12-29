@@ -45,7 +45,6 @@ CREATE INDEX public_domain_acme_due ON public_domain_acme_policies(enabled,next_
 "#;
 
 pub(super) const MANUAL_RETRY_COOLDOWN: i64 = 300;
-const MAX_SEALED_CREDENTIALS: usize = 5_600;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -179,6 +178,7 @@ pub struct DomainAcmePolicyInput {
 
 #[derive(Clone, Serialize)]
 pub struct DomainAcmePolicy {
+    pub credential_id: Option<String>,
     pub enabled: bool,
     pub provider: DomainAcmeProvider,
     pub email: String,
@@ -215,7 +215,7 @@ pub enum DomainAcmeOutcome<'a> {
     Failed(DomainAcmeFailure),
 }
 
-const POLICY_COLUMNS: &str = "enabled,provider,email,renew_before_days,issue_options,sealed_secrets,revision,next_attempt_at,last_attempt_at,\
+const POLICY_COLUMNS: &str = "sealed_credentials,enabled,provider,email,renew_before_days,issue_options,sealed_secrets,revision,next_attempt_at,last_attempt_at,\
     last_success_at,failure_count,last_error,running_until";
 const DUE: &str = "enabled=1 AND next_attempt_at<=? AND next_attempt_at<9223372036854775807
     AND (running_until IS NULL OR running_until<=?)";
@@ -233,6 +233,7 @@ macro_rules! rows {
         impl FromRow<'_, $row> for DomainAcmePolicy {
             fn from_row(row: &$row) -> sqlx::Result<Self> {
                 let provider: String = row.$text("provider")?;
+                let credentials: String = row.$text("sealed_credentials")?;
                 let last_error: Option<String> = row.$text("last_error")?;
                 let options: String = row.$text("issue_options")?;
                 let options =
@@ -243,6 +244,7 @@ macro_rules! rows {
                 Ok(Self {
                     enabled: row.try_get::<i64, _>("enabled")? == 1,
                     provider: DomainAcmeProvider::parse(&provider)?,
+                    credential_id: crate::acme_credential_id(&credentials).map(str::to_owned),
                     email: row.$text("email")?,
                     options,
                     sealed_secrets: row.$text("sealed_secrets")?,

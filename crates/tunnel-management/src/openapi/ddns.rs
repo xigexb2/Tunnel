@@ -119,9 +119,9 @@ pub(super) fn schemas(schemas: &mut Value) {
     schemas["DdnsCredentialInput"] = object(
         &["credential_id", "provider", "credentials"],
         json!({
-            "credential_id":{"type":"string","maxLength":96},
-            "provider":{"enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","porkbun","vercel","netlify","gandiv5","custom_webhook"]},
-            "credentials":{"type":"object"},
+            "credential_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,96}$"},
+            "provider":{"type":"string","enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","porkbun","vercel","netlify","gandiv5","custom_webhook","tencentcloud","dnsla","gname"]},
+            "credentials":{"type":"object","writeOnly":true,"minProperties":1,"additionalProperties":{"type":"string"}},
             "revision":reference("Decimal")
         }),
     );
@@ -168,11 +168,11 @@ pub(super) fn register(document: &mut Value) {
         "post": Access::Write.operation("submitDdnsObservation", "提交客户端公网地址观测", &[], Some(reference("DdnsObservation")), serde_json::json!({"type":"object"}))
     }));
     paths.insert("/ddns/credentials".into(), serde_json::json!({
-        "get": operation("listDdnsCredentials", "列出 DDNS 凭据元数据", &[], None, serde_json::json!({"type":"array","items":reference("DdnsCredential")})),
-        "post": Access::Write.operation("saveDdnsCredential", "保存 DDNS 服务商凭据", &[], Some(reference("DdnsCredentialInput")), reference("DdnsCredential"))
+        "get": operation("listDdnsCredentials", "列出 DNS 凭据元数据", &[], None, serde_json::json!({"type":"array","items":reference("DdnsCredential")})),
+        "post": Access::Write.operation("saveDdnsCredential", "保存 DNS 服务商凭据", &[], Some(reference("DdnsCredentialInput")), reference("DdnsCredential"))
     }));
     paths.insert("/ddns/credentials/{id}".into(), serde_json::json!({
-        "delete": Access::Write.operation("deleteDdnsCredential", "删除 DDNS 服务商凭据", &[], None, object(&["deleted"], serde_json::json!({"deleted":{"type":"boolean"}})))
+        "delete": Access::Write.operation("deleteDdnsCredential", "删除未被引用的 DNS 服务商凭据", &[], None, object(&["deleted"], serde_json::json!({"deleted":{"type":"boolean"}})))
     }));
     paths.insert("/ddns/echo".into(), serde_json::json!({"get": operation("ddnsEcho", "返回当前请求的公网地址", &[], None, serde_json::json!({"type":"object"}))}));
 }

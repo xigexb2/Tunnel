@@ -112,7 +112,7 @@ Each path can have up to eight TCP or UDP targets. Every WebSocket message goes 
 
 ## Deploy business certificates
 
-For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator registers the domain under **Resources → Domains and Certificates** and opens **Manage Certificate**. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
+For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator registers the domain under **Resources → Domain Management** and opens **Manage Certificate**. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
 
 ### Issue and renew
 
@@ -120,7 +120,7 @@ For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator regist
 
    | Method | Requirements |
    | --- | --- |
-   | DNS-01 | The built-in issuer writes and cleans TXT records through supported DNS providers for specific and wildcard names. |
+   | DNS-01 | Choose a credential from **Resources → DNS credentials** that can create and remove TXT records. Supports specific and wildcard names. |
    | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
 
 2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save**. The server schedules issuance automatically for a missing or expired certificate. The built-in issuer executes HTTP-01 and DNS-01. To schedule a request manually, select **Issue now** or **Reissue now**. Check the issuance logs, then verify the new validity dates. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).

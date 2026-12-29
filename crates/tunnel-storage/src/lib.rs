@@ -50,7 +50,7 @@ pub use database::enable_gateway_upgrade;
 pub use database::gateway_owner::GatewayDatabaseGuard;
 pub use database::maintenance;
 pub use ddns::DdnsTaskRow;
-pub use ddns_credentials::{DdnsCredentialRow, DdnsCredentialSecret};
+pub use ddns_credentials::{DdnsCredentialRow, DdnsCredentialSecret, acme_credential_id};
 pub use device_key::{
     ClientCertificateBundle, ClientDetails, ClientKeyUpdate, ClientPatch, ClientUpdate,
     DeviceKeyCipher, Issued, authorize, authorize_control,

@@ -28,7 +28,7 @@ pub(super) struct PolicyInput {
     #[serde(default = "default_renew_before_days")]
     renew_before_days: u16,
     revision: i64,
-    credentials: Option<Credentials>,
+    credential_id: Option<String>,
     options: Option<AcmeOptions>,
     #[serde(default, deserialize_with = "secrets::present")]
     eab: Option<Option<AcmeEab>>,
@@ -47,7 +47,7 @@ pub(super) async fn save(
     payload: Result<Json<PolicyInput>, JsonRejection>,
 ) -> Api {
     let actor = write_actor(&state, &headers).await?;
-    let Json(mut input) =
+    let Json(input) =
         payload.map_err(|error| ApiError(error.status(), "签发参数格式或长度无效"))?;
     let available = is_available(&state, availability);
     if input.enabled && !available {
@@ -106,9 +106,13 @@ pub(super) async fn save(
     options
         .validate(input.provider)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "请检查密钥、签发机构和验证参数"))?;
-    if let Some(credentials) = input.credentials.as_mut() {
-        credentials.normalize();
-    }
+    Credentials::validate_reference(
+        &state,
+        &domain.owner,
+        input.provider,
+        input.credential_id.as_deref(),
+    )
+    .await?;
     let sealed_secrets = secrets::prepare(
         &state,
         &domain,
@@ -118,41 +122,6 @@ pub(super) async fn save(
         input.custom_private_key_pem,
     )
     .await?;
-    let sealed = match input.credentials {
-        // HTTP-01 不读取或保存 DNS 凭据，服务商切换时由写事务清除原密文。
-        credentials if input.provider == DomainAcmeProvider::Http01 => {
-            if credentials.is_some_and(|value| !value.valid_for(input.provider)) {
-                return Err(ApiError(StatusCode::BAD_REQUEST, "HTTP-01 不接受 DNS 凭据"));
-            }
-            None
-        }
-        Some(credentials) if credentials.valid_for(input.provider) => {
-            let cipher = state.domain_key_cipher.as_ref().ok_or_else(unavailable)?;
-            let json = Zeroizing::new(serde_json::to_string(&credentials).map_err(internal)?);
-            Some(
-                cipher
-                    .seal_domain_acme_credentials(
-                        &domain.owner,
-                        &domain.host,
-                        input.provider,
-                        &json,
-                    )
-                    .map_err(internal)?,
-            )
-        }
-        None if existing
-            .as_ref()
-            .is_some_and(|policy| policy.provider == input.provider) =>
-        {
-            None
-        }
-        _ => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "请填写该 DNS 服务商要求的凭据",
-            ));
-        }
-    };
     // 大密钥验证期间不阻塞映射读写，取得写锁后复核当前证书代次。
     let _guard = state.mapping_gate.write().await;
     if options.key_source == "reuse" {
@@ -178,7 +147,7 @@ pub(super) async fn save(
                 renew_before_days: input.renew_before_days,
                 options,
             },
-            sealed.as_deref(),
+            input.credential_id.as_deref(),
             now(),
             &sealed_secrets,
         )

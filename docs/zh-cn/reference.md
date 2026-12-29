@@ -144,26 +144,30 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 受控服务端与原生客户端之间的控制和业务转发链路始终强制使用 PQC，包括 ML-DSA-87 双向证书认证与 `MLKEM1024` 密钥交换。公网证书的更换不会改变这两类链路的认证要求。
 
-HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公网 `80/TCP` 可访问验证路径。DNS-01 使用下表中的服务商和凭据写入 TXT 记录，支持通配域名。
+HTTP-01 使用 `provider: "http01"`，省略 DNS 服务商和凭据字段。要求公网 `80/TCP` 可访问该域名的验证路径。DNS-01 通过 TXT 记录验证域名，支持通配域名。
 
-| 服务商 | `provider` | 必填凭据字段 |
+下表列出支持 DNS-01 的服务商。仅在「资源 → DNS 凭据」维护认证字段。签发或续签时选择凭据即可，调用接口时传入 `credential_id` 并使用[对应的 ACME 服务商标识](management-api.md#业务证书与续签)。
+
+| 服务商 | 凭据服务商标识 | DNS-01 所需的凭据字段 |
 | --- | --- | --- |
 | Cloudflare | `cloudflare` | `api_token` |
-| 阿里云 DNS | `alidns` | `access_key_id`, `access_key_secret` |
+| 阿里云 DNS | `ali_dns` | `access_key_id`, `access_key_secret` |
 | 腾讯云 DNSPod | `tencentcloud` | `secret_id`, `secret_key` |
-| Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
+| Amazon Route 53 | `route53` | `access_key_id`, `secret_access_key` |
 | 华为云 DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
 | 百度智能云 DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
 | DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
 | Gname | `gname` | `access_key_id`, `access_key_secret` |
 | DigitalOcean | `digitalocean` | `api_token` |
-| GoDaddy v3 | `godaddyv3` | `api_token` |
+| GoDaddy v3 | `godaddyv3` | `access_key_id`, `access_key_secret` |
 | Porkbun | `porkbun` | `access_key_id`, `access_key_secret` |
 | Linode | `linode` | `api_token` |
 | Vultr | `vultr` | `api_token` |
 | Vercel | `vercel` | `api_token` |
 | Netlify | `netlify` | `api_token` |
 | Gandi LiveDNS | `gandiv5` | `api_token` |
+
+阿里云凭据使用 `ali_dns`，签发和续签接口使用 `alidns`。Route 53 的动态 DNS 任务还需要 `hosted_zone_id`。DNS-01 验证会自行查找区域。腾讯云 DNSPod 的 DNS-01 验证使用 `tencentcloud` 的 SecretId 和 SecretKey。传统 DNSPod Token（`dnspod`）和自定义 Webhook 仅供动态 DNS 使用。`tencentcloud`、`dnsla` 和 `gname` 仅供 DNS-01 使用。
 
 凭据值须为 1–256 个不含空格的可见 ASCII 字符。华为云 `region` 为 1–64 个小写字母、数字或短横线，首尾须是字母或数字，例如 `cn-north-4`。仅填写所选服务商要求的字段。将权限限制在验证所需的 DNS 区域和操作。[签发和下载](examples.md#部署业务证书) · [管理 API](management-api.md#业务证书与续签)
 

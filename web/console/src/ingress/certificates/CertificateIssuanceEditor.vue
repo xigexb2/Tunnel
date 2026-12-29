@@ -4,12 +4,13 @@ import { message, Switch as ASwitch } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import { formatDateTime } from '../../display/date-time'
 import {
-  getCertificateIssuance, runCertificateIssuance, saveCertificateIssuance,
+  getCertificateIssuance, issuanceCredentialsPath, runCertificateIssuance, saveCertificateIssuance,
   type CertificateIssuanceConfig, type CertificateIssuanceProvider,
 } from './certificate-api'
-import { dnsProviders, type DnsProvider } from '../domains/certificate-renewal-api'
+import type { DnsCredentialRef } from '../domains/certificate-renewal-api'
 import type { PublicCertificate } from './certificate-api'
 import CertificateDomains from './CertificateDomains.vue'
+import DnsCredentialSelect from './DnsCredentialSelect.vue'
 
 const props = defineProps<{ certificate: PublicCertificate; busy?: boolean }>()
 const emit = defineEmits<{ close: []; saved: []; dirty: [value: boolean]; saving: [value: boolean] }>()
@@ -48,34 +49,30 @@ const draft = reactive<{
   provider: CertificateIssuanceProvider
   enabled: boolean
   email: string
-  dns_provider: DnsProvider
-  credentials: Record<string, string>
-}>({ domains: [], provider: 'dns01', enabled: true, email: '', dns_provider: 'cloudflare', credentials: {} })
-const dnsOptions = Object.entries(dnsProviders).map(([value, item]) => ({ value, label: item.label }))
+}>({ domains: [], provider: 'dns01', enabled: true, email: '' })
+const credential = ref<DnsCredentialRef>()
+const picker = ref<InstanceType<typeof DnsCredentialSelect>>()
+const legacy = computed(() => saved.value?.provider === 'dns01' && !saved.value.credential_id)
 const modeOptions = [
   { value: 'dns01', label: 'DNS-01' },
   { value: 'http01', label: 'HTTP-01' },
 ]
-const fields = computed(() => dnsProviders[draft.dns_provider].fields)
-const savedProvider = ref<DnsProvider>()
-const canReuse = computed(() => draft.dns_provider === savedProvider.value)
 const loaded = ref(false)
 const writing = computed(() => saving.value || submitting.value)
 const disabled = computed(() => !loaded.value || loading.value || writing.value || !!props.busy)
 const settingsKey = computed(() => JSON.stringify([
-  draft.domains, draft.provider, draft.enabled, draft.email.trim(), draft.provider === 'dns01' ? draft.dns_provider : '',
+  draft.domains, draft.provider, draft.enabled, draft.email.trim(),
+  draft.provider === 'dns01' ? [credential.value?.credential_id, credential.value?.provider] : null,
 ]))
-const dirty = computed(() => loaded.value && (settingsKey.value !== initial.value || !!pendingDomains.value.trim()
-  || Object.values(draft.credentials).some(value => !!value)))
+const dirty = computed(() => loaded.value && (settingsKey.value !== initial.value || !!pendingDomains.value.trim()))
 watch(dirty, value => emit('dirty', value), { immediate: true })
 const canRun = computed(() => !disabled.value && !dirty.value && !waiting.value
-  && !!saved.value?.enabled && !!saved.value.domains.length)
+  && !!saved.value?.enabled && !!saved.value.domains.length
+  && (saved.value.provider === 'http01' || picker.value?.validationError === ''))
 watch(writing, value => emit('saving', value), { flush: 'sync' })
 const scope = new AbortController()
 
-watch([() => draft.provider, () => draft.dns_provider], () => {
-  // 不跨服务商保留同名字段，避免把密钥误交给另一家服务商。
-  draft.credentials = {}
+watch([() => draft.provider, credential], () => {
   error.value = ''
 }, { flush: 'sync' })
 
@@ -83,8 +80,8 @@ function apply(config: CertificateIssuanceConfig | null) {
   statusError.value = ''
   saved.value = config ?? undefined
   if (!config) {
-    Object.assign(draft, { domains: [], provider: 'dns01', enabled: true, email: '', dns_provider: 'cloudflare', credentials: {} })
-    savedProvider.value = undefined
+    Object.assign(draft, { domains: [], provider: 'dns01', enabled: true, email: '' })
+    credential.value = undefined
     initial.value = settingsKey.value
     return
   }
@@ -92,10 +89,9 @@ function apply(config: CertificateIssuanceConfig | null) {
   draft.provider = config.provider
   draft.enabled = config.enabled
   draft.email = config.email
-  if (config.dns_provider && config.dns_provider in dnsProviders) draft.dns_provider = config.dns_provider
-  savedProvider.value = config.provider === 'dns01' && config.credentials_configured ? config.dns_provider ?? undefined : undefined
+  credential.value = config.provider === 'dns01' && config.dns_provider && config.credential_id
+    ? { provider: config.dns_provider, credential_id: config.credential_id } : undefined
   initial.value = settingsKey.value
-  draft.credentials = {}
 }
 
 function report(problem: string, field?: string) {
@@ -185,21 +181,10 @@ async function save() {
     report('请输入有效的 ACME 联系邮箱', 'email')
     return
   }
-  const credentials = Object.fromEntries(fields.value
-    .map(field => [field.name, normalize(draft.credentials[field.name])])
-    .filter(([, value]) => Boolean(value)))
-  if (draft.provider === 'dns01' && (!canReuse.value || Object.keys(credentials).length)) {
-    for (const { name, label } of fields.value) {
-      const value = credentials[name]
-      if (!value || !/^[!-~]{1,256}$/.test(value)) {
-        report(value ? `请检查 ${label}，使用 1 至 256 个不含空格的可见字符` : `请填写 ${label}`, name)
-        return
-      }
-      if (name === 'region' && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(value)) {
-        report('请填写华为云区域，例如 cn-north-4', name)
-        return
-      }
-    }
+  const selected = draft.provider === 'dns01' ? credential.value : undefined
+  if (draft.provider === 'dns01' && (!selected || picker.value?.validationError !== '')) {
+    report(picker.value?.validationError || '请选择 DNS 凭据。', 'credential')
+    return
   }
   saving.value = true
   try {
@@ -208,12 +193,16 @@ async function save() {
       provider: draft.provider,
       enabled: draft.enabled,
       email,
-      dns_provider: draft.provider === 'dns01' ? draft.dns_provider : undefined,
-      credentials: draft.provider === 'dns01' && Object.keys(credentials).length ? credentials : undefined,
+      dns_provider: selected?.provider,
+      credential_id: selected?.credential_id,
       revision: saved.value?.revision ?? 0,
     }, scope.signal)
     if (!result.config || JSON.stringify(result.config.domains) !== JSON.stringify(domains)) {
       throw new Error('服务端返回的签发域名与提交内容不一致，请重新打开核对')
+    }
+    if (result.config.provider !== draft.provider || (result.config.credential_id ?? undefined) !== selected?.credential_id
+      || (result.config.dns_provider ?? undefined) !== selected?.provider) {
+      throw new Error('服务端返回的验证方式或 DNS 凭据与提交内容不一致，请重新打开核对')
     }
     apply(result.config)
     message.success(draft.enabled ? '配置已保存，请手动执行一次签发以开启自动续签' : '签发配置已保存并停用')
@@ -268,22 +257,11 @@ void load()
             :maxlength="254" :disabled="disabled || waiting" placeholder="例如 ops@example.net" />
         </a-form-item>
       </div>
-      <template v-if="draft.provider === 'dns01'">
-        <a-form-item label="DNS 服务商" html-for="certificate-issuance-dns-provider" required>
-          <a-select id="certificate-issuance-dns-provider" v-model:value="draft.dns_provider" :options="dnsOptions"
-            show-search option-filter-prop="label" :disabled="disabled || waiting" />
-        </a-form-item>
-        <fieldset class="credentials">
-          <legend>DNS 凭据</legend>
-          <p>{{ canReuse ? '全部留空将保留原凭据。如需替换，请填写全部字段。' : '首次配置或更换服务商时，请填写全部凭据。' }}</p>
-          <a-form-item v-for="field in fields" :key="field.name" :label="field.label" :html-for="'certificate-issuance-' + field.name">
-            <a-input-password :id="'certificate-issuance-' + field.name" v-model:value="draft.credentials[field.name]"
-              :maxlength="256" autocomplete="new-password" :visibility-toggle="false" :disabled="disabled || waiting" />
-          </a-form-item>
-        </fieldset>
-      </template>
-      <a-alert v-else type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。"
-        :description="savedProvider ? '保存后会清除原 DNS 凭据。' : undefined" />
+      <DnsCredentialSelect v-if="loaded && draft.provider === 'dns01'" ref="picker" v-model="credential"
+        field-id="certificate-issuance-credential" :path="issuanceCredentialsPath(certificate.id)" :legacy="legacy"
+        :disabled="disabled || waiting" />
+      <a-alert v-if="draft.provider === 'http01'" type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。"
+        :description="saved?.provider === 'dns01' ? '保存后此证书将不再使用 DNS 凭据。' : undefined" />
       <div class="actions">
         <a-button html-type="button" :disabled="writing" @click="emit('close')">取消</a-button>
         <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || waiting || (!!saved && !dirty)">保存</a-button>
@@ -309,9 +287,6 @@ void load()
 .summary { overflow-wrap: anywhere; }
 .issuance-editor :deep(.ant-form-item) { margin: 0; }
 .issuance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.credentials { min-inline-size: 0; margin: 0; padding: 4px 14px 14px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); }
-.credentials legend { inline-size: auto; padding-inline: 5px; color: var(--console-text); font-weight: 600; }
-.credentials p { margin: 0 0 12px; color: var(--console-muted); }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-block-start: 16px; border-block-start: 1px solid var(--console-border); }
 @media (max-width: 520px) { .issuance-fields { grid-template-columns: minmax(0, 1fr); } }
 </style>

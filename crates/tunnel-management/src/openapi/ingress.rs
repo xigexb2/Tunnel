@@ -112,9 +112,16 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-certificates/{id}/issuance"] = json!({
         "get":Access::AdminRead.operation("readPublicCertificateIssuance","读取证书独立签发配置",&[parameter("id","path",true,json!({"type":"string"}))],None,object(&["config"],json!({"config":{"anyOf":[reference("PublicCertificateIssuance"),{"type":"null"}]}}))),
-        "put":Access::AdminWrite.operation("savePublicCertificateIssuance","保存证书独立签发配置，不执行签发",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
-            &["domains","provider","enabled","email","revision"],json!({"domains":issuance_domains(),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credentials":{"type":["object","null"],"additionalProperties":{"type":"string","writeOnly":true}},"revision":{"type":"integer","format":"int64"}})
-        )),object(&["config"],json!({"config":reference("PublicCertificateIssuance")})))
+        "put":Access::AdminWrite.operation("savePublicCertificateIssuance","保存证书独立签发配置，不执行签发",&[parameter("id","path",true,json!({"type":"string"}))],Some(json!({
+            "type":"object","additionalProperties":false,"required":["domains","provider","enabled","email","revision"],
+            "properties":{"domains":issuance_domains(),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},
+                "email":{"type":"string"},"revision":{"type":"integer","format":"int64"},
+                "dns_provider":{"anyOf":[reference("AcmeDnsProvider"),{"type":"null"}]},
+                "credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]}},
+            "if":{"properties":{"provider":{"const":"dns01"}}},
+            "then":{"required":["dns_provider","credential_id"],"properties":{"dns_provider":{"type":"string"},"credential_id":{"type":"string"}}},
+            "else":{"properties":{"dns_provider":{"type":"null"},"credential_id":{"type":"null"}}}
+        })),object(&["config"],json!({"config":reference("PublicCertificateIssuance")})))
     });
     paths["/public-certificates/{id}/issuance/run"] = json!({
         "post":Access::AdminWrite.operation("runPublicCertificateIssuance","按已保存的版本提交签发任务并启动续签",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
@@ -234,10 +241,11 @@ fn public_schemas(schemas: &mut Value) {
             "email",
             "domains",
             "status",
+            "credential_id",
             "credentials_configured",
             "revision",
         ],
-        json!({"domains":issuance_domains(),"status":{"type":"string"},"last_error":nullable("string"),"next_attempt_at":nullable("integer"),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credentials_configured":{"type":"boolean"},"revision":{"type":"integer","format":"int64"}}),
+        json!({"domains":issuance_domains(),"status":{"type":"string"},"last_error":nullable("string"),"next_attempt_at":nullable("integer"),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]},"credentials_configured":{"type":"boolean"},"revision":{"type":"integer","format":"int64"}}),
     );
     schemas["PublicDomainCertificate"] = object(
         &["resource_id", "fingerprint", "expires_at", "uploaded_at"],

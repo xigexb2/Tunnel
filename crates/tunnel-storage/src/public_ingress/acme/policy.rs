@@ -2,7 +2,7 @@
 
 use super::{
     DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, MANUAL_RETRY_COOLDOWN,
-    MAX_SEALED_CREDENTIALS, POLICY_COLUMNS, renewal_days, require_dns_name,
+    POLICY_COLUMNS, renewal_days, require_dns_name,
 };
 use crate::{
     Database, NativeTransaction,
@@ -37,7 +37,7 @@ impl Database {
         owner: &str,
         expected_revision: Option<i64>,
         input: &DomainAcmePolicyInput,
-        sealed_credentials: Option<&str>,
+        credential_id: Option<&str>,
         stamp: i64,
         sealed_secrets: &str,
     ) -> Result<Option<DomainAcmePolicy>> {
@@ -45,11 +45,6 @@ impl Database {
         ensure!(
             !input.email.is_empty() && input.email.len() <= 254,
             "ACME 联系地址长度无效"
-        );
-        ensure!(
-            sealed_credentials
-                .is_none_or(|value| !value.is_empty() && value.len() <= MAX_SEALED_CREDENTIALS),
-            "DNS 服务商凭据密文长度无效"
         );
         ensure!(
             (1..=60).contains(&input.renew_before_days),
@@ -71,14 +66,6 @@ impl Database {
             "自定义私钥不能为空"
         );
         let options = serde_json::to_string(&issue)?;
-        // HTTP-01 不依赖服务商。显式写入空串才能清除先前 DNS-01 的密文。
-        let sealed_credentials = if input.provider == DomainAcmeProvider::Http01 {
-            ensure!(!host.starts_with("*."), "HTTP-01 不支持通配域名");
-            ensure!(sealed_credentials.is_none(), "HTTP-01 不需要 DNS 凭据");
-            Some("")
-        } else {
-            sealed_credentials
-        };
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_group(&mut tx, owner, host, &issue).await? {
             tx.commit().await?;
@@ -87,6 +74,16 @@ impl Database {
         let statement = format!(
             "SELECT {POLICY_COLUMNS} FROM public_domain_acme_policies WHERE host=? AND owner=?"
         );
+        let reference = match (input.provider, credential_id) {
+            (DomainAcmeProvider::Http01, None) if !host.starts_with("*.") => String::new(),
+            (provider, Some(id)) => {
+                let Some(value) = self.dns_reference(&mut tx, owner, id, provider).await? else {
+                    return Ok(None);
+                };
+                value
+            }
+            _ => return Ok(None),
+        };
         let select = self.adapt_sql(&statement);
         let (mut next_attempt_at, installed) = self
             .group_renewal_at(&mut tx, owner, host, &issue, input.renew_before_days, stamp)
@@ -98,7 +95,7 @@ impl Database {
         let update = self.sql(
             "UPDATE public_domain_acme_policies SET enabled=?,provider=?,email=?,renew_before_days=?,issue_options=?,sealed_secrets=?,revision=?,
              next_attempt_at=?,last_error=NULL,failure_count=0,
-             sealed_credentials=COALESCE(?,sealed_credentials) WHERE host=? AND owner=? AND revision=?",
+             sealed_credentials=? WHERE host=? AND owner=? AND revision=?",
         );
         let insert = self.sql(
             "INSERT INTO public_domain_acme_policies
@@ -126,10 +123,6 @@ impl Database {
             }
             let changed = match (current, expected_revision) {
                 (Some(current), Some(expected)) if current.revision == expected => {
-                    ensure!(
-                        current.provider == input.provider || sealed_credentials.is_some(),
-                        "切换 DNS 服务商时须填写对应凭据"
-                    );
                     let next_revision = current
                         .revision
                         .checked_add(1)
@@ -146,7 +139,7 @@ impl Database {
                         .bind(sealed_secrets)
                         .bind(next_revision)
                         .bind(next_attempt_at)
-                        .bind(sealed_credentials)
+                        .bind(&reference)
                         .bind(host)
                         .bind(owner)
                         .bind(expected)
@@ -156,8 +149,6 @@ impl Database {
                         == 1
                 }
                 (None, None) => {
-                    let sealed = sealed_credentials
-                        .ok_or_else(|| anyhow::anyhow!("请填写 DNS 服务商凭据"))?;
                     sqlx::query(sqlx::AssertSqlSafe(&*insert))
                         .bind(host)
                         .bind(owner)
@@ -167,7 +158,7 @@ impl Database {
                         .bind(i64::from(input.renew_before_days))
                         .bind(&options)
                         .bind(sealed_secrets)
-                        .bind(sealed)
+                        .bind(&reference)
                         .bind(next_attempt_at)
                         .execute(&mut *connection)
                         .await?

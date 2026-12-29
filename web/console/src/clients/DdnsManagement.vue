@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Modal, Switch, message } from 'ant-design-vue'
 import { ApiError, type Client } from '../api'
+import { paths } from '../console-paths'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import {
   createDdnsTask, listDdnsCredentials, listDdnsTasks, removeDdnsTask,
@@ -85,12 +86,21 @@ async function openTask() {
   taskError.value = ''
   Object.assign(taskForm, { client_id: clientOptions.value[0]?.value ?? '', name: '', remark: '', mode: 'server_managed', provider: 'cloudflare', credential_id: undefined, zone: '', record_name: '', record_kind: 'A', record_type: 'ipv4', enabled: true, interval_secs: 300, min_change_interval_secs: 60, confirm_samples: 2, probe_urls: [], client_fallback: false, ttl: 120 })
   probeText.value = defaultProbeUrls.join('\n'); taskDrawer.value = true
-  loadingCredentials.value = true
   credentials.value = []
+  await refreshCredentials()
+}
+async function refreshCredentials() {
+  if (loadingCredentials.value || saving.value) return
+  taskError.value = ''
+  loadingCredentials.value = true
   try {
     credentials.value = await listDdnsCredentials()
+    if (taskForm.credential_id && selectedCredential.value?.provider !== taskForm.provider) {
+      taskForm.credential_id = undefined
+      taskError.value = '原 DNS 凭据已不可用，请重新选择。'
+    }
   } catch (reason) {
-    taskError.value = errorText(reason, 'DNS 凭据加载失败，请关闭后重试')
+    taskError.value = errorText(reason, 'DNS 凭据加载失败，请刷新列表重试')
   } finally { loadingCredentials.value = false }
 }
 async function saveTask() {
@@ -182,7 +192,14 @@ void load()
           <a-form-item label="记录类型" required><a-select v-model:value="taskForm.record_kind" :options="recordKinds" /></a-form-item>
           <a-form-item v-if="taskForm.record_kind === 'A' || taskForm.record_kind === 'AAAA'" label="地址类型" required><a-select v-model:value="taskForm.record_type" :options="families" /></a-form-item>
           <a-form-item label="DNS 服务商" required><a-select v-model:value="taskForm.provider" :options="providers" /></a-form-item>
-          <a-form-item label="DNS 凭据"><a-select v-model:value="taskForm.credential_id" :options="credentialOptions" :loading="loadingCredentials" :disabled="loadingCredentials" allow-clear placeholder="选择已保存凭据" /><template #extra>在「资源 → DNS 凭据」中添加对应服务商的凭据。</template></a-form-item>
+          <a-form-item label="DNS 凭据">
+            <a-select v-model:value="taskForm.credential_id" :options="credentialOptions" :loading="loadingCredentials" :disabled="loadingCredentials" show-search option-filter-prop="label" allow-clear placeholder="选择已保存凭据" />
+            <template #extra>
+              <a :href="paths.dnsCredentials" target="_blank" rel="noopener noreferrer">资源 → DNS 凭据</a>
+              <a-button type="link" size="small" html-type="button" :disabled="saving || loadingCredentials" @click="refreshCredentials">刷新列表</a-button>
+              <div v-if="taskForm.provider === 'route53'">使用 Route 53 时需填写 Hosted Zone ID。</div>
+            </template>
+          </a-form-item>
           <a-form-item label="DNS 区域" required><a-input v-model:value="taskForm.zone" placeholder="example.com" /></a-form-item>
           <a-form-item label="记录名" required><a-input v-model:value="taskForm.record_name" placeholder="home.example.com" /></a-form-item>
           <a-form-item class="ddns-remark" label="备注" extra="用于说明这条 DDNS 任务的用途或维护信息。"><a-textarea v-model:value="taskForm.remark" :rows="2" maxlength="500" show-count placeholder="例如 家庭宽带主线路" /></a-form-item>

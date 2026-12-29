@@ -3,10 +3,9 @@
 use super::{Api, ApiError, AppState, Arc, HeaderMap, Json, Path, Permission, State, StatusCode};
 use super::{auth, failure, json, write_guard};
 use crate::acme::{Availability, Credentials, valid_email};
-use axum::Extension;
+use axum::{Extension, extract::rejection::JsonRejection};
 use serde::Deserialize;
 use tunnel_storage::{AcmeOptions, DomainAcmeProvider};
-use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +15,7 @@ pub(super) struct IssuanceInput {
     enabled: bool,
     email: String,
     dns_provider: Option<DomainAcmeProvider>,
-    credentials: Option<Credentials>,
+    credential_id: Option<String>,
     revision: i64,
 }
 
@@ -39,10 +38,12 @@ pub(super) async fn save_issuance(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(input): Json<IssuanceInput>,
+    payload: Result<Json<IssuanceInput>, JsonRejection>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Accounts).await?;
+    let Json(input) =
+        payload.map_err(|error| ApiError(error.status(), "签发参数格式或长度无效"))?;
     if input.revision < 0 || !valid_email(input.email.trim()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "签发版本或联系邮箱无效"));
     }
@@ -50,8 +51,14 @@ pub(super) async fn save_issuance(
     let provider = input.provider.trim().to_ascii_lowercase();
     let dns_provider = input.dns_provider.map(DomainAcmeProvider::as_str);
     let method = match (provider.as_str(), input.dns_provider) {
-        ("dns01", Some(dns)) => dns,
-        ("http01", _) => DomainAcmeProvider::Http01,
+        ("dns01", Some(dns)) if dns != DomainAcmeProvider::Http01 => dns,
+        ("http01", None) => DomainAcmeProvider::Http01,
+        ("http01", Some(_)) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "HTTP-01 不需要 DNS 服务商",
+            ));
+        }
         _ => {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
@@ -78,70 +85,7 @@ pub(super) async fn save_issuance(
             return Err(ApiError(StatusCode::CONFLICT, "签发域名已由其他账号管理"));
         }
     }
-    let sealed_credentials = match (provider.as_str(), input.dns_provider, input.credentials) {
-        ("http01", None, credentials) => {
-            if credentials.is_some_and(|value| !value.valid_for(DomainAcmeProvider::Http01)) {
-                return Err(ApiError(StatusCode::BAD_REQUEST, "HTTP-01 不需要 DNS 凭据"));
-            }
-            Some(None)
-        }
-        ("http01", Some(_), _) => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "HTTP-01 不需要 DNS 服务商",
-            ));
-        }
-        ("dns01", None | Some(DomainAcmeProvider::Http01), _) => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "DNS-01 需要指定 DNS 服务商",
-            ));
-        }
-        ("dns01", Some(dns), Some(mut credentials)) => {
-            credentials.normalize();
-            if !credentials.valid_for(dns) {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "请填写该 DNS 服务商要求的完整凭据",
-                ));
-            }
-            let json = Zeroizing::new(serde_json::to_string(&credentials).map_err(failure)?);
-            let cipher = state.domain_key_cipher.as_ref().ok_or(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "服务端未启用签发凭据保护",
-            ))?;
-            Some(Some(
-                cipher
-                    .seal_public_certificate_issuance_credentials(&owner, &id, &json)
-                    .map_err(failure)?,
-            ))
-        }
-        ("dns01", Some(_), None) => {
-            // 仅同一服务商已有凭据时允许留空，写入时继续校验版本。
-            let saved = state
-                .db
-                .public_certificate_issuance(&id, &owner)
-                .await
-                .map_err(failure)?;
-            if !saved.is_some_and(|config| {
-                config.provider == "dns01"
-                    && config.credentials_configured
-                    && config.dns_provider.as_deref() == dns_provider
-            }) {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "首次配置或更换 DNS 服务商时必须填写完整凭据",
-                ));
-            }
-            None
-        }
-        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "签发验证方式无效")),
-    };
-    let sealed_credentials_ref = match &sealed_credentials {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(value)) => Some(Some(value.as_str())),
-    };
+    Credentials::validate_reference(&state, &owner, method, input.credential_id.as_deref()).await?;
     let _guard = state.mapping_gate.write().await;
     if !state
         .db
@@ -152,7 +96,7 @@ pub(super) async fn save_issuance(
             input.enabled,
             input.email.trim(),
             dns_provider,
-            sealed_credentials_ref,
+            input.credential_id.as_deref(),
             &domains,
             input.revision,
         )
@@ -176,6 +120,16 @@ pub(super) async fn save_issuance(
         .await
         .map_err(failure)?;
     Ok(Json(json!({ "config": config })))
+}
+
+pub(super) async fn credentials(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api {
+    auth(&state, &headers, Permission::Accounts).await?;
+    let owner = owner(&state, &id).await?;
+    crate::acme::credential_choices(&state, &owner).await
 }
 
 async fn owner(state: &State, id: &str) -> Result<String, ApiError> {

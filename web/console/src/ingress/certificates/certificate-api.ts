@@ -1,5 +1,5 @@
 import { api } from '../../api'
-import { dnsProviders } from '../domains/certificate-renewal-api'
+import type { DnsProvider } from '../domains/certificate-renewal-api'
 
 export type PublicCertificateSource = 'manual' | 'acme'
 export type PublicCertificateStatus = 'missing' | 'valid' | 'expiring' | 'expired' | 'running' | 'failed'
@@ -37,17 +37,17 @@ type CertificateIssuanceSettings = {
   provider: CertificateIssuanceProvider
   enabled: boolean
   email: string
-  dns_provider?: keyof typeof dnsProviders | null
+  dns_provider?: DnsProvider | null
   revision: number
 }
 export type CertificateIssuanceConfig = CertificateIssuanceSettings & {
-  credentials_configured?: boolean
+  credential_id?: string | null
   status: 'idle' | 'scheduled' | 'running' | 'failed' | 'succeeded' | 'exhausted'
   next_attempt_at?: number | null
   last_error?: string | null
 }
 export type CertificateIssuanceWrite = CertificateIssuanceSettings & {
-  credentials?: Record<string, string>
+  credential_id?: string
 }
 export type CertificateIssuanceView = { config: CertificateIssuanceConfig | null }
 
@@ -69,6 +69,7 @@ export const removePublicCertificates = (ids: string[], signal?: AbortSignal) =>
   api<PublicCertificateDeleteResult>(`${path}/delete`, 'POST', { ids }, signal)
 
 const issuancePath = (id: string) => `${path}/${encodeURIComponent(id)}/issuance`
+export const issuanceCredentialsPath = (id: string) => issuancePath(id) + '/credentials'
 
 export const getCertificateIssuance = (id: string, signal?: AbortSignal) =>
   api<CertificateIssuanceView>(issuancePath(id), 'GET', undefined, signal)

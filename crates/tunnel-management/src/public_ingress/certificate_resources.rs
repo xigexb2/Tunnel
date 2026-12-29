@@ -65,6 +65,10 @@ pub(super) fn router() -> Router<Arc<State>> {
             get(read_issuance).put(save_issuance),
         )
         .route(
+            "/api/v1/public-certificates/{id}/issuance/credentials",
+            get(issuance::credentials),
+        )
+        .route(
             "/api/v1/public-certificates/{id}/issuance/run",
             post(issuance::schedule),
         )

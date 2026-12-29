@@ -8,7 +8,7 @@ use axum::{
     routing::{delete, get, put},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_ddns::{
@@ -19,7 +19,9 @@ use tunnel_session::State;
 use tunnel_storage::DeviceKeyCipher;
 use uuid::Uuid;
 
+mod credentials;
 mod ddns_records;
+use credentials::{delete_credential, list_credentials, save_credential};
 
 /// 同一网关允许并发创建任务，删除凭据时独占检查引用和删除操作。
 #[derive(Clone, Default)]
@@ -58,16 +60,6 @@ struct CreateInput {
     ttl: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CredentialInput {
-    credential_id: String,
-    provider: String,
-    credentials: Value,
-    #[serde(default)]
-    revision: String,
-}
-
 fn default_enabled() -> bool {
     true
 }
@@ -102,121 +94,6 @@ pub(super) fn router() -> Router<Arc<State>> {
         .layer(Extension(CredentialGate::default()))
 }
 
-async fn list_credentials(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    let account = auth(&state, &headers, Permission::Read).await?;
-    Ok(Json(json!(
-        state
-            .db
-            .ddns_credentials(&account.username)
-            .await
-            .map_err(failure)?
-    )))
-}
-
-async fn save_credential(
-    AppState(state): AppState<Arc<State>>,
-    Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
-    headers: HeaderMap,
-    Json(input): Json<CredentialInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let provider = input.provider.to_ascii_lowercase();
-    if !matches!(
-        provider.as_str(),
-        "cloudflare"
-            | "ali_dns"
-            | "dnspod"
-            | "route53"
-            | "digitalocean"
-            | "linode"
-            | "vultr"
-            | "godaddyv3"
-            | "huaweicloud"
-            | "baiducloud"
-            | "porkbun"
-            | "vercel"
-            | "netlify"
-            | "gandiv5"
-            | "custom_webhook"
-    ) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "不支持的 DNS 服务商"));
-    }
-    if !input
-        .credentials
-        .as_object()
-        .is_some_and(|map| !map.is_empty())
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "请填写 DNS 服务商凭据"));
-    }
-    let credentials = serde_json::to_string(&input.credentials)
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DNS 凭据格式无效"))?;
-    let sealed = cipher
-        .seal_ddns_credentials(&account.username, &input.credential_id, &credentials)
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DNS 凭据格式无效"))?;
-    let revision = if input.revision.is_empty() {
-        0
-    } else {
-        input
-            .revision
-            .parse::<i64>()
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DNS 凭据版本无效"))?
-    };
-    if !(0..i64::MAX).contains(&revision) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "DNS 凭据版本无效"));
-    }
-    let row = state
-        .db
-        .save_ddns_credential(
-            &account.username,
-            &input.credential_id,
-            &provider,
-            &sealed,
-            revision,
-            tunnel_pki::now(),
-        )
-        .await
-        .map_err(failure)?
-        .ok_or(ApiError(
-            StatusCode::CONFLICT,
-            "DNS 凭据编号已存在或版本已变化，请刷新列表",
-        ))?;
-    Ok(Json(json!(row)))
-}
-
-async fn delete_credential(
-    Extension(gate): Extension<CredentialGate>,
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let _guard = gate.0.write().await;
-    if state
-        .db
-        .ddns_tasks(&account.username)
-        .await
-        .map_err(failure)?
-        .iter()
-        .any(|row| row.task.credential_id.as_deref() == Some(id.as_str()))
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "DNS 凭据仍被动态 DNS 任务引用，请先解除关联",
-        ));
-    }
-    let deleted = state
-        .db
-        .delete_ddns_credential(&account.username, &id)
-        .await
-        .map_err(failure)?;
-    if !deleted {
-        return Err(ApiError(StatusCode::NOT_FOUND, "DNS 凭据不存在"));
-    }
-    Ok(Json(json!({"deleted": true})))
-}
-
 async fn echo(Extension(ClientIp(address)): Extension<ClientIp>) -> Json<serde_json::Value> {
     Json(json!({
         "address": address,
@@ -237,6 +114,7 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 }
 
 async fn create(
+    Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     Extension(gate): Extension<CredentialGate>,
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
@@ -267,6 +145,8 @@ async fn create(
             "至少配置一个 HTTPS 公网地址探测源",
         ));
     }
+    tunnel_ddns::DdnsProviderKind::parse(&input.provider)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "该服务商不支持动态 DNS"))?;
     let task = DdnsTask {
         id: Uuid::new_v4(),
         owner: account.username.clone(),
@@ -293,17 +173,7 @@ async fn create(
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DDNS 任务配置无效"))?;
     let _guard = gate.0.read().await;
     if let Some(id) = &task.credential_id {
-        let credential = state
-            .db
-            .ddns_credential(&account.username, id)
-            .await
-            .map_err(failure)?;
-        if !credential.is_some_and(|item| item.provider == task.provider) {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "DNS 凭据不存在或服务商不匹配",
-            ));
-        }
+        credentials::check_task(&state, &cipher, &account.username, id, &task.provider).await?;
     }
     let state_snapshot = DdnsTaskState::default();
     state

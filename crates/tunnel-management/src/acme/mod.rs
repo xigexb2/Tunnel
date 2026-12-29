@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 
 mod api;
 mod certificate;
+pub(crate) mod choices;
+pub(crate) mod credentials_shared;
 mod global;
 mod logs;
 mod order;
@@ -20,6 +22,7 @@ mod secrets;
 mod worker;
 pub(super) use api::router;
 pub(crate) use api::valid_email;
+pub(crate) use choices::credential_choices;
 pub use secrets::AcmeEab;
 pub use worker::run;
 

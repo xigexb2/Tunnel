@@ -10,7 +10,11 @@ The server now uses a pure-Rust ACME core in the same process for HTTP-01 and DN
 
 Create a certificate under **Resources → SSL Certificates**. Give it a descriptive label and open **Issuance Settings**. Enter 1 to 100 unique DNS names in order. The first is the primary name. All names go on a single certificate as subject alternative names. Different registered domains may share an order if you can validate them all. Wildcards require DNS-01. Names must be unique after lowercasing and removing a trailing dot.
 
-Saving updates the settings only. Verify the primary name, count and validation method, then select **Run Issuance**. A successful order starts automatic renewal. Confirm execution again after changing settings. Disabling issuance stops scheduling. Saved DNS credentials stay hidden. Leave all fields blank to reuse credentials with the same provider. Supply complete credentials when setting them up, replacing them or changing providers.
+For DNS-01, search **DNS credentials** by name or provider. Selecting a credential sets the provider automatically. If no suitable credential is available, open **Resources → DNS credentials** and add one for the certificate owner with access to all validation records. Return to issuance settings, select **Refresh list**, and choose the credential. HTTP-01 needs no DNS credential.
+
+Dynamic DNS, SSL certificate issuance, and domain renewal share [DNS credentials](management-api.md#dynamic-dns-and-dns-credentials). To rotate a key, edit the credential once. The next issuance reads the new value. Existing configurations with separately encrypted secrets can still run. Select a shared credential the next time you edit and save a DNS-01 configuration.
+
+Saving updates the settings only. Verify the primary name, count and validation method, then select **Run Issuance**. A successful order starts automatic renewal. Confirm execution again after changing settings. Disabling issuance stops scheduling.
 
 Issuance leaves domain registrations and associations unchanged. In **Domain Management**, select a certificate belonging to the same account. An issued certificate must cover the selected domain. The server checks every associated host before deploying the new certificate. Review existing per-domain renewal policies to avoid duplicate orders.
 
@@ -76,7 +80,7 @@ Issuers may ignore or reject unsupported validity or profile requests. Leave the
 
 ### DNS-01 only
 
-Omit these settings with HTTP-01. See [deployment instructions](../../deploy/README.en.md#automatic-business-certificates) for public validation. Wildcards require DNS-01. [17 DNS providers and credentials](reference.md#acme-validation-and-credentials)
+Omit these settings with HTTP-01. See [deployment instructions](../../deploy/README.en.md#automatic-business-certificates) for public validation. Wildcards require DNS-01. [16 DNS providers and credentials](reference.md#acme-validation-and-credentials)
 
 | Console field | Field in `options` and behavior |
 | --- | --- |
@@ -98,7 +102,7 @@ After the last allowed failure, the policy status becomes `exhausted` and `next_
 
 ## Issuance logs and TXT cleanup
 
-Open **Resources → Domains and Certificates → Manage Certificate** (or **View Certificate**) **→ Issuance Logs**. Filter by result, show only TXT cleanup problems, or expand a record. Refresh manually or wait for the 5-second refresh while a job runs. The last 50 attempts per primary domain appear newest first. Other active members of the same account’s certificate group can view the primary domain’s logs. Deleting the primary domain removes its logs.
+Open **Resources → Domain Management → Manage Certificate** (or **View Certificate**) **→ Issuance Logs**. Filter by result, show only TXT cleanup problems, or expand a record. Refresh manually or wait for the 5-second refresh while a job runs. The last 50 attempts per primary domain appear newest first. Other active members of the same account’s certificate group can view the primary domain’s logs. Deleting the primary domain removes its logs.
 
 Check issuance and TXT cleanup separately. An issued certificate (`issued`) remains usable even if cleanup shows a warning. Other results include `running`, `failed`, `superseded` by another task or configuration, and `interrupted`. An unfinished attempt older than 10 minutes appears interrupted. Review the stage, reason, actual issuer, and next attempt time before retrying.
 

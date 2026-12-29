@@ -195,6 +195,12 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "protocol-catalog" => Any(&["page.protocols"]),
         "protocol-catalog/{id}/label" => Any(&["protocols.manage"]),
         "acme-settings" => Any(&["public.manage"]),
+        "public-certificates/{id}/issuance/credentials"
+        | "public-domains/{host}/renewal/credentials"
+            if read =>
+        {
+            Any(&["public.manage"])
+        }
         // 签发配置含联系邮箱和凭据状态，仅向有公网管理权限的账号开放。
         "public-certificates/{id}/issuance" if read || *method == Method::PUT => {
             Any(&["public.manage"])

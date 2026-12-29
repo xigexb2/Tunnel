@@ -2,7 +2,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Switch as ASwitch } from 'ant-design-vue'
 import { defaultMaxRetries } from './acme-options'
-import { dnsProviders, type DnsCredentials, type DnsProvider, type RenewalPolicy, type RenewalPolicyInput, type RenewalWrite } from './certificate-renewal-api'
+import { renewalCredentialsPath, type DnsCredentialRef, type RenewalPolicy, type RenewalPolicyInput, type RenewalWrite } from './certificate-renewal-api'
+import DnsCredentialSelect from '../certificates/DnsCredentialSelect.vue'
 import DomainSigningFields from './DomainSigningFields.vue'
 
 const props = defineProps<{
@@ -16,7 +17,6 @@ const maxRetries = ref<number | null>(initialRetries)
 const extra = ref(props.policy?.options?.additional_domains?.slice() ?? [])
 const extraInput = ref('')
 const extraInitial = JSON.stringify(extra.value)
-const options = Object.entries(dnsProviders).map(([value, item]) => ({ value, label: item.label }))
 const wildcard = computed(() => props.host.startsWith('*.') || extra.value.some(name => name.startsWith('*.')))
 const modes = computed(() => [
   { value: 'dns', label: 'DNS-01' }, { value: 'http', label: 'HTTP-01', disabled: wildcard.value },
@@ -28,41 +28,39 @@ const draft = reactive<RenewalPolicyInput>({
   revision: props.policy?.revision ?? 0,
   renew_before_days: props.policy?.renew_before_days ?? 10,
 })
-const previousDns = ref<DnsProvider>(draft.provider === 'http01' ? 'cloudflare' : draft.provider)
+const picker = ref<InstanceType<typeof DnsCredentialSelect>>()
+const legacy = !!props.policy && props.policy.provider !== 'http01' && !props.policy.credential_id
+const credential = ref<DnsCredentialRef | undefined>(props.policy?.credential_id && props.policy.provider !== 'http01'
+  ? { provider: props.policy.provider, credential_id: props.policy.credential_id } : undefined)
 const mode = computed({
   get: () => draft.provider === 'http01' ? 'http' : 'dns',
   set: value => {
-    if (draft.provider !== 'http01') previousDns.value = draft.provider
-    draft.provider = value === 'http' && !wildcard.value ? 'http01' : previousDns.value
+    draft.provider = value === 'http' && !wildcard.value ? 'http01' : credential.value?.provider ?? 'cloudflare'
   },
 })
-const credentials = ref<DnsCredentials>({})
 watch(wildcard, value => { if (value) mode.value = 'dns' }, { immediate: true })
 const error = ref('')
 const feedback = ref<HTMLElement>()
+watch(credential, value => {
+  if (value) draft.provider = value.provider
+  error.value = ''
+}, { flush: 'sync' })
 watch(error, value => { if (value) feedback.value?.focus() }, { flush: 'post' })
-const fields = computed(() => draft.provider === 'http01' ? [] : dnsProviders[draft.provider].fields)
-const replacingCredentials = computed(() => Object.values(credentials.value)
-  .some(value => Boolean(normalizeCredential(value))))
-const credentialRequired = computed(() => mode.value === 'dns' && (draft.provider !== props.policy?.provider || replacingCredentials.value))
 const initial = { ...draft }
 const dirty = computed(() => draft.provider !== initial.provider || draft.email.trim() !== initial.email
   || signingChanged.value || maxRetries.value !== initialRetries || Boolean(extraInput.value.trim())
   || JSON.stringify(extra.value) !== extraInitial
-  || draft.renew_before_days !== initial.renew_before_days || (props.available && draft.enabled !== initial.enabled) || replacingCredentials.value)
+  || draft.renew_before_days !== initial.renew_before_days || (props.available && draft.enabled !== initial.enabled)
+  || (mode.value === 'dns' && credential.value?.credential_id !== (props.policy?.credential_id ?? undefined)))
 watch(dirty, value => emit('dirty', value), { immediate: true })
 
 watch(() => draft.provider, () => {
-  credentials.value = {}
   error.value = ''
 })
 
-function normalizeCredential(value: string | undefined) {
-  return (value ?? '').replace(/[\u200B\u200C\u200D\u2060\uFEFF]/gu, '').trim()
-}
-
 function normalizeDomain(value: string) {
-  return normalizeCredential(value).replace(/^["'“”‘’]+|["'“”‘’]+$/gu, '').replace(/[。\.]+$/u, '').toLowerCase()
+  return value.replace(/[\u200B\u200C\u200D\u2060\uFEFF]/gu, '').trim()
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/gu, '').replace(/[。\.]+$/u, '').toLowerCase()
 }
 
 function splitDomains(value: string) {
@@ -118,7 +116,6 @@ function save() {
   if (props.busy || !signing.value) return
   if (extraInput.value.trim() && !addExtraInput()) return
   const email = draft.email.trim()
-  const replacing = credentialRequired.value
   error.value = ''
   if (extra.value.length > 99) {
     error.value = '附加域名最多 99 个'
@@ -149,26 +146,16 @@ function save() {
     error.value = '请输入有效的 ACME 联系邮箱'
     return
   }
-  if (replacing) {
-    for (const field of fields.value) {
-      const value = normalizeCredential(credentials.value[field.name])
-      credentials.value[field.name] = value
-      if (field.name === 'region' && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(value ?? '')) {
-        error.value = '请填写华为云区域，例如 cn-north-4'
-        return
-      }
-      if (!value || !/^[!-~]{1,256}$/.test(value)) {
-        error.value = !value ? `请输入 ${field.label}` : `请检查 ${field.label}，使用 1 至 256 个不含空格的可见字符`
-        return
-      }
-    }
+  const selected = mode.value === 'dns' ? credential.value : undefined
+  if (mode.value === 'dns' && (!selected || picker.value?.validationError !== '')) {
+    error.value = picker.value?.validationError || '请选择 DNS 凭据。'
+    return
   }
-  const replacement = replacing ? Object.fromEntries(fields.value.map(({ name }) => [name, credentials.value[name]])) : undefined
   try {
     const input = signing.value.validate()
     input.options.max_retries = maxRetries.value
     input.options.additional_domains = extra.value.slice()
-    emit('save', { ...draft, ...input, email, enabled: props.available && draft.enabled, credentials: replacement })
+    emit('save', { ...draft, ...input, email, enabled: props.available && draft.enabled, credential_id: selected?.credential_id })
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '请检查签发设置'
   }
@@ -227,26 +214,11 @@ function save() {
         :extra="wildcard ? '通配域名仅支持 DNS-01。' : undefined">
         <a-select id="certificate-renewal-mode" v-model:value="mode" :options="modes" :disabled="busy" />
       </a-form-item>
-      <a-form-item v-if="mode === 'dns'" label="DNS 服务商" html-for="certificate-renewal-provider" required>
-        <a-select id="certificate-renewal-provider" v-model:value="draft.provider" :options="options" :disabled="busy"
-          show-search option-filter-prop="label" />
-      </a-form-item>
+      <DnsCredentialSelect v-if="mode === 'dns'" ref="picker" v-model="credential" field-id="certificate-renewal-credential"
+        :path="renewalCredentialsPath(host)" :disabled="busy" :legacy="legacy" />
     </div>
     <a-alert v-if="mode === 'http'" type="info" show-icon message="HTTP-01 通过公网 80 端口验证域名。如使用反向代理，请保留 Host 和请求路径并转发至 Tunnel HTTP 入口。"
-      :description="policy && policy.provider !== 'http01' ? '保存后会清除原 DNS 凭据。' : undefined" />
-    <fieldset v-if="mode === 'dns'" class="renewal-credentials">
-      <legend>DNS 凭据</legend>
-      <p v-if="draft.provider === policy?.provider">全部留空时保留已保存的凭据。替换时请填写全部凭据。</p>
-      <div class="renewal-fields">
-        <a-form-item v-for="field in fields" :key="field.name" :label="field.label" :html-for="'certificate-renewal-' + field.name"
-          :required="credentialRequired">
-          <a-input v-if="field.name === 'region'" id="certificate-renewal-region" v-model:value="credentials.region"
-            placeholder="例如 cn-north-4" :maxlength="64" autocomplete="off" :disabled="busy" />
-          <a-input-password v-else :id="'certificate-renewal-' + field.name" v-model:value="credentials[field.name]" :maxlength="256"
-            autocomplete="new-password" :visibility-toggle="false" :disabled="busy" />
-        </a-form-item>
-      </div>
-    </fieldset>
+      :description="policy && policy.provider !== 'http01' ? '保存后此域名将不再使用 DNS 凭据。' : undefined" />
     <h3>证书设置</h3>
     <DomainSigningFields ref="signing" :provider="draft.provider" :policy="policy" :has-certificate="hasCertificate"
       :disabled="busy" @dirty="signingChanged = $event" />
@@ -266,23 +238,6 @@ function save() {
 .renewal-fields > .ant-form-item { min-inline-size: 0; margin: 0; }
 .renewal-fields :deep(.ant-input-number) { width: 100%; }
 .renewal-fields > :only-child { grid-column: 1 / -1; }
-.renewal-credentials {
-  min-inline-size: 0;
-  margin: 0;
-  padding: 4px 14px 14px;
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
-  background: var(--console-surface-muted);
-}
-.renewal-credentials legend {
-  inline-size: auto;
-  padding-inline: 5px;
-  margin-block-end: 8px;
-  color: var(--console-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-.renewal-credentials p { margin: 0 0 12px; color: var(--console-muted); }
 .retry-hint { margin: 0; color: var(--console-muted); line-height: 1.6; }
 .extra-domain-editor { display: grid; gap: 10px; }
 .extra-domain-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }

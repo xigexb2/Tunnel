@@ -61,7 +61,7 @@ impl Database {
     }
 
     /// 单账号内的策略改组、换证及删除先串行化，避免手工更新附加域名与整组发布互相等待。
-    pub(in crate::public_ingress) async fn lock_acme_owner(
+    pub(crate) async fn lock_acme_owner(
         &self,
         tx: &mut NativeTransaction,
         owner: &str,
