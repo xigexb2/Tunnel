@@ -1,6 +1,6 @@
 //! 在添加客户端时签发专属证书，以加密方式保留可下载的私钥。
 
-use super::{DeviceKeyCipher, generate_client_key, validate_client_label};
+use super::{ClientDetails, DeviceKeyCipher, generate_client_key};
 use crate::{
     ClientMqttBinding, Database,
     accounts::ACCESS_AUDIT,
@@ -33,14 +33,14 @@ pub struct ClientCertificateBundle {
     pub tunnel_ca: String,
 }
 
-struct PreparedCertificate {
+pub(super) struct PreparedCertificate {
     issued: pki::IssuedDevice,
     public_key_digest: String,
     sealed_key: String,
 }
 
 impl PreparedCertificate {
-    async fn issue(
+    pub(super) async fn issue(
         cipher: &DeviceKeyCipher,
         issuer: &Arc<pki::Issuer>,
         device: &str,
@@ -80,8 +80,14 @@ impl Database {
         owner: &str,
         label: &str,
     ) -> Result<(String, String)> {
-        self.create_client_with_access(cipher, issuer, owner, label, None)
-            .await
+        self.create_client_with_access(
+            cipher,
+            issuer,
+            owner,
+            ClientDetails::from_label(label)?,
+            None,
+        )
+        .await
     }
 
     /// 创建客户端及首个凭据，可在同一事务绑定 MQTT 接入
@@ -90,17 +96,16 @@ impl Database {
         cipher: &DeviceKeyCipher,
         issuer: &Arc<pki::Issuer>,
         owner: &str,
-        label: &str,
+        details: ClientDetails<'_>,
         mqtt_access: Option<&ClientMqttBinding>,
     ) -> Result<(String, String)> {
-        validate_client_label(label)?;
         let device = Uuid::new_v4().to_string();
         let certificate = PreparedCertificate::issue(cipher, issuer, &device).await?;
         let key = generate_client_key()?;
         let sealed_client_key = cipher.seal(&device, &key)?;
         let mut tx = self.begin_native_write().await?;
         self.lock_device_owner(&mut tx, owner).await?;
-        self.insert_client(&mut tx, owner, label, &device, &key, &sealed_client_key)
+        self.insert_client(&mut tx, owner, details, &device, &key, &sealed_client_key)
             .await?;
         if let Some(binding) = mqtt_access {
             self.insert_client_mqtt_access(&mut tx, &device, binding)
@@ -112,7 +117,7 @@ impl Database {
         Ok((device, key))
     }
 
-    async fn install_client_certificate(
+    pub(super) async fn install_client_certificate(
         &self,
         tx: &mut NativeTransaction,
         device: &str,

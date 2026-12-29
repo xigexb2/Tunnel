@@ -173,8 +173,9 @@ async fn authenticate(
         .and_then(|chain| chain.first())
         .context("中继缺少设备证书")?;
     let fingerprint = pki::fingerprint(cert.as_ref());
-    let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
+    // 先登记吊销信号，避免旧证书通过校验后跨越并发密钥轮换。
     let device_use = device_stream::certificate_use(state, &fingerprint, false).await?;
+    let (device, expires) = store::authorize(&state.db, &fingerprint).await?;
     let socket = Socket::native(Box::new(device_stream::DeviceStream::new(
         Box::new(RelayStream::new(tls, permit)),
         device_use.clone(),

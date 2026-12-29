@@ -3,12 +3,14 @@
 mod certificate;
 mod cipher;
 pub(crate) mod client_type;
+mod details;
 mod edit;
 pub(crate) mod mqtt_access;
 pub(crate) use certificate::CERTIFICATE_BUNDLE_SCHEMA;
 pub use certificate::ClientCertificateBundle;
 pub use cipher::DeviceKeyCipher;
 pub(crate) use cipher::generate_client_key;
+pub use details::{ClientDetails, ClientPatch, ClientUpdate};
 pub use edit::ClientKeyUpdate;
 
 use crate::{
@@ -17,7 +19,7 @@ use crate::{
     pki,
     repository::{NativeTransaction, native_read, native_transaction},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use uuid::Uuid;
 
@@ -62,8 +64,13 @@ impl Database {
         owner: &str,
         label: &str,
     ) -> Result<(String, String)> {
-        self.create_keyed_client(cipher, owner, label, crate::ClientType::Native)
-            .await
+        self.create_keyed_client(
+            cipher,
+            owner,
+            ClientDetails::from_label(label)?,
+            crate::ClientType::Native,
+        )
+        .await
     }
 
     /// 创建独立协议的设备与密钥，类型标记和归属一并提交。
@@ -71,16 +78,15 @@ impl Database {
         &self,
         cipher: &DeviceKeyCipher,
         owner: &str,
-        label: &str,
+        details: ClientDetails<'_>,
         kind: crate::ClientType,
     ) -> Result<(String, String)> {
-        validate_client_label(label)?;
         let device = Uuid::new_v4().to_string();
         let key = generate_client_key()?;
         let sealed = cipher.seal(&device, &key)?;
         let mut tx = self.begin_native_write().await?;
         self.lock_device_owner(&mut tx, owner).await?;
-        self.insert_client(&mut tx, owner, label, &device, &key, &sealed)
+        self.insert_client(&mut tx, owner, details, &device, &key, &sealed)
             .await?;
         if kind != crate::ClientType::Native {
             self.set_runtime_value_in(&mut tx, client_type::NAMESPACE, &device, kind.bytes())
@@ -94,18 +100,19 @@ impl Database {
         &self,
         tx: &mut NativeTransaction,
         owner: &str,
-        label: &str,
+        details: ClientDetails<'_>,
         device: &str,
         key: &str,
         sealed: &str,
     ) -> Result<()> {
         native_transaction!(tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "INSERT INTO clients (id,label,note,apply_global_security_group) VALUES(?,?,?,1)",
+                "INSERT INTO clients (id,label,note,apply_global_security_group) VALUES(?,?,?,?)",
             )))
             .bind(device)
-            .bind(label)
-            .bind("")
+            .bind(details.label)
+            .bind(details.note)
+            .bind(i64::from(details.apply_global_security_group))
             .execute(&mut *connection)
             .await?;
             sqlx::query(sqlx::AssertSqlSafe(
@@ -172,14 +179,6 @@ impl Database {
     pub async fn authorized_client(&self, fingerprint: &str) -> Result<Option<(Client, i64)>> {
         certificate_device(self, fingerprint, false).await
     }
-}
-
-fn validate_client_label(label: &str) -> Result<()> {
-    ensure!(
-        !label.trim().is_empty() && label.len() <= 120,
-        "客户端名称无效"
-    );
-    Ok(())
 }
 
 /// 根据证书指纹查找并验证当前可准入的客户端身份

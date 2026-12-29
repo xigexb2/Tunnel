@@ -3,7 +3,7 @@ import { onUnmounted, ref } from 'vue'
 import { api, ApiError, type Client, type ClientKey } from '../api'
 import ClientKeyEditor from './ClientKeyEditor.vue'
 
-const props = defineProps<{ client: Pick<Client, 'id' | 'label'>; editable?: boolean }>()
+const props = defineProps<{ client: Pick<Client, 'id' | 'label' | 'client_type'>; editable?: boolean }>()
 const request = new AbortController()
 const clientKey = ref('')
 const error = ref('')
@@ -69,7 +69,7 @@ async function copyKey() {
 <template>
   <section aria-label="客户端密钥">
     <a-alert v-if="error" type="error" :message="error" show-icon />
-    <a-alert v-if="updated" type="success" message="客户端密钥已更新，请重新导出该实例的配置。" show-icon />
+    <a-alert v-if="updated" type="success" message="客户端密钥已更新，旧会话已关闭。请使用新配置重新连接。" show-icon />
     <code v-if="clientKey" class="key-value" aria-label="完整客户端密钥">{{ clientKey }}</code>
     <div class="key-actions">
       <a-button :type="clientKey ? 'default' : 'primary'" :loading="loading" :disabled="editing" :aria-expanded="Boolean(clientKey)"

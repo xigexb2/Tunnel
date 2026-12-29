@@ -230,6 +230,8 @@ fn describe(
     json!({
         "id": client.id,
         "label": client.label,
+        "note": client.note,
+        "apply_global_security_group": client.apply_global_security_group,
         "client_type": client.client_type,
         "protocol_enabled": availability.enabled(client.client_type),
         "has_legacy_neutrino": availability.has_legacy_binding(client),

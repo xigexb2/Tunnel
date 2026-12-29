@@ -26,6 +26,7 @@ use x509_parser::prelude::{X509Certificate, parse_x509_certificate};
 const CERTIFICATE_CLOCK_SKEW_SECONDS: i64 = 120;
 
 mod compat_certificate;
+mod device_csr;
 pub mod frp_client;
 mod p2p_authority;
 mod pqc;
@@ -36,6 +37,7 @@ pub use compat_certificate::{
     generate_compat_server_certificate, public_certificate_pem, public_certificates,
     public_gateway_trust,
 };
+pub use device_csr::{DeviceCsr, make_csr, make_device_bound_csr};
 pub use pqc::{
     pqc_certificates, pqc_roots, validate_pqc_certificate, validate_pqc_chain,
     verify_pqc_certificate_signature,
@@ -59,21 +61,6 @@ pub struct Identity {
     pub key: String,
     /// 叶证书的到期时间，使用 Unix 秒
     pub expires_at: i64,
-}
-
-/// 已通过签名验证的设备证书申请，可在查询与签发之间复用
-pub struct DeviceCsr(pqc::CsrPublicKey);
-
-impl DeviceCsr {
-    /// 校验 ML-DSA-87 申请的边界与持钥签名，保留签发所需的公钥
-    pub fn parse(pem: &str) -> Result<Self> {
-        Ok(Self(pqc::csr_public_key(pem)?))
-    }
-
-    /// 同一公钥的多次 CSR 提交共享同一个摘要
-    pub fn public_key_digest(&self) -> String {
-        fingerprint(self.0.der_bytes())
-    }
 }
 
 /// 签发后的证书链与从叶证书 DER 直接计算的指纹
@@ -226,6 +213,7 @@ impl Issuer {
 
     /// 使用已验证的申请公钥为指定设备签发客户端证书，由调用方确认设备授权
     pub fn device(&self, device: &str, csr: DeviceCsr) -> Result<IssuedDevice> {
+        ensure!(csr.matches_device(device), "申请设备与签发目标不一致");
         self.sign_device(device, csr.0)
     }
 
@@ -236,6 +224,7 @@ impl Issuer {
         csr: DeviceCsr,
         previous_chain: &str,
     ) -> Result<IssuedDevice> {
+        ensure!(csr.matches_device(device), "申请设备与换证目标不一致");
         let previous = certificates(previous_chain)?;
         let leaf = parse_certificate(previous[0].as_ref()).context("旧设备证书无效")?;
         ensure!(
@@ -256,13 +245,6 @@ impl Issuer {
             fingerprint: fingerprint(leaf.der().as_ref()),
         })
     }
-}
-
-/// 复用给定私钥或生成新钥，返回 PKCS #8 私钥与对应 CSR 的 PEM 文本
-pub fn make_csr(key_pem: Option<&str>) -> Result<(String, String)> {
-    let key = pqc::CertificateKey::new(key_pem)?;
-    let csr = named("device", 1).serialize_request(&key)?;
-    Ok((key.serialize_pem()?, csr.pem()?))
 }
 
 /// 本地提交新代次之前验证证书链、用途、有效期、私钥和证书有效期元数据。

@@ -37,6 +37,10 @@ pub(crate) async fn authorize(
     profile_id: &str,
     server_expires: i64,
 ) -> Result<Peer> {
+    // 先登记主题对应设备的吊销信号，再核验证书归属和接入权限。
+    let device_use = device_stream::register_use(state, device_id)
+        .await
+        .context("确认 MQTT 客户端接入权限")?;
     let (device, expires) = store::authorize_control(&state.db, &fingerprint)
         .await
         .context("核对 MQTT 对端证书登记")?;
@@ -53,9 +57,7 @@ pub(crate) async fn authorize(
                 .contains(profile_id),
         "客户端未绑定当前启用的 MQTT 中继"
     );
-    let device_use = device_stream::register_use(state, &device.id)
-        .await
-        .context("确认 MQTT 客户端接入权限")?;
+    ensure!(!device_use.is_revoked(), "MQTT 客户端认证已撤销");
     let expires = expires.min(server_expires);
     ensure!(pki::now() < expires, "MQTT 隧道证书已过期");
     Ok(Peer {

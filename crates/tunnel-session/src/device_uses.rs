@@ -15,6 +15,18 @@ pub(crate) struct DeviceUses(Arc<Entries>);
 #[derive(Clone)]
 pub struct DeviceUse(Arc<Signal>);
 
+/// 仅观察已撤销的这一代引用。后续重连使用新信号，不会延迟旧会话回收。
+pub struct DeviceDrain(Option<watch::Receiver<bool>>);
+
+impl DeviceDrain {
+    /// 所有旧控制、工作流和转发持有者退出后，最后一个发送端随信号销毁。
+    pub async fn wait(self) {
+        if let Some(mut revoked) = self.0 {
+            while revoked.changed().await.is_ok() {}
+        }
+    }
+}
+
 struct Signal {
     device: Arc<str>,
     entries: Weak<Entries>,
@@ -53,16 +65,17 @@ impl DeviceUses {
         DeviceUse(signal)
     }
 
-    pub(crate) fn revoke(&self, device: &str) {
+    pub(crate) fn revoke(&self, device: &str) -> DeviceDrain {
         let signal = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(device)
             .and_then(|entry| entry.upgrade());
-        if let Some(signal) = signal {
+        DeviceDrain(signal.map(|signal| {
             signal.revoked.send_replace(true);
-        }
+            signal.revoked.subscribe()
+        }))
     }
 }
 

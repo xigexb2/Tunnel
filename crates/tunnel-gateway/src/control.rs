@@ -31,7 +31,7 @@ pub(super) async fn control(
     (capabilities, device_use): (ControlCapabilities, DeviceUse),
     (source, hooks): (SocketAddr, &ServerHooks),
 ) -> Result<()> {
-    validate_profile(&state, &capabilities)?;
+    capabilities.validate_profile(&state)?;
     let owner = state
         .db
         .device_owner(&device.id)
@@ -132,14 +132,22 @@ pub(super) async fn control(
         capabilities.ddns,
     ));
     let liveness = liveness::Liveness::new(heartbeat_state);
-    let result = async {
+    let session = async {
         wire::send(&mut socket, &Response::Ready).await?;
         if let Some(activity) = &capabilities.mqtt_activity {
             activity.advance(tunnel_session::mqtt_runtime::MqttStage::Connected);
         }
-        state.record_client_protocol(&device.id, generation, capabilities.peer_generation).await;
+        state
+            .record_client_protocol(&device.id, generation, capabilities.peer_generation)
+            .await;
         let _mapping_sync = mapping_updates.map(|updates| {
-            mapping_assignments::Task::start(state.clone(), owner.clone(), device.id.clone(), generation, updates)
+            mapping_assignments::Task::start(
+                state.clone(),
+                owner.clone(),
+                device.id.clone(),
+                generation,
+                updates,
+            )
         });
         if was_online {
             tracing::debug!(
@@ -231,8 +239,12 @@ pub(super) async fn control(
             }
         }
         Ok(())
-    }
-    .await;
+    };
+    let result = tokio::select! {
+        biased;
+        _ = device_use.cancelled() => Ok(()),
+        result = session => result,
+    };
     audit.reason(if device_use.is_revoked() {
         "certificate_revoked"
     } else if pki::now() >= expires {
@@ -357,22 +369,4 @@ async fn heartbeat(
             }
         }
     }
-}
-
-fn validate_profile(state: &State, capabilities: &ControlCapabilities) -> Result<()> {
-    use std::sync::atomic::Ordering;
-    use tunnel_protocol::device_profile::FeatureGate;
-    let Some(profile) = &capabilities.profile else {
-        return Ok(());
-    };
-    for (gate, expected) in &profile.feature_gates {
-        let enabled = match gate {
-            FeatureGate::ConfigSnapshot => capabilities.config_snapshot,
-            FeatureGate::P2p => capabilities.p2p && state.p2p_enabled.load(Ordering::Relaxed),
-            FeatureGate::ProxyProtocol => capabilities.proxy_protocol,
-            FeatureGate::UdpSession => capabilities.udp_session,
-        };
-        ensure!(enabled == *expected, "网关无法协商设备功能 {gate:?}");
-    }
-    Ok(())
 }

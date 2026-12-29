@@ -10,6 +10,14 @@ Port `9650/TCP` provides direct console and management API access over HTTP/1.1 
 
 For first enrollment, check the provisioned `root`, the device enrollment key, and the Web endpoint derived from `tunnel_server_endpoint`. The enrollment endpoint must reach the gateway's UDP listener directly, `9650/UDP` by default, and its hostname or IP must match the gateway certificate SAN. For a certificate ZIP deployment, check the three PEM files, certificate validity, and the trust configured by `web_ca` or the default Tunnel CA. For an existing identity, check the `9651/TCP` control endpoint and then the work relay address. Use `client --config client.yml verify` to check the local identity and configuration, and `client --config client.yml status` to query a running client. [Configuration reference](reference.md)
 
+## What if the server rejects first enrollment with the key and root.pem?
+
+Stop the restarting container and keep the original `data/` directory. Verify that the client uses direct native access, that both the client and its owner are enabled, and that the deployment uses the current `client_key` for this instance. Check the client's certificate page to see whether its identity has ever been activated.
+
+- Before activation, only one local enrollment request can be pending for a key. Retry with the original identity directory. If the original request files are lost, replace the key in the console, update the client configuration and retry with a separate identity directory.
+- If the key has not changed since activation, keep using the original device identity. If the certificate has expired, have an administrator verify the device and [issue a recovery bundle](operations.md#certificate-rotation).
+- To retire the old device identity, replace the enrollment key in the console. This disconnects the client's current sessions and invalidates prior certificates, deployment bundles and pending enrollment requests. Deploy the new key and the server's public `root.pem` to the verified direct native client. You can enroll again using a fresh, separate identity directory. For ZIP deployments, download the new certificate bundle. Avoid running multiple instances with the same enrollment key.
+
 ## Why can't I reach a mapping when the client is online?
 
 Test the target from the provider host, then check that the mapping is enabled and assigned to the correct provider. For public mappings, check the gateway listener and firewall. For private mappings, check visitor authorization and local port conflicts. [Examples](examples.md)

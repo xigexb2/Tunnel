@@ -155,7 +155,8 @@ pub fn openapi_document() -> Value {
                     &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
                     &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
                 "post":Access::Write.operation("createClient", "添加客户端并生成客户端密钥和证书", &[], Some(object(
-                    &["label"],json!({"label":{"type":"string"},"note":{"type":"string","maxLength":360},"client_type":reference("ClientType"),"access":reference("ClientAccessInput")}))),
+                    &["label"],json!({"label":{"type":"string","minLength":1,"maxLength":120},"note":{"type":"string","maxLength":360},
+                    "apply_global_security_group":{"type":"boolean","default":true,"description":"是否应用普通全局安全组"},"client_type":reference("ClientType"),"access":reference("ClientAccessInput")}))),
                     object(&["id"],json!({"id":uuid_schema()})))
             },
             "/clients/options":{"get":operation("getClientOptions", "列出可见的客户端选项", &[], None, array("Client"))},

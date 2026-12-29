@@ -52,7 +52,8 @@ pub use database::maintenance;
 pub use ddns::DdnsTaskRow;
 pub use ddns_credentials::{DdnsCredentialRow, DdnsCredentialSecret};
 pub use device_key::{
-    ClientCertificateBundle, ClientKeyUpdate, DeviceKeyCipher, Issued, authorize, authorize_control,
+    ClientCertificateBundle, ClientDetails, ClientKeyUpdate, ClientPatch, ClientUpdate,
+    DeviceKeyCipher, Issued, authorize, authorize_control,
 };
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};

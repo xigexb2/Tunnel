@@ -45,7 +45,7 @@ pub use activity::{ActivityEvent, ActivityPhase, ActivityRecorder, NoopActivityR
 pub use client_protocols::{ClientProtocol, ClientProtocols};
 pub use compat_online::{CompatOnline, CompatOnlineGuard};
 pub use control_health::{ControlHeartbeat, DevicePresence};
-pub use device_uses::DeviceUse;
+pub use device_uses::{DeviceDrain, DeviceUse};
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
 pub use route_lifecycle::{RouteUse, VisitorRoute};
 pub use route_quota::RouteQuota;
@@ -229,11 +229,13 @@ impl State {
     }
 
     /// 持久提交吊销后终止同设备的控制连接及未领取票据。
-    pub async fn stop_device(&self, device: &str) {
-        self.device_uses.revoke(device);
+    pub async fn stop_device(&self, device: &str) -> DeviceDrain {
         let mut controls = self.controls.lock().await;
+        // 与控制登记共用临界区，避免撤销旧信号后误删刚登记的新一代控制连接。
+        let drain = self.device_uses.revoke(device);
         controls.remove(device);
         self.pending().retain(|_, work| work.device != device);
+        drain
     }
 
     /// 在建连时取一次账户计数器，数据帧不访问共享索引。

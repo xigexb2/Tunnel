@@ -66,6 +66,7 @@ fn client_schemas(schemas: &mut Value) {
             "id",
             "label",
             "note",
+            "apply_global_security_group",
             "client_type",
             "protocol_enabled",
             "has_legacy_neutrino",
@@ -229,7 +230,9 @@ fn mapping_schemas(schemas: &mut Value) {
     );
     schemas["Mapping"] = json!({"allOf":[
         reference("MappingInput"),reference("MappingConfigVersion"),reference("MappingRelay"),
-        object(&["effective_relay_protocol","relay_protocol_source","effective_relay_compression"], json!({
+        object(&["effective_relay_protocol","relay_protocol_source","effective_relay_compression",
+            "note","apply_global_security_group","apply_client_security_group"], json!({
+            "note":{"type":"string"},"apply_global_security_group":{"type":"boolean"},"apply_client_security_group":{"type":"boolean"},
             "effective_relay_protocol":nullable_ref("RelayProtocol"),
             "relay_protocol_source":{"type":"string","enum":["mapping","provider"]},
             "effective_relay_compression":nullable("boolean"),"listening":{"type":"boolean"},

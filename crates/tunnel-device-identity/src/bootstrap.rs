@@ -42,13 +42,26 @@ impl Config {
         let store = IdentityStore::lock(&self.directory)?;
         if let Some(record) = store.load_current()? {
             let stored = record.value;
-            verify_key(&stored, &fingerprint)?;
+            if stored.device_key_fingerprint != fingerprint {
+                ensure!(
+                    stored.device_key_fingerprint != pki::fingerprint(b"mqtt"),
+                    "已保存的设备身份使用 MQTT，请为原生客户端指定独立身份目录"
+                );
+                let IdentitySource::EnrollmentRoot(root) = &self.source else {
+                    bail!(
+                        "客户端密钥已变化，请用新密钥和 root.pem 重新领证，或将新部署包放在独立身份目录"
+                    )
+                };
+                return self
+                    .enroll_with_root(&store, root, fingerprint, Some(&stored))
+                    .await;
+            }
             if let IdentitySource::EnrollmentRoot(root) = &self.source
-                && stored.identity.expires_at <= pki::now()
+                && pki::device_certificate_expires_at(&stored.identity.chain)? <= pki::now()
             {
                 // 首次领证可能已落盘，但控制连接在证书到期前始终未能确认。
                 return self
-                    .enroll_with_root(&store, root, fingerprint, Some(&stored.identity.key))
+                    .enroll_with_root(&store, root, fingerprint, Some(&stored))
                     .await;
             }
             let active = self.activate(stored)?;
@@ -70,21 +83,40 @@ impl Config {
         self.install(&store, stored)
     }
 
+    /// 申请首证或恢复服务端尚未确认的过期首证，已提交身份须保持同一设备主体
     async fn enroll_with_root(
         &self,
         store: &IdentityStore<'_>,
         root: &str,
         fingerprint: String,
-        previous_key: Option<&str>,
+        previous: Option<&StoredIdentity>,
     ) -> Result<ActiveIdentity> {
-        let mut pending = store.pending_enrollment(&fingerprint, previous_key)?;
+        // 更换登记密钥要全新签发。新请求和原设备的待确认换证申请各自独立保存。
+        let changed = previous.is_some_and(|old| old.device_key_fingerprint != fingerprint);
+        let directory = changed
+            .then(|| store.enrollment_archive(&fingerprint))
+            .transpose()?;
+        let isolated = directory.as_deref().map(IdentityStore::lock).transpose()?;
+        let candidates = isolated.as_ref().unwrap_or(store);
+        let mut pending = match isolated.as_ref() {
+            Some(slot) => slot.pending_key_reset(&fingerprint)?,
+            None => store
+                .pending_enrollment(&fingerprint, previous.map(|old| old.identity.key.as_str()))?,
+        };
+        ensure!(
+            !changed || previous.is_some_and(|old| old.identity.key != pending.key),
+            "更换登记密钥时不得复用原设备私钥"
+        );
         // 单独配置的网关 CA 只用于 HTTP/3，收到的设备证书仍按部署根验证。
         let gateway_root = self.web_ca.as_deref().unwrap_or(root);
         let mut replaced = false;
         let (response, key) = loop {
             let request = Request {
                 device_key: self.client_key.clone(),
-                csr: pending.csr,
+                csr: match previous {
+                    Some(old) => pki::make_device_bound_csr(&old.identity.chain, &pending.key)?,
+                    None => pending.csr,
+                },
                 refresh_only: false,
                 include_tunnel_ca: false,
             };
@@ -99,7 +131,7 @@ impl Config {
                 break (response, pending.key);
             }
             // 仅按已认证服务端确认的过期状态换钥，连接故障继续复用当前候选。
-            pending = store.new_pending_enrollment(&fingerprint)?;
+            pending = candidates.new_pending_enrollment(&fingerprint)?;
             replaced = true;
             tokio::time::sleep(Duration::from_millis(250)).await;
         };
@@ -110,8 +142,26 @@ impl Config {
             ..
         } = response
         else {
-            bail!("服务端拒绝首次签发设备证书")
+            if changed {
+                bail!(
+                    "服务端拒绝更换设备身份，请核对新密钥是否属于本机客户端。其他客户端请使用独立身份目录，原身份已保留"
+                )
+            }
+            if previous.is_some() {
+                bail!(
+                    "本机设备证书已过期，服务端未授权重新签发。请联系管理员恢复原设备，或重置密钥后用新密钥和 root.pem 重新领证"
+                )
+            }
+            bail!(
+                "服务端拒绝首次签发设备证书，请核对服务端地址、原生客户端密钥和启用状态。已上线设备请使用原身份目录或联系管理员恢复"
+            )
         };
+        if let Some(old) = previous {
+            ensure!(
+                pki::same_device_certificate_subject(&old.identity.chain, &chain)?,
+                "服务端签发的证书与本机设备不同，已保留原身份"
+            );
+        }
         // 根锚模式验证收到的完整证书链，后续续签继续以本地根 CA 为信任锚。
         let stored = StoredIdentity {
             identity: Identity {
@@ -124,7 +174,11 @@ impl Config {
             tunnel_ca: None,
             identity_ca: None,
         };
-        self.install(store, stored)
+        let active = self.install(store, stored)?;
+        if let Some(slot) = isolated {
+            slot.clear_pending();
+        }
+        Ok(active)
     }
 
     /// MQTT 接入使用已经下载的客户端证书，本地校验无需连接签发入口。
@@ -289,7 +343,7 @@ impl Config {
 fn verify_key(stored: &StoredIdentity, fingerprint: &str) -> Result<()> {
     ensure!(
         stored.device_key_fingerprint == fingerprint,
-        "客户端 key 与已保存身份不匹配，请为新的客户端 key 指定独立身份目录"
+        "客户端密钥与已保存身份不匹配，修改同一设备的密钥后请重启客户端联网验证，其他设备请指定独立身份目录"
     );
     Ok(())
 }

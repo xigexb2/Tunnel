@@ -9,12 +9,13 @@ export type Account = {
 export type AccountRole = ("admin" | "user")
 
 export type Client = {
-  access: ClientAccess;   capabilities: ((ClientCapabilities) | (null))
-  certificate: (string | null);   client_type: ClientType
-  control_heartbeat_secs: (number | null);   default_relay_compression: (boolean | null)
-  default_relay_protocol: ((RelayProtocol) | (null));   has_legacy_neutrino: boolean
-  id: string;   label: string;   note: string;   apply_global_security_group: boolean
-  last_connected_at: (number | null);   last_peer_generation: (number | null)
+  access: ClientAccess;   apply_global_security_group: boolean
+  capabilities: ((ClientCapabilities) | (null));   certificate: (string | null)
+  client_type: ClientType;   control_heartbeat_secs: (number | null)
+  default_relay_compression: (boolean | null);   default_relay_protocol: ((RelayProtocol) | (null))
+  has_legacy_neutrino: boolean;   id: string
+  label: string;   last_connected_at: (number | null)
+  last_peer_generation: (number | null);   note: string
   online: boolean;   peer_generation: (number | null)
   profile: ((ClientProfile) | (null));   protocol_enabled: boolean
   relay_protocols: Array<RelayProtocol>;   resources?: ((DeviceResources) | (null))
@@ -226,9 +227,10 @@ export type HttpHeaderRule = {
 }
 
 export type Mapping = ((MappingInput) & (MappingConfigVersion) & (MappingRelay) & ({
+  apply_client_security_group: boolean;   apply_global_security_group: boolean
   drain_until?: (number | null);   effective_relay_compression: (boolean | null)
   effective_relay_protocol: ((RelayProtocol) | (null));   listening?: boolean
-  relay_protocol_source: ("mapping" | "provider")
+  note: string;   relay_protocol_source: ("mapping" | "provider")
 }))
 
 export type MappingConfigVersion = {
@@ -238,14 +240,15 @@ export type MappingConfigVersion = {
 }
 
 export type MappingInput = {
-  enabled: boolean;   apply_global_security_group: boolean;   apply_client_security_group: boolean
-  kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
-  label: string;   note: string;   path: string
-  port?: number;   provider: MappingProvider
-  proxy_protocol?: ("v1" | "v2" | null);   relay_compression?: (boolean | null)
-  relay_protocol?: ((RelayProtocol) | (null));   target: string
-  target_adapter?: TargetAdapter;   target_idle_ms?: number
-  target_protocol?: TargetProtocol;   udp_policy?: {
+  apply_client_security_group?: boolean;   apply_global_security_group?: boolean
+  enabled: boolean;   kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
+  label: string;   note?: string
+  path: string;   port?: number
+  provider: MappingProvider;   proxy_protocol?: ("v1" | "v2" | null)
+  relay_compression?: (boolean | null);   relay_protocol?: ((RelayProtocol) | (null))
+  target: string;   target_adapter?: TargetAdapter
+  target_idle_ms?: number;   target_protocol?: TargetProtocol
+  udp_policy?: {
     responses: number;     timeout_ms: number
   }
 }
@@ -299,6 +302,15 @@ export type TargetProtocol = ("tcp" | "udp" | "http" | "https" | "ws" | "wss")
 export type VisitorMappingInput = {
   device: string;   gateway_endpoint?: string
   listen: string;   mapping: MappingInput
+}
+
+export type WafPolicy = {
+  enabled: boolean;   limits?: {
+    max_body_bytes: number;     max_header_bytes: number
+    request_timeout_ms: number
+  }
+  management_enabled?: boolean;   mode?: ("Detect" | "Block")
+  seclang?: string
 }
 
 export type WebTerminalSessionInput = {

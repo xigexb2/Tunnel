@@ -3,6 +3,7 @@
 use super::*;
 use crate::Issued;
 use anyhow::ensure;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::{fmt, sync::Arc};
 use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
@@ -10,6 +11,24 @@ use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 mod candidate;
 mod expiry;
 pub use expiry::InitialCandidateExpired;
+
+// 每个拒绝分支独立限频，避免容器反复重启刷屏，也不按外部输入分配计数器。
+// 仅记录服务端查到的设备编号和固定原因，拒绝响应不向申请方暴露设备状态。
+macro_rules! rejected {
+    ($device:expr, $reason:literal) => {{
+        static NEXT_LOG_AT: AtomicI64 = AtomicI64::new(0);
+        let now = pki::now();
+        let next = NEXT_LOG_AT.load(Ordering::Relaxed);
+        if next <= now
+            && NEXT_LOG_AT
+                .compare_exchange(next, now + 30, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            tracing::debug!(device_id = %$device, reason = $reason, "拒绝设备证书请求");
+        }
+        anyhow::anyhow!($reason)
+    }};
+}
 
 /// 仅标记签发任务内部故障，设备请求校验失败仍按拒绝处理。
 #[derive(Debug)]
@@ -52,10 +71,10 @@ impl Database {
         let device = self
             .device_for_key(&digest)
             .await?
-            .context("设备 key 无效")?;
+            .ok_or_else(|| rejected!("", "登记密钥无效或已更换"))?;
         ensure!(
             !self.device_admission_blocked(&device).await?,
-            "设备当前禁止接入"
+            rejected!(device, "设备或所属账号当前禁止接入")
         );
         let ((key_digest, request), signing_permit) =
             run_key_issue_blocking(signing_permit, move || {
@@ -64,6 +83,10 @@ impl Database {
             })
             .await?;
 
+        ensure!(
+            request.matches_device(&device),
+            rejected!(device, "申请设备与登记密钥不匹配")
+        );
         let initial = {
             let mut tx = self.begin_native_write().await?;
             let (state, existing) = self
@@ -73,7 +96,7 @@ impl Database {
             if let Some(existing) = existing {
                 return Ok(existing);
             }
-            ensure!(!refresh_only, "当前公钥无可用的设备证书");
+            ensure!(!refresh_only, rejected!(device, "当前公钥无可用的设备证书"));
             state
         };
 
@@ -102,7 +125,7 @@ impl Database {
             initial.candidate == state.candidate
                 && initial.operation.as_ref().map(|op| &op.id)
                     == state.operation.as_ref().map(|op| &op.id),
-            "设备已有更新的证书申请"
+            rejected!(device, "设备已有更新的证书申请")
         );
         let issued = Issued { chain, expires };
         self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
@@ -146,7 +169,10 @@ impl Database {
             .await?
             .try_get_unchecked(0)?
         });
-        ensure!(actual == digest, "设备 key 已失效");
+        ensure!(
+            actual == digest,
+            rejected!(device, "申请期间登记密钥已失效")
+        );
         let now = pki::now();
         self.refresh_rotation(tx, device, now).await?;
         let identity = self.identity(tx, device).await?;
@@ -185,16 +211,27 @@ impl Database {
                 .is_some_and(|id| id.fingerprint == fingerprint);
             let candidate = active.and_then(|op| op.candidate_fingerprint.as_deref())
                 == Some(fingerprint.as_str());
+            if current && issued.expires <= now {
+                return Err(rejected!(
+                    device,
+                    "已激活的设备证书已过期，需要管理员授权恢复"
+                ));
+            }
             ensure!(
                 (current || candidate) && issued.expires > now,
-                "该申请公钥已经退出接入"
+                rejected!(device, "该申请公钥已经退出接入")
             );
             Some(issued)
         } else {
             None
         };
         if !refresh_only && issued.is_none() {
-            ensure!(identity.is_none(), "已上线客户端须使用活动证书续签");
+            if let Some(identity) = &identity {
+                if identity.expires_at <= now {
+                    return Err(rejected!(device, "设备已有过期身份，需要管理员授权恢复"));
+                }
+                return Err(rejected!(device, "已上线客户端须使用原设备身份续签"));
+            }
             self.allow_first_native_issue(tx, device, operation.as_ref())
                 .await?;
         }
@@ -226,7 +263,10 @@ impl Database {
                 .await?;
                 (row.try_get(0)?, row.try_get(1)?)
             });
-        ensure!(mqtt.is_none(), "MQTT 客户端须使用已下载的专属证书和私钥");
+        ensure!(
+            mqtt.is_none(),
+            rejected!(device, "MQTT 客户端须使用已下载的专属证书和私钥")
+        );
         // 首次本地申请可替换预置的部署证书，同一设备已有本地候选时仅允许同公钥重试。
         ensure!(
             operation.is_none_or(|op| {
@@ -234,7 +274,7 @@ impl Database {
                     && bundle.is_some()
                     && op.candidate_fingerprint == bundle
             }),
-            "设备已有等待确认的证书申请"
+            rejected!(device, "设备已有使用其他公钥、等待确认的证书申请")
         );
         Ok(())
     }

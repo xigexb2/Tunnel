@@ -44,6 +44,7 @@ impl Registry {
         session: Arc<FrpSession>,
     ) -> Result<Option<Arc<FrpSession>>> {
         let mut sessions = self.0.lock().await;
+        ensure!(!session.identity.is_revoked(), "FRP 客户端已被撤销");
         ensure!(
             !sessions
                 .values()
@@ -129,7 +130,9 @@ impl Registry {
             "FRP 子连接与控制连接来源不一致"
         );
         ensure!(
-            session.active.load(Ordering::Acquire) && !session.cancelled.is_cancelled(),
+            session.active.load(Ordering::Acquire)
+                && !session.cancelled.is_cancelled()
+                && !session.identity.is_revoked(),
             "FRP 控制连接未运行"
         );
         Ok(session)
@@ -233,6 +236,7 @@ impl FrpSession {
     }
 
     pub(super) fn activate(&self) -> Result<()> {
+        ensure!(!self.identity.is_revoked(), "FRP 客户端已被撤销");
         ensure!(!self.cancelled.is_cancelled(), "FRP 控制连接已被接替");
         self.active.store(true, Ordering::Release);
         for _ in 0..self.pool_count {
@@ -245,7 +249,9 @@ impl FrpSession {
     async fn register_work(&self, work: &mut Option<WorkConnection>) -> Result<()> {
         let mut pool = self.work.lock().await;
         ensure!(
-            self.active.load(Ordering::Acquire) && !self.cancelled.is_cancelled(),
+            self.active.load(Ordering::Acquire)
+                && !self.cancelled.is_cancelled()
+                && !self.identity.is_revoked(),
             "FRP 控制连接未运行"
         );
         // 先交给正在等待的访问，突发连接不会挤占小容量的预建队列。
@@ -302,6 +308,7 @@ impl FrpSession {
     ) -> Result<(BoxStream, WireProtocol)> {
         tokio::select! {
             biased;
+            _ = self.identity.revoked() => bail!("FRP 客户端已被撤销"),
             _ = self.cancelled.cancelled() => bail!("FRP 控制连接已关闭"),
             result = self.start_work_inner(proxy, src, dst) => result,
         }
