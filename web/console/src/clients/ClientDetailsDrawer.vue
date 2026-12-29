@@ -15,6 +15,7 @@ const ClientDeployment = defineAsyncComponent(() => import('./deployment/ClientD
 const ClientFrpProxies = defineAsyncComponent(() => import('./ClientFrpProxies.vue'))
 const ClientNeutrinoMappings = defineAsyncComponent(() => import('./neutrino/ClientNeutrinoMappings.vue'))
 const DeviceRuntimeDetails = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeDetails.vue'))
+const ClientWafControl = defineAsyncComponent(() => import('../accounts/security/ClientWafControl.vue'))
 const DeviceAccessControl = defineAsyncComponent(() => import('../accounts/DeviceAccessControl.vue'))
 const DeviceBandwidth = defineAsyncComponent(() => import('../operations/DeviceBandwidth.vue'))
 const DeviceRuntimeExtensions = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeExtensions.vue'))
@@ -78,7 +79,10 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
         <DeviceRuntimeDetails :device="client" />
       </a-tab-pane>
       <a-tab-pane key="access" tab="管理" :disabled="saving && tab !== 'access'">
-        <DeviceAccessControl v-if="tab === 'access'" :device="client" @saving="saving = $event" @changed="emit('changed')" />
+        <DeviceAccessControl v-if="tab === 'access'" :device="client" :disabled="saving" @saving="saving = $event" @changed="emit('changed')" />
+        <ClientWafControl v-if="tab === 'access' && state.account?.role === 'admin' && state.can('page.security')"
+          :key="client.id" :client-id="client.id" :can-manage="state.can('security.manage')" :disabled="saving"
+          @saving="saving = $event" />
         <a-button v-if="canDelete" class="client-delete" danger :disabled="busy || saving" @click="deleteOpen = true">
           删除客户端
         </a-button>

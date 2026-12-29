@@ -262,7 +262,7 @@ onMounted(load)
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <a-spin :spinning="busy || saving">
       <div v-if="catalog" class="waf-body" :inert="saving">
-        <WafScopeSettings :catalog="catalog" :clients="clients" />
+        <WafScopeSettings :catalog="catalog" />
         <a-alert v-if="clientsTruncated" type="warning" show-icon message="客户端选项超过 2048 条，仅显示前 2048 条，请先缩小客户端目录后再绑定规则。" />
         <a-alert v-if="routesTruncated" type="warning" show-icon message="公网业务选项超过 4096 条，仅显示前 4096 条，未显示的业务暂时不能绑定 WAF 规则。" />
         <div class="waf-toolbar">

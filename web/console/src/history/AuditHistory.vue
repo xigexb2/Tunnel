@@ -26,6 +26,7 @@ const actionNames: Record<string, string> = {
   protocol_label_save: '修改协议显示名称', protocol_label_reset: '恢复协议内置名称',
   account_enabled: '恢复账号', account_disabled: '停用账号',
   account_role_updated: '修改账号角色', account_password_reset: '重置账号密码',
+  client_waf_enabled: '启用客户端 WAF', client_waf_disabled: '关闭客户端 WAF',
   device_enabled: '恢复客户端接入', device_disabled: '暂停客户端接入',
   device_key_revealed: '查看客户端密钥', device_key_issue: '使用客户端密钥申请证书',
   device_key_updated: '修改客户端密钥', device_renamed: '修改客户端名称',

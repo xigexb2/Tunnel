@@ -9,7 +9,7 @@ import type { Verification } from './verification'
 
 type Access = { enabled: boolean; revoked: boolean; revision: string }
 type AccessChange = Pick<Access, 'enabled' | 'revision'>
-const props = defineProps<{ device: Client }>()
+const props = defineProps<{ device: Client; disabled?: boolean }>()
 const consoleState = useConsole()
 const canConfigure = computed(() => consoleState.can('clients.configure'))
 const emit = defineEmits<{ saving: [value: boolean]; changed: [] }>()
@@ -35,7 +35,7 @@ async function read() {
 
 function requestChange(enabled: boolean) {
   const current = access.value
-  if (!current || current.revoked || current.enabled === enabled || !canConfigure.value
+  if (props.disabled || !current || current.revoked || current.enabled === enabled || !canConfigure.value
     || busy.value || loading.value || error.value || pending.value) return
   confirmError.value = ''
   pending.value = { enabled, revision: current.revision }
@@ -91,7 +91,7 @@ watch(canConfigure, allowed => { if (!allowed) closeConfirmation() })
           <a-tag v-else :color="access.enabled ? 'success' : 'warning'">{{ access.enabled ? '允许接入' : '接入已暂停' }}</a-tag>
         </div>
         <Switch v-if="canConfigure && !access.revoked" :checked="access.enabled" aria-label="允许客户端接入"
-          :disabled="loading || !!error" :loading="busy" @change="value => requestChange(value === true)" />
+          :disabled="disabled || loading || !!error" :loading="busy" @change="value => requestChange(value === true)" />
       </div>
       <div v-if="error" class="device-access-actions">
         <a-button :disabled="busy || loading" @click="read">刷新</a-button>

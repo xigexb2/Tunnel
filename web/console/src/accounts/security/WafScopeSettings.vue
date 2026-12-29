@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import type { Client } from '../../api'
 import type { WafCatalog } from './waf-api'
 
-defineProps<{ catalog: WafCatalog; clients: Client[] }>()
+defineProps<{ catalog: WafCatalog }>()
 </script>
 
 <template>
@@ -31,27 +30,12 @@ defineProps<{ catalog: WafCatalog; clients: Client[] }>()
       <span class="switch-help">WAF 单次事务总预算，单位为毫秒</span>
     </a-form-item>
   </div>
-  <section class="client-switches" aria-label="客户端 WAF 开关">
-    <h3>客户端 WAF 开关</h3>
-    <p class="switch-help">单个穿透业务默认继承这里的开关。客户端和业务默认都是关闭状态。</p>
-    <div class="client-switch-list">
-      <div v-for="client in clients" :key="client.id" class="client-switch-row">
-        <span>{{ client.label || client.id }}</span>
-        <a-switch :checked="catalog.clients[client.id] ?? Boolean(catalog.legacy_route_fallback && catalog.enabled)"
-          :aria-label="'客户端 WAF ' + client.label" @update:checked="catalog.clients[client.id] = $event === true" />
-      </div>
-    </div>
-  </section>
 </template>
 
 <style scoped>
 .waf-switches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; border: 1px solid var(--console-border); border-radius: 8px; }
 .waf-switches .ant-form-item { margin: 0; }
 .switch-help { display: block; margin-top: 6px; color: var(--console-muted); font-size: 12px; }
-.client-switches { border: 1px solid var(--console-border); border-radius: 8px; padding: 16px; }
-.client-switches h3 { margin: 0; font-size: 14px; }
-.client-switch-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
-.client-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; background: var(--console-surface-muted); border-radius: 6px; }
 @media (max-width: 760px) { .waf-switches { grid-template-columns: 1fr; } }
 </style>
 

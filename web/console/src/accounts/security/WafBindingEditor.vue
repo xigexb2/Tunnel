@@ -45,10 +45,6 @@ function addBinding() {
     message.warning('规则关联已达到 4096 条上限')
     return
   }
-  if (scope.kind === 'client' && catalog.clients[scope.target] == null) {
-    // 关联必须引用已登记的开关，保持客户端原本的有效状态。
-    catalog.clients[scope.target] = Boolean(catalog.legacy_route_fallback && catalog.enabled)
-  }
   catalog.bindings.push({ rule_id: ruleId, scope, enabled: true })
   message.success('已添加到草稿，请保存规则库')
 }
@@ -68,7 +64,7 @@ function removeBinding(binding: WafBinding) {
         aria-label="作用域目标" show-search option-filter-prop="label" />
       <a-button @click="addBinding">关联</a-button>
     </div>
-    <p>保存规则库后关联才会生效。关联客户端时，客户端的 WAF 开关保持原有状态。</p>
+    <p>保存规则库后关联才会生效。关联不会启用 WAF。请在「客户端详情 → 管理」中设置客户端 WAF。</p>
     <ul>
       <li v-for="binding in bindings" :key="scopeKey(binding.scope)">
         <span>{{ scopeLabel(binding.scope, clients, routes) }}</span>

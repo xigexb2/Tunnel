@@ -15,6 +15,8 @@ use tunnel_session::State;
 use tunnel_storage::Account;
 use tunnel_waf::{Limits, WafBinding, WafCatalog, WafMode, WafRule};
 
+mod client;
+
 const WAF_RUNTIME_NAMESPACE: &str = "tunnel_waf";
 const WAF_POLICY_RUNTIME_KEY: &str = "policy";
 const LEGACY_RULE_ID: &str = "__legacy_global__";
@@ -90,6 +92,12 @@ pub(super) fn router() -> Router<Arc<State>> {
                 .layer(DefaultBodyLimit::max(MAX_CATALOG_REQUEST_BYTES)),
         )
         .route("/api/v1/waf/clients", axum::routing::get(read_clients))
+        .route(
+            "/api/v1/waf/clients/{id}",
+            axum::routing::get(client::read)
+                .put(client::update)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/v1/waf/routes", axum::routing::get(read_routes))
 }
 
@@ -116,7 +124,14 @@ async fn update(
     catalog.mode = input.mode;
     catalog.limits = input.limits;
     replace_legacy_global_rule(&mut catalog, input.seclang);
-    save_catalog(&state, catalog.clone(), "/waf/policy", "waf_policy_saved").await?;
+    save_catalog(
+        &state,
+        &account.username,
+        catalog.clone(),
+        "/waf/policy",
+        "waf_policy_saved",
+    )
+    .await?;
     Ok(Json(json_policy(&catalog)))
 }
 
@@ -172,15 +187,38 @@ async fn update_catalog(
     let _guard = state.waf_update_gate.lock().await;
     let legacy_route_fallback = input.legacy_route_fallback;
     let mut catalog: WafCatalog = input.into();
-    if legacy_route_fallback.is_none() {
-        catalog.legacy_route_fallback = current_catalog(&state).legacy_route_fallback;
+    {
+        // 客户端开关独立维护。全局页面可能在客户端变更前已打开，提交时以最新开关为准。
+        let current = state
+            .waf_catalog
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        catalog.legacy_route_fallback =
+            legacy_route_fallback.unwrap_or(current.legacy_route_fallback);
+        catalog.clients.clone_from(&current.clients);
+        for binding in &catalog.bindings {
+            if let tunnel_waf::WafScope::Client(id) = &binding.scope {
+                catalog
+                    .clients
+                    .entry(id.clone())
+                    .or_insert(catalog.legacy_route_fallback && catalog.enabled);
+            }
+        }
     }
-    save_catalog(&state, catalog.clone(), "/waf/catalog", "waf_catalog_saved").await?;
+    save_catalog(
+        &state,
+        &account.username,
+        catalog.clone(),
+        "/waf/catalog",
+        "waf_catalog_saved",
+    )
+    .await?;
     Ok(Json(json!(catalog)))
 }
 
 async fn save_catalog(
     state: &Arc<State>,
+    actor: &str,
     catalog: WafCatalog,
     operation_path: &str,
     operation_name: &'static str,
@@ -219,15 +257,13 @@ async fn save_catalog(
             tracing::error!(%error, "WAF 规则库写入运行状态失败");
             ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库持久化失败")
         })?;
-    state
-        .replace_waf_catalog(catalog.clone())
-        .map_err(|error| {
-            tracing::error!(%error, "WAF 规则库替换失败");
-            ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库替换失败")
-        })?;
+    state.replace_waf_catalog(catalog).map_err(|error| {
+        tracing::error!(%error, "WAF 规则库替换失败");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "WAF 规则库替换失败")
+    })?;
     state
         .history
-        .operation("system", operation_path, operation_name, "success");
+        .operation(actor, operation_path, operation_name, "success");
     Ok(())
 }
 
