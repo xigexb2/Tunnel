@@ -82,7 +82,7 @@ impl AdminHttp3 {
                     }
                     let source = incoming.remote_address();
                     let local_port = self.endpoint.local_addr()?.port();
-                    if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                    if !global_security_allows(&state, source, SecurityProtocol::Udp, local_port).await? {
                         tracing::debug!(source = %source, local_port, "全局安全组拒绝管理 HTTP/3 入口连接");
                         incoming.refuse();
                         continue;

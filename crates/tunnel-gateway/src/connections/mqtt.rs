@@ -43,6 +43,7 @@ pub(crate) async fn authorize(
         .context("确认 MQTT 客户端接入权限")?;
     let (device, expires) = store::authorize_control(&state.db, &fingerprint)
         .await
+        .inspect_err(|_| tunnel_session::metrics::communication::auth_failed())
         .context("核对 MQTT 对端证书登记")?;
     ensure!(device.id == device_id, "MQTT 主题与设备证书身份不匹配");
     ensure!(

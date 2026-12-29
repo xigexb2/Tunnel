@@ -109,7 +109,7 @@ async fn check_global_management_access(
     let Some(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    match global_security_allows(&state, peer.0.ip(), SecurityProtocol::Tcp, local_port).await {
+    match global_security_allows(&state, peer.0, SecurityProtocol::Tcp, local_port).await {
         Ok(true) => next.run(request).await,
         Ok(false) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => {

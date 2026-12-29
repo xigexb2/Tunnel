@@ -1,6 +1,6 @@
 //! WAF 规则库及作用域关联模型。
 
-use crate::{Limits, WafMode};
+use crate::{Limits, RuleSet, WafMode};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +157,11 @@ impl WafCatalog {
 
     /// 计算管理台应使用的规则文本。全局规则只有在全局作用域开启时才加入。
     pub fn management_seclang(&self) -> Option<String> {
+        self.management_rules().map(|rules| rules.text)
+    }
+
+    /// 同一次快照同时生成规则文本及行号到规则名称的映射。
+    pub fn management_rules(&self) -> Option<RuleSet> {
         if !self.management_enabled {
             return None;
         }
@@ -165,7 +170,7 @@ impl WafCatalog {
             scopes.push(WafScope::Global);
         }
         scopes.push(WafScope::Management);
-        Some(self.compose(scopes))
+        Some(self.named_rules(scopes))
     }
 
     /// 计算业务路由应使用的规则文本。
@@ -175,6 +180,17 @@ impl WafCatalog {
         mapping: &str,
         override_value: Option<bool>,
     ) -> Option<String> {
+        self.route_rules(provider, mapping, override_value)
+            .map(|rules| rules.text)
+    }
+
+    /// 保留作用域内的规则名称，用于运行时日志追踪。
+    pub fn route_rules(
+        &self,
+        provider: &str,
+        mapping: &str,
+        override_value: Option<bool>,
+    ) -> Option<RuleSet> {
         if !self.route_enabled(provider, mapping, override_value) {
             return None;
         }
@@ -187,15 +203,19 @@ impl WafCatalog {
             scopes.push(WafScope::Client(provider.to_owned()));
         }
         scopes.push(WafScope::Mapping(mapping.to_owned()));
-        Some(self.compose(scopes))
+        Some(self.named_rules(scopes))
     }
 
     fn compose<I>(&self, scopes: I) -> String
     where
         I: IntoIterator<Item = WafScope>,
     {
+        self.named_rules(scopes).text
+    }
+
+    fn named_rules(&self, scopes: impl IntoIterator<Item = WafScope>) -> RuleSet {
         let mut used = BTreeSet::new();
-        let mut text = String::new();
+        let mut rules = RuleSet::default();
         // 作用域顺序固定为调用方传入的顺序，同一作用域内保留绑定数组顺序。
         // SecLang 规则可能通过阶段和链式动作相互影响，不能用集合迭代顺序替代配置顺序。
         for scope in scopes.into_iter().take(256) {
@@ -212,12 +232,11 @@ impl WafCatalog {
                     .iter()
                     .find(|rule| rule.enabled && rule.id == binding.rule_id)
                 {
-                    text.push_str(&rule.seclang);
-                    text.push('\n');
+                    rules.append(rule);
                 }
             }
         }
-        text
+        rules
     }
 
     /// 返回提交前需要预编译的实际作用域组合。

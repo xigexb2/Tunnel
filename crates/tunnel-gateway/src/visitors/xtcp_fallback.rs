@@ -2,7 +2,7 @@
 
 use crate::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
 use anyhow::Result;
-use std::{future::pending, net::IpAddr};
+use std::{future::pending, net::SocketAddr};
 use tunnel_protocol::managed_visitors::Kind;
 use tunnel_session::{State, VisitorRoute};
 use tunnel_storage::Client;
@@ -10,7 +10,7 @@ use tunnel_storage::Client;
 pub(super) async fn select(
     state: &State,
     identity: (&Client, &str),
-    (source, port): (IpAddr, u16),
+    (source, port): (SocketAddr, u16),
     (primary, request): (&VisitAuthorization, &VisitRequest),
 ) -> Result<Option<VisitAuthorization>> {
     if request.kind != Kind::Xtcp

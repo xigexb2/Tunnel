@@ -193,8 +193,13 @@ where
     }
     let waf = match routing.state.waf_engine_for_route(&route).await {
         Ok(engine) => engine,
-        Err(error) => {
-            tracing::error!(%error, route = %route.id, "公网 WAF 规则编译失败");
+        Err(_) => {
+            waf::Audit::new(None, &route.config, peer.source).event(
+                "compile",
+                "编译异常，拒绝",
+                "",
+            );
+            tracing::error!(route = %route.id, "公网 WAF 规则编译失败");
             return unavailable();
         }
     };

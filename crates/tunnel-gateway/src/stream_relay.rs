@@ -69,7 +69,7 @@ impl StreamRelayListeners {
                 result = accept(&self.tcp_tls, &self.ws_tls) => {
                     let (tcp, source, transport) = result?;
                     let local_port = tcp.local_addr()?.port();
-                    if !global_security_allows(&state, source.ip(), SecurityProtocol::Tcp, local_port).await? {
+                    if !global_security_allows(&state, source, SecurityProtocol::Tcp, local_port).await? {
                         tracing::debug!(source = %source, local_port, "全局安全组拒绝专用中继入口连接");
                         continue;
                     }

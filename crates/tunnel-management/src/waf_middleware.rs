@@ -35,11 +35,16 @@ async fn inspect_management_request(
     ) {
         return next.run(request).await;
     }
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.to_string())
+        .unwrap_or_else(|| "未知".to_owned());
     let engine = match state.waf_engine_for_management().await {
         Ok(Some(engine)) => engine,
         Ok(None) => return next.run(request).await,
-        Err(error) => {
-            tracing::error!(%error, "管理 Web WAF 规则编译失败");
+        Err(_) => {
+            tracing::error!(target: "tunnel_console::management", runtime_event="console.step", %peer, waf = "编译异常，拒绝", "管理 Web WAF 规则编译失败");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -64,40 +69,38 @@ async fn inspect_management_request(
     };
     let context = match RequestContext::new(&parts, body.clone()) {
         Ok(context) => context,
-        Err(error) => {
-            tracing::debug!(%error, path = %parts.uri.path(), "WAF 请求头含有无法安全转换的字节");
+        Err(_) => {
+            tracing::debug!("WAF 请求头含有无法安全转换的字节");
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
     let mut session = match tokio::task::block_in_place(|| engine.begin(&context.request(None))) {
         Ok(session) => session,
-        Err(error) => {
-            tracing::error!(%error, path = %parts.uri.path(), "管理请求 WAF 事务创建失败");
+        Err(_) => {
+            tracing::error!(target: "tunnel_console::management", runtime_event="console.step", %peer, waf="事务创建失败，拒绝", "管理请求 WAF 事务创建失败");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    match tokio::task::block_in_place(|| session.request_decision()) {
-        Ok(Decision::Block(findings)) => {
-            tracing::warn!(findings = ?findings, path = %parts.uri.path(), "WAF 已阻断管理请求");
-            session.abort();
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        Ok(Decision::Detect(findings)) => {
-            tracing::info!(findings = ?findings, path = %parts.uri.path(), "WAF 检测到管理请求风险");
-        }
-        Ok(Decision::Allow) => {}
-        Err(error) => {
-            tracing::error!(%error, path = %parts.uri.path(), "管理请求 WAF 检查失败");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    let decision = tokio::task::block_in_place(|| session.request_decision());
+    if let Err(status) = evaluate(&session, &peer, false, decision) {
+        session.abort();
+        return status.into_response();
     }
     let request = Request::from_parts(parts, Body::from(body));
     let response = next.run(request).await;
-    inspect_management_response(&mut session, max_body, engine.limits().timeout(), response).await
+    inspect_management_response(
+        &mut session,
+        &peer,
+        max_body,
+        engine.limits().timeout(),
+        response,
+    )
+    .await
 }
 
 async fn inspect_management_response(
     session: &mut tunnel_waf::Session<'_>,
+    peer: &str,
     max_body: usize,
     body_timeout: std::time::Duration,
     response: Response,
@@ -120,20 +123,10 @@ async fn inspect_management_response(
             headers: &response_headers,
             body: &[],
         };
-        return match tokio::task::block_in_place(|| session.inspect_response(response_view)) {
-            Ok(Decision::Block(findings)) => {
-                tracing::warn!(findings = ?findings, "WAF 已阻断管理流式响应");
-                StatusCode::FORBIDDEN.into_response()
-            }
-            Ok(Decision::Detect(findings)) => {
-                tracing::info!(findings = ?findings, "WAF 检测到管理流式响应风险");
-                Response::from_parts(parts, body)
-            }
-            Ok(Decision::Allow) => Response::from_parts(parts, body),
-            Err(error) => {
-                tracing::error!(%error, "管理流式响应 WAF 检查失败");
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
-            }
+        let decision = tokio::task::block_in_place(|| session.inspect_response(response_view));
+        return match evaluate(session, peer, true, decision) {
+            Ok(()) => Response::from_parts(parts, body),
+            Err(status) => status.into_response(),
         };
     }
     if content_length_exceeds(&parts.headers, max_body) {
@@ -160,21 +153,33 @@ async fn inspect_management_response(
         headers: &response_headers,
         body: &body,
     };
-    match tokio::task::block_in_place(|| session.inspect_response(response_view)) {
-        Ok(Decision::Block(findings)) => {
-            tracing::warn!(findings = ?findings, "WAF 已阻断管理响应");
-            StatusCode::FORBIDDEN.into_response()
-        }
-        Ok(Decision::Detect(findings)) => {
-            tracing::info!(findings = ?findings, "WAF 检测到管理响应风险");
-            Response::from_parts(parts, Body::from(body))
-        }
-        Ok(Decision::Allow) => Response::from_parts(parts, Body::from(body)),
-        Err(error) => {
-            tracing::error!(%error, "管理响应 WAF 检查失败");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
+    let decision = tokio::task::block_in_place(|| session.inspect_response(response_view));
+    match evaluate(session, peer, true, decision) {
+        Ok(()) => Response::from_parts(parts, Body::from(body)),
+        Err(status) => status.into_response(),
     }
+}
+
+/// 仅使用可信的套接字信息和编译期规则名，避免管理接口凭据进入日志。
+fn evaluate(
+    session: &tunnel_waf::Session<'_>,
+    peer: &str,
+    response: bool,
+    decision: anyhow::Result<Decision>,
+) -> Result<(), StatusCode> {
+    let stage = if response { "response" } else { "request" };
+    let Ok(decision) = decision else {
+        tracing::error!(target: "tunnel_console::management", runtime_event="console.step",
+            peer, stage, waf="检查异常，拒绝", "管理 Web WAF 检查失败");
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let (waf, rule) = session.audit(&decision, response);
+    tracing::info!(target: "tunnel_console::management", runtime_event="console.step",
+        peer, stage, waf, %rule, "管理 Web WAF 检查");
+    if matches!(decision, Decision::Block(_)) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
 }
 
 fn is_streaming_response(status: StatusCode, headers: &HeaderMap<HeaderValue>) -> bool {

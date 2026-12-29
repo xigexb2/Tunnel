@@ -178,6 +178,7 @@ impl Drop for ConnectionAudit<'_> {
     fn drop(&mut self) {
         if let Some(mut close) = self.close.take() {
             close.happened_at = now_ms();
+            crate::metrics::communication::disconnected_for(&close.reason);
             self.history.push(close);
         }
     }

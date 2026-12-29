@@ -77,12 +77,12 @@ impl P2pIngress {
         };
         let (mut provider, bandwidth, limit, mut lease, peer_address) = timeout(NEGOTIATION_BUDGET, async {
             negotiation.phase = P2pFailure::ProbeSignal;
-            let mut visitor_probe = self.probes.issue(visitor.source);
+            let mut visitor_probe = self.probes.issue(visitor.source.ip());
             candidates::request(&mut visitor, endpoint, visitor_probe.id).await?;
             negotiation.phase = P2pFailure::ProviderControl;
             let mut provider = wait.await.context("提供端未接受直连")?;
             negotiation.phase = P2pFailure::ProbeSignal;
-            let mut provider_probe = self.probes.issue(provider.source);
+            let mut provider_probe = self.probes.issue(provider.source.ip());
             candidates::request(&mut provider, endpoint, provider_probe.id).await?;
             negotiation.phase = P2pFailure::UdpProbe;
             negotiation.probe = Some(ProbePairProgress::new(&visitor_probe, &provider_probe));

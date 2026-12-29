@@ -119,6 +119,7 @@ impl<'a> RuntimeControl<'a> {
                     .is_none_or(|last| now.duration_since(last) >= MIN_RESOURCE_INTERVAL)
                 {
                     self.last_resource_report = Some(now);
+                    tunnel_session::metrics::communication::resources();
                     state
                         .record_device_resources(&self.device.id, self.generation, *report)
                         .await;
@@ -217,6 +218,11 @@ impl<'a> RuntimeControl<'a> {
                 )
                 .await?;
             self.acknowledged = Some((revision, applied));
+            if applied {
+                tunnel_session::metrics::communication::applied();
+            } else {
+                tunnel_session::metrics::communication::apply_failed();
+            }
         }
         Ok(())
     }

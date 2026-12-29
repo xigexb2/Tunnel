@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use rustls::ServerConfig;
-use std::{net::IpAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{mpsc, watch},
@@ -65,14 +65,23 @@ pub use tunnel_transport::{ListenerProbe, TransportTokenStatus};
 /// 调用方只需要提供来源地址、协议和监听端口即可复用同一判定逻辑。
 pub async fn global_security_allows(
     state: &State,
-    source: IpAddr,
+    source: SocketAddr,
     protocol: SecurityProtocol,
     local_port: u16,
 ) -> Result<bool> {
-    let Some(policy) = state.db.global_access_set().await? else {
-        return Ok(true);
-    };
-    Ok(policy.allows_for(source, Some(protocol), Some(local_port)))
+    let policy = state.db.global_access_set().await?;
+    let decision = policy
+        .as_ref()
+        .map(|policy| policy.inspect_for(source.ip(), Some(protocol), Some(local_port)));
+    Ok(private_access::security::record(
+        decision.as_ref(),
+        source,
+        protocol,
+        local_port,
+        "系统入口",
+        "未认证",
+    )
+    .0)
 }
 use work::{WorkOrigin, bind, request_work_with_proxy};
 
@@ -263,7 +272,7 @@ pub async fn run_with_hooks(
                 let tcp = item?;
                 let source = tcp.peer_addr()?;
                 let local_port = tcp.local_addr()?.port();
-                if !global_security_allows(&state, source.ip(), SecurityProtocol::Tcp, local_port).await? {
+                if !global_security_allows(&state, source, SecurityProtocol::Tcp, local_port).await? {
                     tracing::debug!(source = %source, local_port, "全局安全组拒绝系统 TCP 入口连接");
                     continue;
                 }

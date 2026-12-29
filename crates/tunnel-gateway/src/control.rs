@@ -7,6 +7,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::interval};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL_WS_PROTOCOL, Request, Response};
+use tunnel_session::metrics::communication;
 use tunnel_session::{Control, DevicePresence, DeviceUse, SnapshotExchange, State};
 use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
@@ -48,6 +49,7 @@ pub(super) async fn control(
         hooks.confirm(Event::Login, &mut socket, &subject).await?,
         Admission::Allowed
     ) {
+        communication::admission_failed();
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
@@ -150,12 +152,14 @@ pub(super) async fn control(
             )
         });
         if was_online {
+            communication::reconnected();
             tracing::debug!(
                 device = %device.id,
                 peer_generation = capabilities.peer_generation,
                 "设备控制连接已重建并确认协议代次"
             );
         } else {
+            communication::online();
             tracing::info!(
                 device = %device.id,
                 peer_generation = capabilities.peer_generation,
@@ -235,6 +239,7 @@ pub(super) async fn control(
                         _ => Response::Heartbeat { rotate: requested.is_some() },
                     };
                     wire::send(&mut socket, &next).await?;
+                    if matches!(next, Response::Heartbeat { .. }) { communication::heartbeat_sent(); }
                 }
             }
         }

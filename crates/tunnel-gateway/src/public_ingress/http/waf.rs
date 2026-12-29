@@ -139,3 +139,49 @@ fn header_values(headers: &HeaderMap) -> Result<Vec<Header>> {
         })
         .collect()
 }
+
+/// 使用接入套接字和已选中的后端，不信任请求内自报的来源或转发头。
+pub(super) struct Audit<'a> {
+    connection: Option<uuid::Uuid>,
+    peer: SocketAddr,
+    business: &'a str,
+    client: &'a str,
+}
+
+impl<'a> Audit<'a> {
+    pub(super) fn new(
+        work: Option<&crate::public_ingress::work::PublicStream>,
+        config: &'a tunnel_storage::PublicRouteConfig,
+        peer: SocketAddr,
+    ) -> Self {
+        Self {
+            connection: work.and_then(|stream| stream.activity),
+            peer,
+            business: &config.label,
+            client: work.map_or("尚未选定", |stream| config.member(stream.member).0),
+        }
+    }
+
+    pub(super) fn event(&self, stage: &'static str, waf: &'static str, rule: &str) {
+        tracing::info!(target: "tunnel_console::gateway", runtime_event = "console.step",
+            connection = %self.connection.map_or_else(|| "未登记".into(), |id| id.to_string()),
+            peer = %self.peer, business = self.business, client = self.client,
+            waf, rule, stage, "公网业务 WAF 检查");
+    }
+
+    /// 原始规则证据可能含有请求或响应数据。只输出引擎给出的规则编号与名称。
+    pub(super) fn blocked(
+        &self,
+        session: &Session<'_>,
+        decision: &Decision,
+        response: bool,
+    ) -> bool {
+        let (result, rules) = session.audit(decision, response);
+        self.event(
+            if response { "response" } else { "request" },
+            result,
+            &rules,
+        );
+        matches!(decision, Decision::Block(_))
+    }
+}

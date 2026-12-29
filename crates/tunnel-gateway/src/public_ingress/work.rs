@@ -129,6 +129,7 @@ impl PublicIngress {
             public_route: true,
             can_limit: true,
         });
+        let activity = link.as_ref().map(ActiveLink::id);
         link.as_ref().map(ActiveLink::establish);
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (complete, completion) = oneshot::channel();
@@ -161,6 +162,8 @@ impl PublicIngress {
             }
         });
         Ok(PublicStream {
+            activity,
+            member: index,
             stream,
             origin,
             task: Some(PublicWorkTask {
@@ -256,6 +259,8 @@ pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str))
 }
 
 pub struct PublicStream {
+    pub(super) activity: Option<uuid::Uuid>,
+    pub(super) member: usize,
     stream: DuplexStream,
     origin: WebOrigin,
     task: Option<PublicWorkTask>,

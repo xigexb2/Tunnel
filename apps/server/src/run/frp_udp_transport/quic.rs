@@ -75,7 +75,7 @@ impl FrpQuicListener {
                     } else {
                         let source = incoming.remote_address();
                         let local_port = listen.port();
-                        if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                        if !global_security_allows(&state, source, SecurityProtocol::Udp, local_port).await? {
                             tracing::debug!(source = %source, local_port, "全局安全组拒绝 FRP QUIC 入口连接");
                             incoming.refuse();
                             continue;

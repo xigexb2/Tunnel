@@ -9,7 +9,7 @@ use std::{
     },
 };
 use tunnel_storage::PublicRoute;
-use tunnel_waf::{Engine, Limits, WafCatalog, WafMode};
+use tunnel_waf::{Limits, RuleSet, WafCatalog, WafMode};
 
 use super::{State, WafEngine};
 
@@ -109,7 +109,7 @@ pub(super) async fn validate_catalog(state: &State, catalog: &WafCatalog) -> Res
             state.waf_data_dir.clone(),
             catalog.mode,
             catalog.limits.clone(),
-            seclang,
+            RuleSet::unnamed(seclang),
         )
         .await?;
     }
@@ -145,7 +145,7 @@ fn cached(state: &State, key: &str) -> Option<Arc<WafEngine>> {
         .map(|entry| Arc::clone(&entry.engine))
 }
 
-fn route_snapshot(state: &State, route: &PublicRoute) -> (u64, WafMode, Limits, Option<String>) {
+fn route_snapshot(state: &State, route: &PublicRoute) -> (u64, WafMode, Limits, Option<RuleSet>) {
     loop {
         let before = state.waf_revision.load(Ordering::Acquire);
         let (mode, limits, seclang) = {
@@ -156,7 +156,7 @@ fn route_snapshot(state: &State, route: &PublicRoute) -> (u64, WafMode, Limits, 
             (
                 catalog.mode,
                 catalog.limits.clone(),
-                catalog.route_seclang(&route.config.provider, &route.id, route.config.waf_enabled),
+                catalog.route_rules(&route.config.provider, &route.id, route.config.waf_enabled),
             )
         };
         let after = state.waf_revision.load(Ordering::Acquire);
@@ -201,7 +201,7 @@ fn management_metadata(state: &State) -> (u64, bool) {
     }
 }
 
-fn management_snapshot(state: &State) -> (u64, WafMode, Limits, Option<String>) {
+fn management_snapshot(state: &State) -> (u64, WafMode, Limits, Option<RuleSet>) {
     loop {
         let before = state.waf_revision.load(Ordering::Acquire);
         let (mode, limits, seclang) = {
@@ -212,7 +212,7 @@ fn management_snapshot(state: &State) -> (u64, WafMode, Limits, Option<String>) 
             (
                 catalog.mode,
                 catalog.limits.clone(),
-                catalog.management_seclang(),
+                catalog.management_rules(),
             )
         };
         let after = state.waf_revision.load(Ordering::Acquire);
@@ -254,7 +254,7 @@ async fn compile_async(
     data_dir: Option<PathBuf>,
     mode: WafMode,
     limits: Limits,
-    seclang: String,
+    seclang: RuleSet,
 ) -> Result<Arc<WafEngine>> {
     let permit = gate
         .acquire_owned()
@@ -272,11 +272,11 @@ fn compile(
     data_dir: Option<PathBuf>,
     mode: WafMode,
     limits: Limits,
-    seclang: String,
+    seclang: RuleSet,
 ) -> Result<Arc<WafEngine>> {
-    let engine = match data_dir.as_deref() {
-        Some(path) => Engine::new_with_data_dir(mode, limits, seclang, path)?,
-        None => Engine::new(mode, limits, seclang)?,
-    };
-    Ok(Arc::new(engine))
+    Ok(Arc::new(seclang.compile(
+        mode,
+        limits,
+        data_dir.as_deref(),
+    )?))
 }

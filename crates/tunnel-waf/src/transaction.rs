@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 /// 事务借用不可变规则集，因此可以安全地在一次异步转发期间保留，
 /// 同时让请求阶段和响应阶段共享 TX、异常分数以及持久集合更新。
 pub struct Session<'a> {
-    transaction: ModSecurityTransaction<'a>,
+    pub(crate) transaction: ModSecurityTransaction<'a>,
+    pub(crate) sources: &'a crate::audit::Sources,
     mode: crate::WafMode,
     max_header_bytes: usize,
     max_body_bytes: usize,
@@ -34,6 +35,7 @@ impl<'a> Session<'a> {
         );
         let mut session = Self {
             transaction,
+            sources: &engine.sources,
             mode: engine.policy.mode,
             max_header_bytes: engine.policy.limits.max_header_bytes,
             max_body_bytes: engine.policy.limits.max_body_bytes,

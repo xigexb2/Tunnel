@@ -1,7 +1,9 @@
 //! 集中校验访问者业务转发与 XTCP 协调使用的映射授权。
 
 use anyhow::Result;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+
+pub(crate) mod security;
 use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors};
 use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, State, VisitorLife};
 use tunnel_storage::{Client, Mapping, SecurityProtocol};
@@ -67,7 +69,7 @@ pub(super) async fn authorize_visit(
     (device, certificate): (&Client, &str),
     path: &str,
     request: &VisitRequest,
-    source: IpAddr,
+    source: SocketAddr,
     local_port: u16,
 ) -> Result<Result<VisitAuthorization, &'static str>> {
     const DENIED: &str = "映射不存在、已停用或未授权";
@@ -85,11 +87,17 @@ pub(super) async fn authorize_visit(
         return Ok(Err(DENIED));
     };
     let policy = state.db.route_access(&owner, path).await?;
-    let (allowed, rule) = policy.as_ref().map_or((true, None), |access| {
-        let (action, rule) =
-            access.decision_for(source, Some(request.protocol()), Some(local_port));
-        (action == tunnel_storage::AccessAction::Allow, rule)
-    });
+    let decision = policy
+        .as_ref()
+        .map(|access| access.inspect_for(source.ip(), Some(request.protocol()), Some(local_port)));
+    let (allowed, rule) = security::record(
+        decision.as_ref(),
+        source,
+        request.protocol(),
+        local_port,
+        &mapping.label,
+        &device.label,
+    );
     if !allowed {
         let kind = match request.kind {
             managed_visitors::Kind::Tcp => ActiveLinkKind::NativeTcp,
@@ -104,7 +112,7 @@ pub(super) async fn authorize_visit(
                 path: path.to_owned(),
                 kind,
                 transport: None,
-                peer: Some(SocketAddr::new(source, 0)),
+                peer: Some(source),
                 provider: Some(mapping.provider.clone()),
                 visitor: Some(device.id.clone()),
                 target: Some(mapping.target.clone()),

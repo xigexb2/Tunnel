@@ -34,6 +34,7 @@ impl Liveness {
                 Some(Request::ControlHeartbeat) => {
                     let heartbeat = self.0.as_ref().context("设备未协商主动控制心跳")?;
                     ensure!(heartbeat.receive(), "设备主动控制心跳超时");
+                    tunnel_session::metrics::communication::heartbeat();
                 }
                 request => return Ok(request),
             }

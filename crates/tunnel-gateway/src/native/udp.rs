@@ -25,6 +25,7 @@ use tunnel_protocol::{
     proxy_protocol,
 };
 use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
+use tunnel_storage::{AccessAction, SecurityProtocol};
 use tunnel_transport as wire;
 
 mod queries;
@@ -55,6 +56,7 @@ pub(super) async fn run(
 ) {
     let listener = Arc::new(listener);
     let mut peers = HashMap::<Flow, Peer>::new();
+    let mut last_denied: Option<(Flow, std::time::Instant)> = None;
     let mut tasks = JoinSet::new();
     let mut buffer = vec![0; u16::MAX as usize];
     loop {
@@ -87,11 +89,14 @@ pub(super) async fn run(
                 }
                 // 来源判定、取消信号与新会话共享同一代路由
                 let current = route.borrow().clone();
-                let (allowed, rule) = current.access_decision(
-                    peer.ip(),
-                    tunnel_storage::SecurityProtocol::Udp,
-                );
-                if !allowed {
+                let decision = current.decision(peer, SecurityProtocol::Udp);
+                if let Some(hit) = decision.as_ref().filter(|hit| hit.action == AccessAction::Deny) {
+                    // 同一来源连续发送被拒绝的数据报时，每秒只展示一次。
+                    if last_denied.is_none_or(|(old, at)| old != flow || at.elapsed() >= Duration::from_secs(1)) {
+                        current.log_decision(peer, SecurityProtocol::Udp, Some(hit));
+                        last_denied = Some((flow, std::time::Instant::now()));
+                    }
+                    let (_, rule) = hit.result();
                     current.state.active_links.record_blocked(
                         ActiveLinkMetadata {
                             owner: current.owner.to_string(),
@@ -129,6 +134,7 @@ pub(super) async fn run(
                     }
                 }
                 peers.remove(&flow);
+                current.log_decision(peer, SecurityProtocol::Udp, decision.as_ref());
                 if tasks.len() >= PER_PORT_PEERS {
                     continue;
                 }
@@ -192,8 +198,7 @@ async fn forward_session(
     queue: &mut mpsc::Receiver<Vec<u8>>,
     quota: FlowQuota<'_>,
 ) -> Result<()> {
-    let (_, security_rule) =
-        route.access_decision(flow.peer.ip(), tunnel_storage::SecurityProtocol::Udp);
+    let security_rule = route.udp_rule(flow.peer);
     let (bound, member) = open_work(route, flow, None).await?;
     let provider = route.backends.provider(route, member);
     let defaults = route.provider_limits(member).await;

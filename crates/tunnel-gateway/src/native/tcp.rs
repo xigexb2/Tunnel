@@ -92,7 +92,8 @@ async fn forward(
                 _ = admission.changed() => return Ok(()),
                 result = async {
                     let (source, destination) = trusted.connection_addresses(&mut tcp, peer).await?;
-                    let (allowed, rule) = route.access_decision(source.ip(), SecurityProtocol::Tcp);
+                    let decision = route.decision(source, SecurityProtocol::Tcp);
+                    let (allowed, rule) = route.log_decision(source, SecurityProtocol::Tcp, decision.as_ref());
                     if !allowed {
                         route.state.active_links.record_blocked(
                             ActiveLinkMetadata {

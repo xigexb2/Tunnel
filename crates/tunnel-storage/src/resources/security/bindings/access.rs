@@ -124,7 +124,8 @@ impl Database {
         client_id: &str,
     ) -> Result<Option<AccessPolicy>> {
         let policies = self.client_policies(owner, client_id).await?;
-        Ok((!policies.is_empty()).then(|| AccessPolicySet::new(policies).as_policy()))
+        Ok((!policies.is_empty())
+            .then(|| AccessPolicySet::from_layers([Vec::new(), policies]).as_policy()))
     }
 
     async fn client_policies(&self, owner: &str, client_id: &str) -> Result<Vec<AccessPolicy>> {

@@ -8,9 +8,9 @@ pub use ports::{
     PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
 };
 pub use security::{
-    AccessAction, AccessPolicy, AccessPolicySet, BindingChange, GlobalSecurityPolicy,
-    SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact, SecurityGroupInput,
-    SecurityProtocol, SecurityRule,
+    AccessAction, AccessDecision, AccessPolicy, AccessPolicySet, BindingChange,
+    GlobalSecurityPolicy, SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact,
+    SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 
 pub(super) const RESOURCE_SCHEMA: &str = r#"
