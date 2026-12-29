@@ -39,6 +39,7 @@ pub(crate) async fn control(
     } = prepared;
     let bridge_handle = bridge.as_ref().map(wire::BridgeClient::handle);
     let p2p_enabled = bridge.is_none() && !id.tls.uses_upstream_proxy();
+    let mut traffic = crate::service::console::Traffic::default();
     let mut heartbeat = socket.control_heartbeat_secs().map(|secs| {
         let mut heartbeat = interval(Duration::from_secs(u64::from(secs)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -97,6 +98,7 @@ pub(crate) async fn control(
                 }
             } => {
                 wire::send(&mut socket, &Request::ControlHeartbeat).await?;
+                traffic.sent();
                 continue;
             }
             applied = extensions.applied.recv() => {
@@ -224,6 +226,7 @@ pub(crate) async fn control(
                 continue;
             }
             Response::Heartbeat { rotate: true } => {
+                traffic.received();
                 if rotation.is_none() && Instant::now() >= retry_at {
                     rotation = Some(Box::pin(rotate_identity(
                         config,
@@ -234,7 +237,10 @@ pub(crate) async fn control(
                 }
                 continue;
             }
-            Response::Heartbeat { .. } => continue,
+            Response::Heartbeat { .. } => {
+                traffic.received();
+                continue;
+            }
             Response::Open {
                 ticket,
                 target,
@@ -324,6 +330,7 @@ pub(crate) async fn control(
             continue;
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
+            traffic.busy();
             continue;
         };
         let relay = relay_pool
@@ -335,6 +342,7 @@ pub(crate) async fn control(
             tracing::warn!(?protocol, ?compression, "客户端未配置所需工作中继入口");
             continue;
         }
+        traffic.dispatched();
         let logs = extensions.logs.clone();
         let trust = target_trust.clone();
         jobs.spawn(async move {

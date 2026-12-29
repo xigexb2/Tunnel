@@ -18,12 +18,16 @@ pub(super) async fn recover(
 ) {
     if !mqtt && matches!(config.source, IdentitySource::EnrollmentRoot(_)) {
         phase.send_replace(ConnectionPhase::RecoveringIdentity);
+        tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
+            code = "recovering", "设备证书已过期，正在向网关重新领证");
         let mut backoff = RetryBackoff::default();
         loop {
             match config.ensure_identity().await {
                 Ok(active) => {
                     identity.send_replace(Arc::new(active));
                     phase.send_replace(ConnectionPhase::Reconnecting);
+                    tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
+                        code = "recovered", "已重新领取设备证书，准备连接网关");
                     return;
                 }
                 Err(error) if is_retryable_enrollment_error(&error) => {

@@ -17,6 +17,7 @@ use tunnel_transport::{self as wire, Socket};
 
 use super::relay_pool::RelayConnectors;
 
+pub(crate) mod console;
 mod identity_recovery;
 
 const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -98,6 +99,8 @@ pub async fn prepare_control_with_mqtt(
     mqtt: Option<&MqttOptions>,
 ) -> Result<PreparedControl> {
     ensure!(id.identity.expires_at > tunnel_pki::now(), "设备证书已过期");
+    tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
+        code = "connecting", mqtt = mqtt.is_some(), "正在连接网关并认证设备身份");
     if let Some(mqtt) = mqtt {
         ensure!(relay.is_none(), "MQTT 接入不能同时配置直连工作中继");
         let (socket, bridge) = timeout(CONTROL_CONNECT_TIMEOUT, async {
