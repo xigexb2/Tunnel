@@ -21,9 +21,7 @@ const deleting = ref<PublicCertificate[]>()
 const certificateFormError = ref('')
 const certificateEditorOpen = ref(false)
 const certificateEditor = ref<PublicCertificate>()
-const issuanceDirty = ref(false)
 const issuanceSaving = ref(false)
-const issuanceEditorOpen = ref(false)
 const issuanceEditor = ref<PublicCertificate>()
 let reading: AbortController | undefined
 
@@ -87,7 +85,6 @@ async function loadCertificates(background = false) {
 }
 
 function closeIssuance() {
-  issuanceEditorOpen.value = false
   issuanceEditor.value = undefined
   void loadCertificates(true)
 }
@@ -142,7 +139,7 @@ function closeRemoval() {
     <a-alert v-if="loadError" type="error" show-icon :message="loadError" />
     <CertificateResourceList :key="account.username" :certificates="certificates" :busy="certificateBusy" :can-manage="canManage"
       @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
-      @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
+      @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditor = $event" @remove="removeCertificates" />
     <CertificateDeleteDialog v-if="canManage && deleting" :targets="deleting" :certificates="certificates"
       @sync="certificates = $event" @close="closeRemoval" />
     <BusinessDrawer v-if="canManage && certificateEditorOpen" :title="certificateEditor ? '编辑SSL证书' : '新建SSL证书'" :width="560"
@@ -151,12 +148,9 @@ function closeRemoval() {
       <CertificateResourceEditor :certificate="certificateEditor" :accounts="accounts" :account="account"
         :busy="certificateBusy" @save="saveCertificate" @cancel="closeCertificate" />
     </BusinessDrawer>
-    <BusinessDrawer v-if="canManage && issuanceEditorOpen && issuanceEditor" title="SSL证书签发配置" :description="issuanceEditor.name" :width="620"
-      :busy="issuanceSaving" :dirty="issuanceDirty" @close="closeIssuance">
-      <CertificateIssuanceEditor :certificate="issuanceEditor" :busy="certificateBusy"
-        @dirty="issuanceDirty = $event" @saving="issuanceSaving = $event"
-        @close="closeIssuance" @refresh="loadCertificates(true)" />
-    </BusinessDrawer>
+    <CertificateIssuanceEditor v-if="canManage && issuanceEditor" :key="issuanceEditor.id"
+      :certificate="issuanceEditor" :busy="certificateBusy" @saving="issuanceSaving = $event"
+      @close="closeIssuance" @refresh="loadCertificates(true)" />
   </section>
 </template>
 

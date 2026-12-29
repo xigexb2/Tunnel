@@ -9,7 +9,7 @@ const props = defineProps<{
   provider: CertificateIssuanceProvider
   disabled: boolean
 }>()
-const emit = defineEmits<{ refresh: [] }>()
+const emit = defineEmits<{ refresh: []; invalid: [] }>()
 const domains = defineModel<string[]>({ required: true })
 const pending = defineModel<string>('pending', { required: true })
 const inputId = 'certificate-domains-' + useId()
@@ -85,6 +85,7 @@ function validate(): string[] | undefined {
       : previous ? `与第 ${previous} 个域名重复` : domainProblem(name)
         ?? (props.provider === 'http01' && name.startsWith('*.') ? '通配域名需要使用 DNS-01 验证' : undefined)
     if (issue) {
+      emit('invalid')
       error.value = `第 ${names.length + 1} 个域名：${issue}`
       if (start == null) {
         invalidRow.value = names.length
@@ -101,6 +102,7 @@ function validate(): string[] | undefined {
     if (!append(match[0], match.index)) return
   }
   if (!names.length) {
+    emit('invalid')
     error.value = '请至少填写一个签发域名'
     focusInput()
     return
@@ -152,6 +154,7 @@ async function checkForSave(names: string[]) {
   window.clearTimeout(timer)
   await verify(names)
   if (!coverage.value || names.some(name => !coverage.value?.has(name))) {
+    emit('invalid')
     throw new Error(verificationError.value || '未能核对当前证书，请重试。')
   }
   clearFilter()
@@ -164,15 +167,15 @@ defineExpose({ validate, checkForSave })
 <template>
   <section ref="editor" class="domain-editor" aria-label="签发域名">
     <div class="heading">
-      <label :for="inputId">签发域名</label>
+      <label :for="inputId">域名清单</label>
       <span aria-live="polite">{{ domains.length }} / {{ limit }}</span>
     </div>
-    <p>第一项为主域名，其余域名也会写入同一张证书。</p>
+    <p>第一项为主域名。支持批量粘贴，保存时自动添加。</p>
     <a-textarea :id="inputId" v-model:value="pending" :disabled="disabled" :rows="2" autocomplete="off"
       autocapitalize="off" :spellcheck="false" :aria-invalid="!!error && invalidRow == null"
-      :aria-describedby="inputId + '-hint'" placeholder="例如 example.com，批量粘贴时每行一个域名" />
+      :aria-describedby="inputId + '-hint'" placeholder="例如 example.com，每行一个域名" />
     <div class="heading">
-      <p :id="inputId + '-hint'">支持换行、空格、逗号、分号或竖线分隔。保存时自动添加。</p>
+      <p :id="inputId + '-hint'">可用换行、空格、逗号、分号或竖线分隔。</p>
       <a-button html-type="button" :disabled="disabled || !pending.trim()" @click="validate()">添加域名</a-button>
     </div>
     <p v-if="error || wildcard" class="problem" role="alert">{{ error || '通配域名需要使用 DNS-01 验证' }}</p>
@@ -180,7 +183,7 @@ defineExpose({ validate, checkForSave })
       <a-button html-type="button" :loading="verifying"
         :disabled="!fingerprint || disabled" @click="verifyList">校验证书域名</a-button>
       <p v-if="!fingerprint">暂无已签发证书，可先保存域名并执行签发。</p>
-      <p v-else-if="coverage" role="status">已包含 {{ domains.length - uncoveredCount }} 个（含通配符），未包含 {{ uncoveredCount }} 个。</p>
+      <p v-else-if="coverage" role="status">已包含 {{ domains.length - uncoveredCount }} 个，未包含 {{ uncoveredCount }} 个</p>
       <p v-else>自动核对当前证书是否覆盖清单中的域名。</p>
     </div>
     <p v-if="verificationError" class="problem" role="alert">{{ verificationError }}</p>

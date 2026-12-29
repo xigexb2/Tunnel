@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { message, Switch as ASwitch } from 'ant-design-vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, useId, watch } from 'vue'
+import { message, Switch as ASwitch, TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
 import { ApiError } from '../../api'
-import { formatDateTime } from '../../display/date-time'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../../layout/useCompactContent'
+import IssuanceSummary from './IssuanceSummary.vue'
 import {
   getCertificateIssuance, issuanceCredentialsPath, runCertificateIssuance, saveCertificateIssuance,
   type CertificateIssuanceConfig, type CertificateIssuanceProvider,
@@ -15,32 +17,21 @@ import DnsCredentialSelect from './DnsCredentialSelect.vue'
 import { useIssuanceMonitor } from './useIssuanceMonitor'
 
 const props = defineProps<{ certificate: PublicCertificate; busy?: boolean }>()
-const emit = defineEmits<{ close: []; refresh: []; dirty: [value: boolean]; saving: [value: boolean] }>()
+const emit = defineEmits<{ close: []; refresh: []; saving: [value: boolean] }>()
 const loading = ref(true)
 const saving = ref(false)
 const submitting = ref(false)
 const confirming = ref(false)
 const saved = ref<CertificateIssuanceConfig>()
-const statusPanel = ref<HTMLElement>()
+const compact = useCompactContent()
+const tab = ref<'settings' | 'domains' | 'query'>('settings')
+const formId = 'issuance-' + useId()
 const staleDraft = ref(false)
 const statuses: Record<CertificateIssuanceConfig['status'], string> = {
   idle: '等待首次执行', changed: '配置已修改，需重新执行', scheduled: '已排队', running: '正在签发',
   failed: '签发失败', succeeded: '签发成功', exhausted: '已用完自动重试次数',
 }
-const failureMessages: Record<string, string> = {
-  credential: '请检查 DNS 凭据和权限。',
-  provider: '请检查域名解析、验证方式和服务商权限。',
-  timeout: '签发超时，请检查域名解析和验证路径。',
-  certificate: '签发结果未通过证书校验。',
-  unavailable: '签发服务暂不可用，请稍后重试。',
-}
 const waiting = computed(() => !!saved.value?.enabled && ['scheduled', 'running'].includes(saved.value.status))
-const statusColor = computed(() => {
-  if (!saved.value?.enabled) return
-  if (waiting.value) return 'processing'
-  if (saved.value.status === 'succeeded') return 'green'
-  if (saved.value.status === 'failed' || saved.value.status === 'exhausted') return 'red'
-})
 const error = ref('')
 const feedback = ref<HTMLElement>()
 const domainEditor = ref<InstanceType<typeof CertificateDomains>>()
@@ -71,7 +62,6 @@ const dirty = computed(() => loaded.value && (settingsKey.value !== initial.valu
 const paused = computed(() => disabled.value || confirming.value)
 const { statusError, reconciling, recheck, read } = useIssuanceMonitor(props.certificate.id, saved, paused, receive)
 const cooling = computed(() => !!saved.value?.manual_retry_at)
-watch(dirty, value => emit('dirty', value), { immediate: true })
 watch(dirty, value => {
   if (!value && staleDraft.value) recheck()
 })
@@ -82,7 +72,7 @@ const canRun = computed(() => !disabled.value && !dirty.value && !waiting.value 
 watch(writing, value => emit('saving', value), { flush: 'sync' })
 const scope = new AbortController()
 
-watch([() => draft.provider, credential], () => {
+watch([() => draft.provider, credential, () => draft.email, () => draft.renewBeforeDays], () => {
   error.value = ''
 }, { flush: 'sync' })
 
@@ -128,11 +118,13 @@ function uncertain(reason: unknown) {
 }
 
 function report(problem: string, field?: string) {
+  if (field) tab.value = 'settings'
   error.value = problem
   void nextTick(() => {
     const target = field ? document.getElementById('certificate-issuance-' + field) : feedback.value
-    target?.focus({ preventScroll: true })
-    target?.scrollIntoView({ block: 'center' })
+    const focus = target?.matches(':disabled') ? feedback.value : target ?? feedback.value
+    focus?.focus({ preventScroll: true })
+    focus?.scrollIntoView({ block: 'center' })
   })
 }
 
@@ -167,7 +159,7 @@ async function run() {
     apply(result.config)
     message.info('签发状态：' + statuses[result.config.status])
     emit('refresh')
-    void nextTick(() => statusPanel.value?.scrollIntoView({ block: 'nearest' }))
+    tab.value = 'settings'
   } catch (reason) {
     if (scope.signal.aborted) return
     report(reason instanceof Error ? reason.message : '提交签发任务失败，请刷新确认')
@@ -248,70 +240,72 @@ async function save() {
 
 onBeforeUnmount(() => {
   scope.abort()
-  emit('dirty', false)
   emit('saving', false)
 })
 void load()
 </script>
 
 <template>
-  <CertificateQuery v-if="certificate.fingerprint" :certificate-id="certificate.id" :fingerprint="certificate.fingerprint"
-    :expires-at="certificate.expires_at" @refresh="emit('refresh')" />
-  <a-spin :spinning="loading">
-    <a-form layout="vertical" class="issuance-editor" @submit.prevent="save">
-      <div v-if="error" ref="feedback" tabindex="-1" role="alert"><a-alert type="error" show-icon :message="error" /></div>
-      <a-alert v-if="staleDraft" type="warning" show-icon message="服务端配置已有更新，已保留本地草稿。请核对后重新打开签发配置。" />
-      <a-alert v-if="statusError" type="warning" show-icon :message="statusError" />
-      <p v-else-if="reconciling" role="status">正在核对服务端签发状态…</p>
-      <a-button v-if="!loaded && !loading" @click="load">重新加载签发配置</a-button>
-      <section v-if="saved" ref="statusPanel" class="status" aria-label="签发状态" aria-live="polite">
-        <div class="status-line">
-          <strong>签发状态</strong>
-          <a-tag :color="statusColor">
-            {{ saved.enabled ? statuses[saved.status] : '已停用' }}
-          </a-tag>
-          <a-button html-type="button" size="small" :disabled="disabled" @click="load">刷新状态</a-button>
-        </div>
-        <span v-if="saved.enabled && saved.renewal_at">续签时间 {{ formatDateTime(saved.renewal_at) }}</span>
-        <span v-else-if="saved.enabled && saved.status === 'failed' && saved.next_attempt_at">下次自动重试 {{ formatDateTime(saved.next_attempt_at) }}</span>
-        <span v-if="saved.last_attempt_at">最近尝试 {{ formatDateTime(saved.last_attempt_at) }}</span>
-        <span v-if="saved.enabled && cooling">允许再次手动执行 {{ formatDateTime(saved.manual_retry_at) }}（保护期 5 分钟）</span>
-        <a-alert v-if="saved.last_error" type="warning" show-icon
-          :message="failureMessages[saved.last_error] ?? '签发失败，请检查域名和验证配置。'" />
-      </section>
-      <CertificateDomains ref="domainEditor" v-model="draft.domains" v-model:pending="pendingDomains"
-        :certificate-id="certificate.id" :fingerprint="certificate.fingerprint" :provider="draft.provider"
-        :disabled="disabled || waiting" @refresh="emit('refresh')" />
-      <div class="issuance-fields">
-        <a-form-item label="启用签发" extra="首次配置或修改域名、验证方式、凭据、邮箱后，请手动执行签发。仅调整天数会更新已有续签计划。">
-          <ASwitch v-model:checked="draft.enabled" aria-label="启用签发" :disabled="disabled || waiting" checked-children="启用" un-checked-children="停用" />
-        </a-form-item>
-        <a-form-item label="提前续签天数" html-for="certificate-issuance-days" required extra="到期前 2 至 60 天，默认 10 天。">
-          <a-input-number id="certificate-issuance-days" v-model:value="draft.renewBeforeDays"
-            :min="2" :max="60" :precision="0" inputmode="numeric" :disabled="disabled || waiting" />
-        </a-form-item>
-      </div>
-      <div class="issuance-fields">
-        <a-form-item label="验证方式" html-for="certificate-issuance-provider" required>
-          <a-select id="certificate-issuance-provider" v-model:value="draft.provider" :options="modeOptions" :disabled="disabled || waiting" />
-        </a-form-item>
-        <a-form-item label="ACME 联系邮箱" html-for="certificate-issuance-email" required>
-          <a-input id="certificate-issuance-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
-            :maxlength="254" :disabled="disabled || waiting" placeholder="例如 ops@example.net" />
-        </a-form-item>
-      </div>
-      <DnsCredentialSelect v-if="loaded && draft.provider === 'dns01'" ref="picker" v-model="credential"
-        field-id="certificate-issuance-credential" :path="issuanceCredentialsPath(certificate.id)" :legacy="legacy"
-        :disabled="disabled || waiting" />
-      <a-alert v-if="draft.provider === 'http01'" type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。"
-        :description="saved?.provider === 'dns01' ? '保存后此证书将不再使用 DNS 凭据。' : undefined" />
-      <div class="actions">
-        <a-button html-type="button" :disabled="writing" @click="emit('close')">取消</a-button>
-        <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || waiting || reconciling || staleDraft || (!!saved && !dirty)">保存</a-button>
-        <a-button html-type="button" :disabled="!canRun" @click="confirming = true">执行签发</a-button>
-      </div>
-    </a-form>
-  </a-spin>
+  <BusinessDrawer title="SSL证书签发配置" :width="640" :busy="writing" :dirty="dirty" @close="emit('close')">
+    <template #summary>
+      <IssuanceSummary :name="certificate.name" :config="saved" :loading="loading" :disabled="disabled"
+        :status="saved ? statuses[saved.status] : undefined" @refresh="load" />
+    </template>
+    <div v-if="error" ref="feedback" tabindex="-1" role="alert"><a-alert type="error" show-icon :message="error" /></div>
+    <a-alert v-if="staleDraft" type="warning" show-icon message="服务端配置已有更新，已保留本地草稿。请核对后重新打开签发配置。" />
+    <a-alert v-if="statusError" type="warning" show-icon :message="statusError" />
+    <p v-else-if="reconciling" role="status">正在核对服务端签发状态…</p>
+    <a-button v-if="!loaded && !loading" @click="load">重新加载签发配置</a-button>
+    <a-spin :spinning="loading">
+      <!-- 设置和域名共用一份草稿，首次保存也要能校验未访问的页签。 -->
+      <a-tabs v-model:active-key="tab" :tab-bar-gutter="compact ? 12 : 28" :animated="false">
+        <a-tab-pane key="settings" tab="签发设置" force-render :disabled="writing && tab !== 'settings'">
+          <a-form :id="formId" layout="vertical" class="issuance-editor" @submit.prevent="save">
+            <div class="issuance-fields">
+              <a-form-item label="启用签发">
+                <ASwitch v-model:checked="draft.enabled" aria-label="启用签发" :disabled="disabled || waiting"
+                  checked-children="启用" un-checked-children="停用" />
+              </a-form-item>
+              <a-form-item label="提前续签天数" html-for="certificate-issuance-days" required extra="到期前 2 至 60 天，默认 10 天。">
+                <a-input-number id="certificate-issuance-days" v-model:value="draft.renewBeforeDays"
+                  :min="2" :max="60" :precision="0" inputmode="numeric" :disabled="disabled || waiting" />
+              </a-form-item>
+              <a-form-item label="验证方式" html-for="certificate-issuance-provider" required>
+                <a-select id="certificate-issuance-provider" v-model:value="draft.provider" :options="modeOptions"
+                  :disabled="disabled || waiting" />
+              </a-form-item>
+              <a-form-item label="ACME 联系邮箱" html-for="certificate-issuance-email" required>
+                <a-input id="certificate-issuance-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
+                  :maxlength="254" :disabled="disabled || waiting" placeholder="例如 ops@example.net" />
+              </a-form-item>
+            </div>
+            <DnsCredentialSelect v-if="loaded && draft.provider === 'dns01'" ref="picker" v-model="credential"
+              field-id="certificate-issuance-credential" :path="issuanceCredentialsPath(certificate.id)" :legacy="legacy"
+              :disabled="disabled || waiting" />
+            <a-alert v-else-if="draft.provider === 'http01'" type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。"
+              :description="saved?.provider === 'dns01' ? '保存后此证书将不再使用 DNS 凭据。' : undefined" />
+            <p class="hint">首次配置或修改域名、验证方式、凭据、邮箱后，请保存并执行签发。仅调整续签天数时，保存即可。</p>
+          </a-form>
+        </a-tab-pane>
+        <a-tab-pane key="domains" :tab="'签发域名 (' + draft.domains.length + ')'" force-render :disabled="writing && tab !== 'domains'">
+          <CertificateDomains ref="domainEditor" v-model="draft.domains" v-model:pending="pendingDomains"
+            :certificate-id="certificate.id" :fingerprint="certificate.fingerprint" :provider="draft.provider"
+            :disabled="disabled || waiting" @invalid="tab = 'domains'" @refresh="emit('refresh')" />
+        </a-tab-pane>
+        <a-tab-pane key="query" tab="覆盖查询" :disabled="writing && tab !== 'query'">
+          <CertificateQuery v-if="certificate.fingerprint" :certificate-id="certificate.id" :fingerprint="certificate.fingerprint"
+            :expires-at="certificate.expires_at" @refresh="emit('refresh')" />
+          <a-empty v-else description="暂无可查询的证书，首次签发成功后可查询域名覆盖范围。" />
+        </a-tab-pane>
+      </a-tabs>
+    </a-spin>
+    <template #footer="{ requestClose }">
+      <a-button html-type="button" :disabled="writing" @click="requestClose">取消</a-button>
+      <a-button type="primary" html-type="submit" :form="formId" :loading="saving"
+        :disabled="disabled || waiting || reconciling || staleDraft || (!!saved && !dirty)">保存</a-button>
+      <a-button html-type="button" :disabled="!canRun" @click="confirming = true">执行签发</a-button>
+    </template>
+  </BusinessDrawer>
   <a-modal v-if="saved" v-model:open="confirming" title="确认执行签发？" centered
     ok-text="确认签发" cancel-text="取消" :confirm-loading="submitting" :closable="!submitting" :keyboard="!submitting"
     :cancel-button-props="{ disabled: submitting }" @ok="run">
@@ -322,14 +316,15 @@ void load()
 </template>
 
 <style scoped>
-.issuance-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow-wrap: anywhere; }
+.issuance-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; overflow-wrap: anywhere; }
 .issuance-editor > *, .issuance-fields > * { min-inline-size: 0; }
-.status { display: grid; gap: 8px; }
-.status-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.status-line button { margin-inline-start: auto; }
 .summary { overflow-wrap: anywhere; }
 .issuance-editor :deep(.ant-form-item) { margin: 0; }
-.issuance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-block-start: 16px; border-block-start: 1px solid var(--console-border); }
-@media (max-width: 520px) { .issuance-fields { grid-template-columns: minmax(0, 1fr); } }
+.issuance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 16px; }
+.hint { margin: 0; color: var(--console-muted); font-size: 13px; }
+@media (max-width: 520px) {
+  .issuance-editor { gap: 14px; }
+  .issuance-fields { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); gap: 14px 12px; }
+  .issuance-fields > :nth-child(n + 3) { grid-column: 1 / -1; }
+}
 </style>

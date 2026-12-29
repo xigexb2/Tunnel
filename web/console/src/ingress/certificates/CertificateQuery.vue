@@ -21,15 +21,21 @@ function query() {
   }
   void verify([name.value])
 }
+
+function queryOnEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  query()
+}
 </script>
 
 <template>
   <section aria-label="查询证书覆盖范围" class="certificate-query">
     <label :for="inputId">查询证书覆盖范围</label>
     <div class="query-controls">
-      <a-input :id="inputId" v-model:value="input" placeholder="输入任意域名，例如 www.example.com"
+      <a-input :id="inputId" v-model:value="input" placeholder="例如 www.example.com"
         autocomplete="off" autocapitalize="off" :spellcheck="false" :aria-describedby="inputId + '-help'"
-        allow-clear @keydown.enter.prevent.stop="!$event.isComposing && query()" />
+        allow-clear @keydown.enter="queryOnEnter" />
       <a-button html-type="button" type="primary" :loading="verifying" :disabled="!input.trim()" @click="query">查询</a-button>
       <a-button html-type="button" :disabled="!input" @click="input = ''">清空</a-button>
     </div>
@@ -43,10 +49,11 @@ function query() {
 </template>
 
 <style scoped>
-.certificate-query { display: grid; gap: 8px; margin-block-end: 16px; padding-block-end: 16px; border-bottom: 1px solid var(--console-border); overflow-wrap: anywhere; }
+.certificate-query { display: grid; gap: 8px; overflow-wrap: anywhere; }
 label { font-weight: 600; }
 .query-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .query-controls > :first-child { flex: 1 1 196px; min-inline-size: 0; }
+@media (max-width: 480px) { .query-controls > :first-child { flex-basis: 100%; } }
 p { color: var(--console-muted); font-size: 12px; margin: 0; }
 [role="alert"], .expired { color: var(--console-danger, #c12e31); }
 </style>
