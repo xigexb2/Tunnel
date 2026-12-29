@@ -208,6 +208,8 @@ async function save() {
   }
   saving.value = true
   try {
+    const missing = await domainEditor.value?.checkForSave(domains)
+    if (scope.signal.aborted) return
     const result = await saveCertificateIssuance(props.certificate.id, {
       domains,
       provider: draft.provider,
@@ -227,7 +229,9 @@ async function save() {
       throw new Error('服务端返回的验证方式或 DNS 凭据与提交内容不一致，请重新打开核对')
     }
     apply(result.config)
-    message.success(!result.config.enabled ? '签发配置已保存并停用'
+    if (missing && result.config.enabled) {
+      message.warning(`已保存。当前证书未包含 ${missing} 个域名，请重新签发。`)
+    } else message.success(!result.config.enabled ? '签发配置已保存并停用'
       : result.config.status === 'failed' ? '配置已保存，保留原自动重试计划'
       : result.config.renewal_at ? '配置已保存，续签时间已更新' : '配置已保存，请手动执行一次签发以开启自动续签')
     emit('refresh')

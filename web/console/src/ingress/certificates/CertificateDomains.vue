@@ -118,7 +118,24 @@ function makePrimary(index: number) {
   focusRow(0)
 }
 
-function remove(index: number) {
+// 已经包含的域名和暂时无法判断的域名均需确认。按名称再次定位，避免清单变更后误删其他项。
+const removal = ref<string>()
+watch([domains, () => props.fingerprint, () => props.disabled], () => { removal.value = undefined })
+
+function requestRemoval(name: string) {
+  if (props.disabled) return
+  if (props.fingerprint && coverage.value?.get(name) !== '未覆盖') {
+    removal.value = name
+    return
+  }
+  remove(name)
+}
+
+function remove(name?: string) {
+  removal.value = undefined
+  if (!name || props.disabled) return
+  const index = domains.value.indexOf(name)
+  if (index < 0) return
   const position = visibleDomains.value.findIndex(item => item.index === index)
   const adjacent = visibleDomains.value[position + 1] ?? visibleDomains.value[position - 1]
   const next = domains.value.filter((_, position) => position !== index)
@@ -128,7 +145,20 @@ function remove(index: number) {
   else focusInput()
 }
 
-defineExpose({ validate })
+/** 保存前立即核对包含尚未点击添加的整批输入，避免使用上一次请求的结果。 */
+async function checkForSave(names: string[]) {
+  if (!props.fingerprint) return
+  await nextTick()
+  window.clearTimeout(timer)
+  await verify(names)
+  if (!coverage.value || names.some(name => !coverage.value?.has(name))) {
+    throw new Error(verificationError.value || '未能核对当前证书，请重试。')
+  }
+  clearFilter()
+  return uncoveredCount.value
+}
+
+defineExpose({ validate, checkForSave })
 </script>
 
 <template>
@@ -148,16 +178,16 @@ defineExpose({ validate })
     <p v-if="error || wildcard" class="problem" role="alert">{{ error || '通配域名需要使用 DNS-01 验证' }}</p>
     <div v-if="domains.length" class="heading">
       <a-button html-type="button" :loading="verifying"
-        :disabled="!fingerprint" @click="verifyList">校验证书域名</a-button>
+        :disabled="!fingerprint || disabled" @click="verifyList">校验证书域名</a-button>
       <p v-if="!fingerprint">暂无已签发证书，可先保存域名并执行签发。</p>
-      <p v-else-if="coverage" role="status">已覆盖 {{ domains.length - uncoveredCount }} 个，未覆盖 {{ uncoveredCount }} 个。</p>
+      <p v-else-if="coverage" role="status">已包含 {{ domains.length - uncoveredCount }} 个（含通配符），未包含 {{ uncoveredCount }} 个。</p>
       <p v-else>自动核对当前证书是否覆盖清单中的域名。</p>
     </div>
     <p v-if="verificationError" class="problem" role="alert">{{ verificationError }}</p>
     <div v-if="domains.length" class="heading filters">
       <a-input v-model:value="keyword" size="small" aria-label="搜索签发域名" placeholder="搜索签发域名"
         allow-clear @keydown.enter.prevent />
-      <label v-if="coverage"><input v-model="unmatchedOnly" type="checkbox" /> 仅未覆盖</label>
+      <label v-if="coverage"><input v-model="unmatchedOnly" type="checkbox" /> 仅未包含</label>
       <span aria-live="polite">显示 {{ visibleDomains.length }} 项</span>
     </div>
     <ol v-if="visibleDomains.length" aria-label="已添加的签发域名">
@@ -165,22 +195,33 @@ defineExpose({ validate })
         tabindex="-1" :class="{ invalid: invalidRow === index }">
         <span class="index">{{ index + 1 }}</span>
         <span class="name">{{ name }}</span>
-        <a-tag v-if="matched != null" :color="matched === '未覆盖' ? 'orange' : 'green'">{{ matched }}</a-tag>
+        <a-tag v-if="matched != null" :color="matched === '未覆盖' ? 'orange' : 'green'">{{ matched === '未覆盖' ? '未包含' : matched === '直接包含' ? '已包含' : matched }}</a-tag>
         <a-tag v-if="index === 0" color="blue">主域名</a-tag>
         <a-button v-else type="link" size="small" :disabled="disabled" html-type="button"
           :aria-label="'设为主域名 ' + name" @click="makePrimary(index)">设为主域名</a-button>
         <a-button type="link" danger size="small" :disabled="disabled" html-type="button"
-          :aria-label="'删除域名 ' + name" @click="remove(index)">删除</a-button>
+          :aria-label="'删除域名 ' + name" @click="requestRemoval(name)">删除</a-button>
       </li>
     </ol>
     <div v-else-if="domains.length" class="heading">
       <p>没有符合条件的域名。</p>
       <a-button html-type="button" size="small" type="link" @click="clearFilter">清除筛选</a-button>
     </div>
+    <a-modal :open="!!removal" title="从签发清单删除域名？" centered
+      ok-text="确认删除" cancel-text="取消" :ok-button-props="{ danger: true }"
+      @ok="remove(removal)" @cancel="removal = undefined">
+      <p class="confirm-name">{{ removal }}</p>
+      <p v-if="removal && coverage?.get(removal) === '直接包含'">当前证书已包含此域名。</p>
+      <p v-else-if="removal && coverage?.get(removal) === '通配符覆盖'">当前证书通过通配符覆盖此域名。</p>
+      <p v-else>尚未确认当前证书是否包含此域名。</p>
+      <p>删除只影响下次签发清单，当前证书保持不变。</p>
+      <p v-if="removal === domains[0] && domains[1]">删除后主域名将变为 {{ domains[1] }}。</p>
+    </a-modal>
   </section>
 </template>
 
 <style scoped>
+.confirm-name { font-weight: 600; overflow-wrap: anywhere; }
 .domain-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-inline-size: 0; }
 .heading, li { display: flex; align-items: center; gap: 8px; }
 .heading { justify-content: space-between; flex-wrap: wrap; }
