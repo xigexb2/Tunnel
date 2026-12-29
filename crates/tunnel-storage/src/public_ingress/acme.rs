@@ -44,7 +44,7 @@ CREATE INDEX public_domain_acme_members_policy ON public_domain_acme_members(pol
 CREATE INDEX public_domain_acme_due ON public_domain_acme_policies(enabled,next_attempt_at,host);
 "#;
 
-const MANUAL_RETRY_COOLDOWN: i64 = 300;
+pub(super) const MANUAL_RETRY_COOLDOWN: i64 = 300;
 const MAX_SEALED_CREDENTIALS: usize = 5_600;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -92,7 +92,7 @@ impl DomainAcmeProvider {
         }
     }
 
-    fn parse(value: &str) -> sqlx::Result<Self> {
+    pub(super) fn parse(value: &str) -> sqlx::Result<Self> {
         match value {
             "http01" => Ok(Self::Http01),
             "cloudflare" => Ok(Self::Cloudflare),

@@ -42,6 +42,9 @@ Administrators can upload certificates, configure issuance, and download certifi
 
 | Method and path | Purpose |
 | --- | --- |
+| `GET /public-certificates/{id}/issuance` | Administrators can read settings and job status. Credentials remain hidden. |
+| `PUT /public-certificates/{id}/issuance` | Submit ordered `domains` (1–100 names, primary first), `provider`, `enabled`, `email` and `revision` (initially 0). For DNS-01 include `dns_provider` and required credentials. Saving places no order. |
+| `POST /public-certificates/{id}/issuance/run` | Submit only the saved `revision` to start issuance and subsequent automatic renewal. |
 | `PUT /public-domains/{host}/certificate` | Submit the [complete PEM chain](examples.md#upload-and-download) as `certificate_pem` and matching unencrypted key as `private_key_pem`. Public endpoints accept ECDSA P-256, P-384, or RSA only. |
 | `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. DNS credentials remain hidden. |
 | `GET /public-domains/{host}/renewal/logs` | Requires renewal policy read access. The `items` include Unix timestamps in seconds, actual issuer, provider, domain count, algorithm, stage, issuance and [cleanup results](acme.md#issuance-logs-and-txt-cleanup), reason, and next attempt. Logs omit raw ACME responses, credentials, commands, and challenge tokens. |

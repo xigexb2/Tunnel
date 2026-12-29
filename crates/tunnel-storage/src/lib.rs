@@ -63,6 +63,9 @@ pub use public_ingress::acme::{
     AcmeAuthority, AcmeOptions, DomainAcmeFailure, DomainAcmeJob, DomainAcmeLog, DomainAcmeOutcome,
     DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, next_renewal_at,
 };
+pub use public_ingress::certificate_resources::{
+    CertificateAcmeJob, CertificateAcmeMaterial, CertificateIssuance,
+};
 pub use public_ingress::{
     DomainCertificate, DomainCertificateMaterial, MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain,
     PublicHealthCheck, PublicHealthKind, PublicKind, PublicListenerPort, PublicRoute,

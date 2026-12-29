@@ -19,7 +19,11 @@ pub(super) fn register(document: &mut Value) {
     );
     history["responses"]["200"]["content"]["application/json"]["schema"]["maxItems"] = json!(5);
     history["responses"]["404"] = error("域名不存在");
-    paths["/public-domains/{host}/certificate/history"] = json!({"get":history});
+    let clear=Access::AdminWrite.operation("clearDetachedCertificateHistory",
+        "按确认的指纹顺序清理已无当前证书的域名历史",&[parameter("host","path",true,json!({"type":"string"}))],
+        Some(object(&["fingerprints"],json!({"fingerprints":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string"}}}))),
+        object(&["deleted"],json!({"deleted":{"const":true}})));
+    paths["/public-domains/{host}/certificate/history"] = json!({"get":history,"delete":clear});
     let selection = object(
         &["host", "fingerprint"],
         json!({

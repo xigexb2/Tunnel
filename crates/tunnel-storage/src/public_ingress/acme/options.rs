@@ -74,6 +74,30 @@ impl Default for AcmeOptions {
 }
 
 impl AcmeOptions {
+    /// 独立证书按输入顺序申请不同注册域，首项为主域名，规范化后禁止重复。
+    pub fn normalize_certificate_domains(
+        domains: &[String],
+        provider: DomainAcmeProvider,
+    ) -> Result<Vec<String>> {
+        ensure!(
+            (1..=100).contains(&domains.len()),
+            "证书须包含 1 到 100 个域名"
+        );
+        let mut names = Vec::with_capacity(domains.len());
+        for value in domains {
+            let name = crate::normalize_public_domain(value.trim())?;
+            let (_, tld) = name.rsplit_once('.').context("请填写完整域名")?;
+            ensure!(tld.bytes().any(|b| b.is_ascii_alphabetic()), "顶级域无效");
+            ensure!(
+                provider != DomainAcmeProvider::Http01 || !name.starts_with("*."),
+                "HTTP-01 不支持通配域名"
+            );
+            ensure!(!names.contains(&name), "证书域名不能重复");
+            names.push(name);
+        }
+        Ok(names)
+    }
+
     /// 主域名始终排在首位，附加名称按输入顺序去重，避免重复挑战和私钥写入。
     pub fn normalize_domains(&mut self, host: &str, provider: DomainAcmeProvider) -> Result<()> {
         super::require_dns_name(host)?;

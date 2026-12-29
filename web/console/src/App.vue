@@ -38,6 +38,7 @@ const TargetPresets = defineAsyncComponent(() => import('./target-presets/Target
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
+const PublicCertificates = defineAsyncComponent(() => import('./ingress/certificates/PublicCertificates.vue'))
 const PublicDomains = defineAsyncComponent(() => import('./ingress/domains/PublicDomains.vue'))
 const RouteIngressList = defineAsyncComponent(() => import('./ingress/route/RouteIngressList.vue'))
 const TrafficHistory = defineAsyncComponent(() => import('./history/TrafficHistory.vue'))
@@ -235,8 +236,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
           <PublicDomains v-else-if="panel === 'public' && state.account" :account="state.account"
             :accounts="state.accounts" :can-configure="state.can('public.manage')" />
-          <PublicDomains v-else-if="panel === 'certificates' && state.account" :account="state.account"
-            :accounts="state.accounts" :can-configure="state.can('public.manage')" view="certificates" />
+          <PublicCertificates v-else-if="panel === 'certificates' && state.account" :account="state.account"
+            :accounts="state.accounts" :can-configure="state.can('public.manage')" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <ActivityLog v-else-if="panel === 'activity'" />
           <AuditHistory v-else-if="panel === 'audit'" />

@@ -15,7 +15,7 @@ export type PublicCertificate = {
   expires_at?: number | null
   /** 证书资源是否允许被新域名关联，禁用不会影响已有域名。 */
   enabled: boolean
-  revision?: number
+  revision: number
 }
 
 export type PublicCertificateWrite = {
@@ -31,14 +31,23 @@ export type PublicCertificateDeleteResult = {
 }
 
 export type CertificateIssuanceProvider = 'dns01' | 'http01'
-export type CertificateIssuanceConfig = {
+type CertificateIssuanceSettings = {
+  /** 第一个域名为主域名，其余按签发顺序写入证书。 */
+  domains: string[]
   provider: CertificateIssuanceProvider
   enabled: boolean
   email: string
-  dns_provider?: keyof typeof dnsProviders
-  credentials?: Record<string, string>
-  credentials_configured?: boolean
+  dns_provider?: keyof typeof dnsProviders | null
   revision: number
+}
+export type CertificateIssuanceConfig = CertificateIssuanceSettings & {
+  credentials_configured?: boolean
+  status: 'idle' | 'scheduled' | 'running' | 'failed' | 'succeeded' | 'exhausted'
+  next_attempt_at?: number | null
+  last_error?: string | null
+}
+export type CertificateIssuanceWrite = CertificateIssuanceSettings & {
+  credentials?: Record<string, string>
 }
 export type CertificateIssuanceView = { config: CertificateIssuanceConfig | null }
 
@@ -51,9 +60,10 @@ export const getPublicCertificates = (signal?: AbortSignal) =>
 export const savePublicCertificate = (input: PublicCertificateWrite, signal?: AbortSignal) =>
   api<PublicCertificate>(path, 'POST', input, signal)
 
+// 更新接口不接收证书归属，显式列出允许写入的字段。
 export const updatePublicCertificate = (
-  id: string, input: PublicCertificateWrite, revision: number | undefined, signal?: AbortSignal,
-) => api<PublicCertificate>(`${path}/${encodeURIComponent(id)}`, 'PUT', { ...input, revision }, signal)
+  id: string, { name, source, enabled }: Omit<PublicCertificateWrite, 'owner'>, revision: number, signal?: AbortSignal,
+) => api<PublicCertificate>(`${path}/${encodeURIComponent(id)}`, 'PUT', { name, source, enabled, revision }, signal)
 
 export const removePublicCertificates = (ids: string[], signal?: AbortSignal) =>
   api<PublicCertificateDeleteResult>(`${path}/delete`, 'POST', { ids }, signal)
@@ -64,5 +74,8 @@ export const getCertificateIssuance = (id: string, signal?: AbortSignal) =>
   api<CertificateIssuanceView>(issuancePath(id), 'GET', undefined, signal)
 
 export const saveCertificateIssuance = (
-  id: string, input: Omit<CertificateIssuanceConfig, 'revision'> & { revision: number }, signal?: AbortSignal,
+  id: string, input: CertificateIssuanceWrite, signal?: AbortSignal,
 ) => api<CertificateIssuanceView>(issuancePath(id), 'PUT', input, signal)
+
+export const runCertificateIssuance = (id: string, revision: number, signal?: AbortSignal) =>
+  api<CertificateIssuanceView>(issuancePath(id) + '/run', 'POST', { revision }, signal)

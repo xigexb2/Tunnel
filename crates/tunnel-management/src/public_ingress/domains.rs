@@ -1,9 +1,8 @@
 //! 管理域名和上传的公网 TLS 证书，写接口仅返回公开元数据。
 use super::{Api, ApiError, auth, failure, write_guard};
-use crate::acme::IssuedCertificate;
 use axum::{
-    Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, State as AppState, rejection::JsonRejection},
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State as AppState},
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
 };
@@ -14,13 +13,14 @@ use tunnel_authorization::Permission;
 use tunnel_gateway::validate_uploaded_certificate;
 use tunnel_session::State;
 use tunnel_storage::{
-    DeviceKeyCipher, DomainCertificate, DomainCertificateMaterial, PublicDomain, PublicKind,
-    normalize_public_domain,
+    DomainCertificate, DomainCertificateMaterial, PublicDomain, PublicKind, normalize_public_domain,
 };
-use zeroize::Zeroizing;
 static CERTIFICATE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+mod binding;
+pub(super) use binding::prepare_binding;
 mod deletion;
 mod downloads;
+mod upload;
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .merge(downloads::router())
@@ -35,7 +35,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         )
         .route(
             "/api/v1/public-domains/{host}/certificate",
-            put(upload_certificate)
+            put(upload::upload_certificate)
                 .delete(delete_certificate)
                 .layer(DefaultBodyLimit::max(128 * 1024)),
         )
@@ -67,38 +67,19 @@ async fn create(
     if account.role != "admin" && owner != account.username {
         return Err(ApiError(StatusCode::FORBIDDEN, "无权使用指定账号"));
     }
+    let host = normalize_public_domain(&input.host).map_err(failure)?;
+    let id = input.certificate_id.as_deref();
+    let material = prepare_binding(&state, id, &host, owner).await?;
     let _guard = state.mapping_gate.write().await;
-    let mut domain = state
+    let domain = state
         .db
-        .create_public_domain(&input.host, owner)
+        .create_public_domain(&host, owner, id, material.as_ref())
         .await
-        .map_err(failure)?;
-    if let Some(id) = input.certificate_id.as_deref() {
-        if !state
-            .db
-            .bind_public_certificate_domain(id, &domain.host, &domain.owner, false)
-            .await
-            .map_err(failure)?
-        {
-            let _ = state.db.delete_public_domain(&domain.host).await;
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "证书不存在、账号不一致或域名已被占用",
-            ));
-        }
-        domain.certificate_id = Some(id.to_owned());
-    }
-    if input.certificate_id.is_some() {
-        domain = state
-            .db
-            .public_domain(&domain.host)
-            .await
-            .map_err(failure)?
-            .ok_or(ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "读取新建域名失败",
-            ))?;
-    }
+        .map_err(failure)?
+        .ok_or(ApiError(
+            StatusCode::CONFLICT,
+            "证书资源不存在、不可关联、账号不一致或证书材料已变化",
+        ))?;
     state.domain_certificates_changed.send_replace(());
     state
         .history
@@ -114,7 +95,6 @@ async fn update(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Accounts).await?;
-    let _guard = state.mapping_gate.write().await;
     let previous = registered_domain(&state, &host).await?;
     if account.role != "admin" && previous.owner != account.username {
         return Err(ApiError(StatusCode::FORBIDDEN, "无权修改该域名"));
@@ -124,12 +104,31 @@ async fn update(
     if account.role != "admin" && owner != account.username {
         return Err(ApiError(StatusCode::FORBIDDEN, "无权转移到指定账号"));
     }
-    if new_host == previous.host && owner == previous.owner {
+    let same = new_host == previous.host && owner == previous.owner;
+    let material = if same && input.certificate_id == previous.certificate_id {
+        None
+    } else {
+        prepare_binding(&state, input.certificate_id.as_deref(), &new_host, &owner).await?
+    };
+    let _guard = state.mapping_gate.write().await;
+    let current = registered_domain(&state, &host).await?;
+    if current.owner != previous.owner || current.certificate_id != previous.certificate_id {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "域名关联已变化，请刷新后重试",
+        ));
+    }
+    if same {
         if input.certificate_id != previous.certificate_id {
             let changed = match input.certificate_id.as_deref() {
                 Some(id) => state
                     .db
-                    .bind_public_certificate_domain(id, &previous.host, &previous.owner, false)
+                    .bind_public_certificate_domain(
+                        id,
+                        &previous.host,
+                        &previous.owner,
+                        material.as_ref(),
+                    )
                     .await
                     .map_err(failure)?,
                 None => state
@@ -169,15 +168,6 @@ async fn update(
             "请先移除域名关联的证书、路由和穿透入口",
         ));
     }
-    if let Some(id) = input.certificate_id.as_deref()
-        && !state
-            .db
-            .public_certificate_owner(id, &owner)
-            .await
-            .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "证书不存在或账号不一致"));
-    }
     if !state
         .db
         .update_public_domain(
@@ -185,6 +175,7 @@ async fn update(
             &new_host,
             &owner,
             input.certificate_id.as_deref(),
+            material.as_ref(),
         )
         .await
         .map_err(failure)?
@@ -208,122 +199,6 @@ async fn update(
             "读取更新后的域名失败",
         ))?;
     Ok(Json(json!(domain)))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CertificateInput {
-    certificate_pem: String,
-    private_key_pem: Zeroizing<String>,
-}
-
-async fn upload_certificate(
-    AppState(state): AppState<Arc<State>>,
-    Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
-    headers: HeaderMap,
-    Path(host): Path<String>,
-    payload: Result<Json<CertificateInput>, JsonRejection>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
-    // 解析错误可能包含刚提交的证书或私钥，统一只返回固定提示。
-    let Json(input) =
-        payload.map_err(|error| ApiError(error.status(), "证书材料格式或长度无效"))?;
-    let domain = registered_domain(&state, &host).await?;
-    if account.role != "admin" && domain.owner != account.username {
-        return Err(ApiError(StatusCode::FORBIDDEN, "无权上传该域名的证书"));
-    }
-    let hosts = if let Some(certificate_id) = domain.certificate_id.as_deref() {
-        state
-            .db
-            .public_certificate_domain_hosts(certificate_id, &domain.owner)
-            .await
-            .map_err(failure)?
-    } else {
-        vec![domain.host.clone()]
-    };
-    let mut members = Vec::with_capacity(hosts.len());
-    for host in hosts {
-        let (certificate, material) = prepare_certificate(
-            Arc::clone(&cipher),
-            domain.owner.clone(),
-            host.clone(),
-            IssuedCertificate {
-                certificate_pem: input.certificate_pem.clone(),
-                private_key_pem: input.private_key_pem.clone(),
-                suggested_renewal_at: None,
-            },
-        )
-        .await?;
-        members.push((host, certificate, material));
-    }
-    let _guard = state.mapping_gate.write().await;
-    if !state
-        .db
-        .put_domain_certificates(&domain.owner, domain.certificate_id.as_deref(), &members)
-        .await
-        .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "域名记录已变化"));
-    }
-    state.domain_certificates_changed.send_replace(());
-    state.history.operation(
-        &account.username,
-        &domain.host,
-        "upload",
-        "public_domain_certificate",
-    );
-    Ok(Json(json!(members[0].1)))
-}
-
-async fn prepare_certificate(
-    cipher: Arc<DeviceKeyCipher>,
-    owner: String,
-    host: String,
-    input: IssuedCertificate,
-) -> Result<(DomainCertificate, DomainCertificateMaterial), ApiError> {
-    let slot = CERTIFICATE_SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "证书校验繁忙，请稍后重试"))?;
-    tokio::task::spawn_blocking(move || build_certificate(slot, &cipher, &owner, &host, input))
-        .await
-        .map_err(failure)?
-}
-
-fn build_certificate(
-    _slot: tokio::sync::SemaphorePermit<'_>,
-    cipher: &DeviceKeyCipher,
-    owner: &str,
-    host: &str,
-    input: IssuedCertificate,
-) -> Result<(DomainCertificate, DomainCertificateMaterial), ApiError> {
-    let (fingerprint, expires_at) = validate_uploaded_certificate(
-        host,
-        input.certificate_pem.as_bytes(),
-        input.private_key_pem.as_bytes(),
-    )
-    .map_err(|error| {
-        tracing::debug!(%error, "拒绝无效的公网证书材料");
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            "证书格式、有效期、域名、签发链或私钥无效",
-        )
-    })?;
-    let sealed_key = cipher
-        .seal_domain_key(owner, host, &fingerprint, &input.private_key_pem)
-        .map_err(failure)?;
-    Ok((
-        DomainCertificate {
-            resource_id: DomainCertificate::resource_id(host),
-            fingerprint,
-            expires_at,
-            uploaded_at: tunnel_pki::now(),
-        },
-        DomainCertificateMaterial {
-            certificate_pem: input.certificate_pem,
-            sealed_key,
-        },
-    ))
 }
 
 async fn delete_certificate(

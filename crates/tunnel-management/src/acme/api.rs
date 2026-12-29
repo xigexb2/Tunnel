@@ -17,6 +17,7 @@ use tunnel_session::State;
 use tunnel_storage::{DomainAcmeFailure, DomainAcmePolicy, PublicDomain, normalize_public_domain};
 mod save;
 use save::save;
+pub(crate) use save::valid_email;
 
 pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()

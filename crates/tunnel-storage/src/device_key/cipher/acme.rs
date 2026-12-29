@@ -19,6 +19,17 @@ impl DeviceKeyCipher {
         self.seal_issue_secrets(aad.as_bytes(), plaintext)
     }
 
+    /// 使用资源作用域解封 DNS 凭据，仅供签发任务使用。
+    pub fn open_public_certificate_issuance_credentials(
+        &self,
+        owner: &str,
+        certificate_id: &str,
+        sealed: &str,
+    ) -> Result<Zeroizing<String>> {
+        let aad = format!("public-certificate-issuance\0{owner}\0{certificate_id}");
+        self.open_issue_secrets(aad.as_bytes(), sealed)
+    }
+
     pub fn seal_domain_acme_credentials(
         &self,
         owner: &str,

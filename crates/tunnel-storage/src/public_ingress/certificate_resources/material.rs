@@ -1,9 +1,179 @@
-//! 同步域名上传材料到独立证书资源的公开元数据。
+//! 独立证书材料按资源封存，发布时只替换同一账号明确绑定的域名材料。
 
-use crate::{Database, NativeTransaction, repository::native_transaction};
-use anyhow::Result;
+use super::CertificateAcmeJob;
+use crate::{
+    Database, DomainCertificate, DomainCertificateMaterial, NativeTransaction,
+    repository::{native_read, native_transaction},
+};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+const MATERIAL: &str = "public_certificate_material";
+
+/// 签发器已经校验整张订单和各绑定域名，私钥分别按资源和域名密封。
+pub struct CertificateAcmeMaterial {
+    pub certificate: DomainCertificate,
+    pub material: DomainCertificateMaterial,
+    pub algorithm: String,
+    pub members: Vec<(String, DomainCertificate, DomainCertificateMaterial)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMaterial {
+    fingerprint: String,
+    certificate_pem: String,
+    sealed_key: String,
+}
 
 impl Database {
+    /// 调用方已锁定账号和资源，绑定集合或资源版本发生变化时整笔事务回滚。
+    pub(super) async fn publish_certificate_acme_material(
+        &self,
+        tx: &mut NativeTransaction,
+        job: &CertificateAcmeJob,
+        material: &CertificateAcmeMaterial,
+    ) -> Result<bool> {
+        let summary = &material.certificate;
+        let owner = &job.owner;
+        let id = &job.certificate_id;
+        ensure!(
+            summary.resource_id == *id && summary.expires_at > tunnel_pki::now(),
+            "签发资源或有效期无效"
+        );
+        let query = self.sql(
+            "SELECT host FROM public_certificate_domains
+                            WHERE certificate_id=? AND owner=? ORDER BY is_primary DESC,host",
+        );
+        let hosts = native_transaction!(tx, connection, {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*query))
+                .bind(id)
+                .bind(owner)
+                .fetch_all(connection)
+                .await?
+        });
+        if !hosts
+            .iter()
+            .eq(material.members.iter().map(|member| &member.0))
+        {
+            return Ok(false);
+        }
+        for (host, certificate, member) in &material.members {
+            ensure!(
+                certificate.resource_id == DomainCertificate::resource_id(host)
+                    && certificate.fingerprint == summary.fingerprint
+                    && certificate.expires_at == summary.expires_at
+                    && member.certificate_pem == material.material.certificate_pem,
+                "域名证书与签发资源不一致"
+            );
+            if !self.lock_acme_domain(tx, host, owner).await?
+                || !self
+                    .replace_domain_certificate(tx, host, owner, certificate, member)
+                    .await?
+            {
+                return Ok(false);
+            }
+            self.record_deployment(tx, id, host, owner, member).await?;
+        }
+        let update = self.sql(
+            "UPDATE public_certificates SET source='acme',fingerprint=?,expires_at=?,uploaded_at=?,
+             algorithm=?,status='valid',revision=revision+1
+             WHERE id=? AND owner=? AND revision=? AND issuance_revision=?",
+        );
+        let updated = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*update))
+                .bind(&summary.fingerprint)
+                .bind(summary.expires_at)
+                .bind(summary.uploaded_at)
+                .bind(&material.algorithm)
+                .bind(id)
+                .bind(owner)
+                .bind(job.resource_revision)
+                .bind(job.revision)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        if updated != 1 {
+            return Ok(false);
+        }
+        self.store_public_certificate_material(tx, id, &summary.fingerprint, &material.material)
+            .await?;
+        Ok(true)
+    }
+
+    /// 独立资源持有一份可重新部署的密文，后续绑定不依赖原有域名继续存在。
+    pub(in crate::public_ingress) async fn store_public_certificate_material(
+        &self,
+        tx: &mut NativeTransaction,
+        id: &str,
+        fingerprint: &str,
+        material: &DomainCertificateMaterial,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec(&StoredMaterial {
+            fingerprint: fingerprint.to_owned(),
+            certificate_pem: material.certificate_pem.clone(),
+            sealed_key: material.sealed_key.clone(),
+        })?;
+        self.set_runtime_value_in(tx, MATERIAL, id, &bytes).await
+    }
+
+    /// 返回当前证书的指纹、密钥作用域和材料，绝不跨账号寻找同名证书。
+    pub async fn public_certificate_material(
+        &self,
+        id: &str,
+        owner: &str,
+    ) -> Result<Option<(String, String, DomainCertificateMaterial)>> {
+        let select = self.sql("SELECT fingerprint FROM public_certificates WHERE id=? AND owner=?");
+        let fingerprint = native_read!(self, pool, {
+            sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(&*select))
+                .bind(id)
+                .bind(owner)
+                .fetch_optional(pool)
+                .await?
+                .flatten()
+        });
+        let Some(fingerprint) = fingerprint else {
+            return Ok(None);
+        };
+        if let Some(bytes) = self.runtime_value(MATERIAL, id).await? {
+            let stored: StoredMaterial = serde_json::from_slice(&bytes)?;
+            if stored.fingerprint == fingerprint {
+                return Ok(Some((
+                    fingerprint,
+                    format!("resource:{id}"),
+                    DomainCertificateMaterial {
+                        certificate_pem: stored.certificate_pem,
+                        sealed_key: stored.sealed_key,
+                    },
+                )));
+            }
+        }
+        // 从域名侧上传的材料按原域名保护，只有明确绑定同一资源的同代材料可用。
+        let query = self.sql(
+            "SELECT c.host,c.certificate_pem,c.sealed_key FROM public_domain_certificates c
+            JOIN public_certificate_domains b ON b.host=c.host AND b.owner=c.owner
+            WHERE b.certificate_id=? AND b.owner=? AND c.fingerprint=? ORDER BY c.host LIMIT 1",
+        );
+        let row = native_read!(self, pool, {
+            sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(&*query))
+                .bind(id)
+                .bind(owner)
+                .bind(&fingerprint)
+                .fetch_optional(pool)
+                .await?
+        });
+        Ok(row.map(|(host, certificate_pem, sealed_key)| {
+            (
+                fingerprint,
+                host,
+                DomainCertificateMaterial {
+                    certificate_pem,
+                    sealed_key,
+                },
+            )
+        }))
+    }
+
     /// 返回同一独立证书资源下的全部域名，结果按绑定主域名顺序稳定排列。
     pub async fn public_certificate_domain_hosts(
         &self,

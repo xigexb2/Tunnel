@@ -6,9 +6,17 @@ These settings apply to public HTTPS, WSS, and HTTP/3 business certificates. The
 
 The server now uses a pure-Rust ACME core in the same process for HTTP-01 and DNS-01. DNS-01 is wired for Cloudflare, AliDNS, DNSPod, DigitalOcean, Linode, Vultr, Route 53, Huawei Cloud, Baidu Cloud, DNS.LA, Gname, GoDaddy, Porkbun, Vercel, Netlify, and Gandi.
 
+## Certificate resources and ordered domain names
+
+Create a certificate under **Resources → Certificate Resources**. Give it a descriptive label and open **Issuance Settings**. Enter 1 to 100 unique DNS names in order. The first is the primary name. All names go on a single certificate as subject alternative names. Different registered domains may share an order if you can validate them all. Wildcards require DNS-01. Names must be unique after lowercasing and removing a trailing dot.
+
+Saving updates the settings only. Verify the primary name, count and validation method, then select **Run Issuance**. A successful order starts automatic renewal. Confirm execution again after changing settings. Disabling issuance stops scheduling. Saved DNS credentials stay hidden. Leave all fields blank to reuse credentials with the same provider. Supply complete credentials when setting them up, replacing them or changing providers.
+
+Issuance leaves domain registrations and associations unchanged. In **Domain Management**, select a certificate belonging to the same account. An issued certificate must cover the selected domain. The server checks every associated host before deploying the new certificate. Review existing per-domain renewal policies to avoid duplicate orders.
+
 ## Issuers
 
-Administrators select the default issuer under **Resources → Domains and Certificates → Global Issuance Settings**. For a specific domain, open **Manage Certificate → Automatic Issuance and Renewal → Configure Issuance** or **Edit Renewal Configuration**. Under **Issuer**, choose **Inherit global settings** or **Configure separately**. An inherited policy uses the global issuer and external account binding (EAB) in effect when the request runs. An override uses the domain’s own issuer and EAB.
+Administrators select the default issuer under **Resources → Domain Management → Global Issuance Settings**. For a specific domain, open **Manage Certificate → Automatic Issuance and Renewal → Configure Issuance** or **Edit Renewal Configuration**. Under **Issuer**, choose **Inherit global settings** or **Configure separately**. An inherited policy uses the global issuer and external account binding (EAB) in effect when the request runs. An override uses the domain’s own issuer and EAB.
 
 | `issuer` | Default ACME v2 directory | EAB |
 | --- | --- | --- |

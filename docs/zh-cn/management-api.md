@@ -42,6 +42,9 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 | 方法和路径 | 用途 |
 | --- | --- |
+| `GET /public-certificates/{id}/issuance` | 管理员读取独立签发配置和任务状态，凭据只返回是否已设置。 |
+| `PUT /public-certificates/{id}/issuance` | 管理员提交有序的 `domains`（1 到 100 项，主域名在首位）、`provider`、`enabled`、`email`、`revision`，DNS-01 另填 `dns_provider` 和所需凭据。初始版本填 0。保存不会下单。 |
+| `POST /public-certificates/{id}/issuance/run` | 管理员仅提交已保存的 `revision`，启动签发和后续自动续签。 |
 | `PUT /public-domains/{host}/certificate` | `certificate_pem` 提交[完整 PEM 证书链](examples.md#上传和下载)，`private_key_pem` 提交匹配的未加密私钥。公网业务仅支持 ECDSA P-256、P-384 或 RSA。 |
 | `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，不返回 DNS 凭据。 |
 | `GET /public-domains/{host}/renewal/logs` | 按续签策略的读取权限返回 `items`。包括 Unix 秒时间、实际机构、验证方式、域名数、算法、阶段、签发和[清理结果](acme.md#签发日志和-txt-清理)、原因及下次尝试时间。日志不含原始 ACME 响应、凭据、命令行或挑战令牌。 |

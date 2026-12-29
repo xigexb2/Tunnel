@@ -1,7 +1,9 @@
 //! 从数据库领取到期任务，限制签发并发和重试频率。
 
 use super::{
-    AcmeEab, Credentials, IssueError, IssueRequest, IssuedCertificate, Issuer, global, logs,
+    AcmeEab, Credentials, IssueError, IssueRequest, IssuedCertificate, Issuer, certificate, global,
+    logs,
+    order::ValidatedOrder,
     secrets::{self, Secrets},
 };
 use std::{sync::Arc, time::Duration};
@@ -14,13 +16,13 @@ use tunnel_pki::now;
 use tunnel_session::State;
 use tunnel_storage::{
     AcmeAuthority, DeviceKeyCipher, DomainAcmeJob, DomainAcmeOutcome, DomainAcmeProvider,
-    DomainCertificate, DomainCertificateMaterial, next_renewal_at,
+    DomainCertificate, DomainCertificateMaterial,
 };
 
 const WORKER_SLOTS: usize = 2;
 const LEASE_SECS: i64 = 10 * 60;
-const ISSUE_TIMEOUT: Duration = Duration::from_secs(8 * 60);
-const RETRY_SECS: i64 = 5 * 60;
+pub(super) const ISSUE_TIMEOUT: Duration = Duration::from_secs(8 * 60);
+pub(super) const RETRY_SECS: i64 = 5 * 60;
 const MAX_RETRY_SECS: i64 = 6 * 60 * 60;
 
 struct Prepared {
@@ -34,6 +36,7 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
         return;
     }
     let mut jobs = JoinSet::new();
+    let mut prefer_certificate = true;
     let mut poll = interval(Duration::from_secs(5));
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -48,15 +51,44 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
                 }
             }
             _ = poll.tick(), if jobs.len() < WORKER_SLOTS => {
-                match state.db.claim_domain_acme_job(now(), LEASE_SECS).await {
-                    Ok(Some(job)) => { jobs.spawn(process(state.clone(), issuer.clone(), job)); }
-                    Ok(None) => {}
-                    Err(_) => tracing::warn!("ACME 签发任务领取失败"),
+                // 两类任务共享槽位，每次成功领取后优先检查另一队列，避免长期饥饿。
+                for resource in [prefer_certificate, !prefer_certificate] {
+                    if resource {
+                        match state.db.claim_certificate_acme_job(now(), LEASE_SECS).await {
+                            Ok(Some(job)) => {
+                                jobs.spawn(certificate::process(state.clone(), issuer.clone(), job));
+                                prefer_certificate = false;
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(_) => tracing::warn!("独立证书签发任务领取失败"),
+                        }
+                    } else {
+                        match state.db.claim_domain_acme_job(now(), LEASE_SECS).await {
+                            Ok(Some(job)) => {
+                                jobs.spawn(process(state.clone(), issuer.clone(), job));
+                                prefer_certificate = true;
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(_) => tracing::warn!("域名续签任务领取失败"),
+                        }
+                    }
                 }
             }
         }
     }
     jobs.shutdown().await;
+}
+
+/// 失败计数不含当前尝试，首次申请不占重试次数。
+pub(super) fn retry_at(stamp: i64, key: &str, failures: i64, max_retries: u8) -> i64 {
+    if failures >= i64::from(max_retries) {
+        return i64::MAX;
+    }
+    let jitter = i64::from(tunnel_pki::fingerprint(key.as_bytes()).as_bytes()[0]) % 60;
+    let delay = (RETRY_SECS * (1 << failures.clamp(0, 7))).min(MAX_RETRY_SECS);
+    stamp.saturating_add(delay + jitter)
 }
 
 async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob) {
@@ -84,24 +116,20 @@ async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob)
     };
     let guard = state.mapping_gate.write().await;
     let stamp = now();
-    let jitter = i64::from(tunnel_pki::fingerprint(job.host.as_bytes()).as_bytes()[0]) % 60;
     let (next, outcome) = match &result {
         Ok(prepared) => (
             prepared.next.max(stamp.saturating_add(RETRY_SECS)),
             DomainAcmeOutcome::Issued(&prepared.members),
         ),
-        // failure_count 为本次尝试前的失败数。首次失败不占重试次数。
-        Err(error) if job.policy.failure_count >= i64::from(job.policy.options.max_retries) => {
-            (i64::MAX, DomainAcmeOutcome::Failed(*error))
-        }
-        Err(error) => {
-            let failures = job.policy.failure_count.clamp(0, 7) as u32;
-            let delay = (RETRY_SECS * (1 << failures)).min(MAX_RETRY_SECS) + jitter;
-            (
-                stamp.saturating_add(delay),
-                DomainAcmeOutcome::Failed(*error),
-            )
-        }
+        Err(error) => (
+            retry_at(
+                stamp,
+                &job.host,
+                job.policy.failure_count,
+                job.policy.options.max_retries,
+            ),
+            DomainAcmeOutcome::Failed(*error),
+        ),
     };
     let saved = state
         .db
@@ -245,44 +273,15 @@ fn prepare(
     days: u16,
     result: IssuedCertificate,
 ) -> Result<Prepared, IssueError> {
-    let (fingerprint, expires_at) = tunnel_gateway::validate_acme_certificate(
-        &primary,
-        &options.additional_domains,
-        result.certificate_pem.as_bytes(),
-        result.private_key_pem.as_bytes(),
-    )
-    .map_err(|_| IssueError::Certificate)?;
-    let uploaded_at = now();
-    if expires_at <= uploaded_at.saturating_add(RETRY_SECS)
-        || tunnel_gateway::business_key_algorithm(&result.private_key_pem)
-            .map_err(|_| IssueError::Certificate)?
-            != options.key_algorithm
-    {
-        return Err(IssueError::Certificate);
-    }
-    let mut next = next_renewal_at(uploaded_at, expires_at, days);
-    if !options.disable_ari
-        && let Some(suggested) = result.suggested_renewal_at
-        && suggested > uploaded_at.saturating_add(RETRY_SECS)
-    {
-        next = next.min(suggested);
-    }
+    let order = ValidatedOrder::new(&primary, &options, days, result)?;
     let mut members = Vec::with_capacity(1 + options.additional_domains.len());
     for host in std::iter::once(primary).chain(options.additional_domains) {
-        let sealed_key = cipher
-            .seal_domain_key(owner, &host, &fingerprint, &result.private_key_pem)
-            .map_err(|_| IssueError::Unavailable)?;
-        let certificate = DomainCertificate {
-            resource_id: DomainCertificate::resource_id(&host),
-            fingerprint: fingerprint.clone(),
-            expires_at,
-            uploaded_at,
-        };
-        let material = DomainCertificateMaterial {
-            certificate_pem: result.certificate_pem.clone(),
-            sealed_key,
-        };
+        let (certificate, material) =
+            order.seal(cipher, owner, &host, DomainCertificate::resource_id(&host))?;
         members.push((host, certificate, material));
     }
-    Ok(Prepared { members, next })
+    Ok(Prepared {
+        members,
+        next: order.next,
+    })
 }

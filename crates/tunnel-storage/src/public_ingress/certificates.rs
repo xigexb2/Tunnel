@@ -106,6 +106,7 @@ impl Database {
         owner: &str,
         certificate_id: Option<&str>,
         members: &[(String, DomainCertificate, DomainCertificateMaterial)],
+        resource: Option<&DomainCertificateMaterial>,
     ) -> Result<bool> {
         if members.is_empty() {
             return Ok(false);
@@ -113,6 +114,21 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_owner(&mut tx, owner).await? {
             return Ok(false);
+        }
+        if let Some(id) = certificate_id {
+            let count = self.native_count_sql(
+                "FROM public_certificate_domains WHERE owner=? AND certificate_id=?",
+            );
+            let total = native_transaction!(&mut tx, connection, {
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count))
+                    .bind(owner)
+                    .bind(id)
+                    .fetch_one(connection)
+                    .await?
+            });
+            if total != members.len() as i64 {
+                return Ok(false);
+            }
         }
         for (host, certificate, material) in members {
             if !self.lock_acme_domain(&mut tx, host, owner).await?
@@ -129,6 +145,13 @@ impl Database {
                 .await?;
         }
         let (host, certificate, _) = &members[0];
+        if let Some(id) = certificate_id {
+            let Some(resource) = resource else {
+                return Ok(false);
+            };
+            self.store_public_certificate_material(&mut tx, id, &certificate.fingerprint, resource)
+                .await?;
+        }
         self.sync_public_certificate_metadata_tx(
             &mut tx,
             host,

@@ -65,7 +65,6 @@ function statusLabel(status: PublicCertificate['status']) {
       <vxe-column title="证书名称" field="name" min-width="170" class-name="wrap-table-cell" />
       <vxe-column title="使用账号" field="owner" min-width="130" />
       <vxe-column title="来源" width="120"><template #default="{ row }">{{ row.source === 'acme' ? 'ACME 自动签发' : '手动上传' }}</template></vxe-column>
-      <vxe-column title="关联方式" min-width="180"><template #default>请在域名页面关联</template></vxe-column>
       <vxe-column title="可关联" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '允许' : '已禁用' }}</a-tag></template></vxe-column>
       <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.status === 'valid' ? 'green' : row.status === 'expired' || row.status === 'failed' ? 'red' : undefined">{{ statusLabel(row.status) }}</a-tag></template></vxe-column>
       <vxe-column title="操作" width="230"><template #default="{ row }"><a-button v-if="canManage" type="link" size="small" :disabled="busy" @click="emit('issuance', row)">签发配置</a-button><a-button v-if="canManage" type="link" size="small" :disabled="busy" @click="emit('edit', row)">编辑</a-button><a-button v-if="canManage" danger type="link" size="small" :disabled="busy" @click="remove([row.id])">删除</a-button></template></vxe-column>
