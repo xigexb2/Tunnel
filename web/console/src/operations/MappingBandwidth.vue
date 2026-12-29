@@ -136,7 +136,7 @@ onUnmounted(() => lifetime.abort())
     </a-form>
     <template #footer="{ requestClose }">
       <a-button :disabled="saving" @click="requestClose">取消</a-button>
-      <a-button type="primary" :loading="saving" @click="save">保存限速</a-button>
+      <a-button type="primary" :loading="saving" @click="save" aria-label="保存限速">保存</a-button>
     </template>
   </BusinessDrawer>
 </template>

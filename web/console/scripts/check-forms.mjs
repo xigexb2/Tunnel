@@ -15,10 +15,21 @@ for (const file of files) {
   if (descriptor.template) inspect(descriptor.template.ast, filename)
 }
 if (failures.length) throw new Error(failures.join('\n'))
-console.log(`已检查 ${files.length} 个 Vue 文件的控件注册与提交绑定`)
+console.log(`已检查 ${files.length} 个 Vue 文件的控件注册、提交绑定与保存按钮`)
 
 function inspect(node, file) {
   const tag = node.tag
+  if (tag) {
+    // 只检查可见文字，保留用于区分同页多个保存动作的无障碍名称。
+    const labels = node.props.filter(prop => ['ok-text', 'confirm-text'].includes(prop.name))
+      .map(prop => prop.value?.content)
+    if (['button', 'a-button', 'AButton'].includes(tag)) {
+      labels.push(...node.children.filter(child => child.type === 2).map(child => child.content.trim()))
+    }
+    if (labels.some(label => label?.startsWith('保存') && label !== '保存')) {
+      failures.push(`${file}:${node.loc.start.line} 保存按钮只显示「保存」`)
+    }
+  }
   if (tag && /^(a-|A[A-Z])/.test(tag)) {
     const name = tag.replace(/(?:^|-)(\w)/g, (_, letter) => letter.toUpperCase())
     const fail = reason => failures.push(`${file}:${node.loc.start.line} <${tag}> ${reason}`)

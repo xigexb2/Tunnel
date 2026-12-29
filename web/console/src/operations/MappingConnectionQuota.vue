@@ -96,7 +96,7 @@ onUnmounted(() => controller.abort())
       </dl>
     </template>
   </section>
-  <a-modal :open="editing" centered :title="`${mapping.label} · 连接配额`" ok-text="保存配额"
+  <a-modal :open="editing" centered :title="`${mapping.label} · 连接配额`" ok-text="保存"
     :confirm-loading="saving" :mask-closable="false" :closable="!saving" :keyboard="!saving"
     :cancel-button-props="{ disabled: saving }" @cancel="editing = false" @ok="save">
     <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />

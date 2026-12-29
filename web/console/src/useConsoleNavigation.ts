@@ -1,7 +1,6 @@
 import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { configurationKinds, configurationPhases } from './history/configuration/labels'
-
 import { paths } from './console-paths'
 
 export type ConsolePanel = keyof typeof paths
@@ -12,7 +11,7 @@ export const consoleTitles: Record<ConsolePanel, string> = {
   diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
   targetPresets: '常用目标',
   protocols: '协议目录',
-  public: '域名管理', certificates: '证书资源',
+  public: '域名管理', certificates: 'SSL证书',
   traffic: '历史流量', activity: '连接活动', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',
   rotation: '证书轮换',
   notifications: '通知渠道', notificationTemplates: '通知模板',

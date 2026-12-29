@@ -53,7 +53,6 @@ const groupsWithBindings = computed(() => new Set([
 ]))
 const modalAction = computed(() => {
   if (dialog.value === 'preview') return '查看判定'
-  if (dialog.value === 'edit' && previousEnabled.value === false && draft.enabled) return '保存并启用'
   return '保存'
 })
 

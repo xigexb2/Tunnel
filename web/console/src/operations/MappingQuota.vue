@@ -121,7 +121,7 @@ watch(() => quota.value?.relay_after_ms, (deadline, _, cleanup) => {
       <p v-if="relayStart" class="quota-relay-status" role="status">中继将在 {{ relayStart }} 起受理访问</p>
     </template>
   </section>
-  <a-modal :open="editing" centered :title="`${mapping.label} · 流量配额`" ok-text="保存配额"
+  <a-modal :open="editing" centered :title="`${mapping.label} · 流量配额`" ok-text="保存"
     :confirm-loading="saving" :mask-closable="false" :closable="!saving" :keyboard="!saving"
     :cancel-button-props="{ disabled: saving }" @cancel="editing = false" @ok="save">
     <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />

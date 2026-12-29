@@ -172,7 +172,7 @@ async function loadCertificates() {
     const result = await getPublicCertificates()
     certificates.value = result.items
   } catch (reason) {
-    certificateError.value = reason instanceof Error ? reason.message : '证书资源加载失败'
+    certificateError.value = reason instanceof Error ? reason.message : 'SSL证书加载失败'
   } finally {
     certificateBusy.value = false
   }
@@ -210,12 +210,12 @@ function certificateChanged() {
           <a-select id="public-domain-certificate" v-model:value="editor.certificate_id" allow-clear show-search option-filter-prop="label"
             :options="certificateOptions"
             :loading="certificateBusy" :disabled="writing || certificateBusy || !!certificateError || !certificates.length" placeholder="可选，保存后关联证书" />
-          <template #extra>{{ certificates.length ? '只显示当前账号下的证书资源。' : '暂无可关联的证书资源，请先创建证书。' }}</template>
+          <template #extra>{{ certificates.length ? '只显示当前账号下的SSL证书。' : '暂无可关联的SSL证书，请先创建证书。' }}</template>
         </a-form-item>
       </a-form>
       <template #footer="{ requestClose }">
         <a-button :disabled="writing" @click="requestClose">取消</a-button>
-        <a-button type="primary" html-type="submit" :form="formId" :loading="writing">保存域名</a-button>
+        <a-button type="primary" html-type="submit" :form="formId" :loading="writing">保存</a-button>
       </template>
     </BusinessDrawer>
     <DomainCertificateDialog v-if="certificate" :key="certificate.host" :domain="certificate" :other-hosts="otherHosts" :can-manage="canManageDomains"

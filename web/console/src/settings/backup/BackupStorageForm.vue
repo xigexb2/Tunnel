@@ -113,7 +113,7 @@ function test() {
         <a-button :loading="action === 'test'" :disabled="busy || !s3Ready" @click="test">
           测试连接
         </a-button>
-        <a-button type="primary" html-type="submit" :disabled="busy || !pending" :loading="action === 'storage'">保存存储配置</a-button>
+        <a-button type="primary" html-type="submit" :disabled="busy || !pending" :loading="action === 'storage'" aria-label="保存存储配置">保存</a-button>
       </a-space>
     </a-form>
   </section>

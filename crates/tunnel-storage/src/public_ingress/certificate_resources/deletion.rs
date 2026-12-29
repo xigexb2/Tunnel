@@ -1,4 +1,4 @@
-//! 公网证书资源和域名删除占用检查。
+//! 公网SSL证书和域名删除占用检查。
 
 use super::{CertificateDeleteBlocker, DomainDeleteBlocker};
 use crate::{Database, repository::native_read};

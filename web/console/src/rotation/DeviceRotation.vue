@@ -303,7 +303,7 @@ onUnmounted(() => {
       <template #footer="{ requestClose }">
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
         <a-button type="primary" :disabled="submitDisabled" :loading="busy" @click="submit()">
-          {{ dialog.mode === 'policy' ? '保存设置' : '确认操作' }}
+          {{ dialog.mode === 'policy' ? '保存' : '确认操作' }}
         </a-button>
       </template>
     </BusinessDrawer>

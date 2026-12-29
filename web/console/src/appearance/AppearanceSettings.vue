@@ -179,7 +179,7 @@ onUnmounted(() => lifetime.abort())
       <div class="appearance-actions">
         <div class="appearance-actions-save">
           <a-button type="primary" html-type="submit" :loading="busy === 'save'"
-            :disabled="!dirty || nameInvalid || editingBlocked || conflict">保存设置</a-button>
+            :disabled="!dirty || nameInvalid || editingBlocked || conflict">保存</a-button>
           <a-button :disabled="!dirty || editingBlocked" @click="adopt(props.appearance)">取消更改</a-button>
         </div>
         <a-button type="link" :disabled="atDefaults || editingBlocked" @click="restoreOpen = true">恢复默认外观</a-button>

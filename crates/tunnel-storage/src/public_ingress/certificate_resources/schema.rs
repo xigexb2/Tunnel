@@ -1,4 +1,4 @@
-//! 独立公网证书资源的数据库结构。
+//! 独立SSL证书的数据库结构。
 
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS public_certificates (

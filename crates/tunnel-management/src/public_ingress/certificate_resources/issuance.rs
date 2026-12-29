@@ -184,7 +184,7 @@ async fn owner(state: &State, id: &str) -> Result<String, ApiError> {
         .public_certificate_owner_by_id(id)
         .await
         .map_err(failure)?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "证书资源不存在"))
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"))
 }
 
 #[derive(Deserialize)]

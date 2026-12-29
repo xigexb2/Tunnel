@@ -239,7 +239,7 @@ onBeforeUnmount(() => request.abort())
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <a-modal v-if="canConfigure" v-model:open="dialog" centered :title="editing ? '编辑访问授权' : '添加访问授权'"
       :keyboard="!busy" :closable="!busy" :mask-closable="false" :confirm-loading="busy"
-      :cancel-button-props="{ disabled: busy }" ok-text="保存访问配置" @ok="save">
+      :cancel-button-props="{ disabled: busy }" ok-text="保存" @ok="save">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
       <a-form layout="vertical" :model="draft" @finish="save">
         <a-form-item label="访问设备" name="device" html-for="visitor-device" required>

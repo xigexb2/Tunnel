@@ -286,7 +286,7 @@ void load()
         :description="savedProvider ? '保存后会清除原 DNS 凭据。' : undefined" />
       <div class="actions">
         <a-button html-type="button" :disabled="writing" @click="emit('close')">取消</a-button>
-        <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || waiting || (!!saved && !dirty)">保存签发配置</a-button>
+        <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || waiting || (!!saved && !dirty)">保存</a-button>
         <a-button html-type="button" :disabled="!canRun" @click="confirming = true">执行签发</a-button>
       </div>
     </a-form>

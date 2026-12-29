@@ -59,7 +59,7 @@ function save() {
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <div class="certificate-editor-actions">
       <a-button :disabled="busy" @click="emit('cancel')">取消</a-button>
-      <a-button type="primary" html-type="submit" :loading="busy">保存证书资源</a-button>
+      <a-button type="primary" html-type="submit" :loading="busy">保存</a-button>
     </div>
   </a-form>
 </template>

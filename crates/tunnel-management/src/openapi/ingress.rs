@@ -92,13 +92,13 @@ pub(super) fn register(document: &mut Value) {
         ))
     });
     paths["/public-certificates"] = json!({
-        "get":Access::Read.operation("listPublicCertificates","读取独立公网证书资源",&[],None,object(&["items"],json!({"items":array("PublicCertificateResource")}))),
-        "post":Access::AdminWrite.operation("createPublicCertificate","新建独立公网证书资源",&[],Some(object(
+        "get":Access::Read.operation("listPublicCertificates","读取独立SSL证书",&[],None,object(&["items"],json!({"items":array("PublicCertificateResource")}))),
+        "post":Access::AdminWrite.operation("createPublicCertificate","新建独立SSL证书",&[],Some(object(
             &["name","owner","source"],json!({"name":{"type":"string"},"owner":{"type":"string"},"source":{"enum":["manual","acme"]},"enabled":{"type":"boolean","default":true}})
         )),reference("PublicCertificateResource"))
     });
     paths["/public-certificates/{id}"] = json!({
-        "put":Access::AdminWrite.operation("updatePublicCertificate","更新独立公网证书资源",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
+        "put":Access::AdminWrite.operation("updatePublicCertificate","更新独立SSL证书",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
             &["name","source","revision"],json!({"name":{"type":"string"},"source":{"enum":["manual","acme"]},"enabled":{"type":"boolean","default":true},"revision":{"type":"integer","format":"int64"}})
         )),reference("PublicCertificateResource")),
         "delete":Access::AdminWrite.operation("deletePublicCertificate","删除未被引用的独立公网证书",&[parameter("id","path",true,json!({"type":"string"}))],None,object(

@@ -1,4 +1,4 @@
-//! 独立公网证书资源与域名关联管理接口。
+//! 独立SSL证书与域名关联管理接口。
 
 use super::{Api, ApiError, auth, failure, registered_domain, write_guard};
 use axum::{
@@ -125,7 +125,7 @@ async fn create(
         .find(|item| item.id == id)
         .ok_or(ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "读取新建证书资源失败",
+            "读取新建SSL证书失败",
         ))?;
     Ok(Json(json!(item)))
 }
@@ -148,7 +148,7 @@ async fn update(
         .into_iter()
         .find(|item| item.id == id);
     let Some(resource) = resource else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "证书资源不存在"));
+        return Err(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"));
     };
     if !state
         .db
@@ -177,7 +177,7 @@ async fn update(
         .find(|item| item.id == id)
         .ok_or(ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "读取证书资源失败",
+            "读取SSL证书失败",
         ))?;
     Ok(Json(json!(item)))
 }
@@ -263,7 +263,7 @@ async fn remove(
         .find(|item| item.id == id)
         .map(|item| item.owner);
     let Some(resource_owner) = resource_owner else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "证书资源不存在"));
+        return Err(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"));
     };
     let blockers = state
         .db
@@ -271,7 +271,7 @@ async fn remove(
         .await
         .map_err(failure)?;
     if !blockers.is_empty() {
-        tracing::info!(certificate_id = %id, blockers = blockers.len(), "拒绝删除仍被引用的证书资源");
+        tracing::info!(certificate_id = %id, blockers = blockers.len(), "拒绝删除仍被引用的SSL证书");
         return Err(ApiError(StatusCode::CONFLICT, "证书仍被域名或历史版本引用"));
     }
     let deleted = state
@@ -280,7 +280,7 @@ async fn remove(
         .await
         .map_err(failure)?;
     if !deleted {
-        return Err(ApiError(StatusCode::NOT_FOUND, "证书资源不存在"));
+        return Err(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"));
     }
     state.domain_certificates_changed.send_replace(());
     state

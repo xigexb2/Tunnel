@@ -61,7 +61,7 @@ const title = computed(() => {
   if (selected.value?.mode === 'start') return actionName(selected.value.action) + '？'
   return selected.value?.action === 'retry' ? '重试网关证书轮换？' : '取消网关证书轮换？'
 })
-const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '保存设置')
+const submitLabel = computed(() => selected.value?.mode === 'policy' ? (editingPolicy.value ? '继续' : '保存')
   : selected.value?.mode === 'operation' && selected.value.action === 'cancel' ? '取消轮换' : '提交轮换')
 const writes = new AbortController()
 let timer: ReturnType<typeof setInterval> | undefined

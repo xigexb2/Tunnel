@@ -1,4 +1,4 @@
-//! 独立公网证书资源与域名绑定。
+//! 独立SSL证书与域名绑定。
 use crate::{
     Database,
     repository::{native_read, native_transaction},
@@ -74,7 +74,7 @@ resource_row!(PgRow, try_get);
 resource_row!(MySqlRow, try_get_unchecked);
 
 impl Database {
-    /// 查询独立证书资源及其当前域名绑定数量。
+    /// 查询独立SSL证书及其当前域名绑定数量。
     pub async fn public_certificate_resources(
         &self,
         owner: Option<&str>,
@@ -203,7 +203,7 @@ impl Database {
         }))
     }
 
-    /// 删除没有绑定域名和历史版本的独立证书资源。
+    /// 删除没有绑定域名和历史版本的独立SSL证书。
     pub async fn delete_public_certificate(&self, id: &str, owner: &str) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_owner(&mut tx, owner).await?

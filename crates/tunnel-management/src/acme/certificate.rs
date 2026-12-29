@@ -1,4 +1,4 @@
-//! 独立证书资源使用自己的任务租约和凭据作用域，不创建域名或变更域名绑定。
+//! 独立SSL证书使用自己的任务租约和凭据作用域，不创建域名或变更域名绑定。
 
 use super::{
     Credentials, IssueError, IssueRequest, Issuer, global,

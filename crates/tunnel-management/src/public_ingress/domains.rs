@@ -78,7 +78,7 @@ async fn create(
         .map_err(failure)?
         .ok_or(ApiError(
             StatusCode::CONFLICT,
-            "证书资源不存在、不可关联、账号不一致或证书材料已变化",
+            "SSL证书不存在、不可关联、账号不一致或证书材料已变化",
         ))?;
     state.domain_certificates_changed.send_replace(());
     state

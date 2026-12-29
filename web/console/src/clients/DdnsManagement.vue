@@ -242,7 +242,7 @@ void load()
         <a-form-item label="启用任务" html-for="ddns-task-enabled">
           <Switch id="ddns-task-enabled" v-model:checked="taskForm.enabled" checked-children="开启" un-checked-children="关闭" :disabled="saving" />
         </a-form-item>
-        <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :disabled="!clientOptions.length" :loading="saving">保存任务</a-button></div>
+        <div class="ddns-footer"><a-button :disabled="saving" @click="taskDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :disabled="!clientOptions.length" :loading="saving">保存</a-button></div>
       </a-form>
     </BusinessDrawer>
     <BusinessDrawer v-if="canConfigure && manualDrawer" :title="`手动更新 ${manualTask?.record_kind ?? ''} 记录`" :width="560" :busy="saving" :dirty="false" @close="manualDrawer = false">
@@ -266,7 +266,7 @@ void load()
             <template #extra><span v-if="field.help">{{ field.help }}</span></template>
           </a-form-item>
         </fieldset>
-        <div class="ddns-footer"><a-button :disabled="saving" @click="credentialDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存凭据</a-button></div>
+        <div class="ddns-footer"><a-button :disabled="saving" @click="credentialDrawer = false">取消</a-button><a-button type="primary" html-type="submit" :loading="saving">保存</a-button></div>
       </a-form>
     </BusinessDrawer>
   </section>

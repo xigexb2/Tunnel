@@ -252,7 +252,7 @@ onUnmounted(() => lifecycle.abort())
         <a-space wrap>
           <a-button :disabled="busy" @click="closeRole">关闭</a-button>
           <a-button :disabled="busy || conflict || atDefaults" @click="restoreDefaults">恢复默认选项</a-button>
-          <a-button type="primary" :loading="saving" :disabled="!dirty || loading || conflict" @click="save">保存设置</a-button>
+          <a-button type="primary" :loading="saving" :disabled="!dirty || loading || conflict" @click="save">保存</a-button>
         </a-space>
       </template>
     </BusinessDrawer>

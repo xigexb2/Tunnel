@@ -252,7 +252,7 @@ function save() {
       :disabled="busy" @dirty="signingChanged = $event" />
     <div class="renewal-editor-actions">
       <a-button :disabled="busy" @click="emit('cancel')">取消</a-button>
-      <a-button type="primary" html-type="submit" :loading="busy">保存续签配置</a-button>
+      <a-button type="primary" html-type="submit" :loading="busy">保存</a-button>
     </div>
   </a-form>
 </template>

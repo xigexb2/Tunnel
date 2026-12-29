@@ -26,10 +26,9 @@ function selectAll(checked: boolean) {
 
 function remove(ids: string[]) {
   if (!ids.length || props.busy) return
-  const rows = props.certificates.filter(item => ids.includes(item.id))
   Modal.confirm({
-    title: `删除 ${ids.length} 个证书资源？`,
-    content: '已被域名或路由使用的证书会由服务端拒绝删除。删除后将无法从此资源查看历史证书，请确认已经完成备份。',
+    title: `删除 ${ids.length} 张SSL证书？`,
+    content: '已被域名或路由使用的证书会由服务端拒绝删除。删除后将无法查看此SSL证书的历史版本，请确认已经完成备份。',
     centered: true, maskClosable: false, okText: '删除', cancelText: '取消', okType: 'danger',
     onOk: () => emit('remove', ids),
   })
@@ -44,18 +43,18 @@ function statusLabel(status: PublicCertificate['status']) {
 </script>
 
 <template>
-  <section class="table-panel" aria-label="证书资源列表">
+  <section class="table-panel" aria-label="SSL证书列表">
     <div class="tools">
       <a-input-search v-model:value="keyword" aria-label="搜索证书" placeholder="搜索证书名称或账号" allow-clear />
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
-      <a-button v-if="canManage" type="primary" :disabled="busy" @click="emit('create')">新建证书</a-button>
+      <a-button v-if="canManage" type="primary" :disabled="busy" @click="emit('create')">新建SSL证书</a-button>
     </div>
     <div v-if="canManage && selectedRows.length" class="certificate-selection">
       <span aria-live="polite">已选 {{ selectedRows.length }} 个证书</span>
       <a-button danger type="primary" :disabled="busy" @click="remove(selectedRows.map(item => item.id))">批量删除</a-button>
       <a-button type="link" :disabled="busy" @click="selected.clear()">取消选择</a-button>
     </div>
-    <business-table :data="visibleRows" :loading="busy" :custom-selection="canManage" :row-config="{ keyField: 'id' }" empty-text="暂无证书资源">
+    <business-table :data="visibleRows" :loading="busy" :custom-selection="canManage" :row-config="{ keyField: 'id' }" empty-text="暂无SSL证书">
       <template v-if="canManage" #selection>
         <vxe-column width="48" align="center">
           <template #header><input type="checkbox" :checked="allSelected" :disabled="busy" aria-label="选择当前证书" @change="selectAll(($event.target as HTMLInputElement).checked)" /></template>

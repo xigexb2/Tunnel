@@ -63,7 +63,7 @@ async function save() {
 <template>
   <a-modal :open="true" centered :title="mode === 'limit' ? '设置链路限速' : '断开链路'"
     :mask-closable="false" :closable="!busy" :keyboard="!busy" :confirm-loading="busy"
-    :ok-text="mode === 'limit' ? '保存限速' : '确认断开'" :ok-button-props="{ danger: mode === 'close' }"
+    :ok-text="mode === 'limit' ? '保存' : '确认断开'" :ok-button-props="{ danger: mode === 'close' }"
     :cancel-button-props="{ disabled: busy }" cancel-text="取消" @ok="save" @cancel="emit('close')">
     <a-alert v-if="error" :message="error" type="error" show-icon class="link-action-error" />
     <p class="link-action-subject"><strong>{{ name }}</strong><span v-if="link.peer"> · {{ link.peer }}</span></p>

@@ -70,7 +70,7 @@ async function clearHistory() {
     <a-modal :open="confirming" centered title="确认清理历史证书" ok-text="永久清理" cancel-text="取消"
       :ok-button-props="{ danger: true }" :confirm-loading="clearing" :closable="!clearing" :keyboard="!clearing"
       :cancel-button-props="{ disabled: clearing }" @ok="clearHistory" @cancel="confirming = false">
-      <p>将永久删除「{{ host }}」的 {{ selected.length }} 份历史证书和对应私钥，无法恢复。独立证书资源会保留。</p>
+      <p>将永久删除「{{ host }}」的 {{ selected.length }} 份历史证书和对应私钥，无法恢复。独立SSL证书会保留。</p>
     </a-modal>
     <a-alert v-if="error" :message="error" type="warning" show-icon />
     <p v-else-if="!loading && !entries.length" class="compact-empty">暂无历史证书</p>

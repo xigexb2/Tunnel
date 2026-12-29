@@ -182,7 +182,7 @@ impl Database {
         }))
     }
 
-    /// 解除域名与证书关系，保留证书资源供其他域名继续使用。
+    /// 解除域名与证书关系，保留SSL证书供其他域名继续使用。
     pub async fn unbind_public_certificate_domain(&self, host: &str, owner: &str) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_owner(&mut tx, owner).await?

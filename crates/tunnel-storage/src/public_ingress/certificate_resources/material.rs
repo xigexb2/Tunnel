@@ -174,7 +174,7 @@ impl Database {
         }))
     }
 
-    /// 返回同一独立证书资源下的全部域名，结果按绑定主域名顺序稳定排列。
+    /// 返回同一独立SSL证书下的全部域名，结果按绑定主域名顺序稳定排列。
     pub async fn public_certificate_domain_hosts(
         &self,
         certificate_id: &str,
@@ -193,7 +193,7 @@ impl Database {
         }))
     }
 
-    /// 域名上传新材料后更新其关联证书资源，私钥和证书链仍由域名材料表保护。
+    /// 域名上传新材料后更新其关联SSL证书，私钥和证书链仍由域名材料表保护。
     pub async fn sync_public_certificate_metadata(
         &self,
         host: &str,

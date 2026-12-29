@@ -152,7 +152,7 @@ onUnmounted(() => request.abort())
         <a-button :disabled="busy" @click="requestClose">关闭</a-button>
         <a-button :disabled="busy || !changed || conflict" @click="resetDraft">还原修改</a-button>
         <a-button v-if="conflict" :disabled="busy" @click="load">重新读取</a-button>
-        <a-button type="primary" :loading="busy" :disabled="!changed || conflict" @click="save">保存策略</a-button>
+        <a-button type="primary" :loading="busy" :disabled="!changed || conflict" @click="save">保存</a-button>
       </a-space>
     </template>
   </BusinessDrawer>

@@ -1,4 +1,4 @@
-//! 管理独立证书资源与公网域名的 ACME HTTP-01 和 DNS-01 签发及续签。
+//! 管理独立SSL证书与公网域名的 ACME HTTP-01 和 DNS-01 签发及续签。
 
 use serde::{Deserialize, Serialize};
 use std::{

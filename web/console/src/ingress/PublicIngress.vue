@@ -145,7 +145,7 @@ function saveRoute(config: PublicRouteConfig, password?: string) {
       domains.value = await getPublicDomains()
       const currentDomain = mine.value.find(item => item.host === config.host)
       if (!currentDomain?.certificate || currentDomain.certificate.expires_at * 1000 <= Date.now()) {
-        throw new Error('HTTPS 和 WSS 需要当前有效的域名证书，请先在「证书资源」中签发或上传，并在「域名管理」中完成关联。')
+        throw new Error('HTTPS 和 WSS 需要当前有效的域名证书，请先在「SSL证书」中签发或上传，并在「域名管理」中完成关联。')
       }
     }
     await savePublicRoute(config, password, current.value?.route)

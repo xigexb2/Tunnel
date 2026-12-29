@@ -42,7 +42,7 @@ pub struct DomainCertificate {
 }
 
 impl DomainCertificate {
-    /// 返回证书资源的稳定管理标识
+    /// 返回SSL证书的稳定管理标识
     pub fn resource_id(host: &str) -> String {
         tunnel_pki::fingerprint(host.as_bytes())
     }
@@ -100,7 +100,7 @@ rows!(PgRow, try_get);
 rows!(MySqlRow, try_get_unchecked);
 
 impl Database {
-    /// 在同一事务中替换一张独立证书资源关联的全部域名材料。
+    /// 在同一事务中替换一张独立SSL证书关联的全部域名材料。
     pub async fn put_domain_certificates(
         &self,
         owner: &str,

@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 const MAX_ACME_CREDENTIALS: usize = 4_096;
 
 impl DeviceKeyCipher {
-    /// 使用证书资源 ID 作为作用域保护独立证书签发凭据。
+    /// 使用SSL证书 ID 作为作用域保护独立证书签发凭据。
     pub fn seal_public_certificate_issuance_credentials(
         &self,
         owner: &str,

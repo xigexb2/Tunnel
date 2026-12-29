@@ -335,7 +335,7 @@ onScopeDispose(() => lifetime.abort())
         </template>
       </a-alert>
       <a-space wrap>
-        <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || !dirty">保存 FRP 设置</a-button>
+        <a-button type="primary" html-type="submit" :loading="saving" :disabled="disabled || !dirty">保存</a-button>
       </a-space>
     </a-form>
 

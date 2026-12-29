@@ -63,7 +63,7 @@ watch(() => props.settings, value => {
       <a-checkbox v-model:checked="draft.include_api_access" :disabled="busy">记录管理接口访问</a-checkbox>
       <p class="log-settings__hint">保存后立即生效。超时或超出容量的日志会自动清理。</p>
       <div class="monitor-records__actions">
-        <a-button type="primary" html-type="submit" :loading="busy" :disabled="!changed">保存并应用</a-button>
+        <a-button type="primary" html-type="submit" :loading="busy" :disabled="!changed">保存</a-button>
         <a-button :disabled="busy" @click="reset">恢复默认值</a-button>
       </div>
     </form>

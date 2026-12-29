@@ -86,7 +86,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <IdentityConfirmationDialog v-if="confirming" title="确认修改客户端密钥" confirm-text="验证并保存"
+  <IdentityConfirmationDialog v-if="confirming" title="确认修改客户端密钥" confirm-text="保存"
     :busy="saving" :error="confirmError" @confirm="save" @cancel="back">
     <p>保存后，客户端「{{ client.label }}」的旧密钥将失效。该客户端的现有连接将全部断开，请同步更新客户端配置。</p>
     <p v-if="client.client_type === 'native'">旧设备证书会失效。直连客户端可用新密钥和根证书重新领证，使用证书包的客户端请重新下载并部署。</p>

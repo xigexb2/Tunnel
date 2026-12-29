@@ -176,7 +176,7 @@ onBeforeUnmount(() => request.abort())
       <a-form v-if="resource !== 'public'" layout="vertical" :model="{ applyGlobal, applyClient }" @finish="saveSettings">
         <SecurityScopeFields :mapping="resource === 'mapping'" v-model:apply-global="applyGlobal" v-model:apply-client="applyClient" :disabled="locked || !canConfigure" />
         <a-alert v-if="forcedGlobal" type="info" show-icon message="当前存在强制全局安全组，关闭开关仅忽略普通全局安全组。" />
-        <a-button v-if="canConfigure && settingsChanged" type="primary" :loading="saving === 'scope'" :disabled="locked" html-type="submit">保存应用范围</a-button>
+        <a-button v-if="canConfigure && settingsChanged" type="primary" :loading="saving === 'scope'" :disabled="locked" html-type="submit" aria-label="保存应用范围">保存</a-button>
         <span v-else-if="!canConfigure">当前账号无权修改应用范围</span>
       </a-form>
       <a-form layout="vertical" :model="{ selectedIds }" @finish="save">
@@ -193,7 +193,7 @@ onBeforeUnmount(() => request.abort())
         </ol>
         <a-alert v-if="removed" message="解除已有安全组绑定可能扩大可访问范围，请确认后保存。" type="warning" show-icon />
         <a-button v-if="canBind" type="primary" :disabled="!changed || bindingLocked" :loading="saving === 'bindings'"
-          :danger="removed && !selectedIds.length" html-type="submit">保存绑定</a-button>
+          :danger="removed && !selectedIds.length" html-type="submit" aria-label="保存绑定">保存</a-button>
         <a-button v-else disabled>无绑定权限</a-button>
       </a-form>
     </template>

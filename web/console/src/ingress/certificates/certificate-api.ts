@@ -13,7 +13,7 @@ export type PublicCertificate = {
   algorithm?: string | null
   fingerprint?: string | null
   expires_at?: number | null
-  /** 证书资源是否允许被新域名关联，禁用不会影响已有域名。 */
+  /** SSL证书是否允许被新域名关联，禁用不会影响已有域名。 */
   enabled: boolean
   revision: number
 }

@@ -270,7 +270,7 @@ onMounted(load)
           <a-button @click="openImport">导入规则文件</a-button>
           <input ref="importInput" class="hidden-file-input" type="file" accept=".conf,.txt,text/plain" @change="importRules" />
           <a-button @click="previewOpen = true">预览全部启用规则</a-button>
-          <a-button :loading="saving" @click="save">保存规则库</a-button>
+          <a-button :loading="saving" @click="save">保存</a-button>
         </div>
         <div class="waf-grid">
           <aside class="rule-list" aria-label="规则列表">
