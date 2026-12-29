@@ -136,6 +136,8 @@ location ^~ /.well-known/acme-challenge/ {
 
 使用根证书直接领证时，客户端仅复制公开根证书到 `./cert/root.pem`，并在 Compose 的客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。切勿分发根私钥或挂载服务端证书目录。自定义 YAML 时，增加 `./app.yml:/app/app.yml:ro` 并使用容器内的路径。 [客户端配置](../docs/zh-cn/reference.md#客户端配置) · [MQTT 部署](../docs/zh-cn/examples.md#通过-mqtt-broker-接入内网客户端) · [证书轮换](../docs/zh-cn/operations.md#证书轮换)
 
+保留 `TUNNEL_CLIENT_KEY` 和 `TUNNEL_CLIENT_ROOT`。设备证书过期或原身份失效时，直连客户端会自动重新领证。更换登记密钥后，更新 `.env` 并执行 `docker compose up -d client`，保留原 `./data` 挂载。用新公钥重新领证会让旧身份失效并断开旧会话，请先停止使用同一登记密钥的其他实例。
+
 ### 重新部署与验收
 
 1. 记录当前镜像和启动配置。确认 OSS 中有可读取的当前数据库归档，另行保管显式引用的外部材料。客户端保留本机身份及连接配置。 [备份与恢复](../docs/zh-cn/reference.md#备份与恢复)

@@ -103,6 +103,10 @@ The native deployment bundle in the client's **Configuration and certificates** 
 
 By default, client certificates rotate every six hours when the client is online. A saved client policy rotates before expiry at the configured lead time.
 
+**Keep `client_key` and `root.pem` available.** Direct native clients reuse valid local identities. If the device certificate expires or the identity is missing or can no longer authenticate, the client automatically generates a new device key and [enrolls again](operations.md#certificate-rotation). After replacing the registration key in the console, update `client_key` and restart the client. Reuse the existing `data/` directory.
+
+Anyone with the registration key can replace the existing device identity. Restrict read access to configuration files and deployment bundles containing the key. Stop the old instance before moving to another host so the two instances cannot repeatedly enroll and disconnect each other.
+
 The default KCP relay uses the control host at `9654/UDP`. Allow access to that UDP port from client hosts. [Work relay settings](reference.md#client-configuration)
 
 Register the external port under **Resources → Port Resources** before creating a native TCP or UDP mapping. You can register ports `1–65535`. TCP and UDP can use the same business port number independently. Tunnel checks whether a port is usable when creating a mapping. [Native port mapping example](examples.md#reach-an-internal-ssh-server-over-tcp)

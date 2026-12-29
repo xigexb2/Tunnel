@@ -12,11 +12,12 @@ For first enrollment, check the provisioned `root`, the device enrollment key, a
 
 ## What if the server rejects first enrollment with the key and root.pem?
 
-Stop the restarting container and keep the original `data/` directory. Verify that the client uses direct native access, that both the client and its owner are enabled, and that the deployment uses the current `client_key` for this instance. Check the client's certificate page to see whether its identity has ever been activated.
+Direct native clients automatically enroll again with the current `client_key` and `root.pem`. This works even after activation, certificate expiry, or loss of a pending request. Keep `data/` and the current registration key. The client handles identity replacement automatically.
 
-- Before activation, only one local enrollment request can be pending for a key. Retry with the original identity directory. If the original request files are lost, replace the key in the console, update the client configuration and retry with a separate identity directory.
-- If the key has not changed since activation, keep using the original device identity. If the certificate has expired, have an administrator verify the device and [issue a recovery bundle](operations.md#certificate-rotation).
-- To retire the old device identity, replace the enrollment key in the console. This disconnects the client's current sessions and invalidates prior certificates, deployment bundles and pending enrollment requests. Deploy the new key and the server's public `root.pem` to the verified direct native client. You can enroll again using a fresh, separate identity directory. For ZIP deployments, download the new certificate bundle. Avoid running multiple instances with the same enrollment key.
+1. Run only one instance per client record. Stop the old instance before moving to another device. Instances sharing a key can replace each other's identities and cause repeated disconnects.
+2. In the console, verify the client type, check that the client and owner are enabled, and confirm the device has not been revoked. Check the running process or container for the current registration key, the gateway's public root certificate, and the correct HTTP/3 endpoint.
+3. If you changed Compose environment variables, run `docker compose up -d client` in the client directory to apply them. Verify both ends support automatic re-enrollment and check the client's online status in the console.
+4. If you suspect key exposure, [replace the registration key](features.md) immediately and distribute the new key only to the trusted device. For pre-issued certificates or MQTT, follow [Certificate rotation](operations.md#certificate-rotation).
 
 ## Why can't I reach a mapping when the client is online?
 

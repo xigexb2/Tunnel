@@ -63,22 +63,16 @@ impl<'a> IdentityStore<'a> {
     /// 先处理候选文件，最后提交主身份。中断重启时两种文件各自独立识别。
     pub(super) fn upgrade(&self, replacement: Option<Vec<u8>>) -> Result<()> {
         if let Some(bytes) = replacement {
-            self.load_pending(None)?;
+            self.load_pending()?;
             self.commit(CURRENT, &bytes)?;
         }
         Ok(())
     }
 
-    fn load_pending(&self, enrollment: Option<&str>) -> Result<Option<Pending>> {
+    fn load_pending(&self) -> Result<Option<Pending>> {
         let Some(record) = self.checked_pending()? else {
             return Ok(None);
         };
-        if let Some(fingerprint) = enrollment {
-            ensure!(
-                record.value.enrollment_key_fingerprint.as_deref() == Some(fingerprint),
-                "本机已有其他身份申请，请使用原客户端 key 或独立身份目录"
-            );
-        }
         if let Some(bytes) = record.replacement {
             self.commit(PENDING, &bytes)?;
         }
@@ -97,7 +91,7 @@ impl<'a> IdentityStore<'a> {
     /// 只复用匹配旧证书与申请操作的候选密钥，避免重试变成另一份申请
     pub(super) fn pending(&self, old: &Identity, operation_id: Option<Uuid>) -> Result<Pending> {
         let previous = Some(pki::fingerprint(old.chain.as_bytes()));
-        if let Some(saved) = self.load_pending(None)?
+        if let Some(saved) = self.load_pending()?
             && old.key != saved.key
             && saved.previous == previous
             && saved.operation_id.is_none_or(|id| Some(id) == operation_id)
@@ -116,41 +110,34 @@ impl<'a> IdentityStore<'a> {
         Ok(pending)
     }
 
-    /// 首次领证更换登记密钥时隔离尚未提交的申请，保留每个登记密钥的重试凭据
-    pub(super) fn pending_enrollment(
+    /// 读不到安全文件时保持拒绝，只有格式已知但内容损坏才允许使用独立候选重建。
+    pub(super) fn root_current(&self) -> Result<Option<document::Loaded<StoredIdentity>>> {
+        match self.load_current() {
+            Err(error) if error.is::<document::Damaged>() => Ok(None),
+            result => result,
+        }
+    }
+
+    /// 原证书、换证候选及其他登记凭据的待确认私钥均不能作为新申请使用。
+    pub(super) fn root_pending(
         &self,
         fingerprint: &str,
         previous_key: Option<&str>,
-    ) -> Result<Pending> {
-        if let Some(saved) = self.load_pending(None)? {
-            let prior = saved
-                .enrollment_key_fingerprint
-                .as_deref()
-                .context("本机已有换证申请，请保留原身份目录并联系管理员恢复")?;
-            if prior == fingerprint {
-                return Ok(saved);
-            }
-            ensure!(
-                previous_key.is_none() && !self.dir.join(CURRENT).try_exists()?,
-                "本机已有其他身份申请，请使用原客户端密钥或独立身份目录"
-            );
-            // 连接中断不代表服务端未签发，旧申请必须连同私钥原样保留。
-            let archive = self.enrollment_archive(prior)?;
-            let archive = IdentityStore::lock(&archive)?;
-            self.move_enrollment_to(&archive)?;
-        }
-        if previous_key.is_none() {
-            let archive = self.enrollment_archive(fingerprint)?;
-            if archive.try_exists()? {
-                let archive = IdentityStore::lock(&archive)?;
-                if let Some(saved) = archive.load_pending(Some(fingerprint))? {
-                    archive.move_enrollment_to(self)?;
-                    return Ok(saved);
-                }
-            }
-        }
-        // 已落盘的私钥可直接证明持有原申请，只有新密钥才需要写入待确认文件。
-        self.enrollment_request(fingerprint, previous_key)
+    ) -> Result<Option<Pending>> {
+        let saved = match document::read::<Pending>(self.dir, PENDING) {
+            Err(error) if error.is::<document::Damaged>() => return Ok(None),
+            result => result?,
+        };
+        Ok(saved.map(|record| record.value).filter(|pending| {
+            pending.enrollment_key_fingerprint.as_deref() == Some(fingerprint)
+                && previous_key != Some(pending.key.as_str())
+                && document::verify_pending(pending).is_ok()
+        }))
+    }
+
+    /// 原申请失配时在独立目录重试，直到新证书通过本地校验才覆盖主身份和旧申请。
+    pub(super) fn needs_isolation(&self) -> Result<bool> {
+        Ok(self.dir.join(PENDING).try_exists()?)
     }
 
     /// 指纹由本机计算或已通过候选文档的定长字符集校验，归档路径不得指向链接
@@ -164,45 +151,9 @@ impl<'a> IdentityStore<'a> {
         Ok(path)
     }
 
-    /// 持有源和目标卷锁时转移原申请，进程中断后可按登记密钥指纹找回
-    fn move_enrollment_to(&self, target: &IdentityStore<'_>) -> Result<()> {
-        for path in [
-            self.dir.join(CURRENT),
-            target.dir.join(CURRENT),
-            target.dir.join(PENDING),
-        ] {
-            match fs::symlink_metadata(path) {
-                Ok(_) => anyhow::bail!("目录已有身份或申请，请使用独立身份目录"),
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(error).context("核对首次领证申请目录"),
-            }
-        }
-        fs::rename(self.dir.join(PENDING), target.dir.join(PENDING))
-            .context("转移未确认的首次领证申请")?;
-        #[cfg(unix)]
-        {
-            File::open(target.dir)?.sync_all()?;
-            File::open(self.dir)?.sync_all()?;
-        }
-        Ok(())
-    }
-
-    /// 新登记密钥的独立目录只允许持有同一申请，不得修改其他设备
-    pub(super) fn pending_key_reset(&self, fingerprint: &str) -> Result<Pending> {
-        ensure!(self.load_current()?.is_none(), "新申请目录已有设备身份");
-        match self.load_pending(Some(fingerprint))? {
-            Some(pending) => Ok(pending),
-            None => self.new_pending_enrollment(fingerprint),
-        }
-    }
-
-    /// 服务端确认原候选失效或管理员已更换登记密钥时生成新的持钥证明
+    /// 先原子落盘新私钥，再提交领证请求，避免响应丢失导致重复替换身份。
     pub(super) fn new_pending_enrollment(&self, fingerprint: &str) -> Result<Pending> {
-        self.enrollment_request(fingerprint, None)
-    }
-
-    fn enrollment_request(&self, fingerprint: &str, previous_key: Option<&str>) -> Result<Pending> {
-        let (key, csr) = pki::make_csr(previous_key)?;
+        let (key, csr) = pki::make_csr(None)?;
         let pending = Pending {
             key,
             csr,
@@ -210,9 +161,7 @@ impl<'a> IdentityStore<'a> {
             operation_id: None,
             previous: None,
         };
-        if previous_key.is_none() {
-            self.write(PENDING, &pending)?;
-        }
+        self.write(PENDING, &pending)?;
         Ok(pending)
     }
 

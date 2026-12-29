@@ -35,7 +35,7 @@ Run `server` on a reachable host. For targets the gateway can reach directly, se
 | `9653/TCP+UDP` | Visitor channel for authorized mappings. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. |
 
-Device control, work relays, and visitor sessions use mutual ML-DSA-87 certificate authentication, TLS 1.3, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Initial enrollment uses PQC HTTP/3, a device registration key, and proof of possession in the CSR. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
+Device control, work relays, and visitor sessions use mutual ML-DSA-87 certificate authentication, TLS 1.3, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Direct native clients enroll with a registration key, public `root.pem`, and proof of possession in a CSR over PQC HTTP/3. They automatically enroll again if their certificate expires or their identity becomes unusable. Use a separate registration key for each instance. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
 
 ## Quick start
 

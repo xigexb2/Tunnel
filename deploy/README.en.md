@@ -136,6 +136,8 @@ Use `--acme-staging` or `TUNNEL_ACME_STAGING=true` in an isolated test deploymen
 
 For direct enrollment, place only the public root certificate at `./cert/root.pem` and add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` under the client service's `environment`. Never distribute the root key or mount the server certificate directory on a client. To use custom YAML, add `./app.yml:/app/app.yml:ro` and use paths from inside the container. [Client settings](../docs/en/reference.md#client-configuration) · [MQTT deployment](../docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) · [Certificate rotation](../docs/en/operations.md#certificate-rotation)
 
+Keep `TUNNEL_CLIENT_KEY` and `TUNNEL_CLIENT_ROOT` configured for direct enrollment. The client automatically enrolls again if its certificate expires or its identity becomes unusable. After replacing the registration key, update `.env` and run `docker compose up -d client` with the existing `./data` mount. Enrollment with a new public key retires the old identity and disconnects old sessions. Stop any other instance using that registration key first.
+
 ### Redeploy and verify
 
 1. Record the deployed images and startup configuration. Confirm that object storage contains a readable archive of the current database. Keep a separate copy of explicitly configured external inputs and retain each client's local identity and connection settings. [Backup and restore](../docs/en/reference.md#backup-and-restore)

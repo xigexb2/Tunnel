@@ -142,7 +142,8 @@ impl Database {
             }
         });
         if let Some(certificate) = certificate {
-            self.retire_client_credentials(&mut tx, &device).await?;
+            self.retire_client_credentials(&mut tx, &device, "登记密钥已更换，旧设备凭据已失效")
+                .await?;
             self.install_client_certificate(&mut tx, &device, &certificate)
                 .await?;
         }

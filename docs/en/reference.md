@@ -87,7 +87,7 @@ Enable FRP or Neutrino under **System → Compatibility Clients** and configure 
 
 | Type | Instance authentication | Deployment files |
 | --- | --- | --- |
-| Native | `client_key` enrollment and PQC device certificate issued by the native Tunnel CA | `client.yml` and `cert/root.pem` for first enrollment |
+| Native | `client_key` enrollment and PQC device certificate issued by the native Tunnel CA | `client.yml` and `cert/root.pem` for initial enrollment and automatic recovery |
 | FRP | The instance's `clientID`, `auth.token` and matching client certificate | `frpc.toml`, `frp-ca.pem`, `frpc-cert.pem`, `frpc-key.pem` |
 | Neutrino | New instances use the Tunnel ID as `client-id` and client key as `license-key` | `app.yml`, plus the protocol-wide `neutrino-trust.jks` for TLS |
 
@@ -268,7 +268,7 @@ Native client files, environment variables, and CLI options use the same port ru
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
-| `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
+| `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. If the certificate expires or the identity becomes unusable, the client [automatically enrolls again](operations.md#certificate-rotation) with the current registration key and public root. MQTT connections use the PEM files from the deployment bundle. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `tunnel_server_web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com`. You can set it with `--web-endpoint` or `TUNNEL_SERVER_WEB_ENDPOINT`. When omitted, the client derives `9650/UDP` from the primary endpoint. The old `web_endpoint` key and environment variable remain compatible. |
@@ -297,7 +297,7 @@ The client also accepts these environment variables. Docker Compose uses them to
 | Environment variable | Purpose |
 | --- | --- |
 | `TUNNEL_SERVER_ENDPOINT` | Server control address, corresponding to `tunnel_server_endpoint`. A bare host defaults to `tls://HOST:9651`. |
-| `TUNNEL_CLIENT_ROOT` | Published root CA PEM path for native enrollment, corresponding to `root`. |
+| `TUNNEL_CLIENT_ROOT` | Published root CA PEM path for initial native enrollment and automatic re-enrollment, corresponding to `root`. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
 | `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |

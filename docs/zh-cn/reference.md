@@ -87,7 +87,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 | 类型 | 客户端认证 | 客户端部署所需材料 |
 | --- | --- | --- |
-| 原生 | `client_key` 领证，由原生 Tunnel CA 签发 PQC 设备证书 | `client.yml` 与 `cert/root.pem`（首次领证） |
+| 原生 | `client_key` 领证，由原生 Tunnel CA 签发 PQC 设备证书 | `client.yml` 与 `cert/root.pem`（首次领证和自动重新领证） |
 | FRP | 实例的 `clientID`、`auth.token` 和配套的客户端证书 | `frpc.toml`、`frp-ca.pem`、`frpc-cert.pem`、`frpc-key.pem` |
 | 中微子 | 新实例将 Tunnel ID 写入 `client-id`，将密钥写入 `license-key` | `app.yml`，TLS 接入再配合中微子统一的 `neutrino-trust.jks` |
 
@@ -268,7 +268,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
-| `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
+| `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。设备证书过期或身份失效时，客户端使用当前登记密钥和根证书[自动重新领证](operations.md#证书轮换)。MQTT 接入使用部署包中的 PEM。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `tunnel_server_web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_SERVER_WEB_ENDPOINT` 设置。省略时从主端点推导 `9650/UDP`。旧键 `web_endpoint` 和旧环境变量仍兼容。客户端通过此地址获取传输口令和更新证书信任。 |
@@ -297,7 +297,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | 环境变量 | 用途 |
 | --- | --- |
 | `TUNNEL_SERVER_ENDPOINT` | 服务端控制地址，对应 `tunnel_server_endpoint`。可只写主机，默认 `tls://主机:9651`。 |
-| `TUNNEL_CLIENT_ROOT` | 对应 `root`，原生客户端首次领证使用的公开根证书 PEM 路径。 |
+| `TUNNEL_CLIENT_ROOT` | 对应 `root`，原生客户端首次领证和自动重新领证使用的公开根证书 PEM 路径。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
 | `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |

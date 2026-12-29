@@ -39,8 +39,8 @@ Web 管理台组成。
 | `9654/UDP`     | KCP 工作中继，默认监听 `0.0.0.0:9654`。                          |
 
 设备控制、工作中继和访问者会话采用 ML-DSA-87 双向证书认证、TLS 1.3、`MLKEM1024` 密钥交换与 `TLS_AES_256_GCM_SHA384`
-套件。首次领证使用 PQC HTTP/3、设备登记密钥和 CSR
-持钥证明。 [配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
+套件。原生直连客户端使用登记密钥和公开的 `root.pem`，通过 PQC HTTP/3 提交带持钥证明的 CSR。设备证书过期或旧身份失效时，客户端自动重新领证。每个实例应独享一个登记密钥。
+[配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
 
 ## 快速开始
 

@@ -1,4 +1,4 @@
-//! 持永久设备 key 申请候选证书，首次控制连接确认后才替换身份。
+//! 原生客户端凭登记密钥重新领证。新候选落库即撤销旧身份，持钥确认后激活新身份。
 
 use super::*;
 use crate::Issued;
@@ -9,8 +9,6 @@ use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 use tunnel_protocol::device_key::{MAX_CSR_BYTES, valid_client_key};
 
 mod candidate;
-mod expiry;
-pub use expiry::InitialCandidateExpired;
 
 // 每个拒绝分支独立限频，避免容器反复重启刷屏，也不按外部输入分配计数器。
 // 仅记录服务端查到的设备编号和固定原因，拒绝响应不向申请方暴露设备状态。
@@ -49,22 +47,40 @@ pub fn is_device_key_unavailable(error: &anyhow::Error) -> bool {
             .is_some_and(|error| !matches!(error, sqlx::Error::RowNotFound))
 }
 
+/// 沿用原有线协议，提示客户端丢弃已退役或过期的申请公钥并用新密钥对重试。
+#[derive(Debug)]
+pub struct InitialCandidateExpired;
+
+impl fmt::Display for InitialCandidateExpired {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("设备证书已过期或退出接入，请使用新公钥重新申请")
+    }
+}
+
+impl std::error::Error for InitialCandidateExpired {}
+
+/// 事务外签名期间，其他操作可能已确认、轮换或重新签发设备证书。
+#[derive(PartialEq, Eq)]
 struct KeyIssueState {
+    current: Option<String>,
+    operation: Option<String>,
     candidate: Option<String>,
-    operation: Option<DeviceRotation>,
-    actor: String,
 }
 
 impl Database {
-    /// 验证客户端登记密钥及证书请求，在设备授权和代次允许时交付证书
-    pub async fn issue_device_key(
+    /// 验证登记密钥和持钥签名，重复请求返回原证书，刷新口令绝不改变身份。
+    ///
+    /// 仅新签发在签名完成后等待网关的提交许可。提交成功后将设备编号和许可
+    /// 一起交回调用方，旧会话清退前不得释放许可，以免误断刚接入的新身份。
+    pub async fn issue_device_key<G>(
         &self,
         issuer: &Arc<pki::Issuer>,
         device_key: &str,
         csr: String,
         refresh_only: bool,
         signing_permit: OwnedSemaphorePermit,
-    ) -> Result<Issued> {
+        commit_gate: impl Future<Output = G>,
+    ) -> Result<(Issued, Option<(String, G)>)> {
         ensure!(valid_client_key(device_key), "客户端 key 格式无效");
         ensure!(csr.len() <= MAX_CSR_BYTES, "证书申请过大");
         let digest = pki::fingerprint(device_key.as_bytes());
@@ -94,9 +110,8 @@ impl Database {
                 .await?;
             tx.commit().await?;
             if let Some(existing) = existing {
-                return Ok(existing);
+                return Ok((existing, None));
             }
-            ensure!(!refresh_only, rejected!(device, "当前公钥无可用的设备证书"));
             state
         };
 
@@ -108,30 +123,30 @@ impl Database {
                 .context(DeviceKeyUnavailable)
         })
         .await?;
-        let pki::IssuedDevice {
-            chain,
-            expires_at: expires,
-            fingerprint,
-        } = issued;
+        let guard = commit_gate.await;
         let mut tx = self.begin_native_write().await?;
         let (state, existing) = self
             .prepare_key_issue(&mut tx, &device, &digest, &key_digest, refresh_only)
             .await?;
         if let Some(existing) = existing {
             tx.commit().await?;
-            return Ok(existing);
+            return Ok((existing, None));
         }
         ensure!(
-            initial.candidate == state.candidate
-                && initial.operation.as_ref().map(|op| &op.id)
-                    == state.operation.as_ref().map(|op| &op.id),
+            initial == state,
             rejected!(device, "设备已有更新的证书申请")
         );
-        let issued = Issued { chain, expires };
-        self.store_key_candidate(&mut tx, &device, &state, &fingerprint, &key_digest, &issued)
+        // 新候选和旧凭据撤销必须同时提交。签名失败或并发冲突时保留原身份。
+        self.retire_client_credentials(&mut tx, &device, "设备已重新登记，旧设备凭据已失效")
+            .await?;
+        self.store_key_candidate(&mut tx, &device, &device, &key_digest, &issued)
             .await?;
         tx.commit().await?;
-        Ok(issued)
+        let certificate = Issued {
+            chain: issued.chain,
+            expires: issued.expires_at,
+        };
+        Ok((certificate, Some((device, guard))))
     }
 
     async fn device_for_key(&self, digest: &str) -> Result<Option<String>> {
@@ -160,18 +175,23 @@ impl Database {
     ) -> Result<(KeyIssueState, Option<Issued>)> {
         self.lock_device(tx, device).await?;
         self.ensure_device_usable(tx, device).await?;
-        let actual: String = native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(
-                self.sql("SELECT digest FROM client_keys WHERE client_id=?"),
-            ))
+        let (actual, mqtt): (String, Option<String>) = native_transaction!(tx, connection, {
+            let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
+                "SELECT k.digest,m.client_id FROM client_keys k ",
+                "LEFT JOIN client_mqtt_access m ON m.client_id=k.client_id WHERE k.client_id=?",
+            ))))
             .bind(device)
             .fetch_one(connection)
-            .await?
-            .try_get_unchecked(0)?
+            .await?;
+            (row.try_get_unchecked(0)?, row.try_get_unchecked(1)?)
         });
         ensure!(
             actual == digest,
             rejected!(device, "申请期间登记密钥已失效")
+        );
+        ensure!(
+            mqtt.is_none(),
+            rejected!(device, "MQTT 客户端须使用已下载的专属证书和私钥")
         );
         let now = pki::now();
         self.refresh_rotation(tx, device, now).await?;
@@ -180,7 +200,11 @@ impl Database {
         let active = operation.as_ref().filter(|op| {
             matches!(op.status.as_str(), "verifying" | "needs_attention")
                 && op.expected_generation == identity.as_ref().map_or(0, |id| id.generation)
-                && (op.source != DEVICE_KEY_SOURCE || (identity.is_none() && op.deadline > now))
+                && if op.source == DEVICE_KEY_SOURCE {
+                    identity.is_none() && op.deadline > now
+                } else {
+                    identity.is_some()
+                }
         });
         let stored: Option<(String, Issued)> = native_transaction!(tx, connection, {
             let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(
@@ -196,87 +220,29 @@ impl Database {
             .transpose()?
         });
         let issued = if let Some((fingerprint, issued)) = stored {
-            if !refresh_only && identity.is_none() && issued.expires <= now {
-                self.allow_first_native_issue(tx, device, operation.as_ref())
-                    .await?;
-                if self
-                    .expired_initial_candidate(tx, device, &fingerprint, now)
-                    .await?
-                {
-                    return Err(InitialCandidateExpired.into());
-                }
-            }
             let current = identity
                 .as_ref()
-                .is_some_and(|id| id.fingerprint == fingerprint);
+                .is_some_and(|id| id.fingerprint == fingerprint && id.expires_at > now);
             let candidate = active.and_then(|op| op.candidate_fingerprint.as_deref())
                 == Some(fingerprint.as_str());
-            if current && issued.expires <= now {
-                return Err(rejected!(
-                    device,
-                    "已激活的设备证书已过期，需要管理员授权恢复"
-                ));
+            if (!current && !candidate) || issued.expires <= now {
+                // 旧公钥只能触发换钥提示，重放旧申请不得覆盖活动设备。
+                if refresh_only {
+                    return Err(rejected!(device, "该申请公钥已经退出接入"));
+                }
+                return Err(InitialCandidateExpired.into());
             }
-            ensure!(
-                (current || candidate) && issued.expires > now,
-                rejected!(device, "该申请公钥已经退出接入")
-            );
             Some(issued)
         } else {
+            ensure!(!refresh_only, rejected!(device, "当前公钥无可用的设备证书"));
             None
         };
-        if !refresh_only && issued.is_none() {
-            if let Some(identity) = &identity {
-                if identity.expires_at <= now {
-                    return Err(rejected!(device, "设备已有过期身份，需要管理员授权恢复"));
-                }
-                return Err(rejected!(device, "已上线客户端须使用原设备身份续签"));
-            }
-            self.allow_first_native_issue(tx, device, operation.as_ref())
-                .await?;
-        }
         let state = KeyIssueState {
-            candidate: active
-                .filter(|op| op.source == DEVICE_KEY_SOURCE)
-                .and_then(|op| op.candidate_fingerprint.clone()),
-            operation,
-            actor: device.to_owned(),
+            current: identity.map(|id| id.fingerprint),
+            operation: operation.as_ref().map(|op| op.id.clone()),
+            candidate: operation.and_then(|op| op.candidate_fingerprint),
         };
         Ok((state, issued))
-    }
-
-    async fn allow_first_native_issue(
-        &self,
-        tx: &mut NativeTransaction,
-        device: &str,
-        operation: Option<&DeviceRotation>,
-    ) -> Result<()> {
-        let (bundle, mqtt): (Option<String>, Option<String>) =
-            native_transaction!(tx, connection, {
-                let row = sqlx::query(sqlx::AssertSqlSafe(self.sql(concat!(
-                    "SELECT b.fingerprint,m.client_id FROM client_keys k ",
-                    "LEFT JOIN client_certificate_bundles b ON b.client_id=k.client_id ",
-                    "LEFT JOIN client_mqtt_access m ON m.client_id=k.client_id WHERE k.client_id=?",
-                ))))
-                .bind(device)
-                .fetch_one(connection)
-                .await?;
-                (row.try_get(0)?, row.try_get(1)?)
-            });
-        ensure!(
-            mqtt.is_none(),
-            rejected!(device, "MQTT 客户端须使用已下载的专属证书和私钥")
-        );
-        // 首次本地申请可替换预置的部署证书，同一设备已有本地候选时仅允许同公钥重试。
-        ensure!(
-            operation.is_none_or(|op| {
-                op.source == DEVICE_KEY_SOURCE
-                    && bundle.is_some()
-                    && op.candidate_fingerprint == bundle
-            }),
-            rejected!(device, "设备已有使用其他公钥、等待确认的证书申请")
-        );
-        Ok(())
     }
 }
 

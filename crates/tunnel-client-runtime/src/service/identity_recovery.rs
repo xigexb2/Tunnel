@@ -43,6 +43,10 @@ pub(super) async fn recover(
         }
     }
     phase.send_replace(ConnectionPhase::IdentityExpired);
-    tracing::warn!("设备证书已过期，请配置管理员授权的同一设备的新证书并执行重载");
+    if matches!(config.source, IdentitySource::EnrollmentRoot(_)) {
+        tracing::warn!("设备重新领证失败，请核对客户端密钥、根证书和设备启用状态后重启");
+    } else {
+        tracing::warn!("设备证书已过期，请配置管理员授权的同一设备的新证书并执行重载");
+    }
     pending().await
 }

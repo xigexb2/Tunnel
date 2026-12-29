@@ -6,6 +6,18 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
 use tunnel_pki as pki;
 
+/// 只标记可由根证书重新登记的损坏内容。权限错误、未知版本和扩展字段仍须人工确认。
+#[derive(Debug)]
+pub(super) struct Damaged;
+
+impl std::fmt::Display for Damaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("设备身份文档无效")
+    }
+}
+
+impl std::error::Error for Damaged {}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Document<T> {
@@ -41,15 +53,21 @@ pub(super) fn read<T: DeserializeOwned>(dir: &Path, file: &str) -> Result<Option
         return Ok(None);
     };
     // 避免反序列化错误把私钥、口令等字段原值带入启动日志。
-    let invalid = |_: serde_json::Error| anyhow::anyhow!("设备身份文档无效");
+    let invalid = |_: serde_json::Error| anyhow::Error::new(Damaged);
     let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(invalid)?;
     if json.get("format").is_some() {
         ensure!(
             json["format"].as_str() == Some(format_name(file)?),
             "不支持此设备身份格式，禁止降级"
         );
-        let document: Document<T> = serde_json::from_slice(&bytes).map_err(invalid)?;
+        ensure!(
+            json.as_object().is_some_and(|fields| fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "format" | "data"))),
+            "设备身份包含未知字段，请检查客户端版本"
+        );
         check_fields(file, &json["data"])?;
+        let document: Document<T> = serde_json::from_slice(&bytes).map_err(invalid)?;
         return Ok(Some(Loaded {
             value: document.data,
             replacement: None,
@@ -82,7 +100,7 @@ fn check_fields(file: &str, data: &serde_json::Value) -> Result<()> {
         ],
         _ => bail!("未知客户端身份文件"),
     };
-    let object = data.as_object().context("设备身份必须为对象")?;
+    let object = data.as_object().context(Damaged)?;
     ensure!(
         object.keys().all(|key| fields.contains(&key.as_str())),
         "设备身份包含未知字段，请检查客户端版本"

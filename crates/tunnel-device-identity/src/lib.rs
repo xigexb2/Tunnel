@@ -17,6 +17,7 @@ pub use wire::{DialConfig, TransportToken, UpstreamProxy, server_authority};
 
 mod bootstrap;
 mod deployment;
+mod enrollment;
 mod replacement;
 mod store;
 pub use deployment::DeploymentFiles;
