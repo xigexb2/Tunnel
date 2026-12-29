@@ -17,7 +17,7 @@ use tunnel_storage::{
 
 /// 仅对已经显式执行过的资源调度重试和续签。提交时复核租约及两个配置版本。
 pub(super) async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: CertificateAcmeJob) {
-    tracing::info!(certificate = %job.certificate_id, revision = job.revision, count = job.domains.len(), "开始执行独立证书签发");
+    tracing::info!(target: "tunnel_console::management", runtime_event = "acme.step", domain = job.domains.first().map_or("",String::as_str), certificate = %job.certificate_id, revision = job.revision, count = job.domains.len(), "开始执行独立证书签发");
     let result = timeout(ISSUE_TIMEOUT, issue(&state, issuer.as_ref(), &job))
         .await
         .unwrap_or(Err(IssueError::Timeout));
@@ -36,6 +36,7 @@ pub(super) async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: Cer
             Err(*error),
         ),
     };
+    let primary = job.domains.first().map_or("", String::as_str);
     let saved = state
         .db
         .finish_certificate_acme_job(&job, stamp, next, outcome)
@@ -49,16 +50,18 @@ pub(super) async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: Cer
                 state
                     .history
                     .operation(&job.owner, id, "renew", "public_certificate");
-                tracing::info!(certificate = %id, count = job.domains.len(), "独立证书签发成功");
+                tracing::warn!(runtime_event = "acme.step", domain = primary, certificate = %id, renewal_at = next, count = job.domains.len(), "独立证书签发成功");
             }
             Err(error) => {
-                tracing::warn!(certificate = %id, code = error.as_str(), retry = next != i64::MAX, "独立证书签发失败");
+                tracing::warn!(runtime_event = "acme.step", domain = primary, certificate = %id, code = error.as_str(), next_attempt_at = ?(next != i64::MAX).then_some(next), "独立证书签发失败");
             }
         },
         Ok(false) => {
-            tracing::warn!(certificate = %id, revision = job.revision, "独立证书签发结果未发布，请检查任务租约、证书版本和绑定域名")
+            tracing::warn!(runtime_event = "acme.step", domain = primary, certificate = %id, revision = job.revision, "独立证书签发结果未发布，请检查任务租约、证书版本和绑定域名")
         }
-        Err(_) => tracing::warn!(certificate = %id, "独立证书签发结果保存失败"),
+        Err(_) => {
+            tracing::warn!(runtime_event = "acme.step", domain = primary, certificate = %id, "独立证书签发结果保存失败")
+        }
     }
 }
 
@@ -115,7 +118,7 @@ async fn issue(
     }));
     let primary = primary.clone();
     let credentials = credentials(state, &cipher, job).await?;
-    tracing::info!(certificate = %job.certificate_id, provider = job.provider.as_str(), "正在向 ACME 机构申请证书");
+    tracing::info!(target: "tunnel_console::management", runtime_event = "acme.step", certificate = %job.certificate_id, provider = job.provider.as_str(), "正在向 ACME 机构申请证书");
     let result = issuer
         .issue(IssueRequest {
             host: primary.clone(),

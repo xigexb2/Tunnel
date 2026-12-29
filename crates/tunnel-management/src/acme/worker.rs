@@ -47,7 +47,7 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
             }
             completed = jobs.join_next(), if !jobs.is_empty() => {
                 if completed.is_some_and(|result| result.is_err()) {
-                    tracing::warn!("ACME 签发任务提前结束，数据库租约到期后可重新调度");
+                    tracing::warn!(runtime_event = "acme.step", "ACME 签发任务提前结束，数据库租约到期后可重新调度");
                 }
             }
             _ = poll.tick(), if jobs.len() < WORKER_SLOTS => {
@@ -61,7 +61,7 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
                                 break;
                             }
                             Ok(None) => {}
-                            Err(_) => tracing::warn!("独立证书签发任务领取失败"),
+                            Err(_) => tracing::warn!(runtime_event = "acme.step", "独立证书签发任务领取失败"),
                         }
                     } else {
                         match state.db.claim_domain_acme_job(now(), LEASE_SECS).await {
@@ -71,7 +71,7 @@ pub async fn run(state: Arc<State>, issuer: Arc<dyn Issuer>, mut stop: watch::Re
                                 break;
                             }
                             Ok(None) => {}
-                            Err(_) => tracing::warn!("域名续签任务领取失败"),
+                            Err(_) => tracing::warn!(runtime_event = "acme.step", "域名续签任务领取失败"),
                         }
                     }
                 }
@@ -92,6 +92,7 @@ pub(super) fn retry_at(stamp: i64, key: &str, failures: i64, max_retries: u8) ->
 }
 
 async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob) {
+    tracing::info!(target: "tunnel_console::management", runtime_event = "acme.step", domain = %job.host, provider = job.policy.provider.as_str(), "开始执行域名证书续签");
     let deadline = Instant::now() + ISSUE_TIMEOUT;
     // 机构及绑定只解析一次，使日志与实际发出的订单使用同一份全局配置。
     let authority = match &job.policy.options.authority {
@@ -144,17 +145,21 @@ async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: DomainAcmeJob)
                         .history
                         .operation(&job.owner, host, "renew", "public_domain_certificate");
                 }
-                tracing::info!(domain = %job.host, provider = job.policy.provider.as_str(), "域名证书 ACME 签发成功");
+                tracing::warn!(runtime_event = "acme.step", domain = %job.host, renewal_at = next, provider = job.policy.provider.as_str(), "域名证书 ACME 签发成功");
             }
             Err(error) if next == i64::MAX => {
-                tracing::warn!(domain = %job.host, code = error.as_str(), "域名证书签发自动重试已结束，可手动重试")
+                tracing::warn!(runtime_event = "acme.step", domain = %job.host, code = error.as_str(), "域名证书签发自动重试已结束，可手动重试")
             }
             Err(error) => {
-                tracing::warn!(domain = %job.host, provider = job.policy.provider.as_str(), code = error.as_str(), "域名证书 ACME 签发待重试")
+                tracing::warn!(runtime_event = "acme.step", domain = %job.host, provider = job.policy.provider.as_str(), code = error.as_str(), next_attempt_at = next, "域名证书 ACME 签发待重试")
             }
         },
-        Ok(false) => tracing::debug!(domain = %job.host, "签发结果已失效"),
-        Err(_) => tracing::warn!(domain = %job.host, "ACME 签发结果保存失败"),
+        Ok(false) => {
+            tracing::warn!(runtime_event = "acme.step", domain = %job.host, "签发结果已失效")
+        }
+        Err(_) => {
+            tracing::warn!(runtime_event = "acme.step", domain = %job.host, "ACME 签发结果保存失败")
+        }
     }
     drop(guard);
     logs::finish(&state, &job, diagnostics, saved.ok(), result.err(), next).await;

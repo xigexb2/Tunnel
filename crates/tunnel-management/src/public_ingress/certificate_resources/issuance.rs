@@ -191,11 +191,14 @@ pub(super) async fn schedule(
         ));
     }
     // 同一版本重发只返回现有任务，避免响应丢失时重复下单。
+    let primary = config.domains[0].as_str();
     if matches!(config.status.as_str(), "scheduled" | "running") {
+        tracing::info!(target: "tunnel_console::management", runtime_event = "acme.step", domain = primary, status = %config.status, "已存在签发任务，复用当前进度");
         return Ok(Json(json!({"config":config})));
     }
     let now = tunnel_pki::now();
     if config.manual_retry_at.is_some_and(|at| at > now) {
+        tracing::warn!(target: "tunnel_console::management", runtime_event = "acme.step", domain = primary, "仍在手动签发保护期，未重复下单");
         return Err(ApiError(
             StatusCode::CONFLICT,
             "上次签发仍在 5 分钟保护期内，请按页面提示的时间再次执行",
@@ -212,6 +215,7 @@ pub(super) async fn schedule(
             "签发任务未入队，请核对域名归属与最新配置",
         ));
     }
+    tracing::info!(target: "tunnel_console::management", runtime_event = "acme.step", domain = primary, certificate = %id, count = config.domains.len(), "手动签发任务已入队");
     state.history.operation(
         &account.username,
         &id,

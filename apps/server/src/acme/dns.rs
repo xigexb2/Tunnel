@@ -55,20 +55,28 @@ impl TxtLeaseSet {
         self.leases.push(lease);
     }
 
-    pub(crate) fn take(&mut self) -> Vec<TxtLease> {
-        std::mem::take(&mut self.leases)
+    pub(crate) fn is_empty(&self) -> bool {
+        self.leases.is_empty()
     }
 
     /// 逆序释放记录。即使某条记录清理失败，也会继续尝试其他记录，最后
     /// 返回第一条错误，便于诊断而不留下更多临时记录。
     pub(crate) async fn cleanup(&mut self, provider: &dyn DnsProvider) -> Result<()> {
         let mut first_error = None;
-        while let Some(lease) = self.leases.pop() {
-            if let Err(error) = provider.remove_txt(&lease).await {
-                if first_error.is_none() {
-                    first_error = Some(error);
+        // 删除请求中途取消时，尚未确认的记录仍归清理守卫管理。
+        while let Some(lease) = self.leases.last() {
+            if lease.owned {
+                tracing::info!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %lease.name, "正在清理 DNS 验证 TXT 记录");
+                if let Err(error) = provider.remove_txt(lease).await {
+                    tracing::warn!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %lease.name, code = "dns_cleanup", "清理 DNS 验证记录失败，请核对服务商记录");
+                    first_error.get_or_insert(error);
+                } else {
+                    tracing::warn!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %lease.name, "DNS 验证记录清理成功");
                 }
+            } else {
+                tracing::info!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %lease.name, "保留本次验证复用的已有 TXT 记录");
             }
+            self.leases.pop();
         }
         if let Some(error) = first_error {
             Err(error)
@@ -80,8 +88,8 @@ impl TxtLeaseSet {
 
 /// 对 DNS API 的瞬时网络错误执行有限退避。调用者应在闭包内重新构造
 /// 请求，避免复用已经消费的 RequestBuilder。attempts 表示总尝试次数。
-#[allow(dead_code)]
 pub(crate) async fn retry_with_backoff<T, Operation, OperationFuture>(
+    domain: &str,
     mut operation: Operation,
     attempts: u8,
     initial_delay: Duration,
@@ -98,6 +106,14 @@ where
         match operation().await {
             Ok(value) => return Ok(value),
             Err(error) => {
+                tracing::warn!(target: "tunnel_console::server",
+                    runtime_event = "acme.step",
+                    domain,
+                    attempt = index + 1,
+                    total,
+                    code = "dns_present",
+                    "写入 DNS 验证记录失败"
+                );
                 last_error = Some(error);
                 if index + 1 < total {
                     sleep(delay).await;
@@ -141,18 +157,28 @@ pub(crate) async fn wait_for_txt(
             doh_endpoints
         };
     }
+    let mut report_at = Instant::now() + Duration::from_secs(20);
     loop {
+        let mut failed = 0;
         for endpoint in &endpoints {
-            if dns_resolver::query_txt(endpoint, name, value, proxy)
-                .await
-                .unwrap_or(false)
-            {
-                return Ok(());
+            match dns_resolver::query_txt(endpoint, name, value, proxy).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(_) => failed += 1,
             }
         }
         let now = Instant::now();
         if now >= deadline {
+            tracing::warn!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %name, code = "dns_propagation", "等待 DNS 验证记录传播超时");
             bail!("DNS TXT 记录传播超时");
+        }
+        if now >= report_at {
+            if failed == endpoints.len() {
+                tracing::warn!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %name, "本轮 DNS 解析器查询全部失败，将继续尝试");
+            } else {
+                tracing::info!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %name, "DNS 验证记录尚未传播，将继续检查");
+            }
+            report_at = now + Duration::from_secs(20);
         }
         sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(now))).await;
     }
