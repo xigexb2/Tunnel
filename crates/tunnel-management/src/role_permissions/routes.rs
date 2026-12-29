@@ -305,6 +305,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         // DDNS 任务属于客户端资源。公网回显端点由客户端探测使用，不要求管理会话。
         "ddns/echo" => Baseline,
         "ddns" | "ddns/credentials" if read => Any(&["page.clients"]),
+        "ddns/{id}/record" if *method == Method::PUT => Any(&["clients.configure"]),
         "ddns"
         | "ddns/{id}"
         | "ddns/{id}/observations"

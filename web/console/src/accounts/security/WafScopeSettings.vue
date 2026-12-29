@@ -8,11 +8,11 @@ defineProps<{ catalog: WafCatalog; clients: Client[] }>()
 <template>
   <div class="waf-switches">
     <a-form-item label="全局规则作用域">
-      <a-switch v-model:checked="catalog.enabled" />
+      <a-switch v-model:checked="catalog.enabled" aria-label="全局规则作用域" />
       <span class="switch-help">默认关闭，仅作为全局规则是否并入已开启业务的开关</span>
     </a-form-item>
     <a-form-item label="系统管理 Web">
-      <a-switch v-model:checked="catalog.management_enabled" />
+      <a-switch v-model:checked="catalog.management_enabled" aria-label="系统管理 Web" />
       <span class="switch-help">默认关闭，开启后检查 Tunnel 管理 TCP 页面和 API</span>
     </a-form-item>
     <a-form-item label="运行模式">
@@ -37,7 +37,8 @@ defineProps<{ catalog: WafCatalog; clients: Client[] }>()
     <div class="client-switch-list">
       <div v-for="client in clients" :key="client.id" class="client-switch-row">
         <span>{{ client.label || client.id }}</span>
-        <a-switch :checked="catalog.clients[client.id] === true" @update:checked="catalog.clients[client.id] = $event" />
+        <a-switch :checked="catalog.clients[client.id] ?? Boolean(catalog.legacy_route_fallback && catalog.enabled)"
+          :aria-label="'客户端 WAF ' + client.label" @update:checked="catalog.clients[client.id] = $event === true" />
       </div>
     </div>
   </section>

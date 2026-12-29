@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Modal, message } from 'ant-design-vue'
+import { Modal, Switch, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { formatCount, formatDuration } from '../display/quantities'
 import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
@@ -89,7 +89,8 @@ async function run(action: () => Promise<void>, dialog = false) {
   try {
     await action()
   } catch (reason) {
-    error.value = explain(reason)
+    const displayed = dialog && !groupDialog.value && !entriesDialog.value ? readyError : error
+    displayed.value = explain(reason)
   } finally {
     busy.value = false
   }
@@ -151,8 +152,8 @@ function saveGroup() {
     }
     await api('/port-resources/groups' + (groupId.value ? '/' + groupId.value : ''), groupId.value ? 'PUT' : 'POST', input)
     groupDialog.value = false
-    await refresh()
     message.success('端口组已保存')
+    await refresh()
   }, true)
 }
 
@@ -211,8 +212,8 @@ function saveBatch() {
     await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchDraft.group })
     entriesDialog.value = null
     selected.value = []
-    await refresh()
     message.success(adding ? '端口已加入端口池' : '所选端口已移动')
+    await refresh()
   }, true)
 }
 
@@ -314,8 +315,8 @@ function scopeLabel(row: PortGroup) {
         <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee" required>
           <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
         </a-form-item>
-        <a-form-item label="状态" name="enabled" required>
-          <a-select v-model:value="draft.enabled" :options="[{ value: true, label: '启用' }, { value: false, label: '停用' }]" />
+        <a-form-item label="状态" name="enabled">
+          <Switch v-model:checked="draft.enabled" aria-label="启用端口组" checked-children="启用" un-checked-children="停用" :disabled="busy" />
         </a-form-item>
       </a-form>
       <template #footer="{ requestClose }">
