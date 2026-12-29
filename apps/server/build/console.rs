@@ -26,17 +26,44 @@ pub(super) fn embed() -> io::Result<()> {
             error
         }
     })?;
-    let assets: BTreeMap<String, String> = serde_json::from_reader(io::BufReader::new(file))?;
+    let mut assets: BTreeMap<String, String> = serde_json::from_reader(io::BufReader::new(file))?;
     if !assets.contains_key("/index.html") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "管理台资源包缺少入口页面",
         ));
     }
+    // 构建时拒绝不完整的资源包，避免只打包了页面却遗漏直达入口。
+    let routes = assets.remove("consoleRoutes").ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "管理台资源包缺少导航清单，请重新构建管理台",
+        )
+    })?;
+    let paths: Vec<String> =
+        serde_json::from_slice(&STANDARD.decode(routes).map_err(io::Error::other)?)?;
+    let mut unique = std::collections::BTreeSet::new();
+    if paths.is_empty()
+        || paths.iter().any(|path| {
+            !unique.insert(path)
+                || !path.strip_prefix("/console/").is_some_and(|slug| {
+                    !slug.is_empty()
+                        && slug
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "管理台导航路径无效或重复",
+        ));
+    }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo 未提供 OUT_DIR"));
     let snapshot = output.join("console-assets");
     fs::create_dir_all(&snapshot)?;
     let mut output = BufWriter::new(File::create(output.join("console_assets.rs"))?);
+    writeln!(output, "pub(crate) static PATHS: &[&str] = &{paths:?};")?;
     writeln!(
         output,
         "pub(crate) static ASSETS: &[tunnel_management::ConsoleAsset] = &["

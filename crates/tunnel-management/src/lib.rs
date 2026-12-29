@@ -96,42 +96,12 @@ pub use public_ingress::configuration::recover_public_configuration;
 pub use resources::port_probe::PortPoolProbe;
 pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettings};
 
-// 与控制台的 History 页面地址对应，未注册的路径继续由静态服务处理
-const CONSOLE_PATHS: &[&str] = &[
-    "/console/overview",
-    "/console/monitoring",
-    "/console/mappings",
-    "/console/public",
-    "/console/certificates",
-    "/console/clients",
-    "/console/ddns",
-    "/console/rotation",
-    "/console/ports",
-    "/console/target-presets",
-    "/console/security",
-    "/console/security-management",
-    "/console/protocols",
-    "/console/diagnostics",
-    "/console/traffic",
-    "/console/activity",
-    "/console/audit",
-    "/console/configuration-history",
-    "/console/jobs",
-    "/console/notifications",
-    "/console/notification-templates",
-    "/console/accounts",
-    "/console/settings",
-    "/console/compat-clients",
-    "/console/geox",
-    "/console/download-proxies",
-    "/console/mqtt-relays",
-];
-
 /// 注册管理路由并挂载账号授权和请求观测，监听地址及来源识别由调用方配置
 pub fn router(
     state: Arc<State>,
     native: Arc<NativeIngress>,
     assets: &'static [ConsoleAsset],
+    console_paths: &[&str],
 ) -> Router {
     let credentials = Arc::new(credential_input::Challenges::new(Arc::clone(&state)));
     let index = get(move |method: Method| async move {
@@ -140,7 +110,7 @@ pub fn router(
     let mut router = Router::new()
         .route("/console", index.clone())
         .route("/console/", index.clone());
-    for path in CONSOLE_PATHS {
+    for path in console_paths {
         router = router
             .route(path, index.clone())
             .route(&format!("{path}/"), index.clone());

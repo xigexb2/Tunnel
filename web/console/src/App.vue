@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { paths } from './console-paths'
 import { SERVER_PROVIDER } from './operations/server-provider'
 import SignInForm from './accounts/SignInForm.vue'
 import VerificationField from './accounts/VerificationField.vue'
@@ -98,7 +99,7 @@ function showMappingHealth(row: import('./api').Mapping) {
 
 function openSecurityActivity(groupId: string) {
   const query = new URLSearchParams({ security_group_id: groupId })
-  window.history.pushState(null, '', '/console/activity?' + query)
+  window.history.pushState(null, '', paths.activity + '?' + query)
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 

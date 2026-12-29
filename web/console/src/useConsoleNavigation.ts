@@ -2,35 +2,7 @@ import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { configurationKinds, configurationPhases } from './history/configuration/labels'
 
-const paths = {
-  overview: '/console/overview',
-  monitoring: '/console/monitoring',
-  mappings: '/console/mappings',
-  public: '/console/public',
-  certificates: '/console/certificates',
-  clients: '/console/clients',
-  ddns: '/console/ddns',
-  rotation: '/console/rotation',
-  ports: '/console/ports',
-  targetPresets: '/console/target-presets',
-  security: '/console/security',
-  geox: '/console/geox',
-  mqttRelays: '/console/mqtt-relays',
-  protocols: '/console/protocols',
-  diagnostics: '/console/diagnostics',
-  traffic: '/console/traffic',
-  activity: '/console/activity',
-  audit: '/console/audit',
-  configurationHistory: '/console/configuration-history',
-  jobs: '/console/jobs',
-  notifications: '/console/notifications',
-  notificationTemplates: '/console/notification-templates',
-  accounts: '/console/accounts',
-  securityManagement: '/console/security-management',
-  systemSettings: '/console/settings',
-  downloadProxies: '/console/download-proxies',
-  compatClients: '/console/compat-clients',
-} as const
+import { paths } from './console-paths'
 
 export type ConsolePanel = keyof typeof paths
 /** 管理页面标题，与导航路由逐项对应。 */
