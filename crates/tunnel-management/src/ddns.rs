@@ -21,6 +21,10 @@ use uuid::Uuid;
 
 mod ddns_records;
 
+/// 同一网关允许并发创建任务，删除凭据时独占检查引用和删除操作。
+#[derive(Clone, Default)]
+struct CredentialGate(Arc<tokio::sync::RwLock<()>>);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateInput {
@@ -95,6 +99,7 @@ pub(super) fn router() -> Router<Arc<State>> {
             "/api/v1/ddns/{id}/observations",
             axum::routing::post(observe),
         )
+        .layer(Extension(CredentialGate::default()))
 }
 
 async fn list_credentials(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
@@ -137,6 +142,13 @@ async fn save_credential(
     ) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "不支持的 DNS 服务商"));
     }
+    if !input
+        .credentials
+        .as_object()
+        .is_some_and(|map| !map.is_empty())
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请填写 DNS 服务商凭据"));
+    }
     let credentials = serde_json::to_string(&input.credentials)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DNS 凭据格式无效"))?;
     let sealed = cipher
@@ -150,6 +162,9 @@ async fn save_credential(
             .parse::<i64>()
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DNS 凭据版本无效"))?
     };
+    if !(0..i64::MAX).contains(&revision) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "DNS 凭据版本无效"));
+    }
     let row = state
         .db
         .save_ddns_credential(
@@ -161,29 +176,45 @@ async fn save_credential(
             tunnel_pki::now(),
         )
         .await
-        .map_err(|error| {
-            if error.to_string().contains("版本") {
-                ApiError(StatusCode::CONFLICT, "DNS 凭据配置已变化，请重新加载")
-            } else {
-                failure(error)
-            }
-        })?;
+        .map_err(failure)?
+        .ok_or(ApiError(
+            StatusCode::CONFLICT,
+            "DNS 凭据编号已存在或版本已变化，请刷新列表",
+        ))?;
     Ok(Json(json!(row)))
 }
 
 async fn delete_credential(
+    Extension(gate): Extension<CredentialGate>,
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    let _guard = gate.0.write().await;
+    if state
+        .db
+        .ddns_tasks(&account.username)
+        .await
+        .map_err(failure)?
+        .iter()
+        .any(|row| row.task.credential_id.as_deref() == Some(id.as_str()))
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "DNS 凭据仍被动态 DNS 任务引用，请先解除关联",
+        ));
+    }
     let deleted = state
         .db
         .delete_ddns_credential(&account.username, &id)
         .await
         .map_err(failure)?;
-    Ok(Json(json!({"deleted": deleted})))
+    if !deleted {
+        return Err(ApiError(StatusCode::NOT_FOUND, "DNS 凭据不存在"));
+    }
+    Ok(Json(json!({"deleted": true})))
 }
 
 async fn echo(Extension(ClientIp(address)): Extension<ClientIp>) -> Json<serde_json::Value> {
@@ -206,6 +237,7 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 }
 
 async fn create(
+    Extension(gate): Extension<CredentialGate>,
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
     Json(input): Json<CreateInput>,
@@ -259,6 +291,20 @@ async fn create(
     };
     task.validate()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DDNS 任务配置无效"))?;
+    let _guard = gate.0.read().await;
+    if let Some(id) = &task.credential_id {
+        let credential = state
+            .db
+            .ddns_credential(&account.username, id)
+            .await
+            .map_err(failure)?;
+        if !credential.is_some_and(|item| item.provider == task.provider) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "DNS 凭据不存在或服务商不匹配",
+            ));
+        }
+    }
     let state_snapshot = DdnsTaskState::default();
     state
         .db

@@ -30,6 +30,12 @@ An account with client read permission can use a saved session to list the clien
 curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/api/v1/clients'
 ```
 
+## Dynamic DNS and DNS credentials
+
+Manage provider credentials under **Resources → DNS credentials**. In **Clients → Dynamic DNS**, select a credential for the task's provider. The server runs the task. The credential list shows metadata only. Supply fresh secrets when editing.
+
+Use `GET /ddns/credentials` to list credentials and `POST /ddns/credentials` to create or update one. Omit `revision` on creation and send the last revision string on update. The ID and provider are fixed. Stale writes, duplicate IDs and deletion of referenced credentials return 409.
+
 ## Business routes
 
 Use `GET /api/v1/public-routes/ports` for the account's available shared ports and `GET /api/v1/public-routes` for routes and listener status. Send `config` to `POST /api/v1/public-routes` to create a route. Send `config` and the current `revision` to `PUT /api/v1/public-routes/{id}` to update it.

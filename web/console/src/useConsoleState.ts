@@ -33,7 +33,7 @@ export function useConsoleState() {
   const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
     ready: () => state.phase === 'ready' && state.permissionsReady,
     canOpen: panel => {
-      if (panel === 'ddns') return state.can('page.clients')
+      if (panel === 'ddns' || panel === 'dnsCredentials') return state.can('page.clients')
       if (panel === 'certificates') return state.can('page.public')
       if (panel === 'systemSettings') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications')

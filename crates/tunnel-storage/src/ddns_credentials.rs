@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS ddns_provider_credentials (
 pub struct DdnsCredentialRow {
     pub credential_id: String,
     pub provider: String,
-    pub revision: i64,
+    pub revision: String,
     pub updated_at: i64,
 }
 
@@ -68,7 +68,7 @@ impl StoredCredential {
         DdnsCredentialRow {
             credential_id: self.credential_id,
             provider: self.provider,
-            revision: self.revision,
+            revision: self.revision.to_string(),
             updated_at: self.updated_at,
         }
     }
@@ -138,45 +138,53 @@ impl crate::Database {
             !provider.is_empty() && provider.len() <= 32,
             "DDNS 服务商无效"
         );
-        let existing = self.ddns_credential(owner, credential_id).await?;
-        let current = existing.as_ref().map_or(0, |row| row.revision);
-        ensure!(current == expected_revision, "DDNS 凭据版本已变化");
-        let next = current.saturating_add(1).max(1);
-        let mut tx = self.begin_native_write().await?;
-        let operation: anyhow::Result<()> = crate::repository::native_transaction!(
-            &mut tx,
-            connection,
-            {
-                let deleted = sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                    "DELETE FROM ddns_provider_credentials WHERE owner=? AND credential_id=?",
+        ensure!(
+            (0..i64::MAX).contains(&expected_revision),
+            "DNS 凭据版本无效"
+        );
+        let next = expected_revision + 1;
+        // 新增依赖唯一键，替换依赖条件更新。检查与写入在同一条语句内完成。
+        let changed = crate::repository::native_write!(self, Lane::Management, connection, {
+            if expected_revision == 0 {
+                let result = sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "INSERT INTO ddns_provider_credentials(owner,credential_id,provider,sealed,revision,updated_at) VALUES(?,?,?,?,?,?)",
                 )))
                 .bind(owner)
                 .bind(credential_id)
-                .execute(&mut *connection)
-                .await?;
-                if existing.is_some() {
-                    ensure!(deleted.rows_affected() == 1, "DDNS 凭据已变化");
+                .bind(provider)
+                .bind(sealed)
+                .bind(next)
+                .bind(updated_at)
+                .execute(connection)
+                .await;
+                match result {
+                    Ok(result) => Ok(result.rows_affected() == 1),
+                    Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Ok(false),
+                    Err(error) => Err(error.into()),
                 }
-                sqlx::query(sqlx::AssertSqlSafe(self.sql(
-                "INSERT INTO ddns_provider_credentials(owner,credential_id,provider,sealed,revision,updated_at) VALUES(?,?,?,?,?,?)",
-            )))
-            .bind(owner)
-            .bind(credential_id)
-            .bind(provider)
-            .bind(sealed)
-            .bind(next)
-            .bind(updated_at)
-            .execute(&mut *connection)
-            .await?;
-                Ok(())
+            } else {
+                let result = sqlx::query(sqlx::AssertSqlSafe(self.sql(
+                    "UPDATE ddns_provider_credentials SET sealed=?,revision=?,updated_at=? WHERE owner=? AND credential_id=? AND provider=? AND revision=?",
+                )))
+                .bind(sealed)
+                .bind(next)
+                .bind(updated_at)
+                .bind(owner)
+                .bind(credential_id)
+                .bind(provider)
+                .bind(expected_revision)
+                .execute(connection)
+                .await?;
+                Ok(result.rows_affected() == 1)
             }
-        );
-        operation?;
-        tx.commit().await?;
+        })?;
+        if !changed {
+            return Ok(None);
+        }
         Ok(Some(DdnsCredentialRow {
             credential_id: credential_id.to_owned(),
             provider: provider.to_owned(),
-            revision: next,
+            revision: next.to_string(),
             updated_at,
         }))
     }

@@ -10,7 +10,7 @@ export type DdnsTask = {
   id: string; client_id: string; name: string; remark: string; mode: DdnsMode; provider: DdnsProvider
   credential_id: string | null; zone: string; record_name: string; record_kind: DdnsRecordType; record_type: DdnsAddressFamily
   enabled: boolean; interval_secs: number; min_change_interval_secs: number; confirm_samples: number
-  revision: string | number; probe_urls: string[]; client_fallback: boolean; ttl: number
+  revision: number; probe_urls: string[]; ttl: number
   state?: { state?: string; last_success_at?: number | null; failure_code?: string | null }
 }
 export type DdnsTaskRow = { task: DdnsTask; state: NonNullable<DdnsTask['state']>; updated_at: number }
@@ -18,7 +18,7 @@ export type DdnsTaskInput = {
   client_id: string; name: string; remark: string; mode: DdnsMode; provider: DdnsProvider; credential_id?: string
   zone: string; record_name: string; record_kind: DdnsRecordType; record_type: DdnsAddressFamily; enabled: boolean
   interval_secs: number; min_change_interval_secs: number; confirm_samples: number
-  probe_urls: string[]; client_fallback: boolean; ttl: number
+  probe_urls: string[]; client_fallback: false; ttl: number
 }
 export const listDdnsCredentials = (signal?: AbortSignal) => api<DdnsCredential[]>('/ddns/credentials', 'GET', undefined, signal)
 export const saveDdnsCredential = (input: DdnsCredentialInput, signal?: AbortSignal) =>

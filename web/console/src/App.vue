@@ -15,6 +15,7 @@ import ConsoleIcon from './layout/ConsoleIcon.vue'
 import ConsoleShell from './layout/ConsoleShell.vue'
 import ClientList from './clients/ClientList.vue'
 import ClientKeyDialog from './clients/ClientKeyDialog.vue'
+import DnsCredentials from './clients/DnsCredentials.vue'
 import DdnsManagement from './clients/DdnsManagement.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
@@ -77,8 +78,7 @@ const {
   source, ingressProtocol, accessMode,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
   portHint, publicPort, editingMapping, originalNativeMapping,
-  currentNativePort,
-  clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+  currentNativePort, clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleState()
@@ -228,11 +228,11 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <a-button type="primary" @click="openDevice">添加客户端</a-button>
             </template>
           </ClientList>
+          <DnsCredentials v-else-if="panel === 'dnsCredentials'" :can-configure="state.can('clients.configure')" />
           <DdnsManagement v-else-if="panel === 'ddns'" :devices="state.devices" :can-configure="state.can('clients.configure')" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="nativeClients" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
-          <TargetPresets v-else-if="panel === 'targetPresets'"
-            :can-manage="state.can('targetPresets.manage')" />
+          <TargetPresets v-else-if="panel === 'targetPresets'" :can-manage="state.can('targetPresets.manage')" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" @activity="openSecurityActivity" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
           <PublicDomains v-else-if="panel === 'public' && state.account" :account="state.account"

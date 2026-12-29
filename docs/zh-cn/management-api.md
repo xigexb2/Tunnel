@@ -30,6 +30,12 @@ Windows 可用 `./server.exe`。契约的 `servers[0].url` 为 `/api/v1`，因�
 curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/api/v1/clients'
 ```
 
+## 动态 DNS 与 DNS 凭据
+
+在「资源 → DNS 凭据」管理服务商凭据，在「客户端 → 动态 DNS」创建任务并选择对应服务商的凭据。任务由服务端执行。凭据列表只显示元数据，编辑时需重新填写密钥。
+
+管理接口使用 `GET /ddns/credentials` 查询列表，`POST /ddns/credentials` 新建或修改。新建时省略 `revision`，修改时提交上次读取的版本字符串。编号和服务商不可修改。版本冲突、重复新建或删除仍被任务引用的凭据返回 409。
+
 ## 业务路由
 
 用 `GET /api/v1/public-routes/ports` 查询当前账号可选的共享端口，`GET /api/v1/public-routes` 查询路由和监听状态。新建时向 `POST /api/v1/public-routes` 提交 `config`，更新时向 `PUT /api/v1/public-routes/{id}` 提交 `config` 和当前 `revision`。

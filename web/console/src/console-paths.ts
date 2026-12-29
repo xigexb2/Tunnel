@@ -7,6 +7,7 @@ export const paths = {
   certificates: '/console/certificates',
   clients: '/console/clients',
   ddns: '/console/ddns',
+  dnsCredentials: '/console/dns-credentials',
   rotation: '/console/rotation',
   ports: '/console/ports',
   targetPresets: '/console/target-presets',
