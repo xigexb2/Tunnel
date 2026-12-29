@@ -16,7 +16,13 @@ pub(super) struct IssuanceInput {
     email: String,
     dns_provider: Option<DomainAcmeProvider>,
     credential_id: Option<String>,
+    #[serde(default = "default_renew_before_days")]
+    renew_before_days: u16,
     revision: i64,
+}
+
+fn default_renew_before_days() -> u16 {
+    10
 }
 
 pub(super) async fn read_issuance(
@@ -44,6 +50,12 @@ pub(super) async fn save_issuance(
     let account = auth(&state, &headers, Permission::Accounts).await?;
     let Json(input) =
         payload.map_err(|error| ApiError(error.status(), "签发参数格式或长度无效"))?;
+    if !(2..=60).contains(&input.renew_before_days) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "提前续签天数需在 2–60 天内",
+        ));
+    }
     if input.revision < 0 || !valid_email(input.email.trim()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "签发版本或联系邮箱无效"));
     }
@@ -99,13 +111,14 @@ pub(super) async fn save_issuance(
             input.credential_id.as_deref(),
             &domains,
             input.revision,
+            input.renew_before_days,
         )
         .await
         .map_err(failure)?
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "签发配置或域名归属已变更，或签发正在执行，请刷新后重试",
+            "签发配置或域名归属已变更，或签发已排队或正在执行，请刷新后重试",
         ));
     }
     state.history.operation(
@@ -177,15 +190,26 @@ pub(super) async fn schedule(
             "请刷新后确认签发配置已启用并填写域名",
         ));
     }
+    // 同一版本重发只返回现有任务，避免响应丢失时重复下单。
+    if matches!(config.status.as_str(), "scheduled" | "running") {
+        return Ok(Json(json!({"config":config})));
+    }
+    let now = tunnel_pki::now();
+    if config.manual_retry_at.is_some_and(|at| at > now) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "上次签发仍在 5 分钟保护期内，请按页面提示的时间再次执行",
+        ));
+    }
     if !state
         .db
-        .schedule_public_certificate_issuance(&id, &owner, input.revision, tunnel_pki::now())
+        .schedule_public_certificate_issuance(&id, &owner, input.revision, now)
         .await
         .map_err(failure)?
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "配置已变更、正在签发或刚刚执行过，请刷新后重试",
+            "签发任务未入队，请核对域名归属与最新配置",
         ));
     }
     state.history.operation(

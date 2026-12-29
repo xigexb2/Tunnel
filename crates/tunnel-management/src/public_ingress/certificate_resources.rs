@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 mod download;
 mod issuance;
+mod verify;
 use issuance::{read_issuance, save_issuance};
 
 #[derive(Deserialize)]
@@ -64,6 +65,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(
             "/api/v1/public-certificates/{id}/download",
             post(download::export),
+        )
+        .route(
+            "/api/v1/public-certificates/{id}/verify-domains",
+            post(verify::domains).layer(axum::extract::DefaultBodyLimit::max(48 * 1024)),
         )
         .route(
             "/api/v1/public-certificates/{id}/issuance",

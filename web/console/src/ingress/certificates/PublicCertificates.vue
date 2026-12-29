@@ -31,17 +31,28 @@ watch(() => props.account.username, () => {
   void loadCertificates()
 }, { immediate: true })
 
-// 抽屉关闭后，队列仍可能继续运行。列表只在有进行中任务时轮询，不重置表单草稿。
-const pending = computed(() => certificates.value.some(row =>
-  row.id !== issuanceEditor.value?.id && (row.status === 'queued' || row.status === 'running')))
-watch(pending, (active, _, cleanup) => {
-  if (!active) return
-  const timer = window.setInterval(() => {
-    if (!document.hidden && !reading && !certificateBusy.value && !issuanceSaving.value) void loadCertificates(true)
-  }, 5000)
+// 正在编辑的任务由抽屉复查。列表同时跟踪其余排队、失败重试和即将续签的证书。
+function refreshVisible() {
+  if (!document.hidden && !reading && !certificateBusy.value && !issuanceSaving.value) void loadCertificates(true)
+}
+watch([certificates, issuanceEditor, loadError], ([rows, opened, error], _, cleanup) => {
+  let delay = error ? 30_000 : Infinity
+  const now = Date.now()
+  for (const row of rows) {
+    if (row.id === opened?.id) continue
+    if (row.status === 'queued' || row.status === 'running') delay = Math.min(delay, 5000)
+    if (row.status === 'failed') delay = Math.min(delay, 30_000)
+    if (row.renewal_at) delay = Math.min(delay, Math.max(5000, row.renewal_at * 1000 - now), 3_600_000)
+  }
+  if (!Number.isFinite(delay)) return
+  const timer = window.setInterval(refreshVisible, delay)
   cleanup(() => window.clearInterval(timer))
 })
-onBeforeUnmount(() => reading?.abort())
+document.addEventListener('visibilitychange', refreshVisible)
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', refreshVisible)
+  reading?.abort()
+})
 
 function certificateDeleteMessage(result: { deleted: number; blocked: Array<{ id: string; reason?: string; blockers?: Array<{ kind: string; resource: string }> }> }) {
   const details = result.blocked.map(item => {
@@ -65,6 +76,12 @@ async function loadCertificates(background = false) {
     const result = await getPublicCertificates(current.signal)
     if (current.signal.aborted) return
     certificates.value = result.items
+    // 只同步列表元数据，抽屉中的配置草稿由编辑器独立管理。
+    const opened = issuanceEditor.value
+    if (opened) {
+      issuanceEditor.value = result.items.find(item => item.id === opened.id)
+        ?? { ...opened, fingerprint: null, downloadable: false }
+    }
     loadError.value = ''
   } catch (reason) {
     if (!current.signal.aborted) loadError.value = reason instanceof Error ? reason.message : 'SSL证书加载失败'

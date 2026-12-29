@@ -194,6 +194,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "proxy-diagnostics/link" => Any(&["diagnostics.run"]),
         "protocol-catalog" => Any(&["page.protocols"]),
         "protocol-catalog/{id}/label" => Any(&["protocols.manage"]),
+        "public-certificates/{id}/verify-domains" if *method == Method::POST => {
+            Any(&["page.public", "page.mappings", "public.manage"])
+        }
         "acme-settings" => Any(&["public.manage"]),
         "public-certificates/{id}/issuance/credentials"
         | "public-domains/{host}/renewal/credentials"

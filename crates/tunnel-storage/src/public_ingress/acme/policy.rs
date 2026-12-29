@@ -47,8 +47,8 @@ impl Database {
             "ACME 联系地址长度无效"
         );
         ensure!(
-            (1..=60).contains(&input.renew_before_days),
-            "提前续签天数须在 1–60 天内"
+            (2..=60).contains(&input.renew_before_days),
+            "提前续签天数须在 2–60 天内"
         );
         let mut issue = input.options.clone();
         issue.normalize_domains(host, input.provider)?;

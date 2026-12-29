@@ -2,7 +2,8 @@
 
 use super::queue::{CONFIG, Schedule};
 use crate::{
-    AcmeOptions, Backend, Database, DomainAcmeProvider, NativeTransaction,
+    AcmeOptions, Backend, Database, DomainAcmeProvider, NativeTransaction, next_renewal_at,
+    public_ingress::acme::MANUAL_RETRY_COOLDOWN,
     repository::{native_read, native_transaction},
 };
 use anyhow::{Result, ensure};
@@ -13,6 +14,8 @@ use sqlx::Row;
 pub struct CertificateIssuance {
     pub provider: String,
     pub enabled: bool,
+    pub renew_before_days: u16,
+    pub renewal_at: Option<i64>,
     pub email: String,
     pub dns_provider: Option<String>,
     pub credential_id: Option<String>,
@@ -21,12 +24,16 @@ pub struct CertificateIssuance {
     pub domains: Vec<String>,
     pub status: String,
     pub last_error: Option<String>,
+    pub last_attempt_at: Option<i64>,
+    pub manual_retry_at: Option<i64>,
     pub next_attempt_at: Option<i64>,
 }
 
 pub(super) struct LockedConfig {
     pub revision: i64,
     pub resource_revision: i64,
+    pub uploaded_at: Option<i64>,
+    pub expires_at: Option<i64>,
     pub enabled: bool,
     pub provider: Option<String>,
     pub dns_provider: Option<String>,
@@ -65,7 +72,7 @@ impl Database {
         let sql = self.sql(
             "SELECT c.issuance_provider,c.issuance_enabled,c.issuance_email,c.issuance_dns_provider,
                     c.issuance_sealed_credentials,
-                    c.issuance_revision,s.state_value
+                    c.issuance_revision,c.expires_at,s.state_value
              FROM public_certificates c LEFT JOIN runtime_state s ON s.namespace=? AND s.state_key=?
              WHERE c.id=? AND c.owner=? AND c.issuance_provider IS NOT NULL",
         );
@@ -86,12 +93,19 @@ impl Database {
                 .map(serde_json::from_slice)
                 .transpose()?
                 .unwrap_or_default();
-            let status = schedule.status(tunnel_pki::now()).to_owned();
+            let now = tunnel_pki::now();
+            let status = schedule.status(now).to_owned();
+            let enabled = row.try_get::<i64, _>("issuance_enabled")? != 0;
+            let expires_at: Option<i64> = row.try_get("expires_at")?;
             let credentials: Option<String> =
                 row.try_get_unchecked("issuance_sealed_credentials")?;
             Ok(Some(CertificateIssuance {
                 provider: row.try_get_unchecked("issuance_provider")?,
-                enabled: row.try_get::<i64, _>("issuance_enabled")? != 0,
+                enabled,
+                renew_before_days: schedule.renew_before_days,
+                renewal_at: schedule
+                    .renewal_at(now)
+                    .filter(|_| enabled && expires_at.is_some()),
                 email: row.try_get_unchecked("issuance_email")?,
                 dns_provider: row.try_get_unchecked("issuance_dns_provider")?,
                 credential_id: credentials
@@ -100,6 +114,8 @@ impl Database {
                     .map(str::to_owned),
                 credentials_configured: credentials.is_some(),
                 revision: row.try_get("issuance_revision")?,
+                last_attempt_at: schedule.attempted,
+                manual_retry_at: schedule.manual_retry_at(now),
                 domains: schedule.domains,
                 status,
                 last_error: schedule.last_error,
@@ -124,7 +140,7 @@ impl Database {
             " FOR UPDATE"
         };
         let query = format!(
-            "SELECT revision,issuance_revision,issuance_enabled,issuance_provider,issuance_email,
+            "SELECT revision,uploaded_at,expires_at,issuance_revision,issuance_enabled,issuance_provider,issuance_email,
                     issuance_dns_provider,issuance_sealed_credentials
              FROM public_certificates WHERE id=? AND owner=?{lock}",
         );
@@ -141,6 +157,8 @@ impl Database {
             Ok(Some(LockedConfig {
                 revision: row.try_get("issuance_revision")?,
                 resource_revision: row.try_get("revision")?,
+                uploaded_at: row.try_get("uploaded_at")?,
+                expires_at: row.try_get("expires_at")?,
                 enabled: row.try_get::<i64, _>("issuance_enabled")? != 0,
                 provider: row.try_get_unchecked("issuance_provider")?,
                 email: row.try_get_unchecked("issuance_email")?,
@@ -186,7 +204,12 @@ impl Database {
         credential_id: Option<&str>,
         domains: &[String],
         expected_revision: i64,
+        renew_before_days: u16,
     ) -> Result<bool> {
+        ensure!(
+            (2..=60).contains(&renew_before_days),
+            "提前续签天数须在 2–60 天内"
+        );
         ensure!(
             (1..=254).contains(&email.len()) && email.contains('@'),
             "签发联系邮箱无效"
@@ -205,7 +228,8 @@ impl Database {
             return Ok(false);
         }
         let previous = self.certificate_schedule(&mut tx, id).await?;
-        if previous.running(tunnel_pki::now()) {
+        let now = tunnel_pki::now();
+        if matches!(previous.status(now), "running" | "scheduled") {
             return Ok(false);
         }
         let credentials = match (method, credential_id) {
@@ -219,6 +243,34 @@ impl Database {
             }
             _ => return Ok(false),
         };
+        // 相同订单即使重新保存也保留失败记录和重试计划，防止误删已提交的任务。
+        let same_order = config.enabled == enabled
+            && config.provider.as_deref() == Some(provider)
+            && config.dns_provider.as_deref() == dns_provider
+            && config.email.as_deref() == Some(email)
+            && config.credentials == credentials
+            && previous.domains == domains;
+        let mut schedule = if same_order {
+            previous.clone()
+        } else {
+            Schedule {
+                domains,
+                attempted: previous.attempted,
+                ..Schedule::default()
+            }
+        };
+        if enabled
+            && same_order
+            && previous.renew_before_days != renew_before_days
+            && previous.renewal_at(now).is_some()
+            && let (Some(uploaded), Some(expires)) = (config.uploaded_at, config.expires_at)
+        {
+            schedule.next = Some(
+                next_renewal_at(uploaded, expires, renew_before_days)
+                    .max(now.saturating_add(MANUAL_RETRY_COOLDOWN)),
+            );
+        }
+        schedule.renew_before_days = renew_before_days;
         let sql = self.sql(
             "UPDATE public_certificates SET issuance_provider=?,issuance_enabled=?,issuance_email=?,
              issuance_dns_provider=?,issuance_sealed_credentials=?,issuance_revision=issuance_revision+1
@@ -240,11 +292,6 @@ impl Database {
                 == 1
         });
         if changed {
-            let schedule = Schedule {
-                domains,
-                attempted: previous.attempted,
-                ..Schedule::default()
-            };
             self.save_certificate_schedule(&mut tx, id, owner, previous.next, &schedule)
                 .await?;
             tx.commit().await?;

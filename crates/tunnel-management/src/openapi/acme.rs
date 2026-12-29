@@ -17,7 +17,7 @@ pub(super) fn register(document: &mut Value) {
     logs::register(document, &host);
     let revision = json!({"type":"integer","format":"int64","minimum":1});
     let days = json!({
-        "type":"integer","minimum":1,"maximum":60,"default":10,
+        "type":"integer","minimum":2,"maximum":60,"default":10,
         "description":"到期前的续签天数。若证书安装后的有效期短于或等于该窗口，则在约三分之二有效期后续签。"
     });
     let input_revision =

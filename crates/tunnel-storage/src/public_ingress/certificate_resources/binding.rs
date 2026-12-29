@@ -5,6 +5,7 @@ use crate::{
     repository::native_transaction,
 };
 use anyhow::Result;
+use sqlx::Row;
 
 const DEPLOYMENT: &str = "public_certificate_deployment";
 
@@ -49,11 +50,13 @@ impl Database {
         let current_sql = self
             .sql("SELECT certificate_id FROM public_certificate_domains WHERE host=? AND owner=?");
         let current = native_transaction!(tx, connection, {
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*current_sql))
+            sqlx::query(sqlx::AssertSqlSafe(&*current_sql))
                 .bind(host)
                 .bind(owner)
                 .fetch_optional(connection)
                 .await?
+                .map(|row| row.try_get_unchecked::<String, _>("certificate_id"))
+                .transpose()?
         });
         let existing = current.as_deref() == Some(id);
         let sql = self.sql(match self.backend {
@@ -61,11 +64,18 @@ impl Database {
             _ => "SELECT enabled,fingerprint FROM public_certificates WHERE id=? AND owner=? FOR UPDATE",
         });
         let resource = native_transaction!(tx, connection, {
-            sqlx::query_as::<_, (i64, Option<String>)>(sqlx::AssertSqlSafe(&*sql))
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(id)
                 .bind(owner)
                 .fetch_optional(connection)
                 .await?
+                .map(|row| {
+                    Ok::<_, sqlx::Error>((
+                        row.try_get::<i64, _>("enabled")?,
+                        row.try_get_unchecked::<Option<String>, _>("fingerprint")?,
+                    ))
+                })
+                .transpose()?
         });
         let Some((enabled, fingerprint)) = resource else {
             return Ok(false);
@@ -142,11 +152,18 @@ impl Database {
             WHERE b.host=? AND b.owner=?",
         );
         let installed = native_transaction!(tx, connection, {
-            sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(&*select))
+            sqlx::query(sqlx::AssertSqlSafe(&*select))
                 .bind(host)
                 .bind(owner)
                 .fetch_optional(connection)
                 .await?
+                .map(|row| {
+                    Ok::<_, sqlx::Error>((
+                        row.try_get_unchecked::<String, _>("certificate_id")?,
+                        row.try_get_unchecked::<String, _>("sealed_key")?,
+                    ))
+                })
+                .transpose()?
         });
         if let Some((id, key)) = installed
             && expected.as_slice() == deployment(&id, owner, &key).as_bytes()

@@ -45,13 +45,16 @@ Use `GET /api/v1/public-routes/ports` for the account's available shared ports a
 
 ## Business certificates and renewal
 
-Administrators can upload certificates, configure issuance, and download certificate material for registered domains. All paths below use the `/api/v1` prefix.
+Administrators can manage standalone SSL certificates and renewal policies for registered domains. All paths below use the `/api/v1` prefix.
 
 | Method and path | Purpose |
 | --- | --- |
+| `GET /public-certificates` | Each entry in `items` includes [certificate status](acme.md#certificate-status-and-renewal-time) in `status`. The expiration time `expires_at` and scheduled renewal time `renewal_at` are Unix timestamps in seconds, or `null` when unavailable. |
+| `POST /public-certificates/{id}/verify-domains` | Submit 1–100 names in `{"domains":["app.example.com","www.example.com"]}`. The response contains the current certificate’s `fingerprint` and an `items` array with a `domain` and two booleans, `matched` and `exact`, for each entry. |
+| `POST /public-certificates/{id}/download` | Submit the listed `fingerprint` and the current account’s `password` or two-factor `code` through the encrypted credential challenge. Returns an [`application/gzip` certificate archive](examples.md#upload-and-download). |
 | `GET /public-certificates/{id}/issuance` | Administrators can read settings and job status. The selected credential ID is in `config.credential_id`. |
 | `GET /public-certificates/{id}/issuance/credentials` | List DNS-01 credentials available to the certificate owner. |
-| `PUT /public-certificates/{id}/issuance` | Submit ordered `domains` (1–100 names, primary first), `provider`, `enabled`, `email` and `revision` (initially 0). For DNS-01 include `dns_provider` and `credential_id`. Saving places no order. |
+| `PUT /public-certificates/{id}/issuance` | Submit ordered `domains` (1–100 names, primary first), `provider`, `enabled`, `email`, `renew_before_days` and `revision` (initially 0). For DNS-01 include `dns_provider` and `credential_id`. Saving places no order. |
 | `POST /public-certificates/{id}/issuance/run` | Submit only the saved `revision` to start issuance and subsequent automatic renewal. |
 | `PUT /public-domains/{host}/certificate` | Submit the [complete PEM chain](examples.md#upload-and-download) as `certificate_pem` and matching unencrypted key as `private_key_pem`. Public endpoints accept ECDSA P-256, P-384, or RSA only. |
 | `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. The selected credential ID is in `policy.credential_id`. |
@@ -64,7 +67,11 @@ Administrators can upload certificates, configure issuance, and download certifi
 | `POST /public-domain-certificates/fullchain` | Submit `host` and the certificate `fingerprint` to download `fullchain.pem`. |
 | `POST /public-domain-certificates/private-key` | Use the encrypted challenge flow to submit `host`, `fingerprint`, and the administrator’s current `password` or two-factor `code`. The download is `privkey.key`. |
 
-Both download endpoints select the current certificate by default. To select a historical entry, include `historical: true` and its fingerprint. These endpoints only expose business certificates. Tunnel root CA and device identity material remain separate. If a changed certificate causes a fingerprint conflict, refresh the metadata and verify the selection before downloading.
+For standalone SSL certificate downloads, first check that `downloadable` is `true` and `fingerprint` is present. If the certificate changes, the download returns 409. Refresh the list and confirm the new fingerprint.
+
+[Domain verification](acme.md#verify-certificate-domains) checks the certificate identified by the returned fingerprint without starting an ACME challenge or order. An explicit SAN entry for the queried name returns `exact: true`. A wildcard match returns `matched: true` with `exact: false`. An uncovered name returns `matched: false`.
+
+The per-domain full chain and private key download endpoints select the current certificate by default. To select a historical entry, include `historical: true` and its fingerprint. These endpoints only expose business certificates. Tunnel root CA and device identity material remain separate. If a changed certificate causes a fingerprint conflict, refresh the metadata and verify the selection before downloading.
 
 Manage the global issuer with `GET /api/v1/acme-settings` and `PUT /api/v1/acme-settings`. A domain’s `options` can specify the key source, algorithm, DNS settings, and an issuer override. [Advanced options and EAB rules](acme.md#management-api-example)
 
@@ -94,7 +101,7 @@ Both DNS-01 credential lists return `items` with a `credential_id` and a `provid
 
 Neither issuance nor renewal accepts a `credentials` object. Existing DNS-01 configurations with embedded encrypted secrets can still run and return a null `credential_id`. Select a shared credential the next time you save a DNS-01 configuration.
 
-Set the renewal lead time with `renew_before_days` (1–60 days, default 10). The separate `public_domain_certificate_expiry` alert uses `policy.certificate_expiry_days` (1–90 days, default 14). [Console instructions](examples.md#deploy-business-certificates)
+Both standalone SSL certificate issuance and domain renewal use `renew_before_days` for the renewal lead time (2–60 days, default 10). Existing one-day domain policies keep their value until edited. Choose 2–60 days when saving again. The separate `public_domain_certificate_expiry` alert uses `policy.certificate_expiry_days` (1–90 days, default 14). [Console instructions](examples.md#deploy-business-certificates)
 
 ## Target health checks and alert rules
 

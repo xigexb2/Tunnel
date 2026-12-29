@@ -45,13 +45,16 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 ## 业务证书与续签
 
-管理员可为已登记的域名上传证书、保存签发策略和下载证书材料。以下接口使用 `/api/v1` 前缀。
+管理员可管理独立 SSL证书和已登记域名的续签策略。以下接口使用 `/api/v1` 前缀。
 
 | 方法和路径 | 用途 |
 | --- | --- |
+| `GET /public-certificates` | `items` 列出 SSL证书。`status` 为[证书状态](acme.md#证书状态与续签时间)，`expires_at` 和 `renewal_at` 分别为到期时间和计划续签时间，均为 Unix 秒，无对应时间时为 `null`。 |
+| `POST /public-certificates/{id}/verify-domains` | 提交 `{"domains":["app.example.com","www.example.com"]}`，一次校验 1–100 个域名。返回当前证书的 `fingerprint` 和 `items`，每项含 `domain` 以及布尔值 `matched` 和 `exact`。 |
+| `POST /public-certificates/{id}/download` | 在加密凭据挑战中提交列表中的 `fingerprint` 和当前账号的 `password` 或双因素 `code`，返回 [`application/gzip` 证书包](examples.md#上传和下载)。 |
 | `GET /public-certificates/{id}/issuance` | 管理员读取独立签发配置和任务状态，`config.credential_id` 为所选凭据编号。 |
 | `GET /public-certificates/{id}/issuance/credentials` | 列出证书所属账号下可用于 DNS-01 的凭据。 |
-| `PUT /public-certificates/{id}/issuance` | 提交有序的 `domains`（1 到 100 项，主域名在首位）、`provider`、`enabled`、`email`、`revision`，DNS-01 另填 `dns_provider` 和 `credential_id`。初始版本填 0。保存不会下单。 |
+| `PUT /public-certificates/{id}/issuance` | 提交有序的 `domains`（1 到 100 项，主域名在首位）、`provider`、`enabled`、`email`、`renew_before_days`、`revision`，DNS-01 另填 `dns_provider` 和 `credential_id`。初始版本填 0。保存不会下单。 |
 | `POST /public-certificates/{id}/issuance/run` | 管理员仅提交已保存的 `revision`，启动签发和后续自动续签。 |
 | `PUT /public-domains/{host}/certificate` | `certificate_pem` 提交[完整 PEM 证书链](examples.md#上传和下载)，`private_key_pem` 提交匹配的未加密私钥。公网业务仅支持 ECDSA P-256、P-384 或 RSA。 |
 | `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，`policy.credential_id` 为所选凭据编号。 |
@@ -64,7 +67,11 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 | `POST /public-domain-certificates/fullchain` | 提交 `host` 和证书 `fingerprint`，下载 `fullchain.pem`。 |
 | `POST /public-domain-certificates/private-key` | 使用挑战加密提交 `host`、`fingerprint` 和当前管理员的 `password` 或双因素 `code`，下载 `privkey.key`。 |
 
-两种下载默认只查当前证书。下载历史版本时，额外提交 `historical: true` 和对应历史指纹。下载范围仅限业务证书，不含 Tunnel 根 CA 和设备身份材料。证书变更导致指纹冲突时，重新读取元数据，确认所选证书后再下载。
+下载独立 SSL证书前确认 `downloadable` 为 `true` 且有 `fingerprint`。下载期间证书发生变化时返回 409，请刷新列表并重新核对指纹。
+
+[域名校验](acme.md#校验证书域名)只检查返回指纹对应的证书，不触发 ACME 验证或签发。`exact: true` 表示 SAN 中明确列出了查询名称。`matched: true` 且 `exact: false` 表示由通配符覆盖。`matched: false` 表示证书未覆盖该名称。
+
+域名的完整证书链和私钥下载接口默认只查当前证书。下载历史版本时，额外提交 `historical: true` 和对应历史指纹。下载范围仅限业务证书，不含 Tunnel 根 CA 和设备身份材料。证书变更导致指纹冲突时，重新读取元数据，确认所选证书后再下载。
 
 通过 `GET /api/v1/acme-settings` 和 `PUT /api/v1/acme-settings` 管理全局签发机构。域名请求中的 `options` 可设置私钥来源、算法、DNS 参数及机构覆盖。[高级参数与 EAB 规则](acme.md#管理-api-示例)
 
@@ -94,7 +101,7 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 签发和续签接口均不接受 `credentials` 对象。使用旧版内置密文的 DNS-01 配置仍可执行，读取时 `credential_id` 为空。再次保存 DNS-01 配置时须选择共享凭据。
 
-`renew_before_days` 控制提前续签天数（1–60，默认 10）。告警事件 `public_domain_certificate_expiry` 使用 `policy.certificate_expiry_days` 设置提前提醒天数（1–90，默认 14），独立于签发策略。[管理台操作](examples.md#部署业务证书)
+独立 SSL证书签发与域名续签都用 `renew_before_days` 设置提前续签天数（2–60 天，默认 10 天）。已有的 1 天域名策略保持原值，再次保存时需改为 2–60 天。告警事件 `public_domain_certificate_expiry` 使用 `policy.certificate_expiry_days` 设置提前提醒天数（1–90，默认 14），独立于签发策略。[管理台操作](examples.md#部署业务证书)
 
 ## 目标健康检查和告警规则
 

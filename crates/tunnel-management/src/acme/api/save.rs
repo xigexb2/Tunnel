@@ -56,10 +56,10 @@ pub(super) async fn save(
     if input.revision < 0 || !valid_email(&input.email) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "续签版本或联系邮箱无效"));
     }
-    if !(1..=60).contains(&input.renew_before_days) {
+    if !(2..=60).contains(&input.renew_before_days) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "提前续签天数需在 1–60 天内",
+            "提前续签天数需在 2–60 天内",
         ));
     }
     let domain = domain(&state, &host).await?;

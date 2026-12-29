@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Modal } from 'ant-design-vue'
+import RecordTime from '../../lists/RecordTime.vue'
 import CertificateArchive from './CertificateArchive.vue'
 import type { PublicCertificate } from './certificate-api'
 
@@ -76,6 +77,12 @@ function statusTag(status: PublicCertificate['status']) {
       <vxe-column title="可关联" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '允许' : '已禁用' }}</a-tag></template></vxe-column>
       <vxe-column title="状态" width="132">
         <template #default="{ row }"><a-tag :color="statusTag(row.status).color">{{ statusTag(row.status).label }}</a-tag></template>
+      </vxe-column>
+      <vxe-column title="证书有效期" field="expires_at" width="190">
+        <template #default="{ row }"><RecordTime :seconds="row.expires_at" /></template>
+      </vxe-column>
+      <vxe-column title="续签时间" field="renewal_at" width="190">
+        <template #default="{ row }"><RecordTime :seconds="row.renewal_at" /></template>
       </vxe-column>
       <vxe-column v-if="canManage" title="操作" width="275">
         <template #default="{ row }">

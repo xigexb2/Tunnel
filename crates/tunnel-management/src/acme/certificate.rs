@@ -15,10 +15,9 @@ use tunnel_storage::{
     DomainAcmeProvider, DomainCertificate,
 };
 
-const RENEW_BEFORE_DAYS: u16 = 30;
-
 /// 仅对已经显式执行过的资源调度重试和续签。提交时复核租约及两个配置版本。
 pub(super) async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: CertificateAcmeJob) {
+    tracing::info!(certificate = %job.certificate_id, revision = job.revision, count = job.domains.len(), "开始执行独立证书签发");
     let result = timeout(ISSUE_TIMEOUT, issue(&state, issuer.as_ref(), &job))
         .await
         .unwrap_or(Err(IssueError::Timeout));
@@ -56,7 +55,9 @@ pub(super) async fn process(state: Arc<State>, issuer: Arc<dyn Issuer>, job: Cer
                 tracing::warn!(certificate = %id, code = error.as_str(), retry = next != i64::MAX, "独立证书签发失败");
             }
         },
-        Ok(false) => tracing::debug!(certificate = %id, "独立证书签发结果已失效"),
+        Ok(false) => {
+            tracing::warn!(certificate = %id, revision = job.revision, "独立证书签发结果未发布，请检查任务租约、证书版本和绑定域名")
+        }
         Err(_) => tracing::warn!(certificate = %id, "独立证书签发结果保存失败"),
     }
 }
@@ -113,12 +114,14 @@ async fn issue(
         next_attempt_at: None,
     }));
     let primary = primary.clone();
+    let credentials = credentials(state, &cipher, job).await?;
+    tracing::info!(certificate = %job.certificate_id, provider = job.provider.as_str(), "正在向 ACME 机构申请证书");
     let result = issuer
         .issue(IssueRequest {
             host: primary.clone(),
             email: job.email.clone(),
             provider: job.provider,
-            credentials: credentials(state, &cipher, job).await?,
+            credentials,
             options: options.clone(),
             eab,
             private_key_pem: None,
@@ -127,8 +130,9 @@ async fn issue(
         .await?;
     let owner = job.owner.clone();
     let id = job.certificate_id.clone();
+    let days = job.renew_before_days;
     tokio::task::spawn_blocking(move || {
-        let order = ValidatedOrder::new(&primary, &options, RENEW_BEFORE_DAYS, result)?;
+        let order = ValidatedOrder::new(&primary, &options, days, result)?;
         let (certificate, material) = order.seal(&cipher, &owner, &format!("resource:{id}"), id)?;
         let mut members = Vec::with_capacity(hosts.len());
         for host in hosts {

@@ -11,10 +11,16 @@ use serde::{Deserialize, Serialize};
 pub(super) const CONFIG: &str = "public_certificate_issuance";
 const DUE: &str = "public_certificate_due";
 
+const fn default_renew_before_days() -> u16 {
+    10
+}
+
 /// 域名按申请顺序保存，首项为主域名。租约期间索引指向租约到期时刻。
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Schedule {
     pub domains: Vec<String>,
+    #[serde(default = "default_renew_before_days")]
+    pub renew_before_days: u16,
     pub next: Option<i64>,
     pub claim: Option<String>,
     pub attempted: Option<i64>,
@@ -22,20 +28,49 @@ pub(super) struct Schedule {
     pub last_error: Option<String>,
 }
 
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            domains: Vec::new(),
+            renew_before_days: default_renew_before_days(),
+            next: None,
+            claim: None,
+            attempted: None,
+            failures: 0,
+            last_error: None,
+        }
+    }
+}
+
 impl Schedule {
     pub fn running(&self, now: i64) -> bool {
         self.claim.is_some() && self.next.is_some_and(|at| at > now)
     }
 
+    /// 手动提交和页面展示使用同一保护期。重新保存配置不能绕过上次下单时间。
+    pub fn manual_retry_at(&self, now: i64) -> Option<i64> {
+        self.attempted
+            .map(|at| at.saturating_add(crate::public_ingress::acme::MANUAL_RETRY_COOLDOWN))
+            .filter(|at| *at > now)
+    }
+
     pub fn status(&self, now: i64) -> &'static str {
         match self.next {
             None if self.last_error.is_some() => "exhausted",
+            None if self.attempted.is_some() => "changed",
             None => "idle",
             Some(_) if self.running(now) => "running",
             Some(at) if at <= now => "scheduled",
             Some(_) if self.last_error.is_some() => "failed",
             Some(_) => "succeeded",
         }
+    }
+
+    /// 只有上次成功后排定的时间才是续签计划，排队、失败重试和租约截止时间均不展示为续签。
+    pub fn renewal_at(&self, now: i64) -> Option<i64> {
+        self.next.filter(|&at| {
+            at > now && self.claim.is_none() && self.last_error.is_none() && self.failures == 0
+        })
     }
 }
 

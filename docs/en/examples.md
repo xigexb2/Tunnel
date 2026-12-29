@@ -123,7 +123,7 @@ For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator regist
    | DNS-01 | Choose a credential from **Resources → DNS credentials** that can create and remove TXT records. Supports specific and wildcard names. |
    | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
 
-2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save**. The server schedules issuance automatically for a missing or expired certificate. The built-in issuer executes HTTP-01 and DNS-01. To schedule a request manually, select **Issue now** or **Reissue now**. Check the issuance logs, then verify the new validity dates. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
+2. Set the renewal lead time to 2–60 days (default 10), enable the policy, and select **Save**. The server schedules issuance automatically for a missing or expired certificate. The built-in issuer executes HTTP-01 and DNS-01. To schedule a request manually, select **Issue now** or **Reissue now**. Check the issuance logs, then verify the new validity dates. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
 3. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
 
 ### Upload and download
@@ -135,7 +135,17 @@ For a manual upload, supply a complete PEM certificate chain (up to 48 KiB) and 
 
 Replace uploaded certificates manually or configure automatic renewal separately.
 
-For a current or historical certificate, select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
+Under **Resources → SSL Certificates**, select **Download certificate** for a certificate with available material. Check its fingerprint and confirm with your current password or authenticator code. The archive uses the issued certificate’s primary domain. For example, `app.example.com.tar.gz` contains the following files.
+
+| File | Purpose |
+| --- | --- |
+| `app.example.com-full.pem` | Full chain including the site certificate and intermediates. |
+| `app.example.com-single.pem` | Site certificate only. |
+| `app.example.com.key` | Matching private key. Restrict read access to the key and the archive. |
+
+For a primary name of `*.example.com`, both the archive name and its files start with `wildcard.example.com`. The certificate name is a console label only.
+
+In **Domain Management**, for a current or historical certificate, select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
 
 If the internal service holds the site certificate, select HTTPS passthrough under **Business Routes** so the service completes the handshake. Frontend Nginx manages the public HTTPS certificate for the web console. Business certificates leave the Tunnel root CA, device identities, and PQC enrollment on `9650/UDP` unchanged. [Listener reference](reference.md#dynamic-listeners-and-port-sharing)
 

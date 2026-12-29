@@ -27,6 +27,7 @@ pub struct CertificateResource {
     pub enabled: bool,
     pub fingerprint: Option<String>,
     pub expires_at: Option<i64>,
+    pub renewal_at: Option<i64>,
     pub uploaded_at: Option<i64>,
     pub algorithm: Option<String>,
     pub status: String,

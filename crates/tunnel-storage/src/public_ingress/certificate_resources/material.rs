@@ -46,11 +46,14 @@ impl Database {
                             WHERE certificate_id=? AND owner=? ORDER BY is_primary DESC,host",
         );
         let hosts = native_transaction!(tx, connection, {
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*query))
+            sqlx::query(sqlx::AssertSqlSafe(&*query))
                 .bind(id)
                 .bind(owner)
                 .fetch_all(connection)
                 .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked::<String, _>("host"))
+                .collect::<sqlx::Result<Vec<_>>>()?
         });
         if !hosts
             .iter()
@@ -186,11 +189,14 @@ impl Database {
              WHERE certificate_id=? AND owner=? ORDER BY is_primary DESC,host",
         );
         Ok(crate::repository::native_read!(self, pool, {
-            sqlx::query_scalar(sqlx::AssertSqlSafe(&*sql))
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(certificate_id)
                 .bind(owner)
                 .fetch_all(pool)
                 .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked::<String, _>("host"))
+                .collect::<sqlx::Result<Vec<_>>>()?
         }))
     }
 

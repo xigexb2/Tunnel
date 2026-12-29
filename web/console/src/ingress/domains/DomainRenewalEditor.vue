@@ -130,8 +130,8 @@ function save() {
     error.value = '通配域名请使用 DNS-01 验证'
     return
   }
-  if (!Number.isInteger(draft.renew_before_days) || draft.renew_before_days < 1 || draft.renew_before_days > 60) {
-    error.value = '提前续签天数须为 1 至 60 的整数'
+  if (!Number.isInteger(draft.renew_before_days) || draft.renew_before_days < 2 || draft.renew_before_days > 60) {
+    error.value = '提前续签天数须为 2 至 60 的整数'
     return
   }
   if (maxRetries.value == null || !Number.isInteger(maxRetries.value) || maxRetries.value < 0 || maxRetries.value > 10) {
@@ -197,8 +197,8 @@ function save() {
       <ASwitch id="certificate-renewal-enabled" v-model:checked="draft.enabled" aria-label="启用自动续签" :disabled="busy || !available" />
     </div>
     <div class="renewal-fields">
-      <a-form-item label="提前续签天数" html-for="certificate-renewal-days" required extra="到期前 1 至 60 天，默认 10 天。">
-        <a-input-number id="certificate-renewal-days" v-model:value="draft.renew_before_days" :min="1" :max="60"
+      <a-form-item label="提前续签天数" html-for="certificate-renewal-days" required extra="到期前 2 至 60 天，默认 10 天。">
+        <a-input-number id="certificate-renewal-days" v-model:value="draft.renew_before_days" :min="2" :max="60"
           :precision="0" :disabled="busy" />
       </a-form-item>
       <a-form-item label="签发失败后自动重试次数" html-for="certificate-renewal-retries" required

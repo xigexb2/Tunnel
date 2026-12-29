@@ -47,7 +47,7 @@ impl Database {
         };
         let query = format!(
             "SELECT c.id,c.owner,c.name,c.source,c.enabled,c.fingerprint,c.expires_at,
-                    c.uploaded_at,c.algorithm,c.revision,d.host,s.state_value,
+                    c.uploaded_at,c.algorithm,c.revision,c.issuance_enabled,d.host,s.state_value,
                     m.state_key AS material_key,p.fingerprint AS domain_fingerprint
              FROM public_certificates c
              LEFT JOIN runtime_state s ON s.namespace=? AND s.state_key={key}
@@ -73,7 +73,12 @@ impl Database {
                 if resources.last().is_none_or(|item| item.id != id) {
                     let bytes: Option<&[u8]> = row.try_get_unchecked("state_value")?;
                     let schedule = bytes.map(serde_json::from_slice::<Schedule>).transpose()?;
-                    let expires_at = row.try_get("expires_at")?;
+                    let expires_at: Option<i64> = row.try_get("expires_at")?;
+                    let enabled = row.try_get::<i64, _>("issuance_enabled")? != 0;
+                    let renewal_at = schedule
+                        .as_ref()
+                        .filter(|_| enabled && expires_at.is_some())
+                        .and_then(|value| value.renewal_at(now));
                     let fingerprint: Option<String> = row.try_get_unchecked("fingerprint")?;
                     let material: Option<&[u8]> = row.try_get_unchecked("material_key")?;
                     resources.push(CertificateResource {
@@ -85,6 +90,7 @@ impl Database {
                         downloadable: fingerprint.is_some() && material.is_some(),
                         fingerprint,
                         expires_at,
+                        renewal_at,
                         uploaded_at: row.try_get("uploaded_at")?,
                         algorithm: row.try_get_unchecked("algorithm")?,
                         status: status(schedule.as_ref(), expires_at, now).to_owned(),

@@ -1,10 +1,7 @@
 //! 以签发配置版本、资源版本和租约标识共同约束独立证书订单。
 
 use super::{CertificateAcmeMaterial, issuance::challenge, queue::Schedule};
-use crate::{
-    AcmeOptions, Database, DomainAcmeFailure, DomainAcmeProvider, NativeTransaction,
-    public_ingress::acme::MANUAL_RETRY_COOLDOWN,
-};
+use crate::{AcmeOptions, Database, DomainAcmeFailure, DomainAcmeProvider, NativeTransaction};
 use anyhow::{Result, ensure};
 use uuid::Uuid;
 
@@ -13,6 +10,7 @@ pub struct CertificateAcmeJob {
     pub owner: String,
     pub certificate_id: String,
     pub domains: Vec<String>,
+    pub renew_before_days: u16,
     pub provider: DomainAcmeProvider,
     pub email: String,
     pub sealed_credentials: Option<String>,
@@ -42,9 +40,7 @@ impl Database {
         if schedule.domains.is_empty()
             || schedule.running(now)
             || schedule.next.is_some_and(|at| at <= now)
-            || schedule
-                .attempted
-                .is_some_and(|at| at.saturating_add(MANUAL_RETRY_COOLDOWN) > now)
+            || schedule.manual_retry_at(now).is_some()
             || !self
                 .certificate_names_allowed(&mut tx, owner, &schedule.domains)
                 .await?
@@ -112,6 +108,7 @@ impl Database {
                 owner,
                 certificate_id: id,
                 domains: schedule.domains,
+                renew_before_days: schedule.renew_before_days,
                 provider,
                 email: config.email.unwrap_or_default(),
                 sealed_credentials: config.credentials,

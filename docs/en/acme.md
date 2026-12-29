@@ -14,9 +14,35 @@ For DNS-01, search **DNS credentials** by name or provider. Selecting a credenti
 
 Dynamic DNS, SSL certificate issuance, and domain renewal share [DNS credentials](management-api.md#dynamic-dns-and-dns-credentials). To rotate a key, edit the credential once. The next issuance reads the new value. Existing configurations with separately encrypted secrets can still run. Select a shared credential the next time you edit and save a DNS-01 configuration.
 
-Saving updates the settings only. Verify the primary name, count and validation method, then select **Run Issuance**. A successful order starts automatic renewal. Confirm execution again after changing settings. Disabling issuance stops scheduling.
+Enable issuance and set the renewal lead time (2–60 days, default 10). On first setup, select **Save** to store the settings. Check the domains and validation method, then select **Run Issuance**. A successful order starts automatic renewal. When a renewal is already scheduled, changing only the lead time recalculates the schedule without placing a new order. Run issuance again after changing the domains, contact email, validation method, or credential selection. Disabling issuance cancels future scheduling.
 
 Issuance leaves domain registrations and associations unchanged. In **Domain Management**, select a certificate belonging to the same account. An issued certificate must cover the selected domain. The server checks every associated host before deploying the new certificate. Review existing per-domain renewal policies to avoid duplicate orders.
+
+## Certificate status and renewal time
+
+Queued means the server accepted the request. Issuing means a worker claimed the job. Success requires validation and publication of the new certificate. Repeating a request for the same queued or running revision returns the existing job. The editor shows the last attempt, next automatic retry and time when another manual attempt is allowed. The five-minute cooldown starts when the worker claims the job. Saving unchanged settings preserves the outcome and retry plan. Changing order details requires another manual run. The current certificate remains available until replacement or expiration.
+
+Under **Resources → SSL Certificates**, the expiration and renewal times use Beijing time (UTC+8). The first shows when the current certificate expires. The second shows the next automatic renewal scheduled after successful issuance. A dash (`—`) indicates no scheduled renewal, disabled issuance, a queued or running job, or a failed attempt. Open **Issuance Settings** to inspect errors and the next retry time.
+
+| List status | Meaning |
+| --- | --- |
+| Unconfigured / Configured, awaiting issuance | No certificate is available yet. Upload or configure a certificate in the first case. In the second, the domain list is saved and ready for issuance. |
+| Queued / Issuing / Issuance failed | Job progress and failures take priority in the list. After a failed renewal, the previous certificate may still be valid. Check its expiration time. |
+| Valid / Expiring / Expired | The certificate has more than 14 days left, has up to 14 days left, or has expired. The renewal lead time is a separate setting. |
+
+## Verify certificate domains
+
+Open **Issuance Settings** for an existing certificate. Under **Check certificate coverage**, enter one domain and select **Query**. This leaves the issuance list unchanged. The drawer automatically checks the issuance list. Select **Verify certificate domains** to repeat the check. Each request accepts 1–100 domains. Both actions check the current certificate’s subject alternative names (SANs) without querying DNS, saving settings, or placing an order.
+
+For example, a certificate with only `*.example.com` in its SAN produces these results.
+
+| Query | Result | Reason |
+| --- | --- | --- |
+| `*.example.com` | Explicitly listed | The SAN explicitly lists the same wildcard. |
+| `app.example.com` | Covered by wildcard | The wildcard covers one subdomain level. |
+| `example.com`, `a.b.example.com` | Not covered | The wildcard excludes the apex and deeper subdomains. |
+
+After confirming name coverage, check certificate validity and client trust separately.
 
 ## Issuers
 

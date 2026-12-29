@@ -40,7 +40,7 @@ const validationError = computed(() => {
   if (error.value) return error.value
   if (selected.value) return ''
   if (selection.value) return '原 DNS 凭据已不可用，请重新选择并保存。'
-  if (props.legacy) return '旧配置尚未关联 DNS 凭据，请选择凭据并保存。'
+  if (props.legacy) return '已有配置可继续执行。修改配置时，请选择共享 DNS 凭据后保存。'
   if (!items.value.length) return '所属账号暂无支持 DNS-01 的凭据，请添加后刷新。'
   return '请选择 DNS 凭据。'
 })

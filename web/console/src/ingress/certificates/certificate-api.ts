@@ -14,6 +14,7 @@ export type PublicCertificate = {
   algorithm?: string | null
   fingerprint?: string | null
   expires_at?: number | null
+  renewal_at?: number | null
   /** SSL证书是否允许被新域名关联，禁用不会影响已有域名。 */
   enabled: boolean
   revision: number
@@ -38,13 +39,18 @@ type CertificateIssuanceSettings = {
   provider: CertificateIssuanceProvider
   enabled: boolean
   email: string
+  renew_before_days: number
   dns_provider?: DnsProvider | null
   revision: number
 }
 export type CertificateIssuanceConfig = CertificateIssuanceSettings & {
+  credentials_configured: boolean
   credential_id?: string | null
-  status: 'idle' | 'scheduled' | 'running' | 'failed' | 'succeeded' | 'exhausted'
+  status: 'idle' | 'changed' | 'scheduled' | 'running' | 'failed' | 'succeeded' | 'exhausted'
+  last_attempt_at?: number | null
+  manual_retry_at?: number | null
   next_attempt_at?: number | null
+  renewal_at?: number | null
   last_error?: string | null
 }
 export type CertificateIssuanceWrite = CertificateIssuanceSettings & {
@@ -71,6 +77,10 @@ export const removePublicCertificates = (ids: string[], signal?: AbortSignal) =>
 
 const issuancePath = (id: string) => `${path}/${encodeURIComponent(id)}/issuance`
 export const issuanceCredentialsPath = (id: string) => issuancePath(id) + '/credentials'
+
+type DomainCoverage = { fingerprint: string; items: Array<{ domain: string; matched: boolean; exact: boolean }> }
+export const verifyCertificateDomains = (id: string, domains: string[], signal: AbortSignal) =>
+  api<DomainCoverage>(`${path}/${encodeURIComponent(id)}/verify-domains`, 'POST', { domains }, signal)
 
 export const getCertificateIssuance = (id: string, signal?: AbortSignal) =>
   api<CertificateIssuanceView>(issuancePath(id), 'GET', undefined, signal)

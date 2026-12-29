@@ -110,12 +110,18 @@ pub(super) fn register(document: &mut Value) {
             &["ids"],json!({"ids":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string"}}})
         )),object(&["deleted","blocked"],json!({"deleted":{"type":"integer"},"blocked":{"type":"array","items":{"type":"object"}}})))
     });
+    paths["/public-certificates/{id}/verify-domains"] = json!({
+        "post":Access::SessionWrite.operation("verifyPublicCertificateDomains","核对当前叶证书覆盖的域名，不查询 DNS",&[parameter("id","path",true,json!({"type":"string"}))],
+        Some(object(&["domains"],json!({"domains":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","maxLength":253}}}))),
+        object(&["fingerprint","items"],json!({"fingerprint":{"type":"string"},"items":{"type":"array","items":object(&["domain","matched","exact"],json!({"domain":{"type":"string"},"matched":{"type":"boolean"},"exact":{"type":"boolean","description":"证书 SAN 是否显式列出该域名"}}))}})))
+    });
     paths["/public-certificates/{id}/issuance"] = json!({
         "get":Access::AdminRead.operation("readPublicCertificateIssuance","读取证书独立签发配置",&[parameter("id","path",true,json!({"type":"string"}))],None,object(&["config"],json!({"config":{"anyOf":[reference("PublicCertificateIssuance"),{"type":"null"}]}}))),
         "put":Access::AdminWrite.operation("savePublicCertificateIssuance","保存证书独立签发配置，不执行签发",&[parameter("id","path",true,json!({"type":"string"}))],Some(json!({
             "type":"object","additionalProperties":false,"required":["domains","provider","enabled","email","revision"],
             "properties":{"domains":issuance_domains(),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},
                 "email":{"type":"string"},"revision":{"type":"integer","format":"int64"},
+                "renew_before_days":{"type":"integer","minimum":2,"maximum":60,"default":10},
                 "dns_provider":{"anyOf":[reference("AcmeDnsProvider"),{"type":"null"}]},
                 "credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]}},
             "if":{"properties":{"provider":{"const":"dns01"}}},
@@ -224,6 +230,7 @@ fn public_schemas(schemas: &mut Value) {
             "algorithm",
             "status",
             "downloadable",
+            "renewal_at",
             "domain_count",
             "domain_hosts",
             "revision",
@@ -232,7 +239,7 @@ fn public_schemas(schemas: &mut Value) {
             "id":{"type":"string"},"owner":{"type":"string"},"name":{"type":"string"},
             "source":{"type":"string"},"enabled":{"type":"boolean"},"fingerprint":{"type":["string","null"]},
             "expires_at":{"type":["integer","null"],"format":"int64"},"uploaded_at":{"type":["integer","null"],"format":"int64"},
-            "algorithm":{"type":["string","null"]},"downloadable":{"type":"boolean"},
+            "algorithm":{"type":["string","null"]},"downloadable":{"type":"boolean"},"renewal_at":nullable("integer"),
             "status":{"enum":["missing","configured","queued","running","valid","expiring","expired","failed"]},
             "domain_count":{"type":"integer","format":"int64"},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}
         }),
@@ -246,9 +253,11 @@ fn public_schemas(schemas: &mut Value) {
             "status",
             "credential_id",
             "credentials_configured",
+            "renew_before_days",
+            "renewal_at",
             "revision",
         ],
-        json!({"domains":issuance_domains(),"status":{"type":"string"},"last_error":nullable("string"),"next_attempt_at":nullable("integer"),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]},"credentials_configured":{"type":"boolean"},"revision":{"type":"integer","format":"int64"}}),
+        json!({"renew_before_days":{"type":"integer","minimum":2,"maximum":60,"default":10},"renewal_at":nullable("integer"),"domains":issuance_domains(),"status":{"type":"string"},"last_error":nullable("string"),"last_attempt_at":nullable("integer"),"manual_retry_at":nullable("integer"),"next_attempt_at":nullable("integer"),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]},"credentials_configured":{"type":"boolean"},"revision":{"type":"integer","format":"int64"}}),
     );
     schemas["PublicDomainCertificate"] = object(
         &["resource_id", "fingerprint", "expires_at", "uploaded_at"],
