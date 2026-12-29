@@ -18,6 +18,12 @@ Enable issuance and set the renewal lead time (2–60 days, default 10). On firs
 
 Issuance leaves domain registrations and associations unchanged. In **Domain Management**, select a certificate belonging to the same account. An issued certificate must cover the selected domain. The server checks every associated host before deploying the new certificate. Review existing per-domain renewal policies to avoid duplicate orders.
 
+## Delete an SSL certificate
+
+Under Resources → SSL Certificates, choose Delete or Batch delete. The dialog lists the domains using each certificate. For live HTTPS traffic, choose Replace certificate and select a valid certificate from the same account that covers the domain. Unbinding requires confirmation and may interrupt HTTPS by retiring the deployed copy. Both changes take effect immediately and persist if you close the dialog.
+
+After checking that all bindings are gone, confirm deletion. This removes the certificate material and its issuance schedule. Domains, routes and independent domain renewal policies remain in place. Queued or running orders and historical references block deletion. Refresh and review the selection if another administrator changes a certificate or binding.
+
 ## Certificate status and renewal time
 
 Queued means the server accepted the request. Issuing means a worker claimed the job. Success requires validation and publication of the new certificate. Repeating a request for the same queued or running revision returns the existing job. The editor shows the last attempt, next automatic retry and time when another manual attempt is allowed. The five-minute cooldown starts when the worker claims the job. Saving unchanged settings preserves the outcome and retry plan. Changing order details requires another manual run. The current certificate remains available until replacement or expiration.
@@ -31,6 +37,8 @@ Under **Resources → SSL Certificates**, the expiration and renewal times use B
 | Valid / Expiring / Expired | The certificate has more than 14 days left, has up to 14 days left, or has expired. The renewal lead time is a separate setting. |
 
 ## Verify certificate domains
+
+Removing a domain covered directly or by a wildcard requires confirmation. Removal only changes the next order. Before saving, the console rechecks the entire list. You can save uncovered names and issue a new certificate to include them.
 
 Open **Issuance Settings** for an existing certificate. Under **Check certificate coverage**, enter one domain and select **Query**. This leaves the issuance list unchanged. The drawer automatically checks the issuance list. Select **Verify certificate domains** to repeat the check. Each request accepts 1–100 domains. Both actions check the current certificate’s subject alternative names (SANs) without querying DNS, saving settings, or placing an order.
 

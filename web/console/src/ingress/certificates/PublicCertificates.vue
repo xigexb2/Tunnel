@@ -6,8 +6,9 @@ import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import CertificateResourceEditor from './CertificateResourceEditor.vue'
 import CertificateResourceList from './CertificateResourceList.vue'
 import CertificateIssuanceEditor from './CertificateIssuanceEditor.vue'
+import CertificateDeleteDialog from './CertificateDeleteDialog.vue'
 import {
-  getPublicCertificates, removePublicCertificates, savePublicCertificate, updatePublicCertificate,
+  getPublicCertificates, savePublicCertificate, updatePublicCertificate,
   type PublicCertificate, type PublicCertificateWrite,
 } from './certificate-api'
 
@@ -16,7 +17,7 @@ const canManage = computed(() => props.canConfigure && props.account.role === 'a
 const certificates = ref<PublicCertificate[]>([])
 const certificateBusy = ref(false)
 const loadError = ref('')
-const certificateError = ref('')
+const deleting = ref<PublicCertificate[]>()
 const certificateFormError = ref('')
 const certificateEditorOpen = ref(false)
 const certificateEditor = ref<PublicCertificate>()
@@ -27,6 +28,7 @@ const issuanceEditor = ref<PublicCertificate>()
 let reading: AbortController | undefined
 
 watch(() => props.account.username, () => {
+  deleting.value = undefined
   certificates.value = []
   void loadCertificates()
 }, { immediate: true })
@@ -54,22 +56,13 @@ onBeforeUnmount(() => {
   reading?.abort()
 })
 
-function certificateDeleteMessage(result: { deleted: number; blocked: Array<{ id: string; reason?: string; blockers?: Array<{ kind: string; resource: string }> }> }) {
-  const details = result.blocked.map(item => {
-    if (item.reason) return `${item.id}（${item.reason === 'not_found' ? '不存在' : '无权操作'}）`
-    const blockers = item.blockers?.map(blocker => `${blocker.kind}：${blocker.resource}`).join('、')
-    return `${item.id}（${blockers || '仍被使用'}）`
-  }).join('；')
-  return `已删除 ${result.deleted} 张SSL证书。未删除 ${result.blocked.length} 张：${details}`
-}
-
 async function loadCertificates(background = false) {
+  if (deleting.value) return
   reading?.abort()
   const current = new AbortController()
   reading = current
   if (!background) {
     certificateBusy.value = true
-    certificateError.value = ''
     loadError.value = ''
   }
   try {
@@ -110,7 +103,6 @@ async function saveCertificate(input: PublicCertificateWrite) {
   reading?.abort()
   certificateBusy.value = true
   certificateFormError.value = ''
-  certificateError.value = ''
   const editing = certificateEditor.value
   try {
     const result = editing
@@ -130,35 +122,29 @@ async function saveCertificate(input: PublicCertificateWrite) {
   }
 }
 
-async function removeCertificates(ids: string[]) {
+function removeCertificates(ids: string[]) {
+  if (!canManage.value || certificateBusy.value || deleting.value) return
+  const requested = new Set(ids)
+  const targets = certificates.value.filter(row => requested.has(row.id))
+  if (!targets.length || targets.length > 100 || targets.length !== requested.size) return
   reading?.abort()
-  certificateBusy.value = true
-  certificateError.value = ''
-  try {
-    const result = await removePublicCertificates(ids)
-    const blockedIds = new Set(result.blocked.map(item => item.id))
-    certificates.value = certificates.value.filter(item => !ids.includes(item.id) || blockedIds.has(item.id))
-    if (result.blocked.length) {
-      certificateError.value = certificateDeleteMessage(result)
-      if (result.deleted) message.success(`已删除 ${result.deleted} 张SSL证书`)
-    } else message.success(`已删除 ${result.deleted} 张SSL证书`)
-  } catch (reason) {
-    certificateError.value = reason instanceof ApiError && reason.status === 409
-      ? reason.message || '证书仍被域名或路由占用，请先解除关联。'
-      : reason instanceof Error ? reason.message : '删除SSL证书失败'
-  } finally {
-    certificateBusy.value = false
-  }
+  deleting.value = targets
 }
 
+function closeRemoval() {
+  deleting.value = undefined
+  void loadCertificates(true)
+}
 </script>
 
 <template>
   <section class="public-certificates">
-    <a-alert v-if="loadError || certificateError" type="error" show-icon :message="loadError || certificateError" />
+    <a-alert v-if="loadError" type="error" show-icon :message="loadError" />
     <CertificateResourceList :key="account.username" :certificates="certificates" :busy="certificateBusy" :can-manage="canManage"
       @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
       @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
+    <CertificateDeleteDialog v-if="canManage && deleting" :targets="deleting" :certificates="certificates"
+      @sync="certificates = $event" @close="closeRemoval" />
     <BusinessDrawer v-if="canManage && certificateEditorOpen" :title="certificateEditor ? '编辑SSL证书' : '新建SSL证书'" :width="560"
       :busy="certificateBusy" :dirty="false" @close="closeCertificate">
       <a-alert v-if="certificateFormError" type="error" show-icon :message="certificateFormError" />

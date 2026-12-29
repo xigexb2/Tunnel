@@ -11,6 +11,8 @@ export type PublicCertificate = {
   source: PublicCertificateSource
   status: PublicCertificateStatus
   downloadable: boolean
+  domain_count: number
+  domain_hosts: string[]
   algorithm?: string | null
   fingerprint?: string | null
   expires_at?: number | null
@@ -26,10 +28,10 @@ export type PublicCertificateWrite = {
   source: PublicCertificateSource
   enabled: boolean
 }
-export type CertificateDeleteBlocker = { certificate_id: string; kind: string; resource: string }
+export type CertificateDeleteBlocker = { certificate_id: string; kind: 'domain_binding' | 'history' | 'issuance'; resource: string }
 export type PublicCertificateDeleteResult = {
   deleted: number
-  blocked: Array<{ id: string; reason?: string; blockers?: CertificateDeleteBlocker[] }>
+  blocked: Array<{ id: string; reason?: 'not_found' | 'changed'; blockers?: CertificateDeleteBlocker[] }>
 }
 
 export type CertificateIssuanceProvider = 'dns01' | 'http01'
@@ -72,8 +74,15 @@ export const updatePublicCertificate = (
   id: string, { name, source, enabled }: Omit<PublicCertificateWrite, 'owner'>, revision: number, signal?: AbortSignal,
 ) => api<PublicCertificate>(`${path}/${encodeURIComponent(id)}`, 'PUT', { name, source, enabled, revision }, signal)
 
-export const removePublicCertificates = (ids: string[], signal?: AbortSignal) =>
-  api<PublicCertificateDeleteResult>(`${path}/delete`, 'POST', { ids }, signal)
+export const removePublicCertificates = (revisions: Record<string, number>, signal?: AbortSignal) =>
+  api<PublicCertificateDeleteResult>(`${path}/delete`, 'POST', { ids: Object.keys(revisions), revisions }, signal)
+
+/** 只允许修改确认过的原关联，避免覆盖其他窗口刚完成的换证。 */
+export const replaceCertificateBinding = (host: string, expected: string, replacement: string | null, signal: AbortSignal) =>
+  api<{ host: string; certificate_id: string | null; changed: boolean }>(
+    `/public-domains/${encodeURIComponent(host)}/certificate-binding`, 'PUT',
+    { certificate_id: replacement, expected_certificate_id: expected }, signal,
+  )
 
 const issuancePath = (id: string) => `${path}/${encodeURIComponent(id)}/issuance`
 export const issuanceCredentialsPath = (id: string) => issuancePath(id) + '/credentials'

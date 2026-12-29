@@ -20,6 +20,7 @@ impl Database {
         id: &str,
         host: &str,
         owner: &str,
+        expected: Option<&str>,
         material: Option<&(DomainCertificate, DomainCertificateMaterial)>,
     ) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
@@ -29,7 +30,7 @@ impl Database {
             return Ok(false);
         }
         if !self
-            .install_certificate_binding(&mut tx, id, host, owner, material)
+            .install_certificate_binding(&mut tx, id, host, owner, expected, material)
             .await?
         {
             return Ok(false);
@@ -45,6 +46,7 @@ impl Database {
         id: &str,
         host: &str,
         owner: &str,
+        expected: Option<&str>,
         material: Option<&(DomainCertificate, DomainCertificateMaterial)>,
     ) -> Result<bool> {
         let current_sql = self
@@ -58,6 +60,9 @@ impl Database {
                 .map(|row| row.try_get_unchecked::<String, _>("certificate_id"))
                 .transpose()?
         });
+        if current.as_deref() != expected {
+            return Ok(false);
+        }
         let existing = current.as_deref() == Some(id);
         let sql = self.sql(match self.backend {
             crate::Backend::Sqlite => "SELECT enabled,fingerprint FROM public_certificates WHERE id=? AND owner=?",
@@ -182,25 +187,13 @@ impl Database {
         self.delete_certificate_state(tx, DEPLOYMENT, host).await
     }
 
-    pub(crate) async fn public_certificate_owner_tx(
-        &self,
-        tx: &mut crate::NativeTransaction,
-        id: &str,
-        owner: &str,
-    ) -> Result<bool> {
-        let sql = self.sql("SELECT 1 FROM public_certificates WHERE id=? AND owner=?");
-        Ok(native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*sql))
-                .bind(id)
-                .bind(owner)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
-        }))
-    }
-
     /// 解除域名与证书关系，保留SSL证书供其他域名继续使用。
-    pub async fn unbind_public_certificate_domain(&self, host: &str, owner: &str) -> Result<bool> {
+    pub async fn unbind_public_certificate_domain(
+        &self,
+        host: &str,
+        owner: &str,
+        expected: &str,
+    ) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_owner(&mut tx, owner).await?
             || !self.lock_acme_domain(&mut tx, host, owner).await?
@@ -208,17 +201,23 @@ impl Database {
             return Ok(false);
         }
         self.retire_deployment(&mut tx, host, owner).await?;
-        let sql = self.sql("DELETE FROM public_certificate_domains WHERE host=? AND owner=?");
+        let sql = self.sql(
+            "DELETE FROM public_certificate_domains WHERE host=? AND owner=? AND certificate_id=?",
+        );
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(host)
                 .bind(owner)
+                .bind(expected)
                 .execute(connection)
                 .await?
                 .rows_affected()
                 == 1
         });
-        tx.commit().await?;
+        // 原关联已变化时连同副本归档一起回滚。
+        if changed {
+            tx.commit().await?;
+        }
         Ok(changed)
     }
 }

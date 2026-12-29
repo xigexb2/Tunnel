@@ -127,17 +127,25 @@ async fn update(
                         id,
                         &previous.host,
                         &previous.owner,
+                        previous.certificate_id.as_deref(),
                         material.as_ref(),
                     )
                     .await
                     .map_err(failure)?,
                 None => state
                     .db
-                    .unbind_public_certificate_domain(&previous.host, &previous.owner)
+                    .unbind_public_certificate_domain(
+                        &previous.host,
+                        &previous.owner,
+                        previous
+                            .certificate_id
+                            .as_deref()
+                            .ok_or(ApiError(StatusCode::CONFLICT, "域名未关联证书"))?,
+                    )
                     .await
                     .map_err(failure)?,
             };
-            if input.certificate_id.is_some() && !changed {
+            if !changed {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "证书不存在、账号不一致或域名已被占用",

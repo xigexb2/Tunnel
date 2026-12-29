@@ -148,10 +148,24 @@ impl Database {
     }
 
     /// 删除没有绑定域名和历史版本的独立SSL证书。
-    pub async fn delete_public_certificate(&self, id: &str, owner: &str) -> Result<bool> {
+    pub async fn delete_public_certificate(
+        &self,
+        id: &str,
+        owner: &str,
+        revision: i64,
+    ) -> Result<bool> {
         let mut tx = self.begin_native_write().await?;
-        if !self.lock_acme_owner(&mut tx, owner).await?
-            || !self.public_certificate_owner_tx(&mut tx, id, owner).await?
+        // 与任务领取共用账号锁，提交删除前再次核对版本和租约，避免删除正在签发的证书。
+        let Some(config) = self.lock_certificate_config(&mut tx, id, owner).await? else {
+            return Ok(false);
+        };
+        if config.resource_revision != revision
+            || matches!(
+                self.certificate_schedule(&mut tx, id)
+                    .await?
+                    .status(tunnel_pki::now()),
+                "running" | "scheduled"
+            )
         {
             return Ok(false);
         }

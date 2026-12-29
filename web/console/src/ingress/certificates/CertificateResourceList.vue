@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Modal } from 'ant-design-vue'
 import RecordTime from '../../lists/RecordTime.vue'
 import CertificateArchive from './CertificateArchive.vue'
 import type { PublicCertificate } from './certificate-api'
@@ -27,16 +26,6 @@ function selectAll(checked: boolean) {
   }
 }
 
-function remove(ids: string[]) {
-  if (!ids.length || props.busy) return
-  Modal.confirm({
-    title: `删除 ${ids.length} 张SSL证书？`,
-    content: '已被域名或路由使用的证书会由服务端拒绝删除。删除后将无法查看此SSL证书的历史版本，请确认已经完成备份。',
-    centered: true, maskClosable: false, okText: '删除', cancelText: '取消', okType: 'danger',
-    onOk: () => emit('remove', ids),
-  })
-}
-
 const statuses: Record<PublicCertificate['status'], { label: string; color?: string }> = {
   missing: { label: '未配置' },
   configured: { label: '已配置待签发', color: 'blue' },
@@ -61,7 +50,8 @@ function statusTag(status: PublicCertificate['status']) {
     </div>
     <div v-if="canManage && selectedRows.length" class="certificate-selection">
       <span aria-live="polite">已选 {{ selectedRows.length }} 个证书</span>
-      <a-button danger type="primary" :disabled="busy" @click="remove(selectedRows.map(item => item.id))">批量删除</a-button>
+      <a-button danger type="primary" :disabled="busy || selectedRows.length > 100" @click="emit('remove', selectedRows.map(item => item.id))">批量删除</a-button>
+      <span v-if="selectedRows.length > 100" role="alert">每次最多删除 100 张证书，请减少选择。</span>
       <a-button type="link" :disabled="busy" @click="selected.clear()">取消选择</a-button>
     </div>
     <business-table :data="visibleRows" :loading="busy" :custom-selection="canManage" :row-config="{ keyField: 'id' }" empty-text="暂无SSL证书">
@@ -90,7 +80,7 @@ function statusTag(status: PublicCertificate['status']) {
           <a-button v-if="row.downloadable && row.fingerprint" type="link" size="small"
             :disabled="busy || !!archive" @click="archive = row">下载证书</a-button>
           <a-button type="link" size="small" :disabled="busy" @click="emit('edit', row)">编辑</a-button>
-          <a-button danger type="link" size="small" :disabled="busy" @click="remove([row.id])">删除</a-button>
+          <a-button danger type="link" size="small" :disabled="busy" @click="emit('remove', [row.id])">删除</a-button>
         </template>
       </vxe-column>
     </business-table>

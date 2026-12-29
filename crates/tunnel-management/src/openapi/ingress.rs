@@ -107,7 +107,7 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-certificates/delete"] = json!({
         "post":Access::AdminWrite.operation("deletePublicCertificates","批量删除独立公网证书",&[],Some(object(
-            &["ids"],json!({"ids":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string"}}})
+            &["ids"],json!({"ids":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":100,"items":{"type":"string"}},"revisions":{"type":"object","additionalProperties":{"type":"integer","minimum":1}}})
         )),object(&["deleted","blocked"],json!({"deleted":{"type":"integer"},"blocked":{"type":"array","items":{"type":"object"}}})))
     });
     paths["/public-certificates/{id}/verify-domains"] = json!({
@@ -136,7 +136,7 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-domains/{host}/certificate-binding"] = json!({
         "put":Access::AdminWrite.operation("bindPublicDomainCertificate","关联或解除域名证书",&host,Some(object(
-            &[],json!({"certificate_id":{"type":["string","null"]}})
+            &[],json!({"certificate_id":{"type":["string","null"]},"expected_certificate_id":{"type":"string","description":"仅当原证书仍与域名关联时才允许换证或解绑"}})
         )),object(
             &["host","certificate_id"],json!({"host":{"type":"string"},"certificate_id":{"type":["string","null"]},"changed":{"type":"boolean"}})
         ))

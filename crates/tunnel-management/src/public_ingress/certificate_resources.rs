@@ -14,7 +14,9 @@ use tunnel_authorization::Permission;
 use tunnel_session::State;
 use uuid::Uuid;
 
+mod deletion;
 mod download;
+use deletion::{remove, remove_batch};
 mod issuance;
 mod verify;
 use issuance::{read_issuance, save_issuance};
@@ -22,6 +24,7 @@ use issuance::{read_issuance, save_issuance};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CertificateBindingInput {
+    expected_certificate_id: Option<String>,
     certificate_id: Option<String>,
 }
 
@@ -43,12 +46,6 @@ struct CertificateUpdateInput {
     #[serde(default = "default_enabled")]
     enabled: bool,
     revision: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CertificateDeleteInput {
-    ids: Vec<String>,
 }
 
 fn default_enabled() -> bool {
@@ -208,6 +205,14 @@ async fn bind(
     if account.role != "admin" && domain.owner != account.username {
         return Err(ApiError(StatusCode::FORBIDDEN, "无权修改该域名的证书关联"));
     }
+    if input.expected_certificate_id.is_some()
+        && input.expected_certificate_id != domain.certificate_id
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "域名已换证或解绑，请刷新后重试",
+        ));
+    }
     let material = super::domains::prepare_binding(
         &state,
         input.certificate_id.as_deref(),
@@ -216,6 +221,12 @@ async fn bind(
     )
     .await?;
     let _guard = state.mapping_gate.write().await;
+    if input.expected_certificate_id.is_some()
+        && input.certificate_id.is_some()
+        && material.is_none()
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "替换证书没有可用材料"));
+    }
     let current = registered_domain(&state, &host).await?;
     if current.owner != domain.owner || current.certificate_id != domain.certificate_id {
         return Err(ApiError(
@@ -226,16 +237,29 @@ async fn bind(
     let changed = match input.certificate_id.as_deref() {
         Some(id) => state
             .db
-            .bind_public_certificate_domain(id, &domain.host, &domain.owner, material.as_ref())
+            .bind_public_certificate_domain(
+                id,
+                &domain.host,
+                &domain.owner,
+                domain.certificate_id.as_deref(),
+                material.as_ref(),
+            )
             .await
             .map_err(failure)?,
         None => state
             .db
-            .unbind_public_certificate_domain(&domain.host, &domain.owner)
+            .unbind_public_certificate_domain(
+                &domain.host,
+                &domain.owner,
+                domain
+                    .certificate_id
+                    .as_deref()
+                    .ok_or(ApiError(StatusCode::CONFLICT, "域名未关联证书"))?,
+            )
             .await
             .map_err(failure)?,
     };
-    if !changed && input.certificate_id.is_some() {
+    if !changed {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "证书不存在、账号不一致或域名关联已变化",
@@ -257,97 +281,4 @@ async fn bind(
         "certificate_id": input.certificate_id,
         "changed": changed
     })))
-}
-
-async fn remove(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
-    let _guard = state.mapping_gate.write().await;
-    let owner = (account.role != "admin").then_some(account.username.as_str());
-    let resource_owner = state
-        .db
-        .public_certificate_resources(owner)
-        .await
-        .map_err(failure)?
-        .into_iter()
-        .find(|item| item.id == id)
-        .map(|item| item.owner);
-    let Some(resource_owner) = resource_owner else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"));
-    };
-    let blockers = state
-        .db
-        .public_certificate_delete_blockers(&id, &resource_owner)
-        .await
-        .map_err(failure)?;
-    if !blockers.is_empty() {
-        tracing::info!(certificate_id = %id, blockers = blockers.len(), "拒绝删除仍被引用的SSL证书");
-        return Err(ApiError(StatusCode::CONFLICT, "证书仍被域名或历史版本引用"));
-    }
-    let deleted = state
-        .db
-        .delete_public_certificate(&id, &resource_owner)
-        .await
-        .map_err(failure)?;
-    if !deleted {
-        return Err(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"));
-    }
-    state.domain_certificates_changed.send_replace(());
-    state
-        .history
-        .operation(&account.username, &id, "delete", "public_certificate");
-    Ok(Json(json!({"deleted": true})))
-}
-
-async fn remove_batch(
-    AppState(state): AppState<Arc<State>>,
-    headers: HeaderMap,
-    Json(input): Json<CertificateDeleteInput>,
-) -> Api {
-    write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
-    if input.ids.is_empty() || input.ids.len() > 100 {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "证书删除数量无效"));
-    }
-    let _guard = state.mapping_gate.write().await;
-    let owner = (account.role != "admin").then_some(account.username.as_str());
-    let resources = state
-        .db
-        .public_certificate_resources(owner)
-        .await
-        .map_err(failure)?;
-    let mut deleted = 0;
-    let mut blocked = Vec::new();
-    for id in input.ids {
-        let resource_owner = resources
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.owner.as_str());
-        let Some(resource_owner) = resource_owner else {
-            blocked.push(json!({"id": id, "reason": "not_found"}));
-            continue;
-        };
-        let blockers = state
-            .db
-            .public_certificate_delete_blockers(&id, resource_owner)
-            .await
-            .map_err(failure)?;
-        if !blockers.is_empty() {
-            blocked.push(json!({"id":id,"blockers":blockers}));
-            continue;
-        }
-        if state
-            .db
-            .delete_public_certificate(&id, resource_owner)
-            .await
-            .map_err(failure)?
-        {
-            deleted += 1;
-        }
-    }
-    Ok(Json(json!({"deleted":deleted,"blocked":blocked})))
 }

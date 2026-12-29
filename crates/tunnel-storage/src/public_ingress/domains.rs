@@ -180,7 +180,7 @@ impl Database {
         ensure!(affected == 1, "目标账号不存在");
         if let Some(id) = certificate_id
             && !self
-                .install_certificate_binding(&mut tx, id, &host, owner, material)
+                .install_certificate_binding(&mut tx, id, &host, owner, None, material)
                 .await?
         {
             return Ok(None);
@@ -259,7 +259,7 @@ impl Database {
         if changed {
             if let Some(id) = certificate_id
                 && !self
-                    .install_certificate_binding(&mut tx, id, host, owner, material)
+                    .install_certificate_binding(&mut tx, id, host, owner, None, material)
                     .await?
             {
                 return Ok(false);

@@ -28,30 +28,22 @@ impl Database {
                 .fetch_all(pool)
                 .await?
         });
-        let mut blockers = Vec::with_capacity(binding_rows.len() + history_rows.len());
-        for host in binding_rows {
-            blockers.push(CertificateDeleteBlocker {
+        // 删除证书只检查直接关联。路由和独立续签策略属于域名，解绑后继续保留。
+        let mut blockers: Vec<_> = binding_rows
+            .into_iter()
+            .map(|host| CertificateDeleteBlocker {
                 certificate_id: id.to_owned(),
                 kind: "domain_binding".into(),
-                resource: host.clone(),
+                resource: host,
+            })
+            .collect();
+        if !history_rows.is_empty() {
+            blockers.push(CertificateDeleteBlocker {
+                certificate_id: id.to_owned(),
+                kind: "history".into(),
+                resource: history_rows.len().to_string(),
             });
-            for blocker in self.public_domain_delete_blockers(&host, owner).await? {
-                blockers.push(CertificateDeleteBlocker {
-                    certificate_id: id.to_owned(),
-                    kind: format!("domain_{}", blocker.kind),
-                    resource: blocker.resource,
-                });
-            }
         }
-        blockers.extend(
-            history_rows
-                .into_iter()
-                .map(|resource| CertificateDeleteBlocker {
-                    certificate_id: id.to_owned(),
-                    kind: "history".into(),
-                    resource: resource.to_string(),
-                }),
-        );
         Ok(blockers)
     }
 
