@@ -112,7 +112,7 @@ onUnmounted(() => lifetime.abort())
   <section class="table-panel activity-page" :aria-busy="loading">
     <div class="section-bar"><h2>{{ title }}</h2><a-button :loading="loading" @click="refresh">刷新</a-button></div>
     <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
-    <a-form class="filters" layout="vertical" @finish="search">
+    <a-form class="filters" layout="vertical" :model="filters" @finish="search">
       <a-form-item label="来源 IP"><a-input v-model:value="filters.sourceIp" placeholder="例如 192.0.2.10" allow-clear /></a-form-item>
       <a-form-item label="IP 网段"><a-input v-model:value="filters.cidr" placeholder="例如 192.168.0.0/16" allow-clear /></a-form-item>
       <a-form-item label="开始日期"><a-input v-model:value="filters.from" type="date" /></a-form-item>

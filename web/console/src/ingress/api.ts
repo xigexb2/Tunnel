@@ -90,10 +90,10 @@ export const replaceSecurityGroup = (id: string, sourceRevision: string, target:
 
 export const deleteSecurityGroup = (id: string) => api(securityGroupPath(id), 'DELETE')
 
-export const bindSecurity = (path: string, bindings: SecurityBindingSpec[]) => {
+export const bindSecurity = (path: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) => {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-  return api(`/security-bindings${encodedPath}`, 'PUT', { bindings })
+  return api(`/security-bindings${encodedPath}`, 'PUT', { bindings }, signal)
 }
 
-export const bindClientSecurity = (clientId: string, bindings: SecurityBindingSpec[]) =>
-  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', { bindings })
+export const bindClientSecurity = (clientId: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) =>
+  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', { bindings }, signal)

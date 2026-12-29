@@ -39,6 +39,8 @@ const emit = defineEmits<{
 }>()
 const state = useConsole()
 const tab = ref(props.detailsTab)
+const securityDirty = ref(false)
+const securitySaving = ref(false)
 // 权限变化时销毁旧编辑器及其弹窗，重新按当前权限获取可见配置。
 const canConfigure = computed(() => state.can('mappings.configure'))
 const canConfigureVisitors = computed(() => state.can('mappings.configureVisitors'))
@@ -60,7 +62,7 @@ const traffic = computed(() => {
 </script>
 
 <template>
-  <BusinessDrawer :title="mapping.label" :width="920" @close="emit('close')">
+  <BusinessDrawer :title="mapping.label" :width="920" :dirty="securityDirty" :busy="securitySaving" @close="emit('close')">
     <template #summary>{{ mapping.kind.toUpperCase() }} · {{ mapping.target }}</template>
     <a-tabs v-model:active-key="tab">
       <a-tab-pane key="overview" tab="概况">
@@ -108,7 +110,9 @@ const traffic = computed(() => {
         <NativeRouteBackends :key="editorKey" :mapping="mapping" :devices="devices" :can-configure="canConfigure" />
       </a-tab-pane>
       <a-tab-pane key="security" tab="安全组">
-        <SecurityBindingEditor :id="mapping.path" resource="mapping" :mapping="mapping" :can-configure="state.can('mappings.edit') || state.can('security.manage')" />
+        <SecurityBindingEditor :id="mapping.path" resource="mapping" :mapping="mapping" :can-configure="state.can('mappings.edit')"
+          :can-bind="state.can('mappings.edit') || state.can('security.manage')"
+          @saving="securitySaving = $event" @dirty="securityDirty = $event" />
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话">
         <ActiveLinks :mappings="state.mappings" :device-label="id => props.devices.find(device => device.id === id)?.label ?? id" :path="mapping.path" />

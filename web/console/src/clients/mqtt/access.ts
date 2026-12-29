@@ -1,6 +1,6 @@
 import { api } from '../../api'
 import type { ClientAccess, ClientAccessInput, MqttProfileSummary } from '../../generated/openapi'
-import { clientLabelError } from '../client-label'
+import { clientLabelError, clientNoteError } from '../client-label'
 import type { ClientType } from '../client-types'
 
 type Authentication = Extract<ClientAccess, { type: 'mqtt' }>['authentication']
@@ -33,12 +33,12 @@ function clientAccessInput(draft: AccessDraft): ClientAccessInput | undefined {
 
 export async function createClient(draft: { label: string; note?: string; apply_global_security_group?: boolean; client_type: ClientType; access: AccessDraft }, signal?: AbortSignal) {
   const label = draft.label.trim()
-  const error = clientLabelError(label)
+  const note = draft.note?.trim() ?? ''
+  const error = clientLabelError(label) || clientNoteError(note)
   if (error) throw new Error(error)
   const clientType = draft.client_type
   const access = clientType === 'native' ? clientAccessInput(draft.access) : undefined
-  const { id } = await api<{ id: string }>('/clients', 'POST', {
-    label, note: draft.note?.trim() ?? '', apply_global_security_group: draft.apply_global_security_group ?? true, client_type: clientType, access,
-  }, signal)
-  return { id, label, note: draft.note?.trim() ?? '', apply_global_security_group: draft.apply_global_security_group ?? true, client_type: clientType, mqtt: access?.type === 'mqtt' }
+  const details = { label, note, apply_global_security_group: draft.apply_global_security_group ?? true, client_type: clientType }
+  const { id } = await api<{ id: string }>('/clients', 'POST', { ...details, access }, signal)
+  return { id, ...details, mqtt: access?.type === 'mqtt' }
 }

@@ -37,6 +37,7 @@ type MappingOptions = {
 export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions): MappingDraftInput {
   const label = mapping.label.trim()
   if (!label) throw new FormInputError('请填写名称', 'mapping-label')
+  if (/\p{Cc}/u.test(label)) throw new FormInputError('名称不能包含控制字符', 'mapping-label')
   if (new TextEncoder().encode(label).length > 120) throw new FormInputError('名称太长，请缩短后再保存', 'mapping-label')
   const note = mapping.note?.trim() ?? ''
   if (new TextEncoder().encode(note).length > 360 || /\p{Cc}/u.test(note)) throw new FormInputError('备注最多 360 字节，且不能包含控制字符', 'mapping-note')

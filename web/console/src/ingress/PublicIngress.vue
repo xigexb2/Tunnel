@@ -2,11 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import HealthStatus from './health/HealthStatus.vue'
-import { ApiError, type Account, type Client } from '../api'
+import type { Account, Client } from '../api'
 import { healthLabels, healthLabel, healthDetails } from './health/status'
 import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
-import { getSecurity, type SecurityGroup } from './api'
+import { getSecurity, type SecurityResources } from './api'
+import SecurityBindingEditor from './SecurityBindingEditor.vue'
+import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import PublicRouteEditor from './PublicRouteEditor.vue'
 import RouteConfigExport from './nginx/RouteConfigExport.vue'
 import { websocketOnly } from './route/web-target'
@@ -15,7 +17,7 @@ import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../operations/server-provider'
 import {
-  bindPublicGroup, getPublicDomains, getPublicRoutes, publicRouteKinds, removePublicRoute,
+  publicRoutePathPrefix, getPublicDomains, getPublicRoutes, publicRouteKinds, removePublicRoute,
   savePublicRoute, type PublicDomain, type PublicHealth, type PublicRouteConfig, type PublicRouteInfo,
 } from './public-api'
 
@@ -24,7 +26,7 @@ const emit = defineEmits<{ history: [filters: ConfigurationFilters]; domains: []
 const consoleState = useConsole()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
-const groups = ref<SecurityGroup[]>([])
+const security = ref<SecurityResources>()
 const loaded = ref(false)
 const busy = ref(false)
 const pageError = ref('')
@@ -34,10 +36,8 @@ const editor = ref<'route' | 'group'>()
 const current = ref<PublicRouteInfo>()
 const exported = ref<PublicRouteConfig>()
 const healthRouteId = ref<string>()
-const selectedGroup = ref('')
-const currentGroup = computed(() => current.value?.security_group_id ?? '')
-const groupChanged = computed(() => !!current.value && selectedGroup.value !== currentGroup.value)
-const unbindingGroup = computed(() => groupChanged.value && !selectedGroup.value)
+const bindingDirty = ref(false)
+const bindingSaving = ref(false)
 const devicesById = computed(() => new Map(props.devices.map(device => [device.id, device])))
 const healthRoute = computed(() => routes.value.find(row => row.route.id === healthRouteId.value))
 const healthMembers = computed(() => {
@@ -55,10 +55,22 @@ watch([() => props.createRevision, () => loaded.value && !busy.value], ([revisio
   handledCreateRevision = revision
   if (revision > 0 && canCreateRoute.value) show('route')
 }, { immediate: true, flush: 'post' })
-const groupLabels = computed(() => new Map(groups.value.map(group => [
-  group.id, group.enabled ? group.name : `${group.name}（已停用）`,
-])))
-const stoppedGroups = computed(() => new Set(groups.value.filter(group => !group.enabled).map(group => group.id)))
+// 公网路由详情只提供首个绑定，列表与编辑均使用完整的有序绑定。
+const routeGroups = computed(() => {
+  const labels = new Map(security.value?.groups.map(group => [
+    group.id, group.enabled ? group.name : `${group.name}（已停用）`,
+  ]))
+  const result = new Map<string, string[]>()
+  for (const item of security.value?.bindings ?? []) {
+    if (!item.path.startsWith(publicRoutePathPrefix)) continue
+    const id = item.path.slice(publicRoutePathPrefix.length)
+    const list = result.get(id) ?? []
+    list.push(labels.get(item.group_id) ?? '安全组已不存在')
+    result.set(id, list)
+  }
+  return result
+})
+const groupText = (id: string) => routeGroups.value.get(id)?.join('、') ?? '未绑定'
 const kind = ref<PublicRouteConfig['kind']>()
 const status = ref<string>()
 const kindLabels = new Map(publicRouteKinds.map(item => [item.value, item.label]))
@@ -68,10 +80,9 @@ function entryText(config: PublicRouteConfig) {
   const mode = websocketOnly(config.target) ? (config.web_tls ? 'WSS' : 'WS') : (config.web_tls ? 'HTTPS / WSS' : 'HTTP / WS')
   return `${mode} · ${config.listen_port}${config.web_http3 ? ' · HTTP/3' : ''}`
 }
-const statuses = ['监听就绪', '未监听', '已停用', '拒绝接入'].map(value => ({ value, label: value }))
+const statuses = ['监听就绪', '未监听', '已停用'].map(value => ({ value, label: value }))
 function routeStatus(row: PublicRouteInfo) {
   if (!row.route.config.enabled) return '已停用'
-  if (row.security_group_id && stoppedGroups.value.has(row.security_group_id)) return '拒绝接入'
   return row.listening ? '监听就绪' : '未监听'
 }
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes.value.filter(row => {
@@ -81,16 +92,12 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes
       entryText(config), config.target,
       ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
       config.proxy_protocol ? '转发来源地址' : undefined,
-      row.security_group_id ? groupLabels.value.get(row.security_group_id) : '未绑定',
+      groupText(row.route.id),
       config.provider === SERVER_PROVIDER ? SERVER_PROVIDER_LABEL
         : mappingRelayText({ ...row, relay_protocol: config.relay_protocol }, Boolean(config.backends?.length)),
       config.provider === SERVER_PROVIDER ? undefined : mappingCompressionText({ ...row, relay_compression: config.relay_compression }),
       healthLabel(row.health.status).title, routeStatus(row))
 }), () => [filter.value, kind.value, status.value, props.account.username])
-const groupOptions = computed(() => [
-  { value: '', label: '解除绑定' },
-  ...Array.from(groupLabels.value, ([value, label]) => ({ value, label, disabled: stoppedGroups.value.has(value) })),
-])
 const memberKeyword = ref('')
 const memberHealth = ref<PublicHealth['status']>()
 const healthOptions = Object.entries(healthLabels).map(([value, { title: label }]) => ({ value, label }))
@@ -100,10 +107,10 @@ const memberPage = useListPage(() => healthMembers.value.filter(row => (!memberH
     healthLabel(row.health.status).title, healthDetails(row.health))),
   () => [memberKeyword.value, memberHealth.value, healthRouteId.value])
 async function refresh() {
-  const [updatedDomains, snapshot, security] = await Promise.all([getPublicDomains(), getPublicRoutes(), getSecurity()])
+  const [updatedDomains, snapshot, resources] = await Promise.all([getPublicDomains(), getPublicRoutes(), getSecurity()])
   domains.value = updatedDomains
   routes.value = snapshot.routes
-  groups.value = security.groups
+  security.value = resources
   loaded.value = true
 }
 
@@ -126,7 +133,8 @@ function show(kind: NonNullable<typeof editor.value>, row?: PublicRouteInfo) {
   if (!props.canConfigure) return
   formError.value = ''
   current.value = row
-  if (kind === 'group') selectedGroup.value = row?.security_group_id ?? ''
+  bindingDirty.value = false
+  bindingSaving.value = false
   editor.value = kind
 }
 
@@ -147,29 +155,9 @@ function saveRoute(config: PublicRouteConfig, password?: string) {
   }, true)
 }
 
-function saveGroup() {
-  const id = current.value?.route.id
-  if (!props.canConfigure || !id || !groupChanged.value) return
-  void run(async () => {
-    const target = groups.value.find(group => group.id === selectedGroup.value)
-    const previous = groups.value.find(group => group.id === currentGroup.value)
-    if ((selectedGroup.value && !target) || (currentGroup.value && !previous)) {
-      throw new Error('安全组列表已变更，请刷新后重试')
-    }
-    try {
-      await bindPublicGroup(id, target, previous)
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) {
-        await refresh()
-        current.value = routes.value.find(row => row.route.id === id)
-        selectedGroup.value = currentGroup.value
-      }
-      throw reason
-    }
-    editor.value = undefined
-    message.success(selectedGroup.value ? '安全组绑定已应用' : '安全组绑定已解除')
-    await refresh()
-  }, true)
+function bound(resources: SecurityResources) {
+  security.value = resources
+  editor.value = undefined
 }
 
 function confirmDelete(title: string, detail: string, remove: () => Promise<unknown>) {
@@ -230,8 +218,7 @@ onMounted(() => void run(refresh))
           </template>
         </template></vxe-column>
         <vxe-column title="接入状态" width="118"><template #default="{ row }">
-          <a-tag v-if="routeStatus(row) === '拒绝接入'" color="red">拒绝接入</a-tag>
-          <a-tag v-else :color="row.route.config.enabled && row.listening ? 'green' : undefined">{{ routeStatus(row) }}</a-tag>
+          <a-tag :color="row.route.config.enabled && row.listening ? 'green' : undefined">{{ routeStatus(row) }}</a-tag>
         </template></vxe-column>
         <vxe-column title="健康检查" width="166"><template #default="{ row }">
           <a-space direction="vertical" :size="0" align="start">
@@ -243,7 +230,7 @@ onMounted(() => void run(refresh))
           </a-space>
         </template></vxe-column>
         <vxe-column title="实时连接" width="100" field="metrics.active" />
-        <vxe-column title="安全组" min-width="128"><template #default="{ row }">{{ groupLabels.get(row.security_group_id) ?? '未绑定' }}</template></vxe-column>
+        <vxe-column title="安全组" min-width="128" class-name="wrap-table-cell"><template #default="{ row }">{{ groupText(row.route.id) }}</template></vxe-column>
         <vxe-column title="操作" :width="canConfigure ? 320 : 115"><template #default="{ row }">
           <a-button v-if="canConfigure" type="link" size="small" :disabled="busy" @click="show('route', row)">编辑</a-button>
           <a-button v-if="canConfigure && row.route.config.kind === 'http'" type="link" size="small" :disabled="busy"
@@ -287,19 +274,11 @@ onMounted(() => void run(refresh))
       :domains="mine" :devices="devices" :busy="busy" :error="formError"
       @close="editor = undefined" @save="saveRoute" @domains="emit('domains')" />
     <RouteConfigExport v-if="canConfigure && exported" :config="exported" @close="exported = undefined" />
-    <a-modal :open="canConfigure && editor === 'group'" title="绑定安全组" :confirm-loading="busy" :closable="!busy"
-      :mask-closable="false" :keyboard="!busy" :ok-text="unbindingGroup ? '解除绑定' : '保存'"
-      :ok-button-props="{ disabled: !groupChanged, danger: unbindingGroup }" :cancel-button-props="{ disabled: busy }"
-      @ok="saveGroup" @cancel="!busy && (editor = undefined)">
-      <a-alert v-if="formError" :message="formError" type="error" show-icon />
-      <a-form layout="vertical" @submit.prevent="saveGroup">
-        <a-form-item label="公网路由">{{ current?.route.config.label }}</a-form-item>
-        <a-form-item label="安全组" html-for="public-group">
-          <a-select id="public-group" v-model:value="selectedGroup" :options="groupOptions" :disabled="busy || !current" />
-        </a-form-item>
-        <a-alert v-if="unbindingGroup" message="此公网路由将移除该组的来源限制，可能扩大可访问范围。" type="warning" show-icon />
-      </a-form>
-    </a-modal>
+    <BusinessDrawer v-if="canConfigure && editor === 'group' && current" title="绑定安全组" :width="580" modal
+      :description="current.route.config.label" :busy="bindingSaving" :dirty="bindingDirty" @close="editor = undefined">
+      <SecurityBindingEditor :key="current.route.id" :id="current.route.id" resource="public" :can-bind="canConfigure"
+        @saving="bindingSaving = $event" @dirty="bindingDirty = $event" @bound="bound" />
+    </BusinessDrawer>
   </section>
 </template>
 

@@ -14,7 +14,7 @@ import { FormInputError, mappingDraftValue, mappingSubmission } from './operatio
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
 import { consoleTitles as titles, useConsoleNavigation } from './useConsoleNavigation'
-import { newNativeMappingPath, preserveMappingDraft } from './useConsoleState/helpers'
+import { newNativeMappingPath, preserveMappingDraft, updateMapping } from './useConsoleState/helpers'
 
 export function useConsoleState() {
   const state = useConsole()
@@ -42,7 +42,8 @@ export function useConsoleState() {
       return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
   })
-  const mapping = reactive<MappingDraftInput>({ path: '', label: '', note: '', apply_global_security_group: true, apply_client_security_group: true, kind: 'tcp', provider: '', target: '', enabled: true })
+  type MappingForm = MappingDraftInput & { note: string; apply_global_security_group: boolean; apply_client_security_group: boolean }
+  const mapping = reactive<MappingForm>({ path: '', label: '', note: '', apply_global_security_group: true, apply_client_security_group: true, kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
   const mappingTargetProtocol = ref<TargetProtocol>('tcp')
@@ -107,7 +108,8 @@ export function useConsoleState() {
   }
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
-    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.note.trim() || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
+    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.note.trim() || !newDevice.apply_global_security_group
+      || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
     if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password)
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
@@ -217,18 +219,13 @@ export function useConsoleState() {
         const payload = mappingSubmission(mapping, mappingTargetAddress, {
           ...mappingOptions.value, allowedPorts: native.value?.ports,
         })
-        if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
-          const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
-            expected_revision: editingRevision.value, mapping: payload,
-          }).catch(preserveMappingDraft)
-          mappingDetailPath.value = payload.path
+        if (editingMapping.value) {
+          const saved = await updateMapping(payload, editingRevision.value).catch(preserveMappingDraft)
+          if (payload.enabled) mappingDetailPath.value = payload.path
           if (saved.config_state === 'applied') message.success('映射变更已生效')
           else if (saved.config_state === 'failed') message.error(saved.config_error || '映射变更生效失败')
-          else message.info('已提交映射变更，详情会显示生效进度')
-        } else if (editingMapping.value) {
-          const query = new URLSearchParams({ expected_revision: editingRevision.value ?? '0' })
-          await api('/mappings' + payload.path + '?' + query, 'PUT', payload).catch(preserveMappingDraft)
-          message.success('映射已更新')
+          else if (saved.config_state === 'pending' || saved.config_state === 'committed') message.info('已提交映射变更，详情会显示生效进度')
+          else message.success('映射已更新')
         } else {
           const saved = ingress.value === 'visitor'
             ? await api<MappingConfigVersion>('/visitor-mappings', 'POST', visitorEntry(payload, source.value))
