@@ -61,10 +61,14 @@ pub(super) fn register(document: &mut Value) {
     delete_route["responses"]["503"] = error("路由已删除，公网入口端口释放待确认");
 
     let paths = &mut document["paths"];
+    let optional_certificate = json!({
+        "type":["string","null"],
+        "description":"选填。选择时必须为同一账号下的可用SSL证书，且实际证书须覆盖该域名。传 null 表示不关联或解除关联。"
+    });
     paths["/public-domains"] = json!({
         "get":Access::Read.operation("listPublicDomains","读取授权的公网域名",&[],None,array("PublicDomain")),
         "post":Access::AdminWrite.operation("createPublicDomain","为指定账号注册公网域名",&[],Some(object(
-            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"},"certificate_id":{"type":["string","null"]}})
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"},"certificate_id":optional_certificate})
         )),reference("PublicDomain"))
     });
     paths["/public-domains/delete"] = json!({
@@ -74,7 +78,7 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-domains/{host}"] = json!({
         "put":Access::AdminWrite.operation("updatePublicDomain","修改未关联证书或路由的公网域名",&host,Some(object(
-            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]},"certificate_id":{"type":["string","null"]}})
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]},"certificate_id":optional_certificate})
         )),reference("PublicDomain")),
         "delete":Access::AdminWrite.operation("deletePublicDomain","删除域名登记",&host,None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
@@ -94,12 +98,12 @@ pub(super) fn register(document: &mut Value) {
     paths["/public-certificates"] = json!({
         "get":Access::Read.operation("listPublicCertificates","读取独立SSL证书",&[],None,object(&["items"],json!({"items":array("PublicCertificateResource")}))),
         "post":Access::AdminWrite.operation("createPublicCertificate","新建独立SSL证书",&[],Some(object(
-            &["name","owner","source"],json!({"name":{"type":"string"},"owner":{"type":"string"},"source":{"enum":["manual","acme"]},"enabled":{"type":"boolean","default":true}})
+            &["name","owner","source"],json!({"name":{"type":"string"},"owner":{"type":"string"},"source":{"enum":["manual","acme"],"description":"创建时选择，编辑时须提交原类型"},"enabled":{"type":"boolean","default":true}})
         )),reference("PublicCertificateResource"))
     });
     paths["/public-certificates/{id}"] = json!({
         "put":Access::AdminWrite.operation("updatePublicCertificate","更新独立SSL证书",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
-            &["name","source","revision"],json!({"name":{"type":"string"},"source":{"enum":["manual","acme"]},"enabled":{"type":"boolean","default":true},"revision":{"type":"integer","format":"int64"}})
+            &["name","source","revision"],json!({"name":{"type":"string"},"source":{"enum":["manual","acme"],"description":"创建时选择，编辑时须提交原类型"},"enabled":{"type":"boolean","default":true},"revision":{"type":"integer","format":"int64"}})
         )),reference("PublicCertificateResource")),
         "delete":Access::AdminWrite.operation("deletePublicCertificate","删除未被引用的独立公网证书",&[parameter("id","path",true,json!({"type":"string"}))],None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
@@ -136,7 +140,7 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-domains/{host}/certificate-binding"] = json!({
         "put":Access::AdminWrite.operation("bindPublicDomainCertificate","关联或解除域名证书",&host,Some(object(
-            &[],json!({"certificate_id":{"type":["string","null"]},"expected_certificate_id":{"type":"string","description":"仅当原证书仍与域名关联时才允许换证或解绑"}})
+            &[],json!({"certificate_id":optional_certificate,"expected_certificate_id":{"type":"string","description":"仅当原证书仍与域名关联时才允许换证或解绑"}})
         )),object(
             &["host","certificate_id"],json!({"host":{"type":"string"},"certificate_id":{"type":["string","null"]},"changed":{"type":"boolean"}})
         ))

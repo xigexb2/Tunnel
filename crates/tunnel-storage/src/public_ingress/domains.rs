@@ -212,6 +212,14 @@ impl Database {
             .lock_acme_domain(&mut tx, &previous.host, &previous.owner)
             .await?
             || !self
+                .certificate_binding_matches(
+                    &mut tx,
+                    &previous.host,
+                    &previous.owner,
+                    previous.certificate_id.as_deref(),
+                )
+                .await?
+            || !self
                 .clear_acme_for_domain_change(&mut tx, &previous.host, &previous.owner)
                 .await?
         {

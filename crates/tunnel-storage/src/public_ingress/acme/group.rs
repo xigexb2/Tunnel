@@ -79,7 +79,7 @@ impl Database {
         }))
     }
 
-    /// 所有成员须独立登记给同一账号。数据库按域名排序，只取必要的锁和证书时间。
+    /// 保存域名策略和发布签发结果时，各成员须属于同一账号且未绑定独立证书。
     pub(super) async fn lock_acme_group(
         &self,
         tx: &mut NativeTransaction,
@@ -99,7 +99,10 @@ impl Database {
             " FOR UPDATE"
         };
         let sql = format!(
-            "SELECT host FROM public_domains WHERE owner=? AND host IN ({slots}) ORDER BY host{lock}"
+            "SELECT d.host FROM public_domains d WHERE d.owner=? AND d.host IN ({slots})
+             AND NOT EXISTS(SELECT 1 FROM public_certificate_domains b
+                            WHERE b.host=d.host AND b.owner=d.owner)
+             ORDER BY d.host{lock}"
         );
         let sql = self.adapt_sql(&sql);
         let found = native_transaction!(tx, connection, {

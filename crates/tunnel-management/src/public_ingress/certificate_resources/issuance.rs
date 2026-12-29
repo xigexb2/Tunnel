@@ -30,8 +30,8 @@ pub(super) async fn read_issuance(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
-    auth(&state, &headers, Permission::Accounts).await?;
-    let owner = owner(&state, &id).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let owner = owner(&state, &id, &account.username, account.role == "admin").await?;
     let config = state
         .db
         .public_certificate_issuance(&id, &owner)
@@ -59,7 +59,7 @@ pub(super) async fn save_issuance(
     if input.revision < 0 || !valid_email(input.email.trim()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "签发版本或联系邮箱无效"));
     }
-    let owner = owner(&state, &id).await?;
+    let owner = owner(&state, &id, &account.username, account.role == "admin").await?;
     let provider = input.provider.trim().to_ascii_lowercase();
     let dns_provider = input.dns_provider.map(DomainAcmeProvider::as_str);
     let method = match (provider.as_str(), input.dns_provider) {
@@ -140,18 +140,33 @@ pub(super) async fn credentials(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
-    auth(&state, &headers, Permission::Accounts).await?;
-    let owner = owner(&state, &id).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let owner = owner(&state, &id, &account.username, account.role == "admin").await?;
     crate::acme::credential_choices(&state, &owner).await
 }
 
-async fn owner(state: &State, id: &str) -> Result<String, ApiError> {
-    state
+async fn owner(state: &State, id: &str, username: &str, admin: bool) -> Result<String, ApiError> {
+    let owner = state
         .db
         .public_certificate_owner_by_id(id)
         .await
         .map_err(failure)?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"))
+        .filter(|value| admin || value == username)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"))?;
+    if state
+        .db
+        .public_certificate_source(id, &owner)
+        .await
+        .map_err(failure)?
+        .as_deref()
+        != Some("acme")
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "手动上传的SSL证书不能配置或执行自动签发",
+        ));
+    }
+    Ok(owner)
 }
 
 #[derive(Deserialize)]
@@ -177,7 +192,7 @@ pub(super) async fn schedule(
         ));
     }
     let _guard = state.mapping_gate.write().await;
-    let owner = owner(&state, &id).await?;
+    let owner = owner(&state, &id, &account.username, account.role == "admin").await?;
     let config = state
         .db
         .public_certificate_issuance(&id, &owner)

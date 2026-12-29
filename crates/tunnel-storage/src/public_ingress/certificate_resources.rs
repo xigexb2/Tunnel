@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde::Serialize;
+use sqlx::Row;
 
 mod binding;
 mod deletion;
@@ -51,7 +52,7 @@ pub struct DomainDeleteBlocker {
 }
 
 impl Database {
-    /// 新建没有证书材料的资源，材料可由后续手动上传或 ACME 流程填充。
+    /// 创建时确定证书来源，后续只能通过该来源写入材料。
     pub async fn create_public_certificate(
         &self,
         id: &str,
@@ -92,7 +93,7 @@ impl Database {
         Ok(true)
     }
 
-    /// 按资源版本修改名称、来源和是否允许新关联。
+    /// 仅修改名称和是否允许新关联，来源及版本必须与创建的资源一致。
     pub async fn update_public_certificate(
         &self,
         id: &str,
@@ -112,15 +113,16 @@ impl Database {
             return Ok(false);
         }
         let update = self.sql(
-            "UPDATE public_certificates SET name=?,source=?,enabled=?,revision=revision+1 WHERE id=? AND owner=? AND revision=?",
+            "UPDATE public_certificates SET name=?,enabled=?,revision=revision+1
+             WHERE id=? AND owner=? AND source=? AND revision=?",
         );
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*update))
                 .bind(name)
-                .bind(source)
                 .bind(i64::from(enabled))
                 .bind(id)
                 .bind(owner)
+                .bind(source)
                 .bind(expected_revision)
                 .execute(&mut *connection)
                 .await?
@@ -132,6 +134,20 @@ impl Database {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// 按账号查询创建时选定的来源，不加载证书材料或签发凭据。
+    pub async fn public_certificate_source(&self, id: &str, owner: &str) -> Result<Option<String>> {
+        let sql = self.sql("SELECT source FROM public_certificates WHERE id=? AND owner=?");
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(id)
+                .bind(owner)
+                .fetch_optional(pool)
+                .await?
+                .map(|row| row.try_get_unchecked::<String, _>("source"))
+                .transpose()?
+        }))
     }
 
     /// 查询证书是否存在且属于指定账号。

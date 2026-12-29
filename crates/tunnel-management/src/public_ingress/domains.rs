@@ -15,7 +15,7 @@ use tunnel_session::State;
 use tunnel_storage::{
     DomainCertificate, DomainCertificateMaterial, PublicDomain, PublicKind, normalize_public_domain,
 };
-static CERTIFICATE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+pub(super) static CERTIFICATE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 mod binding;
 pub(super) use binding::prepare_binding;
 mod deletion;
@@ -105,11 +105,9 @@ async fn update(
         return Err(ApiError(StatusCode::FORBIDDEN, "无权转移到指定账号"));
     }
     let same = new_host == previous.host && owner == previous.owner;
-    let material = if same && input.certificate_id == previous.certificate_id {
-        None
-    } else {
-        prepare_binding(&state, input.certificate_id.as_deref(), &new_host, &owner).await?
-    };
+    // 即使选择未变，保存也须核对当前证书，防止旧关联绕过域名验证。
+    let material =
+        prepare_binding(&state, input.certificate_id.as_deref(), &new_host, &owner).await?;
     let _guard = state.mapping_gate.write().await;
     let current = registered_domain(&state, &host).await?;
     if current.owner != previous.owner || current.certificate_id != previous.certificate_id {

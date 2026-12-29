@@ -100,7 +100,7 @@ rows!(PgRow, try_get);
 rows!(MySqlRow, try_get_unchecked);
 
 impl Database {
-    /// 在同一事务中替换一张独立SSL证书关联的全部域名材料。
+    /// 域名上传只允许未绑定域名或手动证书，不能覆盖自动签发的资源。
     pub async fn put_domain_certificates(
         &self,
         owner: &str,
@@ -117,7 +117,9 @@ impl Database {
         }
         if let Some(id) = certificate_id {
             let count = self.native_count_sql(
-                "FROM public_certificate_domains WHERE owner=? AND certificate_id=?",
+                "FROM public_certificate_domains b JOIN public_certificates c
+                 ON c.id=b.certificate_id AND c.owner=b.owner
+                 WHERE b.owner=? AND b.certificate_id=? AND c.source='manual'",
             );
             let total = native_transaction!(&mut tx, connection, {
                 sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*count))
@@ -141,8 +143,13 @@ impl Database {
             {
                 return Ok(false);
             }
-            self.update_acme_after_manual_certificate(&mut tx, host, owner, Some(certificate))
-                .await?;
+            if let Some(id) = certificate_id {
+                self.record_deployment(&mut tx, id, host, owner, material)
+                    .await?;
+            } else {
+                self.update_acme_after_manual_certificate(&mut tx, host, owner, Some(certificate))
+                    .await?;
+            }
         }
         let (host, certificate, _) = &members[0];
         if let Some(id) = certificate_id {
@@ -165,7 +172,7 @@ impl Database {
         Ok(true)
     }
 
-    async fn certificate_binding_matches(
+    pub(super) async fn certificate_binding_matches(
         &self,
         tx: &mut NativeTransaction,
         host: &str,
@@ -193,7 +200,7 @@ impl Database {
         }))
     }
 
-    /// 在校验域名归属后新增或更新证书材料
+    /// 单域名写入仅限未绑定域名，独立证书须按整个绑定集合更新。
     pub async fn put_domain_certificate(
         &self,
         host: &str,
@@ -204,6 +211,9 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         if !self.lock_acme_owner(&mut tx, owner).await?
             || !self.lock_acme_domain(&mut tx, host, owner).await?
+            || !self
+                .certificate_binding_matches(&mut tx, host, owner, None)
+                .await?
         {
             return Ok(false);
         }
@@ -213,15 +223,6 @@ impl Database {
         if changed {
             self.update_acme_after_manual_certificate(&mut tx, host, owner, Some(certificate))
                 .await?;
-            self.sync_public_certificate_metadata_tx(
-                &mut tx,
-                host,
-                owner,
-                &certificate.fingerprint,
-                certificate.expires_at,
-                certificate.uploaded_at,
-            )
-            .await?;
             tx.commit().await?;
         }
         Ok(changed)

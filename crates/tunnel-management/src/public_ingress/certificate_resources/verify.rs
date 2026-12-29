@@ -70,8 +70,15 @@ pub(super) async fn domains(
     Ok(Json(json!({ "fingerprint": fingerprint, "items": items })))
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct DomainMatch {
+    domain: String,
+    pub(super) matched: bool,
+    exact: bool,
+}
+
 /// 普通主机名遵循公网网关相同的 TLS 校验规则，显式通配域名只能匹配同名 SAN。
-fn check_names(chain: &str, domains: &[String]) -> anyhow::Result<Vec<serde_json::Value>> {
+pub(super) fn check_names(chain: &str, domains: &[String]) -> anyhow::Result<Vec<DomainMatch>> {
     let certificates = tunnel_pki::public_certificates(chain)?;
     let leaf = certificates.first().context("缺少叶证书")?;
     let parsed = ParsedCertificate::try_from(leaf)?;
@@ -88,7 +95,11 @@ fn check_names(chain: &str, domains: &[String]) -> anyhow::Result<Vec<serde_json
             let host = ServerName::try_from(domain.as_str())?;
             verify_server_name(&parsed, &host).is_ok()
         };
-        items.push(json!({"domain": domain, "matched": matched, "exact": exact}));
+        items.push(DomainMatch {
+            domain: domain.clone(),
+            matched,
+            exact,
+        });
     }
     Ok(items)
 }

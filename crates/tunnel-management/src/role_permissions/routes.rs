@@ -234,6 +234,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "public-domains/{host}/certificate/history"
         | "public-domain-certificates/fullchain"
         | "public-domain-certificates/private-key"
+        | "public-certificates/{id}/material"
         | "public-certificates/{id}/download"
         | "public-domains/{host}/renewal"
         | "public-domains/{host}/renewal/run"

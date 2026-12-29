@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import { formatDateTime } from '../../display/date-time'
+import { bindingProblem, useBindingVerification } from './useBindingVerification'
 import {
   getPublicCertificates, removePublicCertificates, replaceCertificateBinding,
   type PublicCertificate, type PublicCertificateDeleteResult,
@@ -23,6 +24,9 @@ const action = shallowRef<{ source: PublicCertificate; host: string; replace: bo
 const replacement = ref<string>()
 const actionError = ref('')
 const catalogue = computed(() => new Map(rows.value.map(row => [row.id, row] as const)))
+const { check, issue, hint } = useBindingVerification(() => action.value?.host ?? '',
+  () => action.value?.replace && replacement.value ? catalogue.value.get(replacement.value) : undefined)
+watch(replacement, () => { actionError.value = '' })
 
 // 按选择时的证书分组。并发删除后仍能显示原名称，服务端内部标识只用于匹配。
 const groups = computed(() => remaining.value.map(original => {
@@ -54,8 +58,7 @@ const ready = computed(() => verified.value && !busy.value && !action.value && !
   && !domainCount.value && !groups.value.some(group => !group.missing && group.reasons.length))
 
 function eligible(row: PublicCertificate) {
-  return !selected.has(row.id) && row.owner === action.value?.source.owner && row.enabled && row.downloadable
-    && !!row.fingerprint && !!row.expires_at && row.expires_at * 1000 > Date.now()
+  return !selected.has(row.id) && row.owner === action.value?.source.owner && !bindingProblem(row)
 }
 const choices = computed(() => rows.value.filter(eligible).map(row => ({
   label: row.name + '（到期时间 ' + formatDateTime(row.expires_at) + '）', value: row.id,
@@ -110,6 +113,11 @@ async function changeBinding() {
   actionError.value = ''
   notice.value = ''
   try {
+    if (replace && !await check()) {
+      busy.value = undefined
+      return
+    }
+    if (scope.signal.aborted || current !== action.value || (replace && next !== replacement.value)) return
     const result = await replaceCertificateBinding(host, source.id, next, scope.signal)
     if (scope.signal.aborted) return
     if (!result.changed || result.host !== host || result.certificate_id !== next) {
@@ -117,8 +125,8 @@ async function changeBinding() {
     }
   } catch (reason) {
     if (scope.signal.aborted) return
-    if (reason instanceof ApiError && reason.status === 400 && replace) {
-      actionError.value = '所选证书未覆盖该域名或证书材料无效，请选择其他证书。'
+    if (reason instanceof ApiError && [400, 403, 422, 429].includes(reason.status) && replace) {
+      actionError.value = reason.message || '证书校验失败，请重新选择或稍后重试。'
       busy.value = undefined
       return
     }
@@ -220,7 +228,8 @@ void refresh()
       <template v-if="action.replace">
         <a-select v-model:value="replacement" aria-label="替换证书" placeholder="选择同账号下的有效证书"
           :options="choices" show-search option-filter-prop="label" :disabled="!!busy || !choices.length" />
-        <p v-if="choices.length">服务端将校验证书能否覆盖此域名。校验通过后立即更换。</p>
+        <p v-if="replacement" role="status" :class="{ problem: issue }">{{ hint }}</p>
+        <p v-else-if="choices.length">选择后会核对实际证书是否覆盖此域名。点击确认更换后生效。</p>
         <p v-else>该账号暂无其他可用证书。请先签发或上传覆盖此域名的有效证书，允许关联后再试。</p>
       </template>
       <a-alert v-else type="warning" show-icon message="解绑会停用该证书为此域名部署的副本，可能导致 HTTPS 访问中断。"

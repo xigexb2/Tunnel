@@ -45,18 +45,21 @@ Use `GET /api/v1/public-routes/ports` for the account's available shared ports a
 
 ## Business certificates and renewal
 
-Administrators can manage standalone SSL certificates and renewal policies for registered domains. All paths below use the `/api/v1` prefix.
+Administrators can manage standalone SSL certificates and renewal policies for registered domains. Find **Global Issuance Settings** and **Domain renewal and history** under **Resources → SSL Certificates**. The certificate field in **Domain Management** only selects an optional association. All paths below use the `/api/v1` prefix.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /public-certificates` | Each entry in `items` includes [certificate status](acme.md#certificate-status-and-renewal-time) in `status`. The expiration time `expires_at` and scheduled renewal time `renewal_at` are Unix timestamps in seconds, or `null` when unavailable. |
+| `POST /public-certificates` | Create a certificate with `name`, `owner`, `source`, and `enabled`. Choose `manual` for uploads or `acme` for automatic issuance. |
+| `PUT /public-certificates/{id}` | Send `name`, `enabled`, the original `source`, and the current `revision`. The owner and type are fixed. Disabling blocks new associations while existing domains continue to use the certificate. |
+| `PUT /public-certificates/{id}/material` | For `manual` only. Send the [full PEM chain](examples.md#upload-and-download) as `certificate_pem`, the matching unencrypted PEM key as `private_key_pem`, and the current `revision`. Returns `id`, `fingerprint`, and expiration time `expires_at`. |
 | `POST /public-certificates/{id}/verify-domains` | Submit 1–100 names in `{"domains":["app.example.com","www.example.com"]}`. The response contains the current certificate’s `fingerprint` and an `items` array with a `domain` and two booleans, `matched` and `exact`, for each entry. |
 | `POST /public-certificates/{id}/download` | Submit the listed `fingerprint` and the current account’s `password` or two-factor `code` through the encrypted credential challenge. Returns an [`application/gzip` certificate archive](examples.md#upload-and-download). |
-| `GET /public-certificates/{id}/issuance` | Administrators can read settings and job status. The selected credential ID is in `config.credential_id`. |
+| `GET /public-certificates/{id}/issuance` | Administrators can read issuance settings and job status for an `acme` certificate. The selected credential ID is in `config.credential_id`. |
 | `GET /public-certificates/{id}/issuance/credentials` | List DNS-01 credentials available to the certificate owner. |
 | `PUT /public-certificates/{id}/issuance` | Submit ordered `domains` (1–100 names, primary first), `provider`, `enabled`, `email`, `renew_before_days` and `revision` (initially 0). For DNS-01 include `dns_provider` and `credential_id`. Saving places no order. |
 | `POST /public-certificates/{id}/issuance/run` | Submit only the saved `revision` to start issuance and subsequent automatic renewal. |
-| `PUT /public-domains/{host}/certificate` | Submit the [complete PEM chain](examples.md#upload-and-download) as `certificate_pem` and matching unencrypted key as `private_key_pem`. Public endpoints accept ECDSA P-256, P-384, or RSA only. |
+| `PUT /public-domains/{host}/certificate-binding` | Send `expected_certificate_id` for the previous association and `certificate_id` for the replacement. Set `certificate_id` to `null` to unbind. |
 | `GET /public-domains/{host}/renewal` | Read issuer availability (`available`) and the domain’s `policy`. The selected credential ID is in `policy.credential_id`. |
 | `GET /public-domains/{host}/renewal/credentials` | List DNS-01 credentials available to the domain owner. |
 | `GET /public-domains/{host}/renewal/logs` | Requires renewal policy read access. The `items` include Unix timestamps in seconds, actual issuer, provider, domain count, algorithm, stage, issuance and [cleanup results](acme.md#issuance-logs-and-txt-cleanup), reason, and next attempt. Logs omit raw ACME responses, credentials, commands, and challenge tokens. |
@@ -66,6 +69,8 @@ Administrators can manage standalone SSL certificates and renewal policies for r
 | `GET /public-domains/{host}/certificate/history` | List up to 5 historical entries, newest first, excluding the current certificate. |
 | `POST /public-domain-certificates/fullchain` | Submit `host` and the certificate `fingerprint` to download `fullchain.pem`. |
 | `POST /public-domain-certificates/private-key` | Use the encrypted challenge flow to submit `host`, `fingerprint`, and the administrator’s current `password` or two-factor `code`. The download is `privkey.key`. |
+
+A domain can remain unbound. When binding or replacing a certificate, the server checks that the current certificate is valid, belongs to the same account, and covers the domain. Uploaded replacements and newly issued certificates must cover every associated domain. Labels and pending order names do not establish coverage.
 
 For standalone SSL certificate downloads, first check that `downloadable` is `true` and `fingerprint` is present. If the certificate changes, the download returns 409. Refresh the list and confirm the new fingerprint.
 

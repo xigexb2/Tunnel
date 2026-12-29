@@ -237,7 +237,7 @@ function remove() {
           <div><dt>下次尝试</dt><dd>{{ exhausted ? '等待手动重试' : dateTime(policy.next_attempt_at) }}</dd></div>
           <div><dt>联系邮箱</dt><dd>{{ policy.email }}</dd></div>
         </dl>
-        <p v-else class="compact-empty">尚未配置自动签发。{{ host.startsWith('*.') ? '通配域名需通过 DNS-01 验证。' : '可通过 DNS-01 或 HTTP-01 验证域名所有权。' }}</p>
+        <p v-else class="compact-empty">该域名没有独立续签任务。需要签发时，请新建自动签发类型的 SSL 证书。</p>
         <a-alert v-if="legacyDns" type="warning" show-icon message="旧配置尚未关联 DNS 凭据。请在续签配置中选择凭据并保存。" />
         <a-alert v-if="policy?.last_error" type="warning" show-icon
           :description="exhausted ? '本轮签发已停止。排查原因后，可由管理员手动重试，开始新一轮签发。' : undefined"
@@ -248,8 +248,8 @@ function remove() {
         </span>
         <div class="renewal-actions">
           <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
-          <a-button v-if="canManage" :type="policy ? 'default' : 'primary'" :disabled="writing || loading" @click="edit">
-            {{ policy ? '编辑续签配置' : '配置签发' }}
+          <a-button v-if="canManage && policy" :disabled="writing || loading" @click="edit">
+            编辑续签配置
           </a-button>
           <a-button v-if="canManage && view.available && policy?.enabled" type="primary"
             :disabled="loading || writing || legacyDns || !!cooldownEnd || policy.status === 'running' || policy.status === 'scheduled'" @click="run">

@@ -69,9 +69,16 @@ export const getPublicCertificates = (signal?: AbortSignal) =>
 export const savePublicCertificate = (input: PublicCertificateWrite, signal?: AbortSignal) =>
   api<PublicCertificate>(path, 'POST', input, signal)
 
-// 更新接口不接收证书归属，显式列出允许写入的字段。
+export const uploadCertificateMaterial = (
+  id: string, revision: number, certificate_pem: string, private_key_pem: string, signal: AbortSignal,
+) => api<{ id: string; fingerprint: string; expires_at: number }>(
+  `${path}/${encodeURIComponent(id)}/material`, 'PUT', { certificate_pem, private_key_pem, revision }, signal,
+)
+
+// 类型与修订号都取自原始证书，服务端校验一致性，表单只能修改名称和启用状态。
 export const updatePublicCertificate = (
-  id: string, { name, source, enabled }: Omit<PublicCertificateWrite, 'owner'>, revision: number, signal?: AbortSignal,
+  { id, source, revision }: Pick<PublicCertificate, 'id' | 'source' | 'revision'>,
+  { name, enabled }: Pick<PublicCertificateWrite, 'name' | 'enabled'>, signal?: AbortSignal,
 ) => api<PublicCertificate>(`${path}/${encodeURIComponent(id)}`, 'PUT', { name, source, enabled, revision }, signal)
 
 export const removePublicCertificates = (revisions: Record<string, number>, signal?: AbortSignal) =>

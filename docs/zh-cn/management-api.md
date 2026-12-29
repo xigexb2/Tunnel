@@ -45,18 +45,21 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 ## 业务证书与续签
 
-管理员可管理独立 SSL证书和已登记域名的续签策略。以下接口使用 `/api/v1` 前缀。
+管理员可管理独立 SSL证书和已登记域名的续签策略。管理台的「全局签发设置」和「域名续签与历史」均位于「资源 → SSL证书」。「域名管理」的证书设置只用于选择关联证书。以下接口使用 `/api/v1` 前缀。
 
 | 方法和路径 | 用途 |
 | --- | --- |
 | `GET /public-certificates` | `items` 列出 SSL证书。`status` 为[证书状态](acme.md#证书状态与续签时间)，`expires_at` 和 `renewal_at` 分别为到期时间和计划续签时间，均为 Unix 秒，无对应时间时为 `null`。 |
+| `POST /public-certificates` | 创建时提交 `name`、`owner`、`source` 和 `enabled`。证书类型 `source` 仅可选 `manual`（手动上传）或 `acme`（自动签发）。 |
+| `PUT /public-certificates/{id}` | 提交 `name`、`enabled`、原 `source` 和当前 `revision`。使用账号与类型不可更改。禁用后禁止新关联，已有域名继续使用。 |
+| `PUT /public-certificates/{id}/material` | 仅供 `manual` 类型。提交[完整 PEM 证书链](examples.md#上传和下载) `certificate_pem`、匹配的未加密 PEM 私钥 `private_key_pem` 和当前 `revision`。返回 `id`、`fingerprint` 和到期时间 `expires_at`。 |
 | `POST /public-certificates/{id}/verify-domains` | 提交 `{"domains":["app.example.com","www.example.com"]}`，一次校验 1–100 个域名。返回当前证书的 `fingerprint` 和 `items`，每项含 `domain` 以及布尔值 `matched` 和 `exact`。 |
 | `POST /public-certificates/{id}/download` | 在加密凭据挑战中提交列表中的 `fingerprint` 和当前账号的 `password` 或双因素 `code`，返回 [`application/gzip` 证书包](examples.md#上传和下载)。 |
-| `GET /public-certificates/{id}/issuance` | 管理员读取独立签发配置和任务状态，`config.credential_id` 为所选凭据编号。 |
+| `GET /public-certificates/{id}/issuance` | 管理员读取 `acme` 类型的签发配置和任务状态，`config.credential_id` 为所选凭据编号。 |
 | `GET /public-certificates/{id}/issuance/credentials` | 列出证书所属账号下可用于 DNS-01 的凭据。 |
 | `PUT /public-certificates/{id}/issuance` | 提交有序的 `domains`（1 到 100 项，主域名在首位）、`provider`、`enabled`、`email`、`renew_before_days`、`revision`，DNS-01 另填 `dns_provider` 和 `credential_id`。初始版本填 0。保存不会下单。 |
 | `POST /public-certificates/{id}/issuance/run` | 管理员仅提交已保存的 `revision`，启动签发和后续自动续签。 |
-| `PUT /public-domains/{host}/certificate` | `certificate_pem` 提交[完整 PEM 证书链](examples.md#上传和下载)，`private_key_pem` 提交匹配的未加密私钥。公网业务仅支持 ECDSA P-256、P-384 或 RSA。 |
+| `PUT /public-domains/{host}/certificate-binding` | 用 `expected_certificate_id` 指定预期的原关联，`certificate_id` 指定新证书，传 `null` 解除关联。 |
 | `GET /public-domains/{host}/renewal` | 读取签发组件可用性 `available` 和域名策略 `policy`，`policy.credential_id` 为所选凭据编号。 |
 | `GET /public-domains/{host}/renewal/credentials` | 列出域名所属账号下可用于 DNS-01 的凭据。 |
 | `GET /public-domains/{host}/renewal/logs` | 按续签策略的读取权限返回 `items`。包括 Unix 秒时间、实际机构、验证方式、域名数、算法、阶段、签发和[清理结果](acme.md#签发日志和-txt-清理)、原因及下次尝试时间。日志不含原始 ACME 响应、凭据、命令行或挑战令牌。 |
@@ -66,6 +69,8 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 | `GET /public-domains/{host}/certificate/history` | 按新到旧列出最多 5 份历史记录，不含当前证书。 |
 | `POST /public-domain-certificates/fullchain` | 提交 `host` 和证书 `fingerprint`，下载 `fullchain.pem`。 |
 | `POST /public-domain-certificates/private-key` | 使用挑战加密提交 `host`、`fingerprint` 和当前管理员的 `password` 或双因素 `code`，下载 `privkey.key`。 |
+
+域名可暂不关联证书。选择或更换证书时，服务端校验同一账号下当前有效的实际证书是否覆盖域名。手动替换证书或发布新签发结果时，证书须覆盖全部已关联域名。证书名称和待签发清单不参与匹配。
 
 下载独立 SSL证书前确认 `downloadable` 为 `true` 且有 `fingerprint`。下载期间证书发生变化时返回 409，请刷新列表并重新核对指纹。
 

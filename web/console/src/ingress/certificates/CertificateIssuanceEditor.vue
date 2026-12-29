@@ -284,7 +284,7 @@ void load()
               :disabled="disabled || waiting" />
             <a-alert v-else-if="draft.provider === 'http01'" type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。"
               :description="saved?.provider === 'dns01' ? '保存后此证书将不再使用 DNS 凭据。' : undefined" />
-            <p class="hint">首次配置或修改域名、验证方式、凭据、邮箱后，请保存并执行签发。仅调整续签天数时，保存即可。</p>
+            <p class="hint">首次配置或修改域名、验证方式、凭据、邮箱后，请先保存，再点击「立即签发」。仅调整续签天数时，保存即可。</p>
           </a-form>
         </a-tab-pane>
         <a-tab-pane key="domains" :tab="'签发域名 (' + draft.domains.length + ')'" force-render :disabled="writing && tab !== 'domains'">
@@ -303,14 +303,14 @@ void load()
       <a-button html-type="button" :disabled="writing" @click="requestClose">取消</a-button>
       <a-button type="primary" html-type="submit" :form="formId" :loading="saving"
         :disabled="disabled || waiting || reconciling || staleDraft || (!!saved && !dirty)">保存</a-button>
-      <a-button html-type="button" :disabled="!canRun" @click="confirming = true">执行签发</a-button>
+      <a-button html-type="button" :disabled="!canRun" @click="confirming = true">立即签发</a-button>
     </template>
   </BusinessDrawer>
-  <a-modal v-if="saved" v-model:open="confirming" title="确认执行签发？" centered
+  <a-modal v-if="saved" v-model:open="confirming" title="确认立即签发？" centered
     ok-text="确认签发" cancel-text="取消" :confirm-loading="submitting" :closable="!submitting" :keyboard="!submitting"
     :cancel-button-props="{ disabled: submitting }" @ok="run">
     <p class="summary">主域名为 <strong>{{ saved.domains[0] }}</strong>，共 {{ saved.domains.length }} 个域名。</p>
-    <p v-if="certificate.source === 'manual'">签发成功后将替换当前手动证书，已关联的域名将使用新证书。</p>
+    <p v-if="certificate.fingerprint">签发成功后将替换当前证书，已关联的域名将使用新证书。</p>
     <p>确认后将使用已保存的 {{ saved.provider === 'http01' ? 'HTTP-01' : 'DNS-01' }} 配置提交签发任务，并开启后续自动续签。</p>
   </a-modal>
 </template>

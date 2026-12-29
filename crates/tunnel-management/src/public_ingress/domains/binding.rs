@@ -15,14 +15,16 @@ pub(in crate::public_ingress) async fn prepare_binding(
     let Some(id) = id else {
         return Ok(None);
     };
-    let Some((expected, scope, material)) = state
+    // 仅未选择证书时允许跳过校验。签发清单和证书名称都不能证明当前证书已覆盖域名。
+    let (expected, scope, material) = state
         .db
         .public_certificate_material(id, owner)
         .await
         .map_err(failure)?
-    else {
-        return Ok(None);
-    };
+        .ok_or(ApiError(
+            StatusCode::BAD_REQUEST,
+            "所选SSL证书暂无可用材料，请先签发、更换证书或清空关联",
+        ))?;
     let cipher = Arc::clone(state.domain_key_cipher.as_ref().ok_or(ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
         "服务端未启用证书私钥保护",
@@ -42,7 +44,7 @@ pub(in crate::public_ingress) async fn prepare_binding(
                 .map_err(|_| {
                     ApiError(
                         StatusCode::BAD_REQUEST,
-                        "所选证书未覆盖该域名或证书材料无效",
+                        "所选SSL证书未覆盖该域名或证书无效，请更换证书或清空关联",
                     )
                 })?;
         if fingerprint != expected {

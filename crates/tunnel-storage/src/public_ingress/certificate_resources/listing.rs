@@ -50,7 +50,7 @@ impl Database {
                     c.uploaded_at,c.algorithm,c.revision,c.issuance_enabled,d.host,s.state_value,
                     m.state_key AS material_key,p.fingerprint AS domain_fingerprint
              FROM public_certificates c
-             LEFT JOIN runtime_state s ON s.namespace=? AND s.state_key={key}
+             LEFT JOIN runtime_state s ON c.source='acme' AND s.namespace=? AND s.state_key={key}
              LEFT JOIN runtime_state m ON m.namespace=? AND m.state_key={key}
              LEFT JOIN public_certificate_domains d ON d.certificate_id=c.id AND d.owner=c.owner
              LEFT JOIN public_domain_certificates p ON p.host=d.host AND p.owner=d.owner

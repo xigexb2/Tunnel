@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, type Account } from '../../api'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import AcmeSettingsDialog from '../domains/AcmeSettingsDialog.vue'
+import CertificateUpload from './CertificateUpload.vue'
 import CertificateResourceEditor from './CertificateResourceEditor.vue'
 import CertificateResourceList from './CertificateResourceList.vue'
 import CertificateIssuanceEditor from './CertificateIssuanceEditor.vue'
@@ -23,9 +25,19 @@ const certificateEditorOpen = ref(false)
 const certificateEditor = ref<PublicCertificate>()
 const issuanceSaving = ref(false)
 const issuanceEditor = ref<PublicCertificate>()
+const uploading = ref<PublicCertificate>()
+const settingsOpen = ref(false)
 let reading: AbortController | undefined
+let writing: AbortController | undefined
 
-watch(() => props.account.username, () => {
+watch([() => props.account.username, canManage], () => {
+  writing?.abort()
+  writing = undefined
+  settingsOpen.value = false
+  uploading.value = undefined
+  issuanceEditor.value = undefined
+  issuanceSaving.value = false
+  closeCertificate()
   deleting.value = undefined
   certificates.value = []
   void loadCertificates()
@@ -52,10 +64,11 @@ document.addEventListener('visibilitychange', refreshVisible)
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshVisible)
   reading?.abort()
+  writing?.abort()
 })
 
 async function loadCertificates(background = false) {
-  if (deleting.value) return
+  if (deleting.value || writing) return
   reading?.abort()
   const current = new AbortController()
   reading = current
@@ -96,26 +109,37 @@ function closeCertificate() {
 }
 
 async function saveCertificate(input: PublicCertificateWrite) {
-  if (certificateBusy.value || !canManage.value) return
+  if (certificateBusy.value || !canManage.value || writing) return
   reading?.abort()
+  const current = new AbortController()
+  writing = current
   certificateBusy.value = true
   certificateFormError.value = ''
   const editing = certificateEditor.value
   try {
     const result = editing
-      ? await updatePublicCertificate(editing.id, input, editing.revision)
-      : await savePublicCertificate(input)
+      ? await updatePublicCertificate(editing, input, current.signal)
+      : await savePublicCertificate(input, current.signal)
+    if (current.signal.aborted) return
     certificates.value = editing
       ? certificates.value.map(item => item.id === result.id ? result : item)
       : [...certificates.value, result]
     closeCertificate()
+    if (!editing) {
+      if (result.source === 'manual') uploading.value = result
+      else if (result.source === 'acme') issuanceEditor.value = result
+    }
     message.success(editing ? 'SSL证书已更新' : 'SSL证书已创建')
   } catch (reason) {
+    if (current.signal.aborted) return
     certificateFormError.value = reason instanceof ApiError && reason.status === 409
       ? editing ? 'SSL证书已发生变化，请关闭编辑窗口，刷新列表后重新编辑。' : reason.message || '请检查证书名称和使用账号。'
       : reason instanceof Error ? reason.message : '保存SSL证书失败'
   } finally {
-    certificateBusy.value = false
+    if (writing === current) {
+      writing = undefined
+      certificateBusy.value = false
+    }
   }
 }
 
@@ -139,7 +163,11 @@ function closeRemoval() {
     <a-alert v-if="loadError" type="error" show-icon :message="loadError" />
     <CertificateResourceList :key="account.username" :certificates="certificates" :busy="certificateBusy" :can-manage="canManage"
       @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
+      @settings="settingsOpen = true" @upload="uploading = $event"
       @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditor = $event" @remove="removeCertificates" />
+    <AcmeSettingsDialog v-if="canManage && settingsOpen" @close="settingsOpen = false" />
+    <CertificateUpload v-if="canManage && uploading?.source === 'manual'" :key="uploading.id" :certificate="uploading"
+      @close="uploading = undefined" @uploaded="uploading = undefined; loadCertificates()" @refresh="loadCertificates()" />
     <CertificateDeleteDialog v-if="canManage && deleting" :targets="deleting" :certificates="certificates"
       @sync="certificates = $event" @close="closeRemoval" />
     <BusinessDrawer v-if="canManage && certificateEditorOpen" :title="certificateEditor ? '编辑SSL证书' : '新建SSL证书'" :width="560"
@@ -148,7 +176,7 @@ function closeRemoval() {
       <CertificateResourceEditor :certificate="certificateEditor" :accounts="accounts" :account="account"
         :busy="certificateBusy" @save="saveCertificate" @cancel="closeCertificate" />
     </BusinessDrawer>
-    <CertificateIssuanceEditor v-if="canManage && issuanceEditor" :key="issuanceEditor.id"
+    <CertificateIssuanceEditor v-if="canManage && issuanceEditor?.source === 'acme'" :key="issuanceEditor.id"
       :certificate="issuanceEditor" :busy="certificateBusy" @saving="issuanceSaving = $event"
       @close="closeIssuance" @refresh="loadCertificates(true)" />
   </section>

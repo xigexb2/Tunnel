@@ -30,6 +30,7 @@ pub struct CertificateIssuance {
 }
 
 pub(super) struct LockedConfig {
+    pub source: String,
     pub revision: i64,
     pub resource_revision: i64,
     pub uploaded_at: Option<i64>,
@@ -74,7 +75,7 @@ impl Database {
                     c.issuance_sealed_credentials,
                     c.issuance_revision,c.expires_at,s.state_value
              FROM public_certificates c LEFT JOIN runtime_state s ON s.namespace=? AND s.state_key=?
-             WHERE c.id=? AND c.owner=? AND c.issuance_provider IS NOT NULL",
+             WHERE c.id=? AND c.owner=? AND c.source='acme' AND c.issuance_provider IS NOT NULL",
         );
         native_read!(self, pool, {
             let Some(row) = sqlx::query(sqlx::AssertSqlSafe(&*sql))
@@ -140,7 +141,7 @@ impl Database {
             " FOR UPDATE"
         };
         let query = format!(
-            "SELECT revision,uploaded_at,expires_at,issuance_revision,issuance_enabled,issuance_provider,issuance_email,
+            "SELECT source,revision,uploaded_at,expires_at,issuance_revision,issuance_enabled,issuance_provider,issuance_email,
                     issuance_dns_provider,issuance_sealed_credentials
              FROM public_certificates WHERE id=? AND owner=?{lock}",
         );
@@ -155,6 +156,7 @@ impl Database {
                 return Ok(None);
             };
             Ok(Some(LockedConfig {
+                source: row.try_get_unchecked("source")?,
                 revision: row.try_get("issuance_revision")?,
                 resource_revision: row.try_get("revision")?,
                 uploaded_at: row.try_get("uploaded_at")?,
@@ -220,7 +222,8 @@ impl Database {
         let Some(config) = self.lock_certificate_config(&mut tx, id, owner).await? else {
             return Ok(false);
         };
-        if config.revision != expected_revision
+        if config.source != "acme"
+            || config.revision != expected_revision
             || !self
                 .certificate_names_allowed(&mut tx, owner, &domains)
                 .await?
@@ -274,7 +277,7 @@ impl Database {
         let sql = self.sql(
             "UPDATE public_certificates SET issuance_provider=?,issuance_enabled=?,issuance_email=?,
              issuance_dns_provider=?,issuance_sealed_credentials=?,issuance_revision=issuance_revision+1
-             WHERE id=? AND owner=? AND issuance_revision=?",
+             WHERE id=? AND owner=? AND source='acme' AND issuance_revision=?",
         );
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))

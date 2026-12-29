@@ -33,7 +33,7 @@ impl Database {
         let Some(config) = self.lock_certificate_config(&mut tx, id, owner).await? else {
             return Ok(false);
         };
-        if !config.enabled || config.revision != revision {
+        if config.source != "acme" || !config.enabled || config.revision != revision {
             return Ok(false);
         }
         let mut schedule = self.certificate_schedule(&mut tx, id).await?;
@@ -79,7 +79,8 @@ impl Database {
                 schedule.failures = schedule.failures.saturating_add(1);
                 schedule.last_error = Some(DomainAcmeFailure::Timeout.as_str().into());
             }
-            let allowed = config.enabled
+            let allowed = config.source == "acme"
+                && config.enabled
                 && self
                     .certificate_names_allowed(&mut tx, &owner, &schedule.domains)
                     .await?;
@@ -141,6 +142,7 @@ impl Database {
         if let Some(config) = self
             .lock_certificate_config(&mut tx, id, &job.owner)
             .await?
+            && config.source == "acme"
             && config.revision == job.revision
             && let Some(mut schedule) = self.claimed_schedule(&mut tx, job, now).await?
         {
@@ -169,7 +171,7 @@ impl Database {
         let Some(config) = self.lock_certificate_config(&mut tx, id, owner).await? else {
             return Ok(false);
         };
-        if config.revision != job.revision || !config.enabled {
+        if config.source != "acme" || config.revision != job.revision || !config.enabled {
             return Ok(false);
         }
         let Some(mut schedule) = self.claimed_schedule(&mut tx, job, now).await? else {
@@ -188,7 +190,7 @@ impl Database {
         match outcome {
             Ok(material) => {
                 let published = self
-                    .publish_certificate_acme_material(&mut tx, job, material)
+                    .publish_certificate_material(&mut tx, id, owner, &config, material)
                     .await;
                 if !matches!(published, Ok(true)) {
                     drop(tx);

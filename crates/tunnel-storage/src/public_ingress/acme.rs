@@ -220,6 +220,13 @@ const POLICY_COLUMNS: &str = "sealed_credentials,enabled,provider,email,renew_be
 const DUE: &str = "enabled=1 AND next_attempt_at<=? AND next_attempt_at<9223372036854775807
     AND (running_until IS NULL OR running_until<=?)";
 
+// 独立证书的域名只接受该资源统一发布。整组任一成员已绑定时，域名策略不得抢占签发。
+const UNBOUND_GROUP: &str = "NOT EXISTS (
+    SELECT 1 FROM public_domain_acme_members m JOIN public_certificate_domains b
+      ON b.host=m.host AND b.owner=m.owner
+    WHERE m.policy_host=public_domain_acme_policies.host AND m.owner=public_domain_acme_policies.owner
+)";
+
 struct DomainAcmeScope {
     host: String,
     owner: String,

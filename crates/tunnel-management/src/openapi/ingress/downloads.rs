@@ -46,6 +46,29 @@ pub(super) fn register(document: &mut Value) {
     );
     paths["/public-domain-certificates/fullchain"] = json!({"post":chain});
     paths["/public-domain-certificates/private-key"] = json!({"post":key});
+    let mut upload = Access::AdminWrite.operation(
+        "uploadPublicCertificateMaterial",
+        "上传手动类型的SSL证书，替换时须覆盖全部已绑定域名",
+        &[parameter("id", "path", true, json!({"type":"string"}))],
+        Some(object(
+            &["certificate_pem", "private_key_pem", "revision"],
+            json!({
+                "certificate_pem":{"type":"string","maxLength":49152},
+                "private_key_pem":{"type":"string","maxLength":16384,"writeOnly":true},
+                "revision":{"type":"integer","format":"int64","minimum":1}
+            }),
+        )),
+        object(
+            &["id", "fingerprint", "expires_at"],
+            json!({
+                "id":{"type":"string"},"fingerprint":{"type":"string"},
+                "expires_at":{"type":"integer","format":"int64"}
+            }),
+        ),
+    );
+    upload["responses"]["400"] = error("证书类型、材料或域名覆盖范围无效");
+    upload["responses"]["409"] = error("证书版本或域名关联已变化");
+    paths["/public-certificates/{id}/material"] = json!({"put":upload});
     let mut archive = Access::AdminWrite.operation(
         "downloadPublicCertificateArchive",
         "二次验证后按主域名下载SSL证书完整链、叶证书和私钥",

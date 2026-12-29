@@ -1,6 +1,6 @@
 //! 独立证书材料按资源封存，发布时只替换同一账号明确绑定的域名材料。
 
-use super::CertificateAcmeJob;
+use super::issuance::LockedConfig;
 use crate::{
     Database, DomainCertificate, DomainCertificateMaterial, NativeTransaction,
     repository::{native_read, native_transaction},
@@ -11,7 +11,7 @@ use sqlx::Row;
 
 pub(super) const MATERIAL: &str = "public_certificate_material";
 
-/// 签发器已经校验整张订单和各绑定域名，私钥分别按资源和域名密封。
+/// 签发或上传时已校验证书和各绑定域名，私钥分别按资源和域名密封。
 pub struct CertificateAcmeMaterial {
     pub certificate: DomainCertificate,
     pub material: DomainCertificateMaterial,
@@ -27,19 +27,89 @@ struct StoredMaterial {
 }
 
 impl Database {
+    /// 手动上传允许首次写入未绑定域名的资源，不改变绑定集合或独立签发配置。
+    /// 资源已变更、签发任务占用或域名集合不一致时返回 false，整笔事务回滚。
+    pub async fn upload_public_certificate_material(
+        &self,
+        id: &str,
+        owner: &str,
+        revision: i64,
+        material: &CertificateAcmeMaterial,
+    ) -> Result<bool> {
+        let mut tx = self.begin_native_write().await?;
+        let Some(config) = self.lock_certificate_config(&mut tx, id, owner).await? else {
+            return Ok(false);
+        };
+        if config.source != "manual"
+            || config.resource_revision != revision
+            || matches!(
+                self.certificate_schedule(&mut tx, id)
+                    .await?
+                    .status(tunnel_pki::now()),
+                "running" | "scheduled"
+            )
+        {
+            return Ok(false);
+        }
+        if !self
+            .publish_certificate_material(&mut tx, id, owner, &config, material)
+            .await?
+        {
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// 调用方已锁定账号和资源，绑定集合或资源版本发生变化时整笔事务回滚。
-    pub(super) async fn publish_certificate_acme_material(
+    pub(super) async fn publish_certificate_material(
         &self,
         tx: &mut NativeTransaction,
-        job: &CertificateAcmeJob,
+        id: &str,
+        owner: &str,
+        config: &LockedConfig,
         material: &CertificateAcmeMaterial,
     ) -> Result<bool> {
         let summary = &material.certificate;
-        let owner = &job.owner;
-        let id = &job.certificate_id;
+        let update = self.sql(
+            "UPDATE public_certificates SET fingerprint=?,expires_at=?,uploaded_at=?,
+             algorithm=?,status='valid',revision=revision+1
+             WHERE id=? AND owner=? AND source=? AND revision=? AND issuance_revision=?",
+        );
+        let updated = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*update))
+                .bind(&summary.fingerprint)
+                .bind(summary.expires_at)
+                .bind(summary.uploaded_at)
+                .bind(&material.algorithm)
+                .bind(id)
+                .bind(owner)
+                .bind(&config.source)
+                .bind(config.resource_revision)
+                .bind(config.revision)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        if updated != 1 {
+            return Ok(false);
+        }
+        self.publish_certificate_copies(tx, id, owner, material)
+            .await
+    }
+
+    /// 在资源锁内复核全部绑定，保留旧域名证书历史并同步独立材料和在线副本。
+    async fn publish_certificate_copies(
+        &self,
+        tx: &mut NativeTransaction,
+        id: &str,
+        owner: &str,
+        material: &CertificateAcmeMaterial,
+    ) -> Result<bool> {
+        let summary = &material.certificate;
         ensure!(
-            summary.resource_id == *id && summary.expires_at > tunnel_pki::now(),
-            "签发资源或有效期无效"
+            summary.resource_id == id && summary.expires_at > tunnel_pki::now(),
+            "证书资源或有效期无效"
         );
         let query = self.sql(
             "SELECT host FROM public_certificate_domains
@@ -77,28 +147,6 @@ impl Database {
                 return Ok(false);
             }
             self.record_deployment(tx, id, host, owner, member).await?;
-        }
-        let update = self.sql(
-            "UPDATE public_certificates SET source='acme',fingerprint=?,expires_at=?,uploaded_at=?,
-             algorithm=?,status='valid',revision=revision+1
-             WHERE id=? AND owner=? AND revision=? AND issuance_revision=?",
-        );
-        let updated = native_transaction!(tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*update))
-                .bind(&summary.fingerprint)
-                .bind(summary.expires_at)
-                .bind(summary.uploaded_at)
-                .bind(&material.algorithm)
-                .bind(id)
-                .bind(owner)
-                .bind(job.resource_revision)
-                .bind(job.revision)
-                .execute(connection)
-                .await?
-                .rows_affected()
-        });
-        if updated != 1 {
-            return Ok(false);
         }
         self.store_public_certificate_material(tx, id, &summary.fingerprint, &material.material)
             .await?;
@@ -236,7 +284,7 @@ impl Database {
         let sql = self.sql(
             "UPDATE public_certificates SET fingerprint=?,expires_at=?,uploaded_at=?,
              status='valid',revision=revision+1
-             WHERE owner=? AND id=(SELECT certificate_id FROM public_certificate_domains
+             WHERE source='manual' AND owner=? AND id=(SELECT certificate_id FROM public_certificate_domains
              WHERE host=? AND owner=?)",
         );
         native_transaction!(tx, connection, {

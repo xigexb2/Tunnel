@@ -49,6 +49,10 @@ impl Database {
         expected: Option<&str>,
         material: Option<&(DomainCertificate, DomainCertificateMaterial)>,
     ) -> Result<bool> {
+        // 选中证书后必须有按目标域名校验过的材料，不能用两个空指纹建立关联。
+        let Some((summary, sealed)) = material else {
+            return Ok(false);
+        };
         let current_sql = self
             .sql("SELECT certificate_id FROM public_certificate_domains WHERE host=? AND owner=?");
         let current = native_transaction!(tx, connection, {
@@ -86,12 +90,11 @@ impl Database {
             return Ok(false);
         };
         if (!existing && enabled == 0)
-            || fingerprint.as_ref() != material.map(|(summary, _)| &summary.fingerprint)
+            || fingerprint.as_ref() != Some(&summary.fingerprint)
+            || summary.resource_id != DomainCertificate::resource_id(host)
+            || summary.expires_at <= tunnel_pki::now()
         {
             return Ok(false);
-        }
-        if !existing && material.is_none() && current.is_some() {
-            self.retire_deployment(tx, host, owner).await?;
         }
         if !existing {
             let delete =
@@ -113,22 +116,18 @@ impl Database {
                     .await?;
             });
         }
-        if let Some((summary, sealed)) = material {
-            if summary.resource_id != DomainCertificate::resource_id(host)
-                || summary.expires_at <= tunnel_pki::now()
-                || !self
-                    .replace_domain_certificate(tx, host, owner, summary, sealed)
-                    .await?
-            {
-                return Ok(false);
-            }
-            self.record_deployment(tx, id, host, owner, sealed).await?;
+        if !self
+            .replace_domain_certificate(tx, host, owner, summary, sealed)
+            .await?
+        {
+            return Ok(false);
         }
+        self.record_deployment(tx, id, host, owner, sealed).await?;
         Ok(true)
     }
 
     /// 记录本次下发密文的摘要。另行上传或换证时，即使证书指纹相同，重新密封后也不会误判。
-    pub(super) async fn record_deployment(
+    pub(in crate::public_ingress) async fn record_deployment(
         &self,
         tx: &mut NativeTransaction,
         id: &str,

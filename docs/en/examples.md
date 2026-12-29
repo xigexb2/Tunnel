@@ -106,34 +106,39 @@ Save the file as `docker-compose.yml`. The client uses the image’s default sta
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, [configure a business certificate](#deploy-business-certificates) for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
+Register the domain under **Resources → Domain Management** (资源 → 域名管理). For WSS terminated by Tunnel, [configure a business certificate](#deploy-business-certificates) for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
 ## Deploy business certificates
 
-For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator registers the domain under **Resources → Domain Management** and opens **Manage Certificate**. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
+For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, create a certificate under **Resources → SSL Certificates**. Enter the name, choose the account, and select **Manual upload** or **Automatic issuance (ACME)**. The type is fixed at creation. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
+
+When adding or editing a domain under **Resources → Domain Management**, you may leave the certificate unassigned. Once upload or issuance succeeds, assign a valid certificate from the same account to each domain that needs HTTPS. On save, the server checks the actual certificate for domain coverage. If the association fails, [check name coverage](acme.md#verify-certificate-domains).
 
 ### Issue and renew
 
-1. Under **Automatic Issuance and Renewal**, select **Configure Issuance** and enter the ACME contact email. The domain inherits global settings by default, initially Let’s Encrypt with ECDSA P-256. For a domain override, see [ACME issuers and advanced options](acme.md). Choose the validation method for the domain.
+1. Save a new **Automatic issuance (ACME)** certificate or open **Issuance Settings** for an existing one. On the first tab, enable issuance, enter the ACME contact email, set the renewal lead time (2–60 days, default 10), and choose a validation method. Configure the [default issuer](acme.md#issuers) under **Resources → SSL Certificates → Global Issuance Settings**.
 
    | Method | Requirements |
    | --- | --- |
    | DNS-01 | Choose a credential from **Resources → DNS credentials** that can create and remove TXT records. Supports specific and wildcard names. |
    | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
 
-2. Set the renewal lead time to 2–60 days (default 10), enable the policy, and select **Save**. The server schedules issuance automatically for a missing or expired certificate. The built-in issuer executes HTTP-01 and DNS-01. To schedule a request manually, select **Issue now** or **Reissue now**. Check the issuance logs, then verify the new validity dates. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
-3. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
+2. On **Issuance domains**, enter 1–100 names in order, primary first. For an existing certificate, use **Coverage query** to check a single name without changing the list.
+3. Select **Save**, review the saved settings, then select **Issue now** and confirm. After issuance succeeds, check expiration and scheduled renewal times. The server schedules subsequent renewals automatically.
+4. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
+
+For existing per-domain policies, open **Resources → SSL Certificates → Domain renewal and history**. Choose a domain to view issuance logs, review [automatic retries](acme.md#automatic-retries), or edit the policy. Avoid duplicate orders for the same names.
 
 ### Upload and download
 
-For a manual upload, supply a complete PEM certificate chain (up to 48 KiB) and its matching unencrypted private key (up to 16 KiB) separately. Public business endpoints accept only [ECDSA P-256, P-384, or RSA](acme.md#key-sources-and-algorithms) site certificates. The SAN must cover the registered domain.
+Save a new **Manual upload** certificate or select **Upload certificate** on an existing manual certificate. Choose the full PEM chain (up to 48 KiB) and matching unencrypted PEM private key (up to 16 KiB) as separate files, then select **Save**. Public business endpoints accept only [ECDSA P-256, P-384, or RSA](acme.md#key-sources-and-algorithms) site certificates. The leaf certificate’s SAN must include a valid DNS name. Uploads are allowed before assigning domains.
 
 - **CA-issued certificates** must start with the site certificate, followed by its direct issuer and then the remaining intermediates in order. Use `fullchain.pem` when available. A CA-issued leaf alone is rejected. Normally omit the root certificate unless the root issued the leaf directly, in which case include that root.
 - **Self-signed site certificates** may be uploaded alone if the certificate is a non-CA leaf with a valid self-signature. For a private CA or self-signed site, visitors must trust the corresponding root or leaf. Uploading a certificate leaves the system trust store unchanged.
 
-Replace uploaded certificates manually or configure automatic renewal separately.
+Before a manual certificate expires, select **Upload certificate** to replace the certificate and key. The replacement must cover all associated domains. To switch to automatic issuance, create a separate ACME certificate and reassign the domains after successful issuance.
 
 Under **Resources → SSL Certificates**, select **Download certificate** for a certificate with available material. Check its fingerprint and confirm with your current password or authenticator code. The archive uses the issued certificate’s primary domain. For example, `app.example.com.tar.gz` contains the following files.
 
@@ -145,7 +150,7 @@ Under **Resources → SSL Certificates**, select **Download certificate** for a 
 
 For a primary name of `*.example.com`, both the archive name and its files start with `wildcard.example.com`. The certificate name is a console label only.
 
-In **Domain Management**, for a current or historical certificate, select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
+Under **Resources → SSL Certificates → Domain renewal and history**, choose a domain and its current or historical certificate. Select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
 
 If the internal service holds the site certificate, select HTTPS passthrough under **Business Routes** so the service completes the handshake. Frontend Nginx manages the public HTTPS certificate for the web console. Business certificates leave the Tunnel root CA, device identities, and PQC enrollment on `9650/UDP` unchanged. [Listener reference](reference.md#dynamic-listeners-and-port-sharing)
 
@@ -165,7 +170,7 @@ Once these routes are enabled, Tunnel uses SNI to pass Git connections through a
 ## Publish an internal application with Web Reverse Proxy
 
 1. In **Resources → Port Resources**, register and enable port `62500` and grant access to the corresponding account or provider if needed. Allow public access to `62500/TCP`.
-2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. [Configure a business certificate](#deploy-business-certificates) when Tunnel terminates HTTPS.
+2. Under **Resources → Domain Management**, register and assign `app.example.com` and point DNS at the application ingress. [Configure a business certificate](#deploy-business-certificates) when Tunnel terminates HTTPS.
 3. Open **Mappings → Route Tunnels → Business Routes**, select **New Route**, and choose **Web Reverse Proxy**. Select HTTPS/WSS, port `62500`, domain `app.example.com`, and path prefix `/`.
 4. Choose a client that can reach the application, or select [Server direct](reference.md#server-direct) if the gateway can reach it. Set the upstream to `http://127.0.0.1:3000`. Here `127.0.0.1` refers to the host or container making the connection. For an application on another machine, use its reachable address.
 5. Save and enable the route, then open `https://app.example.com:62500/`. You can also route `/chat` on the same port to `wss://chat.example.net`. Use Web Reverse Proxy to preserve the WebSocket protocol. Use **WebSocket to TCP/UDP** only when forwarding message payloads to a TCP or UDP service.
@@ -200,7 +205,7 @@ tunnel:
 
 1. Expand **Import configuration** in the Web Reverse Proxy editor. Paste text or select a local file up to 256 KiB. The browser parses the configuration locally. Keep private keys out of the input.
 2. Select **Parse and preview** and choose one route at a time. Review warnings and unsupported directives by line. Correct any errors and select **Apply to form**. The changes remain in the form until saved.
-3. Check the domain, listener port, provider, upstream address, and access permissions. For HTTPS, configure the entry certificate under **Domains and Certificates**. Save and enable the route when ready.
+3. Check the domain, listener port, provider, upstream address, and access permissions. For HTTPS, associate a valid uploaded or issued certificate under **Domain Management**. Save and enable the route when ready.
 
 Select **Export** in the Business Routes list or **Export configuration** in the editor. Choose Nginx `.conf` or Pingora YAML `.yaml`, review the preview, then copy or download the result. Conversion covers supported route fields only. Configure certificates and private keys, client bindings, authentication, security groups, relays, and health checks separately in the destination environment.
 
@@ -209,7 +214,7 @@ Place the exported Nginx snippet in the `http` block. Check that Nginx can reach
 ## Share a TCP entry point with TCPMUX
 
 1. Under **Resources → Port Resources**, enable port `62510`, grant access to the corresponding account or provider if needed, and allow access to `62510/TCP` on the gateway.
-2. Register and assign `ssh.example.com` under **Domains and Certificates**. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route on `62510`. Select the registered name as the CONNECT target, choose the provider, and set its destination to `192.168.1.10:22`. For a raw SSH target, leave CONNECT forwarding off so the gateway handles the handshake.
+2. Register and assign `ssh.example.com` under **Domain Management**. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route on `62510`. Select the registered name as the CONNECT target, choose the provider, and set its destination to `192.168.1.10:22`. For a raw SSH target, leave CONNECT forwarding off so the gateway handles the handshake.
 3. Enable the route. Configure an HTTP CONNECT client to request `ssh.example.com:22` through `api.tunnel.example.com:62510`. Additional routes can match a different target name or Basic username from `Proxy-Authorization`. The username selects the route. Enable route Basic authentication when you need to verify a password.
 
 ## Allow access from a specific device

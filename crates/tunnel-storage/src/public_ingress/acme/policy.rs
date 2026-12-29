@@ -2,7 +2,7 @@
 
 use super::{
     DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, MANUAL_RETRY_COOLDOWN,
-    POLICY_COLUMNS, renewal_days, require_dns_name,
+    POLICY_COLUMNS, UNBOUND_GROUP, renewal_days, require_dns_name,
 };
 use crate::{
     Database, NativeTransaction,
@@ -199,18 +199,21 @@ impl Database {
     ) -> Result<bool> {
         require_dns_name(host)?;
         let mut tx = self.begin_native_write().await?;
-        if !self.lock_acme_domain(&mut tx, host, owner).await? {
+        if !self.lock_acme_owner(&mut tx, owner).await?
+            || !self.lock_acme_domain(&mut tx, host, owner).await?
+        {
             tx.commit().await?;
             return Ok(false);
         }
         // 手动申请开启新一轮。仅清理过期租约，已排队或仍在执行的任务不会重复重置。
-        let statement = self.sql(
+        let statement = format!(
             "UPDATE public_domain_acme_policies SET next_attempt_at=?,failure_count=0,
              last_error=NULL,claim_id=NULL,running_until=NULL WHERE host=? AND owner=?
              AND revision=? AND enabled=1 AND (next_attempt_at>? OR failure_count>0)
              AND (running_until IS NULL OR running_until<=?)
-             AND (last_attempt_at IS NULL OR last_attempt_at<=?)",
+             AND (last_attempt_at IS NULL OR last_attempt_at<=?) AND {UNBOUND_GROUP}",
         );
+        let statement = self.adapt_sql(&statement);
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(now)

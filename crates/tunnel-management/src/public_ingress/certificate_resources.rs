@@ -18,6 +18,7 @@ mod deletion;
 mod download;
 use deletion::{remove, remove_batch};
 mod issuance;
+mod upload;
 mod verify;
 use issuance::{read_issuance, save_issuance};
 
@@ -58,6 +59,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(
             "/api/v1/public-certificates/{id}",
             put(update).delete(remove),
+        )
+        .route(
+            "/api/v1/public-certificates/{id}/material",
+            put(upload::upload).layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
         )
         .route(
             "/api/v1/public-certificates/{id}/download",
@@ -103,6 +108,12 @@ async fn create(
     let account = auth(&state, &headers, Permission::Accounts).await?;
     if account.role != "admin" && account.username != input.owner {
         return Err(ApiError(StatusCode::FORBIDDEN, "无权使用指定账号"));
+    }
+    if !matches!(input.source.as_str(), "manual" | "acme") {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择手动上传或自动签发",
+        ));
     }
     let id = Uuid::new_v4().to_string();
     let _guard = state.mapping_gate.write().await;
@@ -161,6 +172,12 @@ async fn update(
     let Some(resource) = resource else {
         return Err(ApiError(StatusCode::NOT_FOUND, "SSL证书不存在"));
     };
+    if input.source != resource.source {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "SSL证书创建后不能修改类型",
+        ));
+    }
     if !state
         .db
         .update_public_certificate(
@@ -221,12 +238,6 @@ async fn bind(
     )
     .await?;
     let _guard = state.mapping_gate.write().await;
-    if input.expected_certificate_id.is_some()
-        && input.certificate_id.is_some()
-        && material.is_none()
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "替换证书没有可用材料"));
-    }
     let current = registered_domain(&state, &host).await?;
     if current.owner != domain.owner || current.certificate_id != domain.certificate_id {
         return Err(ApiError(
