@@ -134,10 +134,25 @@ impl LogArgs {
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_writer(writer.clone())
-                .with_filter(filter_fn(output_enabled))
+                .with_filter(filter_fn(move |meta| {
+                    !meta.target().starts_with("tunnel_console::") && output_enabled(meta)
+                }))
         });
-        let runtime = (long_running && active_name == "server.log")
-            .then(|| crate::runtime::RuntimeLayer.with_filter(filter_fn(crate::runtime::enabled)));
+        // 运行日志与终端、文件的过滤范围不同。对可收录的事件逐次判定，
+        // 避免复用同一线程上其他组件留下的分层过滤状态。
+        let runtime = (long_running && active_name == "server.log").then(|| {
+            let filter = tracing_subscriber::filter::dynamic_filter_fn(|meta, _| {
+                crate::runtime::enabled(meta)
+            })
+            .with_callsite_filter(|meta| {
+                if crate::runtime::enabled(meta) {
+                    tracing::subscriber::Interest::sometimes()
+                } else {
+                    tracing::subscriber::Interest::never()
+                }
+            });
+            crate::runtime::RuntimeLayer.with_filter(filter)
+        });
         tracing_subscriber::registry()
             .with(terminal)
             .with(archive)

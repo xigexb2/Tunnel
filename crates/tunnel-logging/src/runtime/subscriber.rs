@@ -23,6 +23,21 @@ impl<S: Subscriber> Layer<S> for RuntimeLayer {
             tracing::Level::ERROR => Level::Error,
             _ => return,
         };
+        // 仅处理内部显式标记的流程事件。第三方错误与任意业务字段仍不进入管理台。
+        if metadata.fields().field("runtime_event").is_some()
+            && (metadata.target().starts_with("tunnel_console::")
+                || metadata.target().starts_with("tunnel_management::acme::"))
+        {
+            let mut step = Step::default();
+            event.record(&mut step);
+            if step.allowed {
+                let component = if step.acme { "acme" } else { component };
+                global()
+                    .lock()
+                    .record(level, component, || step.message + &step.details);
+                return;
+            }
+        }
         let mut code = EventCode::default();
         event.record(&mut code);
         if code.0.is_none() && level < Level::Warn {
@@ -52,6 +67,15 @@ pub(crate) fn enabled(metadata: &Metadata<'_>) -> bool {
 }
 
 fn component(target: &str) -> Option<&'static str> {
+    if let Some(name) = target.strip_prefix("tunnel_console::") {
+        return match name {
+            "server" => Some("server"),
+            "client" => Some("client"),
+            "gateway" => Some("gateway"),
+            "management" => Some("management"),
+            _ => None,
+        };
+    }
     if target == "server" || target.starts_with("server::") {
         Some("server")
     } else if target.starts_with("tunnel_gateway") {
@@ -95,4 +119,74 @@ impl Visit for EventCode {
     }
 
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+}
+
+/// 只收录受控事件的固定说明及允许显示的诊断字段，不接收任意请求内容。
+#[derive(Default)]
+struct Step {
+    allowed: bool,
+    acme: bool,
+    message: String,
+    details: String,
+}
+
+/// 限制管理台显示内容，拒绝请求、凭据和命中样本等未登记字段。
+fn label(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "domain" => "域名",
+        "provider" => "服务商",
+        "connection" => "连接",
+        "peer" => "对端",
+        "business" => "穿透业务",
+        "client" => "客户端",
+        "visitor" => "访问端",
+        "group" => "安全组",
+        "scope" => "范围",
+        "rule" => "规则",
+        "waf" => "WAF",
+        "action" => "判定",
+        "stage" => "阶段",
+        "protocol" => "协议",
+        "local_port" => "本地端口",
+        "bytes_up" => "上行字节",
+        "bytes_down" => "下行字节",
+        "count" => "数量",
+        "elapsed_ms" => "耗时(ms)",
+        "status" => "状态",
+        "code" => "代码",
+        "next_attempt_at" => "下次尝试",
+        "renewal_at" => "续签时间",
+        "certificate" => "证书编号",
+        _ => return None,
+    })
+}
+
+impl Visit for Step {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "runtime_event" => {
+                self.acme = value == "acme.step";
+                self.allowed = self.acme || value == "console.step";
+            }
+            "message" => self.message = value.chars().take(128).collect(),
+            key => {
+                if let Some(name) = label(key)
+                    && !value.is_empty()
+                    && self.details.len() < 1536
+                {
+                    self.details.push(' ');
+                    self.details.push_str(name);
+                    self.details.push('=');
+                    self.details
+                        .extend(value.chars().filter(|c| !c.is_control()).take(256));
+                }
+            }
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" || label(field.name()).is_some() {
+            self.record_str(field, &format!("{value:?}"));
+        }
+    }
 }

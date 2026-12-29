@@ -105,6 +105,7 @@ impl Worker {
 
 fn run(shared: &Shared, signals: &Receiver<()>) -> io::Result<()> {
     let mut pending = true;
+    let mut last_scan = Instant::now();
     let mut retry_at = None;
     loop {
         shared.control.check()?;
@@ -117,9 +118,12 @@ fn run(shared: &Shared, signals: &Receiver<()>) -> io::Result<()> {
         if shared.control.draining() {
             return reconcile(&shared.paths, &shared.control);
         }
+        // 空闲期间也定时核对归档上限，不依赖下一次业务写入或进程重启。
+        pending |= last_scan.elapsed() >= Duration::from_secs(3600);
         if pending && retry_at.is_none_or(|deadline| Instant::now() >= deadline) {
             match reconcile(&shared.paths, &shared.control) {
                 Ok(()) => {
+                    last_scan = Instant::now();
                     pending = false;
                     retry_at = None;
                 }
