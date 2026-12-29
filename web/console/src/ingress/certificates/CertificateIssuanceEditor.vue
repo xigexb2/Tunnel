@@ -13,7 +13,7 @@ import CertificateDomains from './CertificateDomains.vue'
 import DnsCredentialSelect from './DnsCredentialSelect.vue'
 
 const props = defineProps<{ certificate: PublicCertificate; busy?: boolean }>()
-const emit = defineEmits<{ close: []; saved: []; dirty: [value: boolean]; saving: [value: boolean] }>()
+const emit = defineEmits<{ close: []; refresh: []; dirty: [value: boolean]; saving: [value: boolean] }>()
 const loading = ref(true)
 const saving = ref(false)
 const submitting = ref(false)
@@ -109,8 +109,10 @@ async function load() {
   error.value = ''
   try {
     const result = await getCertificateIssuance(props.certificate.id, scope.signal)
+    if (scope.signal.aborted) return
     apply(result.config)
     loaded.value = true
+    emit('refresh')
   } catch (reason) {
     if (!scope.signal.aborted) report(reason instanceof Error ? reason.message : '读取签发配置失败')
   } finally {
@@ -130,7 +132,7 @@ watch([saved, disabled, dirty, confirming], ([config, blocked, changed, dialog],
       const result = await getCertificateIssuance(props.certificate.id, request.signal)
       if (request.signal.aborted || dirty.value || disabled.value || saved.value !== config) return
       apply(result.config)
-      if (!waiting.value) emit('saved')
+      if (config.status !== result.config?.status) emit('refresh')
     } catch {
       if (!request.signal.aborted) statusError.value = '暂时无法刷新签发状态，将自动重试。'
     } finally {
@@ -153,7 +155,7 @@ async function run() {
     if (!result.config) throw new Error('未能读取签发任务状态，请刷新确认')
     apply(result.config)
     message.success('已提交签发任务，请查看签发状态')
-    emit('saved')
+    emit('refresh')
     void nextTick(() => statusPanel.value?.scrollIntoView({ block: 'nearest' }))
   } catch (reason) {
     if (!scope.signal.aborted) report(reason instanceof Error ? reason.message : '提交签发任务失败，请刷新确认')
@@ -206,7 +208,7 @@ async function save() {
     }
     apply(result.config)
     message.success(draft.enabled ? '配置已保存，请手动执行一次签发以开启自动续签' : '签发配置已保存并停用')
-    emit('saved')
+    emit('refresh')
   } catch (reason) {
     if (scope.signal.aborted) return
     report(reason instanceof ApiError && reason.status === 409

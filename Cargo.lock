@@ -6416,6 +6416,7 @@ dependencies = [
  "crc32fast",
  "croner",
  "data-encoding",
+ "flate2",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -6430,6 +6431,7 @@ dependencies = [
  "sha2",
  "subtle",
  "sysinfo",
+ "tar",
  "tokio",
  "tokio-rustls",
  "tower-http 0.7.1",
@@ -6452,6 +6454,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "x509-parser",
  "zeroize",
 ]
 

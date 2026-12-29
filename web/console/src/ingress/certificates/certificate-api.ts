@@ -2,7 +2,7 @@ import { api } from '../../api'
 import type { DnsProvider } from '../domains/certificate-renewal-api'
 
 export type PublicCertificateSource = 'manual' | 'acme'
-export type PublicCertificateStatus = 'missing' | 'valid' | 'expiring' | 'expired' | 'running' | 'failed'
+export type PublicCertificateStatus = 'missing' | 'configured' | 'queued' | 'valid' | 'expiring' | 'expired' | 'running' | 'failed'
 
 export type PublicCertificate = {
   id: string
@@ -10,6 +10,7 @@ export type PublicCertificate = {
   owner: string
   source: PublicCertificateSource
   status: PublicCertificateStatus
+  downloadable: boolean
   algorithm?: string | null
   fingerprint?: string | null
   expires_at?: number | null

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Modal } from 'ant-design-vue'
+import CertificateArchive from './CertificateArchive.vue'
 import type { PublicCertificate } from './certificate-api'
 
 const props = defineProps<{ certificates: PublicCertificate[]; busy: boolean; canManage: boolean }>()
 const emit = defineEmits<{ refresh: []; edit: [certificate: PublicCertificate]; issuance: [certificate: PublicCertificate]; create: []; remove: [ids: string[]] }>()
 const keyword = ref('')
+const archive = ref<PublicCertificate>()
 const selected = ref(new Set<string>())
 const visibleRows = computed(() => props.certificates.filter(item => [item.name, item.owner]
   .join(' ').toLowerCase().includes(keyword.value.trim().toLowerCase())))
@@ -34,11 +36,18 @@ function remove(ids: string[]) {
   })
 }
 
-const statusLabels: Record<PublicCertificate['status'], string> = {
-  missing: '未配置', valid: '有效', expiring: '即将到期', expired: '已过期', running: '签发中', failed: '签发失败',
+const statuses: Record<PublicCertificate['status'], { label: string; color?: string }> = {
+  missing: { label: '未配置' },
+  configured: { label: '已配置待签发', color: 'blue' },
+  queued: { label: '已排队', color: 'processing' },
+  running: { label: '签发中', color: 'processing' },
+  valid: { label: '有效', color: 'green' },
+  expiring: { label: '即将到期', color: 'orange' },
+  expired: { label: '已过期', color: 'red' },
+  failed: { label: '签发失败', color: 'red' },
 }
-function statusLabel(status: PublicCertificate['status']) {
-  return statusLabels[status]
+function statusTag(status: PublicCertificate['status']) {
+  return statuses[status] ?? { label: '未知状态' }
 }
 </script>
 
@@ -63,11 +72,23 @@ function statusLabel(status: PublicCertificate['status']) {
       </template>
       <vxe-column title="证书名称" field="name" min-width="170" class-name="wrap-table-cell" />
       <vxe-column title="使用账号" field="owner" min-width="130" />
-      <vxe-column title="来源" width="120"><template #default="{ row }">{{ row.source === 'acme' ? 'ACME 自动签发' : '手动上传' }}</template></vxe-column>
+      <vxe-column title="来源" width="146"><template #default="{ row }">{{ row.source === 'acme' ? 'ACME 自动签发' : '手动上传' }}</template></vxe-column>
       <vxe-column title="可关联" width="100"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '允许' : '已禁用' }}</a-tag></template></vxe-column>
-      <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.status === 'valid' ? 'green' : row.status === 'expired' || row.status === 'failed' ? 'red' : undefined">{{ statusLabel(row.status) }}</a-tag></template></vxe-column>
-      <vxe-column title="操作" width="230"><template #default="{ row }"><a-button v-if="canManage" type="link" size="small" :disabled="busy" @click="emit('issuance', row)">签发配置</a-button><a-button v-if="canManage" type="link" size="small" :disabled="busy" @click="emit('edit', row)">编辑</a-button><a-button v-if="canManage" danger type="link" size="small" :disabled="busy" @click="remove([row.id])">删除</a-button></template></vxe-column>
+      <vxe-column title="状态" width="132">
+        <template #default="{ row }"><a-tag :color="statusTag(row.status).color">{{ statusTag(row.status).label }}</a-tag></template>
+      </vxe-column>
+      <vxe-column v-if="canManage" title="操作" width="275">
+        <template #default="{ row }">
+          <a-button type="link" size="small" :disabled="busy" @click="emit('issuance', row)">签发配置</a-button>
+          <a-button v-if="row.downloadable && row.fingerprint" type="link" size="small"
+            :disabled="busy || !!archive" @click="archive = row">下载证书</a-button>
+          <a-button type="link" size="small" :disabled="busy" @click="emit('edit', row)">编辑</a-button>
+          <a-button danger type="link" size="small" :disabled="busy" @click="remove([row.id])">删除</a-button>
+        </template>
+      </vxe-column>
     </business-table>
+    <CertificateArchive v-if="canManage && archive" :certificate="archive"
+      @close="archive = undefined" @refresh="emit('refresh')" />
   </section>
 </template>
 

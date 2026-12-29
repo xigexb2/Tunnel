@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, type Account } from '../../api'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
@@ -15,6 +15,7 @@ const props = defineProps<{ account: Account; accounts: Account[]; canConfigure:
 const canManage = computed(() => props.canConfigure && props.account.role === 'admin')
 const certificates = ref<PublicCertificate[]>([])
 const certificateBusy = ref(false)
+const loadError = ref('')
 const certificateError = ref('')
 const certificateFormError = ref('')
 const certificateEditorOpen = ref(false)
@@ -23,8 +24,24 @@ const issuanceDirty = ref(false)
 const issuanceSaving = ref(false)
 const issuanceEditorOpen = ref(false)
 const issuanceEditor = ref<PublicCertificate>()
+let reading: AbortController | undefined
 
-watch(() => props.account.username, () => void loadCertificates(), { immediate: true })
+watch(() => props.account.username, () => {
+  certificates.value = []
+  void loadCertificates()
+}, { immediate: true })
+
+// 抽屉关闭后，队列仍可能继续运行。列表只在有进行中任务时轮询，不重置表单草稿。
+const pending = computed(() => certificates.value.some(row =>
+  row.id !== issuanceEditor.value?.id && (row.status === 'queued' || row.status === 'running')))
+watch(pending, (active, _, cleanup) => {
+  if (!active) return
+  const timer = window.setInterval(() => {
+    if (!document.hidden && !reading && !certificateBusy.value && !issuanceSaving.value) void loadCertificates(true)
+  }, 5000)
+  cleanup(() => window.clearInterval(timer))
+})
+onBeforeUnmount(() => reading?.abort())
 
 function certificateDeleteMessage(result: { deleted: number; blocked: Array<{ id: string; reason?: string; blockers?: Array<{ kind: string; resource: string }> }> }) {
   const details = result.blocked.map(item => {
@@ -35,17 +52,34 @@ function certificateDeleteMessage(result: { deleted: number; blocked: Array<{ id
   return `已删除 ${result.deleted} 张SSL证书。未删除 ${result.blocked.length} 张：${details}`
 }
 
-async function loadCertificates() {
-  certificateBusy.value = true
-  certificateError.value = ''
-  try {
-    const result = await getPublicCertificates()
-    certificates.value = result.items
-  } catch (reason) {
-    certificateError.value = reason instanceof Error ? reason.message : 'SSL证书加载失败'
-  } finally {
-    certificateBusy.value = false
+async function loadCertificates(background = false) {
+  reading?.abort()
+  const current = new AbortController()
+  reading = current
+  if (!background) {
+    certificateBusy.value = true
+    certificateError.value = ''
+    loadError.value = ''
   }
+  try {
+    const result = await getPublicCertificates(current.signal)
+    if (current.signal.aborted) return
+    certificates.value = result.items
+    loadError.value = ''
+  } catch (reason) {
+    if (!current.signal.aborted) loadError.value = reason instanceof Error ? reason.message : 'SSL证书加载失败'
+  } finally {
+    if (reading === current) {
+      reading = undefined
+      if (!current.signal.aborted) certificateBusy.value = false
+    }
+  }
+}
+
+function closeIssuance() {
+  issuanceEditorOpen.value = false
+  issuanceEditor.value = undefined
+  void loadCertificates(true)
 }
 
 function closeCertificate() {
@@ -56,6 +90,7 @@ function closeCertificate() {
 
 async function saveCertificate(input: PublicCertificateWrite) {
   if (certificateBusy.value || !canManage.value) return
+  reading?.abort()
   certificateBusy.value = true
   certificateFormError.value = ''
   certificateError.value = ''
@@ -79,6 +114,7 @@ async function saveCertificate(input: PublicCertificateWrite) {
 }
 
 async function removeCertificates(ids: string[]) {
+  reading?.abort()
   certificateBusy.value = true
   certificateError.value = ''
   try {
@@ -102,8 +138,8 @@ async function removeCertificates(ids: string[]) {
 
 <template>
   <section class="public-certificates">
-    <a-alert v-if="certificateError" type="error" show-icon :message="certificateError" />
-    <CertificateResourceList :certificates="certificates" :busy="certificateBusy" :can-manage="canManage"
+    <a-alert v-if="loadError || certificateError" type="error" show-icon :message="loadError || certificateError" />
+    <CertificateResourceList :key="account.username" :certificates="certificates" :busy="certificateBusy" :can-manage="canManage"
       @refresh="loadCertificates" @create="certificateEditorOpen = true; certificateEditor = undefined"
       @edit="certificateEditorOpen = true; certificateEditor = $event" @issuance="issuanceEditorOpen = true; issuanceEditor = $event" @remove="removeCertificates" />
     <BusinessDrawer v-if="canManage && certificateEditorOpen" :title="certificateEditor ? '编辑SSL证书' : '新建SSL证书'" :width="560"
@@ -113,10 +149,10 @@ async function removeCertificates(ids: string[]) {
         :busy="certificateBusy" @save="saveCertificate" @cancel="closeCertificate" />
     </BusinessDrawer>
     <BusinessDrawer v-if="canManage && issuanceEditorOpen && issuanceEditor" title="SSL证书签发配置" :description="issuanceEditor.name" :width="620"
-      :busy="issuanceSaving" :dirty="issuanceDirty" @close="issuanceEditorOpen = false; issuanceEditor = undefined">
+      :busy="issuanceSaving" :dirty="issuanceDirty" @close="closeIssuance">
       <CertificateIssuanceEditor :certificate="issuanceEditor" :busy="certificateBusy"
         @dirty="issuanceDirty = $event" @saving="issuanceSaving = $event"
-        @close="issuanceEditorOpen = false; issuanceEditor = undefined" @saved="loadCertificates" />
+        @close="closeIssuance" @refresh="loadCertificates(true)" />
     </BusinessDrawer>
   </section>
 </template>

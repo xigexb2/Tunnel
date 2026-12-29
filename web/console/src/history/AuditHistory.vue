@@ -30,6 +30,7 @@ const actionNames: Record<string, string> = {
   device_key_revealed: '查看客户端密钥', device_key_issue: '使用客户端密钥申请证书',
   device_key_updated: '修改客户端密钥', device_renamed: '修改客户端名称',
   client_certificate_downloaded: '下载客户端证书',
+  download_public_certificate: '下载SSL证书和私钥',
   download_domain_fullchain: '下载当前域名证书链',
   download_domain_private_key: '下载当前域名私钥',
   download_historical_fullchain: '下载历史域名证书链',

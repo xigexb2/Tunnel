@@ -46,6 +46,27 @@ pub(super) fn register(document: &mut Value) {
     );
     paths["/public-domain-certificates/fullchain"] = json!({"post":chain});
     paths["/public-domain-certificates/private-key"] = json!({"post":key});
+    let mut archive = Access::AdminWrite.operation(
+        "downloadPublicCertificateArchive",
+        "二次验证后按主域名下载SSL证书完整链、叶证书和私钥",
+        &[parameter("id", "path", true, json!({"type":"string"}))],
+        Some(verification(
+            object(&["fingerprint"], json!({"fingerprint":{"type":"string"}})),
+            "password",
+        )),
+        Value::Null,
+    );
+    archive["responses"]["200"] = json!({
+        "description":"主域名.tar.gz，含 -full.pem、-single.pem 和 .key 三个文件",
+        "headers":{
+            "Content-Disposition":{"schema":{"type":"string"}},
+            "Cache-Control":{"schema":{"type":"string","const":"no-store"}}
+        },
+        "content":{"application/gzip":{"schema":{"type":"string","format":"binary"}}}
+    });
+    archive["responses"]["404"] = error("SSL证书不存在或未签发");
+    archive["responses"]["409"] = error("证书已更新，请刷新后重新确认");
+    paths["/public-certificates/{id}/download"] = json!({"post":archive});
 }
 
 fn attachment(id: &str, summary: &str, filename: &str, request: Value) -> Value {

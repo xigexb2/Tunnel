@@ -14,6 +14,7 @@ use tunnel_authorization::Permission;
 use tunnel_session::State;
 use uuid::Uuid;
 
+mod download;
 mod issuance;
 use issuance::{read_issuance, save_issuance};
 
@@ -59,6 +60,10 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(
             "/api/v1/public-certificates/{id}",
             put(update).delete(remove),
+        )
+        .route(
+            "/api/v1/public-certificates/{id}/download",
+            post(download::export),
         )
         .route(
             "/api/v1/public-certificates/{id}/issuance",

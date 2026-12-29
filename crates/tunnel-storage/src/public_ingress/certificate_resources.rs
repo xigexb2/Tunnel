@@ -5,11 +5,12 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
+
 mod binding;
 mod deletion;
 mod issuance;
 mod jobs;
+mod listing;
 mod material;
 mod queue;
 mod schema;
@@ -29,6 +30,7 @@ pub struct CertificateResource {
     pub uploaded_at: Option<i64>,
     pub algorithm: Option<String>,
     pub status: String,
+    pub downloadable: bool,
     pub domain_count: i64,
     pub domain_hosts: Vec<String>,
     pub revision: i64,
@@ -46,67 +48,8 @@ pub struct DomainDeleteBlocker {
     pub kind: String,
     pub resource: String,
 }
-macro_rules! resource_row {
-    ($row:ty, $text:ident) => {
-        impl FromRow<'_, $row> for CertificateResource {
-            fn from_row(row: &$row) -> sqlx::Result<Self> {
-                Ok(Self {
-                    id: row.$text("id")?,
-                    owner: row.$text("owner")?,
-                    name: row.$text("name")?,
-                    source: row.$text("source")?,
-                    enabled: row.try_get::<i64, _>("enabled")? != 0,
-                    fingerprint: row.$text("fingerprint")?,
-                    expires_at: row.try_get("expires_at")?,
-                    uploaded_at: row.try_get("uploaded_at")?,
-                    algorithm: row.$text("algorithm")?,
-                    status: row.$text("status")?,
-                    domain_count: row.try_get("domain_count")?,
-                    domain_hosts: Vec::new(),
-                    revision: row.try_get("revision")?,
-                })
-            }
-        }
-    };
-}
-resource_row!(SqliteRow, try_get);
-resource_row!(PgRow, try_get);
-resource_row!(MySqlRow, try_get_unchecked);
 
 impl Database {
-    /// 查询独立SSL证书及其当前域名绑定数量。
-    pub async fn public_certificate_resources(
-        &self,
-        owner: Option<&str>,
-    ) -> Result<Vec<CertificateResource>> {
-        let sql = if owner.is_some() {
-            self.sql("SELECT c.id,c.owner,c.name,c.source,c.enabled,c.fingerprint,c.expires_at,c.uploaded_at,c.algorithm,c.status,c.revision,
-             (SELECT COUNT(*) FROM public_certificate_domains d WHERE d.certificate_id=c.id) AS domain_count
-             FROM public_certificates c WHERE c.owner=? ORDER BY c.name,c.id")
-        } else {
-            self.sql("SELECT c.id,c.owner,c.name,c.source,c.enabled,c.fingerprint,c.expires_at,c.uploaded_at,c.algorithm,c.status,c.revision,
-             (SELECT COUNT(*) FROM public_certificate_domains d WHERE d.certificate_id=c.id) AS domain_count
-             FROM public_certificates c ORDER BY c.name,c.id")
-        };
-        let mut resources: Vec<CertificateResource> = native_read!(self, pool, {
-            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(&*sql));
-            if let Some(owner) = owner {
-                query = query.bind(owner);
-            }
-            query.fetch_all(pool).await?
-        });
-        for resource in &mut resources {
-            let domains = self.sql("SELECT host FROM public_certificate_domains WHERE certificate_id=? ORDER BY is_primary DESC,host");
-            resource.domain_hosts = native_read!(self, pool, {
-                sqlx::query_scalar(sqlx::AssertSqlSafe(&*domains))
-                    .bind(&resource.id)
-                    .fetch_all(pool)
-                    .await?
-            });
-        }
-        Ok(resources)
-    }
-
     /// 新建没有证书材料的资源，材料可由后续手动上传或 ACME 流程填充。
     pub async fn create_public_certificate(
         &self,

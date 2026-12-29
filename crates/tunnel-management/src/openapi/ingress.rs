@@ -223,6 +223,7 @@ fn public_schemas(schemas: &mut Value) {
             "uploaded_at",
             "algorithm",
             "status",
+            "downloadable",
             "domain_count",
             "domain_hosts",
             "revision",
@@ -231,7 +232,9 @@ fn public_schemas(schemas: &mut Value) {
             "id":{"type":"string"},"owner":{"type":"string"},"name":{"type":"string"},
             "source":{"type":"string"},"enabled":{"type":"boolean"},"fingerprint":{"type":["string","null"]},
             "expires_at":{"type":["integer","null"],"format":"int64"},"uploaded_at":{"type":["integer","null"],"format":"int64"},
-            "algorithm":{"type":["string","null"]},"status":{"type":"string"},"domain_count":{"type":"integer","format":"int64"},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}
+            "algorithm":{"type":["string","null"]},"downloadable":{"type":"boolean"},
+            "status":{"enum":["missing","configured","queued","running","valid","expiring","expired","failed"]},
+            "domain_count":{"type":"integer","format":"int64"},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}
         }),
     );
     schemas["PublicCertificateIssuance"] = object(

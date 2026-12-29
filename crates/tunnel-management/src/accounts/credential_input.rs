@@ -144,6 +144,7 @@ async fn issue(
     } else {
         if input.path.starts_with("/system/backup/")
             || input.path == "/public-domain-certificates/private-key"
+            || input.path.starts_with("/public-certificates/")
             || input.path.starts_with("/settings/compat-clients/")
         {
             crate::role_permissions::admin_session(&challenges.state, &headers).await?;

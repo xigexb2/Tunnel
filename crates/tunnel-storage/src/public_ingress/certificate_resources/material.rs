@@ -7,8 +7,9 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 
-const MATERIAL: &str = "public_certificate_material";
+pub(super) const MATERIAL: &str = "public_certificate_material";
 
 /// 签发器已经校验整张订单和各绑定域名，私钥分别按资源和域名密封。
 pub struct CertificateAcmeMaterial {
@@ -123,55 +124,55 @@ impl Database {
         id: &str,
         owner: &str,
     ) -> Result<Option<(String, String, DomainCertificateMaterial)>> {
-        let select = self.sql("SELECT fingerprint FROM public_certificates WHERE id=? AND owner=?");
-        let fingerprint = native_read!(self, pool, {
-            sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(&*select))
-                .bind(id)
-                .bind(owner)
-                .fetch_optional(pool)
-                .await?
-                .flatten()
-        });
-        let Some(fingerprint) = fingerprint else {
-            return Ok(None);
-        };
-        if let Some(bytes) = self.runtime_value(MATERIAL, id).await? {
-            let stored: StoredMaterial = serde_json::from_slice(&bytes)?;
-            if stored.fingerprint == fingerprint {
-                return Ok(Some((
-                    fingerprint,
-                    format!("resource:{id}"),
-                    DomainCertificateMaterial {
-                        certificate_pem: stored.certificate_pem,
-                        sealed_key: stored.sealed_key,
-                    },
-                )));
-            }
-        }
-        // 从域名侧上传的材料按原域名保护，只有明确绑定同一资源的同代材料可用。
+        // 元数据、独立密文和域名副本取自同一快照，避免下载时与续签提交交错。
+        // 旧域名材料只接受同一账号、关联关系和证书指纹均匹配的副本。
         let query = self.sql(
-            "SELECT c.host,c.certificate_pem,c.sealed_key FROM public_domain_certificates c
-            JOIN public_certificate_domains b ON b.host=c.host AND b.owner=c.owner
-            WHERE b.certificate_id=? AND b.owner=? AND c.fingerprint=? ORDER BY c.host LIMIT 1",
+            "SELECT c.fingerprint,m.state_value,p.host,p.certificate_pem,p.sealed_key
+             FROM public_certificates c
+             LEFT JOIN runtime_state m ON m.namespace=? AND m.state_key=?
+             LEFT JOIN public_certificate_domains b ON b.certificate_id=c.id AND b.owner=c.owner
+             LEFT JOIN public_domain_certificates p ON p.host=b.host AND p.owner=b.owner
+                  AND p.fingerprint=c.fingerprint
+             WHERE c.id=? AND c.owner=? AND c.fingerprint IS NOT NULL
+             ORDER BY p.host IS NULL,b.is_primary DESC,p.host LIMIT 1",
         );
-        let row = native_read!(self, pool, {
-            sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(&*query))
+        native_read!(self, pool, {
+            let Some(row) = sqlx::query(sqlx::AssertSqlSafe(&*query))
+                .bind(MATERIAL.as_bytes())
+                .bind(id.as_bytes())
                 .bind(id)
                 .bind(owner)
-                .bind(&fingerprint)
                 .fetch_optional(pool)
                 .await?
-        });
-        Ok(row.map(|(host, certificate_pem, sealed_key)| {
-            (
+            else {
+                return Ok(None);
+            };
+            let fingerprint: String = row.try_get_unchecked("fingerprint")?;
+            if let Some(bytes) = row.try_get_unchecked::<Option<&[u8]>, _>("state_value")? {
+                let stored: StoredMaterial = serde_json::from_slice(bytes)?;
+                if stored.fingerprint == fingerprint {
+                    return Ok(Some((
+                        fingerprint,
+                        format!("resource:{id}"),
+                        DomainCertificateMaterial {
+                            certificate_pem: stored.certificate_pem,
+                            sealed_key: stored.sealed_key,
+                        },
+                    )));
+                }
+            }
+            let Some(host) = row.try_get_unchecked::<Option<String>, _>("host")? else {
+                return Ok(None);
+            };
+            Ok(Some((
                 fingerprint,
                 host,
                 DomainCertificateMaterial {
-                    certificate_pem,
-                    sealed_key,
+                    certificate_pem: row.try_get_unchecked("certificate_pem")?,
+                    sealed_key: row.try_get_unchecked("sealed_key")?,
                 },
-            )
-        }))
+            )))
+        })
     }
 
     /// 返回同一独立SSL证书下的全部域名，结果按绑定主域名顺序稳定排列。

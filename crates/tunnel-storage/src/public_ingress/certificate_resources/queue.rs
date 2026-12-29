@@ -1,5 +1,6 @@
 //! 独立证书只为已显式执行的任务建立到期索引，领取时不扫描全量证书或密文。
 
+use super::material::MATERIAL;
 use crate::{
     Database, NativeTransaction,
     repository::{native_read, native_transaction},
@@ -9,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const CONFIG: &str = "public_certificate_issuance";
 const DUE: &str = "public_certificate_due";
-const MATERIAL: &str = "public_certificate_material";
 
 /// 域名按申请顺序保存，首项为主域名。租约期间索引指向租约到期时刻。
 #[derive(Default, Serialize, Deserialize)]
