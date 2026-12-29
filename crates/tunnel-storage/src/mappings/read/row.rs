@@ -31,13 +31,9 @@ macro_rules! mapping_fields {
             path: $text($row, "path")?,
             label: $text($row, "label")?,
             note: $text($row, "note")?,
-            apply_global_security_group: $row
-                .try_get::<i64, _>("apply_global_security_group")
-                .unwrap_or(1)
+            apply_global_security_group: $row.try_get::<i64, _>("apply_global_security_group")?
                 != 0,
-            apply_client_security_group: $row
-                .try_get::<i64, _>("apply_client_security_group")
-                .unwrap_or(1)
+            apply_client_security_group: $row.try_get::<i64, _>("apply_client_security_group")?
                 != 0,
             kind: $text($row, "kind")?,
             provider: $text($row, "provider")?,

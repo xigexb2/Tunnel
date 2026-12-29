@@ -41,6 +41,34 @@ impl Database {
         if !target.config.enabled || target.revision()? != target_revision {
             return Ok(SecurityChange::Conflict(current));
         }
+        // 共享目录的影响范围可能包含其他账号，或同一资源已经绑定目标组。
+        // 两者均不能直接替换，避免越权、重复主键及部分换绑。
+        let conflict = self.sql(
+            "SELECT 1 FROM ingress_security_bindings s
+             WHERE s.group_id=? AND (s.owner<>? OR EXISTS (
+                 SELECT 1 FROM ingress_security_bindings t
+                 WHERE t.owner=s.owner AND t.path=s.path AND t.group_id=?))
+             UNION ALL SELECT 1 FROM ingress_security_client_bindings s
+             WHERE s.group_id=? AND (s.owner<>? OR EXISTS (
+                 SELECT 1 FROM ingress_security_client_bindings t
+                 WHERE t.owner=s.owner AND t.client_id=s.client_id AND t.group_id=?))
+             LIMIT 1",
+        );
+        let blocked = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*conflict))
+                .bind(source_id)
+                .bind(owner)
+                .bind(target_id)
+                .bind(source_id)
+                .bind(owner)
+                .bind(target_id)
+                .fetch_optional(connection)
+                .await?
+                .is_some()
+        });
+        if blocked {
+            return Ok(SecurityChange::Conflict(current));
+        }
         let access = AccessPolicy::compile(&target.config)?;
         let statement = self
             .sql("UPDATE ingress_security_bindings SET group_id=? WHERE owner=? AND group_id=?");

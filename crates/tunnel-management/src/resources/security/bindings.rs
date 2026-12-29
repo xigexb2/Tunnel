@@ -22,7 +22,6 @@ use tunnel_storage::{BindingChange, SecurityBindingSpec};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BindInput {
-    #[serde(default)]
     bindings: Vec<SecurityBindingSpec>,
 }
 
@@ -190,13 +189,13 @@ fn validate_bindings(bindings: &[SecurityBindingSpec]) -> Result<(), ApiError> {
     let mut groups = HashSet::with_capacity(bindings.len());
     let mut orders = HashSet::with_capacity(bindings.len());
     for binding in bindings {
-        if binding.bind_order < 0
+        if !(0..=i64::from(i32::MAX)).contains(&binding.bind_order)
             || !groups.insert(binding.group_id.as_str())
             || !orders.insert(binding.bind_order)
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "安全组绑定必须使用不重复的安全组和顺序值",
+                "安全组与顺序不能重复，顺序必须在 0 至 2147483647 之间",
             ));
         }
     }
@@ -204,7 +203,7 @@ fn validate_bindings(bindings: &[SecurityBindingSpec]) -> Result<(), ApiError> {
 }
 
 /// 重新按当前全局、客户端和路径优先级计算运行时准入策略。
-async fn refresh_paths(
+pub(crate) async fn refresh_paths(
     state: &State,
     native: &NativeIngress,
     owner: &str,

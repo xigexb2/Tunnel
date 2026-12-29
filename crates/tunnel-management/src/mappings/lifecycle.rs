@@ -183,6 +183,17 @@ pub(super) async fn operation_id(
     owner: &str,
     path: &str,
 ) -> Result<Option<Uuid>, ApiError> {
+    Ok(load_and_wake(state, owner, path)
+        .await?
+        .map(|change| change.version.operation_id))
+}
+
+/// 同步写入后读取最新版本并通知提供端，响应与通知共用同一份变更记录。
+pub(super) async fn load_and_wake(
+    state: &State,
+    owner: &str,
+    path: &str,
+) -> Result<Option<MappingChange>, ApiError> {
     let change = state
         .db
         .mapping_change(owner, path)
@@ -193,7 +204,7 @@ pub(super) async fn operation_id(
     {
         state.wake_mapping_provider(&change.desired.provider).await;
     }
-    Ok(change.map(|change| change.version.operation_id))
+    Ok(change)
 }
 
 pub(super) fn parse_revision(raw: &str) -> Result<i64, ApiError> {

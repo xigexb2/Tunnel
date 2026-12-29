@@ -1,12 +1,11 @@
 //! 预览仅观察配置和当前网关状态，实际套接字在应用时统一预留。
 
-use super::Entry;
+use super::{Entry, compile::BindingSnapshot};
 use crate::{
     ApiError, failure,
     mappings::{relay, revokes_sessions, validate_port_choice, validate_transition},
 };
 use axum::http::StatusCode;
-use serde_json::json;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
 use tunnel_storage::{self as store, Mapping};
@@ -16,7 +15,7 @@ pub(super) async fn entry(
     native: &NativeIngress,
     owner: &str,
     desired: Mapping,
-    group: Option<&str>,
+    security: BindingSnapshot,
     conflict: bool,
 ) -> Result<Entry, ApiError> {
     let shape_valid = store::validate_mapping(&desired).is_ok();
@@ -30,7 +29,12 @@ pub(super) async fn entry(
     };
     let mut errors = Vec::new();
     if !shape_valid {
-        errors.push("映射字段无效，请核对标识、协议、目标及端口配置");
+        errors.push(
+            desired
+                .validate_details()
+                .err()
+                .unwrap_or("映射字段无效，请核对标识、协议、目标及端口配置"),
+        );
     }
     if let Some(row) = &previous
         && let Err(error) = validate_transition(row, &desired)
@@ -87,11 +91,7 @@ pub(super) async fn entry(
             errors.push("同协议端口已分配或在清单中重复");
         }
     }
-    let security = match group {
-        Some(id) => db.security_group(owner, id).await.map_err(failure)?,
-        None => None,
-    };
-    if group.is_some() && security.is_none() {
+    if security.missing {
         errors.push("映射绑定的安全组不可用");
     }
     if let Some(protocol) = desired.relay_protocol {
@@ -126,6 +126,8 @@ pub(super) async fn entry(
                 || row.port != desired.port
                 || row.kind != desired.kind
                 || row.provider != desired.provider
+                || row.apply_global_security_group != desired.apply_global_security_group
+                || row.apply_client_security_group != desired.apply_client_security_group
                 || row.target != desired.target
                 || row.target_settings() != desired.target_settings()
         });
@@ -149,7 +151,7 @@ pub(super) async fn entry(
             Vec::new()
         };
     let dependencies = serde_json::to_vec(&(
-        json!(security),
+        &security.revisions,
         &backends,
         permitted,
         available,
@@ -167,7 +169,7 @@ pub(super) async fn entry(
         closes_sessions,
         active_sessions,
         access_may_expand,
-        protected: group.is_some(),
+        protected: security.protected,
         capabilities,
         errors,
         dependencies,

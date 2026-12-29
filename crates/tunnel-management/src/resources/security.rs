@@ -2,7 +2,7 @@
 
 mod bindings;
 mod replacement;
-pub(crate) use bindings::bind_public;
+pub(crate) use bindings::{bind_public, refresh_paths};
 
 use crate::{
     Api, ApiError, auth, failure,
@@ -79,20 +79,30 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn create(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(input): Json<SecurityGroupInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let _guard = state.mapping_gate.write().await;
-    role_permissions::authorize(&permissions, &state, &headers, GROUPS, &Method::POST).await?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let row = state
-        .db
-        .create_security_group(&account.username, input)
-        .await
-        .map_err(failure)?;
-    Ok(Json(json!(group_view(row).map_err(failure)?)))
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, GROUPS, &Method::POST).await?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        let row = state
+            .db
+            .create_security_group(&account.username, input)
+            .await
+            .map_err(failure)?;
+        // 新增全局组与修改全局组一样，需要替换正在监听的策略快照。
+        if row.config.enabled && row.config.global_enabled {
+            native.refresh_all_access(&state).await;
+        }
+        Ok(Json(json!(group_view(row).map_err(failure)?)))
+    })
+    .await
+    .map_err(failure)?
 }
 
 async fn impact(

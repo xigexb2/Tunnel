@@ -198,7 +198,7 @@ impl NativeIngress {
             }
             change.access = state
                 .db
-                .route_access(owner, &row.path)
+                .mapping_access(owner, row)
                 .await
                 .map_err(PortError::Storage)?
                 .map(Arc::new);

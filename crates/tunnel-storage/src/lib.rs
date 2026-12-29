@@ -252,22 +252,44 @@ impl Mapping {
 
 impl PartialEq for Mapping {
     fn eq(&self, other: &Self) -> bool {
-        // 工作代次只随运行快照走，业务字段比较仍面向实际配置内容。
-        self.path == other.path
-            && self.label == other.label
-            && self.note == other.note
-            && self.kind == other.kind
-            && self.provider == other.provider
-            && self.port == other.port
-            && self.udp_policy == other.udp_policy
-            && self.target_protocol == other.target_protocol
-            && self.target_idle_ms == other.target_idle_ms
-            && self.target_adapter == other.target_adapter
-            && self.proxy_protocol == other.proxy_protocol
-            && self.relay_protocol == other.relay_protocol
-            && self.relay_compression == other.relay_compression
-            && self.target == other.target
-            && self.enabled == other.enabled
+        // 仅忽略运行代次。完整解构让新增配置字段在编译时就必须明确比较策略。
+        let Self {
+            path,
+            label,
+            note,
+            apply_global_security_group,
+            apply_client_security_group,
+            kind,
+            provider,
+            port,
+            udp_policy,
+            target_protocol,
+            target_idle_ms,
+            target_adapter,
+            proxy_protocol,
+            relay_protocol,
+            relay_compression,
+            applied_revision: _,
+            target,
+            enabled,
+        } = other;
+        self.path == *path
+            && self.label == *label
+            && self.note == *note
+            && self.apply_global_security_group == *apply_global_security_group
+            && self.apply_client_security_group == *apply_client_security_group
+            && self.kind == *kind
+            && self.provider == *provider
+            && self.port == *port
+            && self.udp_policy == *udp_policy
+            && self.target_protocol == *target_protocol
+            && self.target_idle_ms == *target_idle_ms
+            && self.target_adapter == *target_adapter
+            && self.proxy_protocol == *proxy_protocol
+            && self.relay_protocol == *relay_protocol
+            && self.relay_compression == *relay_compression
+            && self.target == *target
+            && self.enabled == *enabled
     }
 }
 

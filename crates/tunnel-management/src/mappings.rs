@@ -181,13 +181,14 @@ pub(super) async fn update_mapping(
         result["listening"] = json!(native.listening(owner, &path).await);
     }
     let operation = if changed {
-        let operation = lifecycle::operation_id(&state, owner, &path).await?;
-        result["operation_id"] = json!(operation);
+        let change = lifecycle::load_and_wake(&state, owner, &path).await?;
+        lifecycle::merge(&mut result, change.as_ref());
         if provider_changed && previous.provider != store::SERVER_PROVIDER {
             state.wake_mapping_provider(&previous.provider).await;
         }
-        operation
+        change.map(|change| change.version.operation_id)
     } else {
+        lifecycle::attach(&state, owner, &path, &mut result).await?;
         None
     };
     drop(guard);

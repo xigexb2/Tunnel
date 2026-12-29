@@ -2,8 +2,25 @@ use crate::{Mapping, mappings::provider};
 use anyhow::{Result, ensure};
 use tunnel_protocol as protocol;
 
+impl Mapping {
+    /// 单条提交与清单应用共用名称、备注的 UTF-8 字节边界和控制字符约束。
+    pub fn validate_details(&self) -> Result<(), &'static str> {
+        if self.label.trim().is_empty() {
+            return Err("请填写名称");
+        }
+        if self.label.len() > 120 || self.label.chars().any(char::is_control) {
+            return Err("名称最多 120 字节，且不能包含控制字符");
+        }
+        if self.note.len() > 360 || self.note.chars().any(char::is_control) {
+            return Err("备注最多 360 字节，且不能包含控制字符");
+        }
+        Ok(())
+    }
+}
+
 /// 校验映射路径、协议组合、目标和监听约束，失败时调用方不可持久化配置。
 pub fn validate_mapping(row: &Mapping) -> Result<()> {
+    row.validate_details().map_err(anyhow::Error::msg)?;
     protocol::validate_path(&row.path)?;
     provider::validate_native(row)?;
     let settings = row.target_settings();
@@ -32,11 +49,9 @@ pub fn validate_mapping(row: &Mapping) -> Result<()> {
         protocol::validate_target(row.target.parse()?)?;
     }
     ensure!(
-        (matches!(row.kind.as_str(), "tcp" | "udp")
-            || protocol::PrivateKind::from_name(&row.kind).is_some())
-            && !row.label.trim().is_empty()
-            && row.label.len() <= 120,
-        "映射类型或名称无效"
+        matches!(row.kind.as_str(), "tcp" | "udp")
+            || protocol::PrivateKind::from_name(&row.kind).is_some(),
+        "映射类型无效"
     );
     ensure!(
         row.port
