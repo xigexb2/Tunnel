@@ -127,9 +127,11 @@ async fn deliveries(
         validate_id(id)?;
     }
     let page = query.page.unwrap_or(1);
-    let page_size = query
-        .page_size
-        .unwrap_or_else(|| query.limit.map_or(10, |limit| limit.clamp(1, 500)));
+    let page_size = crate::list_page_size(
+        query
+            .page_size
+            .or_else(|| query.limit.map(|limit| limit.clamp(1, 500))),
+    );
     let keyword = query
         .keyword
         .as_deref()

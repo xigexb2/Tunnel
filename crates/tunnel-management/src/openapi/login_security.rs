@@ -19,12 +19,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         false,
         json!({"type":"integer","minimum":1,"default":1}),
     );
-    let page_size = parameter(
-        "page_size",
-        "query",
-        false,
-        json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
-    );
+    let page_size = super::page_size_parameter();
     let ok = object(&["ok"], json!({"ok":{"type":"boolean"}}));
     let duration = json!({"type":"integer","minimum":60,"maximum":31536000});
     let active = &mut document["paths"];

@@ -64,7 +64,7 @@ async fn list(
 ) -> Api {
     let owner = accounts::auth(&state, &headers, Permission::Read).await?;
     let page = filters.page.unwrap_or(1);
-    let page_size = filters.page_size.unwrap_or(20);
+    let page_size = crate::list_page_size(filters.page_size);
     if page == 0 || !(1..=100).contains(&page_size) || filters.search.len() > 400 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,

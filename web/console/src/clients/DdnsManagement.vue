@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPagination from '../lists/ListPagination.vue'
+import { useListPage } from '../lists/useListPage'
 import { computed, reactive, ref, watch } from 'vue'
 import { Modal, Switch, message } from 'ant-design-vue'
 import { ApiError, type Client } from '../api'
@@ -160,6 +162,7 @@ function recordLabel(row: DdnsTask) {
   return name === zone || name.endsWith(`.${zone}`) ? name : `${name}.${zone}`
 }
 void load()
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => tasks.value)
 </script>
 
 <template>
@@ -172,7 +175,7 @@ void load()
         <a-button v-if="canConfigure" type="primary" :disabled="loading || saving || loadingCredentials" @click="openTask">新建 DDNS 任务</a-button>
       </div>
     </div>
-    <business-table :data="tasks" :loading="loading" empty-text="暂无 DDNS 任务">
+    <business-table :data="visibleRows" :first-row="(page - 1) * pageSize" :loading="loading" empty-text="暂无 DDNS 任务">
       <vxe-column title="任务名称" field="name" min-width="180" class-name="wrap-table-cell" />
       <vxe-column title="备注" field="remark" min-width="180" class-name="wrap-table-cell" />
       <vxe-column title="客户端" min-width="150"><template #default="{ row }">{{ clientLabel(row.client_id) }}</template></vxe-column>
@@ -181,6 +184,7 @@ void load()
       <vxe-column title="状态" width="110"><template #default="{ row }"><a-tag :color="row.enabled ? 'green' : undefined">{{ row.enabled ? '已启用' : '已停用' }}</a-tag></template></vxe-column>
       <vxe-column v-if="canConfigure" title="操作" width="160"><template #default="{ row }"><a-button type="link" size="small" :disabled="saving" @click="openManual(row)">手动更新</a-button><a-button danger type="link" size="small" :disabled="saving" @click="removeTask(row)">删除</a-button></template></vxe-column>
     </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <BusinessDrawer v-if="canConfigure && taskDrawer" title="新建 DDNS 任务" :width="640" :busy="saving" :dirty="false" @close="taskDrawer = false">
       <a-form layout="vertical" :model="taskForm" @finish="saveTask">
         <a-alert v-if="taskError" type="error" show-icon :message="taskError" />

@@ -96,6 +96,13 @@ pub use public_ingress::configuration::recover_public_configuration;
 pub use resources::port_probe::PortPoolProbe;
 pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettings};
 
+/// 列表与管理 API 契约共用默认页长，显式请求的页长由各入口校验。
+const DEFAULT_PAGE_SIZE: u8 = 10;
+
+fn list_page_size<T: From<u8>>(requested: Option<T>) -> T {
+    requested.unwrap_or_else(|| T::from(DEFAULT_PAGE_SIZE))
+}
+
 /// 注册管理路由并挂载账号授权和请求观测，监听地址及来源识别由调用方配置
 pub fn router(
     state: Arc<State>,

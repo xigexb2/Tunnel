@@ -34,7 +34,7 @@ pub(super) async fn history(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let page = query.page.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(10);
+    let page_size = crate::list_page_size(query.page_size);
     let keyword = query
         .keyword
         .as_deref()

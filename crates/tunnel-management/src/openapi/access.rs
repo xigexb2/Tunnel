@@ -344,12 +344,7 @@ fn mqtt_paths(paths: &mut Value, id: &Value) {
             false,
             json!({"type":"integer","minimum":1,"default":1}),
         ),
-        parameter(
-            "page_size",
-            "query",
-            false,
-            json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
-        ),
+        super::page_size_parameter(),
     ];
     paths["/mqtt-relays"] = json!({
         "get":Access::Read.operation("listMqttRelays", "分页查询可见的 MQTT 中继", &params, None, reference("MqttRelayPage")),

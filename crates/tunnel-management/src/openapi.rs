@@ -153,7 +153,7 @@ pub fn openapi_document() -> Value {
                     &parameter("status", "query", false, json!({"enum":["online","offline"]})),
                     &parameter("client_type", "query", false, reference("ClientType")),
                     &parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
-                    &parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10}))], None, reference("ClientPage")),
+                    &page_size_parameter()], None, reference("ClientPage")),
                 "post":Access::Write.operation("createClient", "添加客户端并生成客户端密钥和证书", &[], Some(object(
                     &["label"],json!({"label":{"type":"string","minLength":1,"maxLength":120},"note":{"type":"string","maxLength":360},
                     "apply_global_security_group":{"type":"boolean","default":true,"description":"是否应用普通全局安全组"},"client_type":reference("ClientType"),"access":reference("ClientAccessInput")}))),
@@ -224,6 +224,16 @@ fn array(name: &str) -> Value {
 
 fn nullable(kind: &str) -> Value {
     json!({"type":[kind,"null"]})
+}
+
+/// 常规列表的分页查询参数。游标批次和导出上限由对应接口单独声明。
+fn page_size_parameter() -> Value {
+    parameter(
+        "page_size",
+        "query",
+        false,
+        json!({"type":"integer","minimum":1,"maximum":100,"default":crate::DEFAULT_PAGE_SIZE}),
+    )
 }
 
 fn parameter(name: &str, location: &str, required: bool, schema: Value) -> Value {

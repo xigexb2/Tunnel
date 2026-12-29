@@ -57,7 +57,7 @@ impl ActivityQuery {
         group: Option<String>,
     ) -> Result<(ActivityFilter, i64, i64), ApiError> {
         let page = self.page.unwrap_or(1);
-        let page_size = self.page_size.unwrap_or(20);
+        let page_size = crate::list_page_size(self.page_size);
         if !(1..=2_147_483_647).contains(&page) || !(1..=100).contains(&page_size) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "活动日志分页参数无效"));
         }

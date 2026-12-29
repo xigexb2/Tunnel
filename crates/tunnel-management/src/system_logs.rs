@@ -48,7 +48,7 @@ impl LogQuery {
 
 async fn list(Query(query): Query<LogQuery>) -> Api {
     let page = query.page.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(10);
+    let page_size = crate::list_page_size(query.page_size);
     if !(1..=5_000).contains(&page) || !(1..=100).contains(&page_size) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "系统日志分页参数无效"));
     }

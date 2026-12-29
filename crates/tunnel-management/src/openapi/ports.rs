@@ -32,7 +32,7 @@ pub(super) fn register(document: &mut Value) {
     paths["/port-resources/entries"] = json!({
         "get":Access::AdminRead.operation("listPortEntries","分页读取端口池条目",&[
             parameter("page","query",false,json!({"type":"integer","minimum":1,"default":1})),
-            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+            super::page_size_parameter(),
             parameter("group_id","query",false,json!({"type":"string","maxLength":36})),
             parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"})),
             parameter("keyword","query",false,json!({"type":"string","maxLength":100,"description":"搜索端口号、端口组或登记状态"})),

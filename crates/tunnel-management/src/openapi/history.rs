@@ -158,12 +158,7 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"integer","minimum":1,"default":1}),
         ),
-        parameter(
-            "page_size",
-            "query",
-            false,
-            json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
-        ),
+        super::page_size_parameter(),
     ];
     paths["/history/activity"] = json!({"get":Access::Read.operation("activityLogs", "查询连接活动日志", &activity_filters, None, reference("ActivityPage"))});
     paths["/history/activities"] = paths["/history/activity"].clone();
@@ -185,7 +180,7 @@ pub(super) fn register(document: &mut Value) {
         parameter("keyword","query",false,json!({"type":"string","maxLength":384})),
         parameter("keyword_codes","query",false,json!({"type":"string","maxLength":4096})),
         parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":2147483647,"default":1})),
-        parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+        super::page_size_parameter(),
     ], None, object(&["items","total","page","page_size"],json!({
         "items":array("JobRun"),"total":int,"page":int,"page_size":int,
     })))});

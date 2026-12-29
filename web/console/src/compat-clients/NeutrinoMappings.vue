@@ -5,6 +5,8 @@
   作者：xigexb
 -->
 <script setup lang="ts">
+import ListPagination from '../lists/ListPagination.vue'
+import { useListPage } from '../lists/useListPage'
 import { computed, nextTick, ref, useId } from 'vue'
 import { Popconfirm as APopconfirm } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -80,6 +82,7 @@ async function remove(row: NeutrinoMapping) {
 function target(row: NeutrinoMapping) {
   return `${row.target_host.includes(':') ? `[${row.target_host}]` : row.target_host}:${row.target_port}`
 }
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => rows.value)
 </script>
 
 <template>
@@ -89,7 +92,7 @@ function target(row: NeutrinoMapping) {
       <a-button v-if="canCreate" :id="`${id}-add`" :disabled="disabled || mappings.length >= maxMappings" @click="open()">添加映射</a-button>
     </div>
     <p class="mapping-hint">业务端口须在「端口资源」中登记并授权给提供端。目标地址从中微子客户端所在主机访问。</p>
-    <business-table :data="rows" :row-config="{ keyField: 'endpoint' }" custom-selection empty-text="暂无端口映射">
+    <business-table :data="visibleRows" :first-row="(page - 1) * pageSize" :row-config="{ keyField: 'endpoint' }" custom-selection empty-text="暂无端口映射">
       <vxe-column v-if="!providerId" field="provider_id" title="提供端 ID" min-width="145" show-overflow="title" />
       <vxe-column title="协议" width="76"><template #default="{ row }">{{ row.protocol.toUpperCase() }}</template></vxe-column>
       <vxe-column field="listen_port" title="业务端口" width="92" />
@@ -108,6 +111,7 @@ function target(row: NeutrinoMapping) {
         </template>
       </vxe-column>
     </business-table>
+    <ListPagination v-if="total > 10" :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </section>
 
   <BusinessDrawer v-if="draft" :title="originalKey ? '编辑中微子端口映射' : '添加中微子端口映射'" :dirty="dirty" :busy="disabled" @close="draft = undefined">

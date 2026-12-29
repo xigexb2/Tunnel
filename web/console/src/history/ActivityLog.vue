@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
+import { listPageSizes } from '../lists/useListPage'
 import { byteDisplayUnit, byteParts, formatDuration } from '../display/quantities'
 import { ApiError } from '../api'
 import {
@@ -27,7 +28,7 @@ const page = ref<ActivityPage>()
 const displayed = ref<ActivityRow>()
 const active = ref<ActivityQuery>()
 const pageIndex = ref(0)
-const pageSize = ref(20)
+const pageSize = ref<number>(listPageSizes[0])
 const loading = ref(false)
 const error = ref('')
 const lifetime = new AbortController()

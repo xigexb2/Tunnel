@@ -117,7 +117,7 @@ struct Search {
 impl Search {
     fn bounds(&self) -> Result<(usize, usize, usize), ApiError> {
         let page = self.page.unwrap_or(1);
-        let size = self.page_size.unwrap_or(10);
+        let size = crate::list_page_size(self.page_size);
         if page == 0
             || !(1..=100).contains(&size)
             || self.keyword.as_ref().is_some_and(|value| value.len() > 256)

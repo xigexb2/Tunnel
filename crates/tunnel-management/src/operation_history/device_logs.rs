@@ -59,7 +59,7 @@ pub(super) async fn page(
 
 async fn history(state: &State, device: &str, query: LogQuery) -> Api {
     let page = query.page.unwrap_or(1);
-    let size = query.page_size.unwrap_or(10);
+    let size = crate::list_page_size(query.page_size);
     let keyword = query.keyword.as_deref().unwrap_or_default().trim();
     let level = query.level.as_deref().unwrap_or_default();
     if !(1..=RETAINED_ROWS).contains(&page)

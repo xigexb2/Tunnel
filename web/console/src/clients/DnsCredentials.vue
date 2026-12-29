@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPagination from '../lists/ListPagination.vue'
+import { useListPage } from '../lists/useListPage'
 import { computed, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -109,6 +111,7 @@ function removeCredential(row: DdnsCredential) {
   })
 }
 void load()
+const { page, pageSize, total, visibleRows, setPage } = useListPage(() => credentials.value)
 </script>
 
 <template>
@@ -121,7 +124,7 @@ void load()
         <a-button v-if="canConfigure" type="primary" :disabled="saving || loading" @click="openCredential()">新建 DNS 凭据</a-button>
       </div>
     </div>
-    <business-table :data="credentials" :loading="loading" empty-text="暂无 DNS 凭据">
+    <business-table :data="visibleRows" :first-row="(page - 1) * pageSize" :loading="loading" empty-text="暂无 DNS 凭据">
       <vxe-column title="凭据编号" field="credential_id" min-width="180" />
       <vxe-column title="服务商" min-width="225"><template #default="{ row }">{{ providerLabel(row.provider) }}</template></vxe-column>
       <vxe-column title="可用范围" min-width="185"><template #default="{ row }">{{ credentialUsage(row.provider) }}</template></vxe-column>
@@ -133,6 +136,7 @@ void load()
         </template>
       </vxe-column>
     </business-table>
+    <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
     <BusinessDrawer v-if="canConfigure && credentialDrawer" :title="editing ? '编辑 DNS 凭据' : '新建 DNS 凭据'" :width="560" :busy="saving" :dirty="false" @close="closeCredential">
       <a-form layout="vertical" :model="credentialValues" @finish="saveCredentialForm">
         <a-alert v-if="credentialError" type="error" show-icon :message="credentialError" />

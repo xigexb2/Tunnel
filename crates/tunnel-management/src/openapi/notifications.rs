@@ -59,7 +59,7 @@ pub(super) fn register(document: &mut Value) {
         parameter("keyword","query",false,json!({"type":"string","maxLength":384})),
         parameter("keyword_codes","query",false,json!({"type":"string","maxLength":4096,"description":"与检索词匹配的界面标签编码，以逗号分隔"})),
         parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":2147483647,"default":1})),
-        parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+        super::page_size_parameter(),
     ], None, object(&["deliveries","backlog","total","page","page_size"],json!({
         "deliveries":array("NotificationDelivery"),"backlog":reference("NotificationBacklog"),"total":int,"page":int,"page_size":int
     })))});
@@ -71,7 +71,7 @@ pub(super) fn register(document: &mut Value) {
         parameter("rule_id", "query", false, super::uuid_schema()),
         parameter("keyword", "query", false, json!({"type":"string","maxLength":128,"description":"跨告警文本字段查找关键词"})),
         parameter("page", "query", false, json!({"type":"integer","minimum":1,"default":1})),
-        parameter("page_size", "query", false, json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+        super::page_size_parameter(),
     ], None, object(&["events","total","page","page_size"], json!({
         "events":array("AlertHistoryEvent"),"total":int,"page":int,"page_size":int
     })))});

@@ -24,7 +24,6 @@ use uuid::Uuid;
 
 use crate::{Api, ApiError, accounts::auth, failure};
 
-const DEFAULT_PAGE_SIZE: u32 = 10;
 const MAX_PAGE_SIZE: u32 = 100;
 const BATCH_SIZE: usize = 256;
 
@@ -47,7 +46,7 @@ pub(crate) async fn list(
     let account = auth(&state, &headers, Permission::Read).await?;
     let keyword = filters.keyword.trim();
     let page = filters.page.unwrap_or(1);
-    let page_size = filters.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    let page_size = crate::list_page_size(filters.page_size);
     if page == 0
         || !(1..=MAX_PAGE_SIZE).contains(&page_size)
         || keyword.chars().count() > 128
