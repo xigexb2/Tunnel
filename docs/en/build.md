@@ -22,9 +22,10 @@ In `build_base_images.py`, `--pull-registry` and `--push-registry` set the read 
 | --- | --- | --- |
 | Console | `linux/amd64`, `linux/arm64` | Node.js 26.15.1, npm 12.2.3, pnpm 12.31.0 |
 | General client and server builders | `linux/amd64`, `linux/arm64` | Alpine 3.25.1, Rust 1.101.0, and CMake. The server also includes libxml2 2.15.4 |
-| Linux client and server | Matches the target architecture | Reuse the Linux child manifest for the corresponding role |
-| Windows client and server | `linux/amd64` | Cross-compile MSVC targets with `cargo-xwin` and `clang-cl` |
-| macOS client and server | `linux/amd64` | Cross-compile with Clang, LLD, and the built-in macOS SDK 27.3 |
+| Linux AMD64 client and server | `linux/amd64` | Use the matching Rust base image |
+| Linux ARM64 client and server | `linux/amd64` | Use the Rust `aarch64-unknown-linux-musl` target and Zig 0.17.1 without running an ARM64 `rustc` in QEMU |
+| Windows client and server | `linux/amd64` | Cross-compile MSVC targets with `cargo-xwin`, `clang-cl`, and Zig 0.17.1 |
+| macOS client and server | `linux/amd64` | Cross-compile with Clang, LLD, Zig 0.17.1, and the built-in macOS SDK 27.3 |
 | Packaging and archive verification | `linux/amd64` | Dedicated Python and Git environment with networking disabled |
 
 For both architectures, the Windows client and server builders include Windows SDK 10.0.26100.9457, MSVC CRT 14.52.37029, headers, and matching runtime DLLs. Use the built-in toolchain without mounting an external cache. The Windows server builder uses `clang-cl` to compile libxml2 2.15.4 for the target architecture and links it statically.

@@ -22,9 +22,10 @@
 | --- | --- | --- |
 | 管理台 | `linux/amd64`、`linux/arm64` | Node.js 26.15.1、npm 12.2.3、pnpm 12.31.0 |
 | 客户端、服务端通用基础镜像 | `linux/amd64`、`linux/arm64` | Alpine 3.25.1、Rust 1.101.0 和 CMake。服务端另含 libxml2 2.15.4 |
-| Linux 客户端、服务端 | 与目标架构相同 | 复用对应角色的 Linux 子清单 |
-| Windows 客户端、服务端 | `linux/amd64` | 用 `cargo-xwin` 和 `clang-cl` 交叉编译 MSVC 目标 |
-| macOS 客户端、服务端 | `linux/amd64` | 用 Clang、LLD 和镜像内置的 macOS SDK 27.3 交叉编译 |
+| Linux AMD64 客户端、服务端 | `linux/amd64` | 使用对应角色的 Rust 基础镜像 |
+| Linux ARM64 客户端、服务端 | `linux/amd64` | 使用 Rust `aarch64-unknown-linux-musl` target 和 Zig 0.17.1，容器内不运行 ARM64 `rustc` |
+| Windows 客户端、服务端 | `linux/amd64` | 用 `cargo-xwin`、`clang-cl` 和 Zig 0.17.1 交叉编译 MSVC 目标 |
+| macOS 客户端、服务端 | `linux/amd64` | 用 Clang、LLD、Zig 0.17.1 和镜像内置的 macOS SDK 27.3 交叉编译 |
 | 打包和归档校验 | `linux/amd64` | 独立的 Python 和 Git 环境，运行时关闭网络 |
 
 两种架构的 Windows 客户端和服务端构建镜像均内置 Windows SDK 10.0.26100.9457、MSVC CRT 14.52.37029、头文件和对应的运行时 DLL。使用镜像内的工具链，无需挂载外部缓存。Windows 服务端使用 `clang-cl` 为目标架构编译 libxml2 2.15.4 并静态链接。

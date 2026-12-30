@@ -22,6 +22,12 @@ fi
 echo "$LIBXML2_SHA256  libxml2.tar.xz" | sha256sum -c -
 tar -xJf libxml2.tar.xz
 cc=$(command -v "$cpu-apple-cc")
+linker=$cc
+if [ "$cpu" = aarch64 ] && [ -n "${TUNNEL_ZIG_CC_AARCH64_APPLE_DARWIN:-}" ]; then
+    cc=$TUNNEL_ZIG_CC_AARCH64_APPLE_DARWIN
+elif [ "$cpu" = x86_64 ] && [ -n "${TUNNEL_ZIG_CC_X86_64_APPLE_DARWIN:-}" ]; then
+    cc=$TUNNEL_ZIG_CC_X86_64_APPLE_DARWIN
+fi
 cmake -S "libxml2-$LIBXML2_VERSION" -B out -G 'Unix Makefiles' \
     -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR="$arch" \
     -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_SYSROOT="$SDKROOT" \
@@ -43,9 +49,11 @@ for symbol in xmlReadMemory xmlXPathEvalExpression xmlSchemaParse xmlValidateDtd
 done
 # 将库内各目标文件全部交给链接器，检查架构、符号和系统库依赖。
 printf '%s\n' 'int main(void) { return 0; }' > probe.c
-"$cc" probe.c "-Wl,-force_load,$lib" -o probe
+# Zig 负责目标架构的 C 编译，最终链接交给带 SDK 版本识别能力的 Apple Clang wrapper。
+"$linker" probe.c "-Wl,-force_load,$lib" -o probe
 llvm-objdump --macho --private-headers probe > headers
-grep -Eq '^[[:space:]]*sdk[[:space:]]+27\.3(\.0)?$' headers
+# llvm-objdump 不同版本会在 SDK 行尾追加字段，只核对 SDK 主次版本。
+grep -Eq 'sdk[[:space:]]+27\.3(\.0)?' headers
 llvm-objdump --macho --dylibs-used probe > libraries
 if grep -Fq 'libxml2' libraries; then
     echo '静态链接检查不通过，意外依赖系统 libxml2' >&2

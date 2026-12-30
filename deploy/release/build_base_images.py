@@ -29,6 +29,7 @@ GROUPS = {
     "base": targets.BASE_IMAGES,
     "native": targets.NATIVE_IMAGES,
     "macos": tuple(image for image in ALL_IMAGES if image.os_name == "macos"),
+    "windows": tuple(image for image in ALL_IMAGES if image.os_name == "windows"),
     "all": ALL_IMAGES,
 }
 
@@ -49,6 +50,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--libxml2-version", default=targets.DEFAULT_LIBXML2_VERSION)
     parser.add_argument("--libxml2-sha256", default=targets.DEFAULT_LIBXML2_SHA256)
     parser.add_argument("--libxml2-build-jobs", type=int, default=8, help="单次编译 libxml2 的最大并发数")
+    parser.add_argument("--libxml2-source-dir", default=os.getenv("TUNNEL_LIBXML2_SOURCE_DIR", ""),
+                        help="可选的 libxml2.tar.xz 所在目录，传给交叉构建上下文")
     parser.add_argument("--push", action="store_true", help="仅发布构建版本标签")
     parser.add_argument("--pull", action="store_true", help="构建前拉取基础镜像更新")
     parser.add_argument("--with-latest", action="store_true", help="额外检查版本与 latest 的摘要一致")
@@ -155,7 +158,7 @@ def run(command: list[str], dry_run: bool, *, capture: bool = False) -> bytes:
 def build_command(args: argparse.Namespace, image: Builder) -> list[str]:
     """通用镜像由 Buildx 构建，交叉工具链在 Linux AMD64 上执行。"""
     destination = destination_ref(args, image)
-    if image.os_name == "linux":
+    if image.os_name == "linux" and not image.is_linux_cross:
         source = source_reference(args, Builder(image.role))
         if not args.push:
             destination = f"ocidir://{OUTPUT}/{image.name}-builder:{destination.rsplit(':', 1)[1]}"
@@ -169,6 +172,8 @@ def build_command(args: argparse.Namespace, image: Builder) -> list[str]:
     if len(image.platforms) > 1 and args.platform:
         platform = args.platform
     command.extend(["--file", image.dockerfile, "--platform", platform, "--tag", destination])
+    if image.is_linux_cross:
+        command.extend(["--target", f"cross-{image.role}"])
     command.extend(targets.network_options(buildx=True))
     # 本地 macOS 服务端必须继承刚加载的同架构客户端，禁止强制重新拉取。
     if args.pull and not (local_macos(args, image) and image.role == "server"):
@@ -183,12 +188,18 @@ def build_command(args: argparse.Namespace, image: Builder) -> list[str]:
     if image.os_name == "macos" and image.role == "client":
         sdk = targets.macos_sdk(preview=args.dry_run or args.command == "plan")
         command.extend(["--build-context", f"macos-sdk={sdk}"])
+    if image.role == "server" and (image.is_linux_cross or image.os_name in targets.CROSS_TAGS) \
+            and args.libxml2_source_dir:
+        source = Path(args.libxml2_source_dir).resolve()
+        if not source.is_dir() or not (source / "libxml2.tar.xz").is_file():
+            raise ValueError("--libxml2-source-dir 必须包含 libxml2.tar.xz")
+        command.extend(["--build-context", f"libxml2-download={source}"])
     if image.os_name == "macos" and image.role == "server":
         build_args = {
             "TARGET_CPU": image.arch,
             "BASE_IMAGE": source_reference(args, Builder("client", "macos", image.arch)),
         }
-    elif image.os_name in targets.CROSS_TAGS:
+    elif image.os_name in targets.CROSS_TAGS or image.is_linux_cross:
         build_args = {
             "TARGET_OS": image.os_name,
             "TARGET_CPU": image.arch,
@@ -259,13 +270,13 @@ def check_config(image: Builder, raw: bytes, libxml2_version: str = targets.DEFA
     platform = f"{data.get('os')}/{data.get('architecture')}"
     if platform != image.platforms[0]:
         raise ValueError(f"{image.name} 配置声明了错误的运行平台 {platform}")
-    if image.os_name in targets.CROSS_TAGS:
+    if image.os_name in targets.CROSS_TAGS or image.is_linux_cross:
         image.check_cross_config(data["config"], libxml2_version)
 
 
 def verify(args: argparse.Namespace, image: Builder, children: dict[str, dict[str, str]]) -> str:
     """读取固定摘要的清单，阻止校验后被换标的镜像进入晋升流程。"""
-    if image.os_name == "linux" and image.role not in children:
+    if image.os_name == "linux" and not image.is_linux_cross and image.role not in children:
         verify(args, Builder(image.role), children)
     ref = reference(args, image)
     actual = digest(ref, args.dry_run)
@@ -290,7 +301,7 @@ def verify(args: argparse.Namespace, image: Builder, children: dict[str, dict[st
     else:
         if not args.dry_run:
             child = check_single(image, raw, actual)
-            if image.os_name == "linux" and child != children[image.role][image.arch]:
+            if image.os_name == "linux" and not image.is_linux_cross and child != children[image.role][image.arch]:
                 raise ValueError(f"{ref} 与通用镜像的 {image.platforms[0]} 子清单不一致")
         inspect = [REGCTL, "image", "inspect", "--platform", image.platforms[0], "--format", "raw-body", pinned]
         config = run(inspect, args.dry_run, capture=True)
