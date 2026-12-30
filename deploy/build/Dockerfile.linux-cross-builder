@@ -1,0 +1,132 @@
+# Linux ARM64 交叉构建环境在 AMD64 容器中运行，禁止通过 QEMU 执行完整 Rust 编译器。
+ARG BASE_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1-net1@sha256:476cb836e7c87cc6f047e8c0f7de1680f14fae4b90f43231b7c1a32fe354b67f
+ARG LIBXML2_VERSION=2.15.4
+ARG LIBXML2_SHA256=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+ARG LIBXML2_BUILD_JOBS=8
+ARG ROLE=client
+
+FROM scratch AS libxml2-download
+FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS tools
+ARG LIBXML2_VERSION
+ARG LIBXML2_SHA256
+ARG LIBXML2_BUILD_JOBS
+RUN apk add --no-cache zig cmake pkgconf python3 ca-certificates tar xz && \
+    rustup target add aarch64-unknown-linux-musl && \
+    zig version && rustc --version
+RUN apk add --no-cache ninja-build
+ENV PATH=/usr/lib/ninja-build/bin:${PATH}
+
+# 通过 Python 参数数组转换 Rust target，避免 shell 字符串拼接造成参数注入或转义错误。
+RUN cat > /usr/local/bin/aarch64-unknown-linux-musl-cc <<'PY'
+#!/usr/bin/env python3
+import os
+import sys
+
+args = [
+    "--target=aarch64-linux-musl"
+    if value in ("--target=aarch64-unknown-linux-musl", "aarch64-unknown-linux-musl")
+    else value
+    for value in sys.argv[1:]
+]
+if "-nostartfiles" in args or "-nodefaultlibs" in args:
+    # Rust target 自带 musl CRT，最终链接直接交给 LLVM lld，避免 Zig 处理 -lc 时注入第二套 CRT。
+    linker_args = []
+    for value in args:
+        if value.startswith("-Wl,"):
+            linker_args.extend(item for item in value[4:].split(",") if item)
+        elif value in ("-nostartfiles", "-nodefaultlibs", "-nostdlib"):
+            continue
+        elif value.startswith("-mfix-cortex-a53-") or value.startswith("-fuse-ld="):
+            continue
+        elif value.startswith("--target="):
+            continue
+        else:
+            linker_args.append(value)
+    # aws-lc-sys 可能启用未定义行为检查，使用同一 Zig 目标生成的运行库补齐符号。
+    runtime = next(
+        (path for path in __import__("pathlib").Path("/root/.cache/zig").rglob("libubsan_rt.a")),
+        None,
+    )
+    if runtime is not None:
+        linker_args.append(str(runtime))
+    compiler_runtime = next(
+        (path for path in __import__("pathlib").Path("/root/.cache/zig").rglob("libcompiler_rt.a")),
+        None,
+    )
+    if compiler_runtime is not None:
+        linker_args.append(str(compiler_runtime))
+    os.execv("/usr/local/bin/tunnel-ld.lld", ["ld.lld", *linker_args])
+if "--target=aarch64-linux-musl" not in args:
+    args.insert(0, "--target=aarch64-linux-musl")
+os.execvp("zig", ["zig", "cc", *args])
+PY
+RUN chmod 0755 /usr/local/bin/aarch64-unknown-linux-musl-cc && \
+    ln -s /usr/local/bin/aarch64-unknown-linux-musl-cc /usr/local/bin/aarch64-linux-musl-gcc && \
+    printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > /usr/local/bin/aarch64-linux-musl-ar && \
+    chmod 0755 /usr/local/bin/aarch64-linux-musl-ar && \
+    find /usr/local/rustup/toolchains -path '*/gcc-ld/ld.lld' -type f -exec ln -sf {} /usr/local/bin/tunnel-ld.lld \; && \
+    test -x /usr/local/bin/tunnel-ld.lld
+RUN printf '%s\n' 'int main(void) { return 0; }' > /tmp/zig-ubsan.c && \
+    zig cc --target=aarch64-linux-musl -fsanitize=undefined /tmp/zig-ubsan.c -o /tmp/zig-ubsan && \
+    test -n "$(find /root/.cache/zig -name libubsan_rt.a -print -quit)" && \
+    rm -f /tmp/zig-ubsan.c /tmp/zig-ubsan
+
+ENV CC_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    AR_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-linux-musl-ar \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    TUNNEL_ZIG_VERSION=0.17.1 \
+    TUNNEL_ZIG_CC=/usr/local/bin/aarch64-unknown-linux-musl-cc
+
+FROM tools AS client
+LABEL org.xigexb.builder.target-os="linux" \
+      org.xigexb.builder.target-cpu="arm64" \
+      org.xigexb.builder.role="client" \
+      org.xigexb.builder.zig="0.17.1" \
+      org.xigexb.builder.rust-target="aarch64-unknown-linux-musl"
+
+FROM tools AS server
+WORKDIR /tmp/libxml2-build
+RUN --mount=type=bind,from=libxml2-download,target=/cache \
+    if [ -f /cache/libxml2.tar.xz ]; then cp /cache/libxml2.tar.xz .; else \
+        wget -O libxml2.tar.xz "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-${LIBXML2_VERSION}.tar.xz"; \
+    fi && \
+    echo "${LIBXML2_SHA256}  libxml2.tar.xz" | sha256sum -c - && \
+    tar -xJf libxml2.tar.xz
+WORKDIR /tmp/libxml2-build/libxml2-${LIBXML2_VERSION}
+RUN set -eu; \
+    for shared in OFF ON; do \
+        prefix=/opt/libxml2-arm64; \
+        if [ "$shared" = ON ]; then prefix=/opt/libxml2-arm64-shared; fi; \
+        cmake -S . -B "build-$shared" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+            -DCMAKE_C_COMPILER_TARGET=aarch64-linux-musl \
+            -DCMAKE_AR=/usr/local/bin/aarch64-linux-musl-ar \
+            -DCMAKE_RANLIB="$(command -v llvm-ranlib || true)" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS="$shared" \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DLIBXML2_WITH_PROGRAMS=OFF \
+            -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ZLIB=OFF \
+            -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_HTTP=OFF \
+            -DLIBXML2_WITH_LEGACY=OFF -DLIBXML2_WITH_MODULES=OFF; \
+        cmake --build "build-$shared" --parallel "$LIBXML2_BUILD_JOBS"; \
+        cmake --install "build-$shared"; \
+    done
+RUN test -s /opt/libxml2-arm64/lib/libxml2.a && \
+    test -s /opt/libxml2-arm64-shared/lib/libxml2.so
+ENV TUNNEL_LIBXML2_LIB_DIR=/opt/libxml2-arm64/lib \
+    PKG_CONFIG_PATH=/opt/libxml2-arm64/lib/pkgconfig
+LABEL org.xigexb.builder.target-os="linux" \
+      org.xigexb.builder.target-cpu="arm64" \
+      org.xigexb.builder.role="server" \
+      org.xigexb.builder.zig="0.17.1" \
+      org.xigexb.builder.rust-target="aarch64-unknown-linux-musl" \
+      org.xigexb.builder.libxml2="${LIBXML2_VERSION}"
+
+# 明确分离客户端和服务端最终阶段，客户端构建不会触发 libxml2 交叉编译。
+FROM client AS cross-client
+WORKDIR /build
+
+FROM server AS cross-server
+WORKDIR /build

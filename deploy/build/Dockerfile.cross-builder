@@ -11,7 +11,7 @@ FROM scratch AS macos-sdk
 
 FROM ${BASE_IMAGE} AS tools
 ENV PATH=/usr/lib/llvm23/bin:/usr/lib/ninja-build/bin:${PATH}
-RUN apk add --no-cache clang23 clang23-libclang llvm23 lld23 ninja-build python3 perl xz && \
+RUN apk add --no-cache clang23 clang23-libclang llvm23 lld23 ninja-build python3 perl xz zig && \
     clang --version && llvm-ar --version && lld-link --version && ld64.lld --version
 
 FROM tools AS windows
@@ -39,9 +39,13 @@ RUN --mount=type=bind,from=windows-cache,target=/cache \
     python3 -B /tmp/windows-toolchain.py && ninja --version
 COPY --chmod=755 windows-clang.sh /opt/win-tools/clang
 ENV PATH=/opt/win-tools:${PATH}
+RUN printf '%s\n' 'int main(void) { return 0; }' > /tmp/zig-smoke.c && \
+    zig cc --target="$XWIN_ARCH-windows-msvc" -c /tmp/zig-smoke.c -o /tmp/zig-smoke.o && \
+    test -s /tmp/zig-smoke.o && rm -f /tmp/zig-smoke.c /tmp/zig-smoke.o
+ENV TUNNEL_ZIG_TARGET="$XWIN_ARCH-windows-gnu" TUNNEL_ZIG_VERSION=0.17.1
 LABEL org.xigexb.builder.windows-sdk="10.0.26100.9457" \
       org.xigexb.builder.msvc-crt="14.52.37029" org.xigexb.builder.msvc-headers="14.52.37029" \
-      org.xigexb.builder.msvc-redist="14.52.37029"
+      org.xigexb.builder.msvc-redist="14.52.37029" org.xigexb.builder.zig="0.17.1"
 
 FROM windows-client AS windows-server
 ARG LIBXML2_VERSION=2.15.4
@@ -58,7 +62,7 @@ FROM tools AS macos-client
 COPY --link --from=macos-sdk / /opt/macos-sdk/
 COPY --chmod=755 check-macos-sdk.py /opt/tunnel/bin/check-macos-sdk
 ENV SDKROOT=/opt/macos-sdk MACOSX_DEPLOYMENT_TARGET=11.0
-LABEL org.xigexb.builder.macos-sdk="27.3" org.xigexb.builder.macos-sdk-bundled="1"
+LABEL org.xigexb.builder.macos-sdk="27.3" org.xigexb.builder.macos-sdk-bundled="1" org.xigexb.builder.zig="0.17.1"
 RUN for arch in aarch64 x86_64; do \
         printf '%s\n' '#!/bin/sh' 'set -eu' \
             'test -r "$SDKROOT/usr/lib/libSystem.tbd" || { echo "缺少 macOS SDK" >&2; exit 1; }' \
@@ -68,7 +72,27 @@ RUN for arch in aarch64 x86_64; do \
 ENV CC_aarch64_apple_darwin=aarch64-apple-cc CC_x86_64_apple_darwin=x86_64-apple-cc \
     AR_aarch64_apple_darwin=llvm-ar AR_x86_64_apple_darwin=llvm-ar \
     CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=aarch64-apple-cc \
-    CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-cc
+    CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-cc \
+    TUNNEL_ZIG_VERSION=0.17.1
+RUN set -eu; \
+    for arch in aarch64 x86_64; do \
+        target="$arch-macos"; \
+        printf '%s\n' '#!/bin/sh' \
+            "exec zig cc --target=$target -isysroot \"\$SDKROOT\" -mmacosx-version-min=\"\$MACOSX_DEPLOYMENT_TARGET\" \"\$@\"" \
+            > "/usr/local/bin/$arch-apple-zig-cc"; \
+        chmod 0755 "/usr/local/bin/$arch-apple-zig-cc"; \
+    done
+ENV TUNNEL_ZIG_CC_AARCH64_APPLE_DARWIN=/usr/local/bin/aarch64-apple-zig-cc \
+    TUNNEL_ZIG_CC_X86_64_APPLE_DARWIN=/usr/local/bin/x86_64-apple-zig-cc
+RUN set -eu; \
+    for arch in aarch64 x86_64; do \
+        printf '%s\n' 'int main(void) { return 0; }' > /tmp/zig-smoke.c; \
+        zig cc --target="$arch-macos" -isysroot "$SDKROOT" \
+            -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" \
+            -c /tmp/zig-smoke.c -o "/tmp/zig-smoke-$arch.o"; \
+        test -s "/tmp/zig-smoke-$arch.o"; \
+    done; \
+    rm -f /tmp/zig-smoke.c /tmp/zig-smoke-*.o
 
 FROM ${TARGET_OS}-${ROLE} AS cross
 ARG TARGET_OS

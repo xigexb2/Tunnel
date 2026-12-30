@@ -23,6 +23,8 @@ LOCK_FILE = Path(__file__).resolve().parents[1] / "build/images.lock.json"
 DEFAULT_LIBXML2_VERSION = "2.15.4"
 DEFAULT_LIBXML2_SHA256 = "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821"
 RUST_TAG = "rust1.101.0-alpine3.25.1"
+ZIG_TAG = "zig0.17.1-r6"
+ZIG_VERSION = "0.17.1"
 NETWORK_REVISION = "net1"
 CONSOLE_TAG = f"node26.15.1-pnpm12.31.0-{NETWORK_REVISION}"
 PACKAGER_TAG = f"python3-{NETWORK_REVISION}"
@@ -33,15 +35,25 @@ MACOS_REQUIREMENT = f"macOS SDK {MACOS_SDK}，架构须含 {', '.join(MACOS_ARCH
 WINDOWS_SDK = "10.0.26100.9457"
 MSVC_CRT = "14.52.37029"
 CROSS_TAGS = {
-    "windows": f"rust1.101.0-xwin0.25.0-sdk{WINDOWS_SDK}-crt{MSVC_CRT}-r3-{NETWORK_REVISION}",
-    "macos": f"{RUST_TAG}-darwin3-sdk{MACOS_SDK}-{NETWORK_REVISION}",
+    "windows": f"rust1.101.0-xwin0.25.0-sdk{WINDOWS_SDK}-crt{MSVC_CRT}-r4-{ZIG_TAG}-{NETWORK_REVISION}",
+    "macos": f"{RUST_TAG}-darwin4-sdk{MACOS_SDK}-{ZIG_TAG}-{NETWORK_REVISION}",
 }
+LINUX_CROSS_TAG = f"{RUST_TAG}-{ZIG_TAG}-{NETWORK_REVISION}"
 PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 PROXY_ENV = (*PROXY_NAMES, *(name.lower() for name in PROXY_NAMES))
 BUILD_ENV = (
     *PROXY_ENV, "CARGO_HTTP_PROXY", "TUNNEL_CARGO_INDEX", "NPM_CONFIG_REGISTRY",
     "PNPM_CONFIG_REGISTRY", "TUNNEL_NPM_REGISTRY", "RUSTUP_DIST_SERVER", "RUSTUP_UPDATE_ROOT",
 )
+
+
+def is_relative_to(path: Path, root: Path) -> bool:
+    """兼容 Python 3.8，判断路径是否位于指定目录内。"""
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
 LINUX_PLATFORMS = ("linux/amd64", "linux/arm64")
 NATIVE_TARGETS = tuple(
     (role, os_name, arch)
@@ -93,13 +105,13 @@ def macos_sdk(*, preview: bool) -> Path:
     source = Path(value).resolve()
     root = Path(__file__).resolve().parents[2]
     if (
-        root.is_relative_to(source) or source == root / ".ignore"
-        or any(source.is_relative_to(root / part) for part in (".local", ".git"))
+        is_relative_to(root, source) or source == root / ".ignore"
+        or any(is_relative_to(source, root / part) for part in (".local", ".git"))
     ):
         raise ValueError(f"MACOS_SDK_DIR 必须使用独立目录，需要 {MACOS_REQUIREMENT}")
     for relative in ("SDKSettings.json", "usr/lib/libSystem.tbd", "usr/include/stdlib.h", "usr/include/stdio.h"):
         path = source / relative
-        if not path.is_file() or not path.resolve().is_relative_to(source) or not path.stat().st_size:
+        if not path.is_file() or not is_relative_to(path.resolve(), source) or not path.stat().st_size:
             raise ValueError(f"MACOS_SDK_DIR 缺少有效的 {relative}，需要 {MACOS_REQUIREMENT}")
     check_macos_settings(source / "SDKSettings.json")
     return source
@@ -123,11 +135,20 @@ class Builder:
             return ("linux/amd64",)
         if not self.os_name:
             return LINUX_PLATFORMS
+        if self.is_linux_cross:
+            return ("linux/amd64",)
         return (f"linux/{self.arch}",) if self.os_name == "linux" else ("linux/amd64",)
+
+    @property
+    def is_linux_cross(self) -> bool:
+        """Linux ARM64 使用 AMD64 容器和 Zig 交叉链，避免 QEMU 执行 rustc。"""
+        return self.os_name == "linux" and self.arch == "arm64"
 
     @property
     def dockerfile(self) -> str:
         """Linux 单架构版本复用对应通用镜像的子清单。"""
+        if self.is_linux_cross:
+            return "deploy/build/Dockerfile.linux-cross-builder"
         if self.os_name == "linux":
             return ""
         if self.os_name == "macos" and self.role == "server":
@@ -140,6 +161,8 @@ class Builder:
         xml = f"-libxml2.{libxml2_version}" if self.role == "server" else ""
         if self.os_name in CROSS_TAGS:
             return CROSS_TAGS[self.os_name] + xml
+        if self.is_linux_cross:
+            return LINUX_CROSS_TAG + xml
         if self.role == "console":
             return CONSOLE_TAG
         if self.role == "packager":
@@ -176,7 +199,12 @@ class Builder:
         labels = config.get("Labels")
         if not isinstance(labels, dict):
             raise ValueError(f"{self.name} 缺少交叉构建标签")
-        required = {"target-os": self.os_name, "target-cpu": self.arch, "role": self.role}
+        required = {
+            "target-os": self.os_name,
+            "target-cpu": self.arch,
+            "role": self.role,
+            "zig": ZIG_VERSION,
+        }
         if self.os_name == "macos":
             required.update({"macos-sdk": MACOS_SDK, "macos-sdk-bundled": "1"})
             env = config.get("Env")

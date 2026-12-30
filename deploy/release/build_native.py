@@ -14,14 +14,14 @@ from typing import Iterator
 
 if __package__:
     from . import container_runner, package, packager
-    from .builder_targets import MACOS_SDK_ROOT, console_builder, native_builder, network_options
+    from .builder_targets import Builder, MACOS_SDK_ROOT, console_builder, native_builder, network_options
     from .container_runner import mount as _mount
     from .release_checks import MACHINES, native_roles
 else:
     import container_runner
     import package
     import packager
-    from builder_targets import MACOS_SDK_ROOT, console_builder, native_builder, network_options
+    from builder_targets import Builder, MACOS_SDK_ROOT, console_builder, native_builder, network_options
     from container_runner import mount as _mount
     from release_checks import MACHINES, native_roles
 
@@ -151,7 +151,8 @@ def _compile(
 ) -> None:
     """按目标和角色选择预制镜像，不覆盖镜像内的 Cargo 工具或镜像源配置。"""
     image = native_builder(role, args.os, args.arch, local=args.local_images, preview=args.dry_run)
-    platform = f"linux/{args.arch}" if args.os == "linux" else "linux/amd64"
+    # 容器运行平台由构建镜像决定。Linux ARM64 使用 AMD64 + Zig 交叉链，禁止回退到 QEMU。
+    platform = Builder(role, args.os, args.arch).platforms[0]
     key = _cache_key(revision, image, target, "Cargo.lock", "rust-toolchain.toml")
     mounts = _mount(out, "/out")
     for subdir in ("registry", "git"):
