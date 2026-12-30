@@ -23,6 +23,27 @@ The default service ports are HTTP `80`, HTTPS `443`, MySQL `3306`, PostgreSQL `
 
 To publish a UDP service, register its external port, create a UDP mapping, and allow the corresponding UDP port through the firewall. A port number used by a TCP mapping can also be used by a UDP mapping.
 
+## Filter application protocols on a native port
+
+Edit a native mapping with matching TCP or UDP ingress and target transports. Select any combination of the supported application protocols. A match on any selection admits the connection. An empty list disables protocol filtering. The gateway waits for admission before it requests a client work stream or dials a direct target. Cross-protocol adapters and per-request UDP response budgets do not support filtering.
+
+- TCP supports plaintext HTTP and MQTT. The gateway checks a complete HTTP/1.0 or 1.1 request head (up to 128 fields), an HTTP/2 cleartext connection preface, or a complete MQTT 3.1, 3.1.1 or 5.0 CONNECT. It handles fragmented and coalesced messages with a 64 KiB inspection limit. These plaintext options exclude HTTPS and MQTT over TLS.
+- The TCP deadline starts at accept and defaults to 10 seconds. Choose an integer from 1 to 120. An unfiltered connection must send at least one application byte. A filtered connection must complete identification before the same deadline. Fragments do not reset the timer. For MySQL, SMTP or other server-first services, clear the protocol list and enable server-first mode. This allows even silent connections to reach the target.
+- Use per-source sessions for UDP. QUIC admits v1 and v2 Initial handshakes. Select HTTP/3 alone to require an offer of `h3` in ClientHello ALPN. Selecting QUIC as well admits other QUIC applications. Reassembly handles out-of-order fragments per source and local address, with limits of 3 seconds, 16 datagrams, 32 KiB total and 16 KiB per ClientHello.
+
+The management API uses `business_protocols` (`http` and `mqtt` for TCP, `quic` and `http3` for UDP), `first_data_timeout_secs` and `server_speaks_first`. Changing admission settings closes existing sessions. Initial protocol recognition cannot hide an open port or authenticate callers. Keep security groups and application authentication in place.
+
+## Add data connections for a busy client
+
+Set these options in the client configuration and restart the client to prewarm three work streams on the default relay.
+
+```yaml
+relay_pool_size: 3
+relay_multiplex: true
+```
+
+QUIC multiplexes natively. Other supported relays use Yamux when `relay_multiplex` is enabled. With a pool size of 2–8, new streams rotate among independent connections. Each stream stays on its original connection. Each protocol and compression combination has its own pool, with non-default combinations opened on demand. Plain TCP relays without multiplexing already dial per stream. These settings do not apply to MQTT bridging.
+
 ## Use a KCP work relay
 
 The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com` defaults to `kcp://api.tunnel.example.com`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. Native work carriers use mutual TLS 1.3 with ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. To use QUIC, add `quic://api.tunnel.example.com` to the provider's `relay_endpoints`, allow `9652/UDP`, restart the provider, and select QUIC in the mapping editor. [Work relay settings](reference.md#client-configuration)

@@ -289,7 +289,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `upstream_proxy` | — | 无认证信息的 HTTP CONNECT 或 SOCKS5 代理 URL。与 `upstream_proxy_file` 互斥。 |
 | `upstream_proxy_file` | — | 包含代理 URL 的普通 UTF-8 文件，最大 2050 字节。需要凭据时使用此字段。 |
 | `use_environment_proxy` | `false` | 未配置显式代理时，允许按拨号路径读取进程的代理环境变量。 |
-| `relay_pool_size` | `0` | 预建工作连接数，0–8。非零值要求设置默认中继。 |
+| `relay_pool_size` | `0` | 默认中继预热工作流数，0–8。设置 2–8 时，QUIC 或启用 Yamux 的中继可将新流分散到多条物理连接。非零值要求设置默认中继。 |
 | `relay_multiplex` / `relay_compression` | `false` / `false` | 分别启用复用与压缩，要求设置默认中继。 |
 | `relay_dial_timeout_ms` | `10000` | 认证工作中继的总拨号预算，100–30000 毫秒。 |
 | `relay_pool_idle_ms` | `3000` | 池内空闲连接保留时间，1000–30000 毫秒。 |

@@ -289,7 +289,7 @@ Native client files, environment variables, and CLI options use the same port ru
 | `upstream_proxy` | — | HTTP CONNECT or SOCKS5 proxy URL without credentials. Mutually exclusive with `upstream_proxy_file`. |
 | `upstream_proxy_file` | — | Regular UTF-8 file containing the proxy URL, up to 2,050 bytes. Use this field for credentials. |
 | `use_environment_proxy` | `false` | Allow the dialer to consult proxy environment variables when no explicit proxy is configured. |
-| `relay_pool_size` | `0` | Prebuilt work connections, 0–8. A nonzero value requires a default relay. |
+| `relay_pool_size` | `0` | Prewarmed work streams on the default relay, 0–8. Values 2–8 spread new QUIC or Yamux streams across independent connections. A nonzero value requires a default relay. |
 | `relay_multiplex` / `relay_compression` | `false` / `false` | Enable multiplexing or compression. Both require a default relay. |
 | `relay_dial_timeout_ms` | `10000` | Overall dial budget for an authenticated work relay, 100–30,000 ms. |
 | `relay_pool_idle_ms` | `3000` | Retention for idle pooled connections, 1,000–30,000 ms. |
