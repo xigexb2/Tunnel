@@ -27,7 +27,7 @@ const MIN_WINDOW_BYTES: u64 = TARGET_BYTES / 8;
 /// 低 20 位保存字节计数，高位保存单调时间窗口序号。
 const COUNT_BITS: u32 = 20;
 /// 持续无法写入超过该时限时，让新业务优先绕开阻塞的连接。
-const BLOCKED: Duration = Duration::from_millis(150);
+pub(super) const BLOCKED: Duration = Duration::from_millis(150);
 
 /// 成功读写只更新原子计数，流生命周期与阻塞集合在短临界区内同步。
 pub(in crate::relay_transport) struct Load {

@@ -229,7 +229,11 @@ impl RelayAccess {
                     }
                     None => self.connector.connect().await,
                 }
-            } => result,
+            } => {
+                // 拨号完成与控制会话退出可能发生在同一次轮询中，交付前再确认一次。
+                stopped.has_changed().context("工作连接对应的控制会话已结束")?;
+                result
+            },
         }
     }
 }

@@ -10,16 +10,16 @@ mod tracked;
 use super::RelayClientTuning;
 use anyhow::{Context, Result, ensure};
 pub(super) use load::Lease;
-use load::Load;
+use load::{BLOCKED, Load};
 use std::{
     future::Future,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
-    sync::Mutex as AsyncMutex,
+    sync::{Mutex as AsyncMutex, Notify},
     task::JoinHandle,
-    time::{Instant, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 /// 每次借出只复制打开子流的句柄，连接本身由池持有。
@@ -34,6 +34,7 @@ pub(super) struct Carriers<P> {
     state: Arc<Mutex<Pool<P>>>,
     // 同一配置最多一个握手在途，已有可用连接的请求不等待扩容。
     dial: AsyncMutex<()>,
+    installed: Notify,
     idle: Duration,
     cooldown: Duration,
     expansion_timeout: Duration,
@@ -43,6 +44,7 @@ struct Pool<P> {
     entries: Vec<Entry<P>>,
     limit: usize,
     expand_after: Instant,
+    expansion_backoff: Duration,
     retry_after: Instant,
 }
 
@@ -91,9 +93,11 @@ impl<P: Peer> Carriers<P> {
                 entries: Vec::with_capacity(limit),
                 limit,
                 expand_after: now,
+                expansion_backoff: Duration::ZERO,
                 retry_after: now,
             })),
             dial: AsyncMutex::new(()),
+            installed: Notify::new(),
             idle: Duration::from_millis(tuning.pool_idle_ms.into()),
             cooldown: Duration::from_millis(tuning.pool_refill_ms.into()),
             expansion_timeout: Duration::from_millis((tuning.dial_timeout_ms / 2).min(1500).into()),
@@ -102,6 +106,38 @@ impl<P: Peer> Carriers<P> {
 
     fn pool(&self) -> MutexGuard<'_, Pool<P>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// QUIC 流额度不足时保留原等待，直到其他承载可用或允许扩容。
+    /// 所有槽均有等待者时无需定时复查，所有等待均由外层拨号期限和控制会话共同约束。
+    pub(super) async fn wait_to_reselect(&self, waiting: usize) {
+        if waiting >= self.pool().limit {
+            return std::future::pending().await;
+        }
+        sleep(BLOCKED).await;
+        loop {
+            let installed = self.installed.notified();
+            let at = {
+                let mut pool = self.pool();
+                pool.entries.retain(|entry| entry.peer.available());
+                if pool.entries.iter().any(|entry| !entry.load.pressure()) {
+                    return;
+                }
+                if pool.entries.len() < pool.limit {
+                    pool.expand_after.max(pool.retry_after)
+                } else {
+                    // 已达上限时仅低频复查其他承载的压力是否解除。
+                    Instant::now() + self.cooldown.min(Duration::from_secs(1))
+                }
+            };
+            if at <= Instant::now() {
+                return;
+            }
+            tokio::select! {
+                _ = installed => {}
+                _ = sleep_until(at) => {}
+            }
+        }
     }
 
     /// 仅冷启动需要等待首次拨号完成。扩容失败时优先交付原有通道。
@@ -141,12 +177,21 @@ impl<P: Peer> Carriers<P> {
         };
         let mut pool = self.pool();
         let now = Instant::now();
-        pool.expand_after = now + self.cooldown;
         let mut peer = match result {
-            Ok(peer) => peer,
+            Ok(peer) => {
+                pool.expand_after = now + self.cooldown;
+                pool.expansion_backoff = Duration::ZERO;
+                peer
+            }
             Err(error) => {
                 if let Some(stream) = pool.reuse(false) {
-                    tracing::debug!(%error, "中继扩容失败，复用现有连接");
+                    // 所有等待者共享扩容退避，不妨碍现有承载交付子流或断线后冷启动。
+                    let delay = (pool.expansion_backoff * 2)
+                        .max(self.cooldown)
+                        .min(Duration::from_secs(30));
+                    pool.expansion_backoff = delay;
+                    pool.expand_after = now + delay;
+                    tracing::debug!(%error, ?delay, "中继扩容失败，复用现有连接");
                     return Ok(stream);
                 }
                 pool.retry_after = now + self.cooldown;
@@ -159,6 +204,7 @@ impl<P: Peer> Carriers<P> {
         if peer.available() {
             let reaper = self.reap_idle(load.clone());
             pool.entries.push(Entry { peer, load, reaper });
+            self.installed.notify_waiters();
         }
         tracing::debug!(
             expanding,
