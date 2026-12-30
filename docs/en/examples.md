@@ -33,7 +33,7 @@ For plaintext services that greet the caller first, such as MySQL, SMTP, FTP, PO
 
 ### Protocol options and API values
 
-The management API uses the `business_protocols` array, `first_data_timeout_secs` and `server_speaks_first`. Changing admission settings closes existing sessions. Use per-source sessions for UDP.
+The management API uses the `business_protocols` array, `first_data_timeout_secs` and `server_speaks_first`. Reordering the same protocols keeps the current revision and sessions. Adding or removing protocols, changing the timeout or toggling server-first mode closes existing sessions when the change takes effect. Use per-source sessions for UDP.
 
 | Transport | Category | Accepted values |
 | --- | --- | --- |
@@ -78,7 +78,9 @@ relay_pool_idle_ms: 3000
 relay_pool_refill_ms: 500
 ```
 
-QUIC multiplexes natively. Other supported relays use Yamux when enabled. The first work stream opens a connection. A new stream can trigger one additional connection if all available connections are busy and the cooldown has elapsed. Busy means at least 64 KiB of combined reads and writes in each of four consecutive 125 ms windows and at least 512 KiB in total, or a blocked write or QUIC stream opening for at least 150 ms. Each stream stays on one connection. If expansion fails, the client tries to reuse an existing connection.
+QUIC multiplexes natively. Other supported relays use Yamux when enabled. The first work stream opens a connection. A pending stream can trigger one additional connection if all available connections are busy and the cooldown has elapsed. Busy means at least 64 KiB of combined reads and writes in each of four consecutive 125 ms windows and at least 512 KiB in total, or a blocked write or QUIC stream opening for at least 150 ms. Each stream stays on one connection.
+
+When a QUIC connection runs out of stream credit, the request keeps its place in the queue and rechecks available connections and capacity after the cooldown. Waiting and opening a connection share the same dial timeout. If expansion fails, the client tries to reuse an existing connection. The pool waits one cooldown before retrying and doubles that delay after each consecutive failure, up to 30 seconds. A successful connection resets the delay.
 
 An unused connection is reclaimed after three idle seconds. Quiet streams retain their connections. A Yamux connection that reaches its cumulative stream limit stops accepting new streams. While it drains, the total physical connection count per profile is capped at eight.
 
