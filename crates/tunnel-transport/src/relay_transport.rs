@@ -90,7 +90,7 @@ impl RelayConnector {
         Self::with_pool(endpoint, tls, features, tuning, 0)
     }
 
-    /// 在同一设备和中继配置内按工作流轮询独立承载，实际拨号由预热或业务触发
+    /// 在同一设备和中继配置内按实际传输压力选择承载，仅新业务可触发扩容
     ///
     /// 池大小为 0 或 1 时使用单个复用槽，超出上限时拒绝配置。无复用时仍按流独立拨号
     pub fn with_pool(
@@ -113,7 +113,7 @@ impl RelayConnector {
         );
         let mode = match uri.scheme_str() {
             Some("wss") => RelayMode::Wss,
-            Some("quic") => RelayMode::Quic(QuicDialer::new(tls, tuning.transport, pool_size)?),
+            Some("quic") => RelayMode::Quic(QuicDialer::new(tls, tuning, pool_size)?),
             Some("kcp") => RelayMode::Kcp,
             Some("tls") => RelayMode::TcpTls,
             Some("ws") => RelayMode::WsTls,
@@ -134,8 +134,13 @@ impl RelayConnector {
             tuning,
             multiplex: features
                 .multiplex
-                .then(|| MultiplexClient::new(tuning.yamux_max_streams, pool_size)),
+                .then(|| MultiplexClient::new(tuning, pool_size)),
         })
+    }
+
+    /// 已复用物理连接的中继无需再预建等待工作票据的空闲子流。
+    pub fn is_multiplexed(&self) -> bool {
+        self.multiplex.is_some() || matches!(self.mode, RelayMode::Quic(_))
     }
 
     /// 在配置的整体拨号期限内建立或复用承载并交付工作流

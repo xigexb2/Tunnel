@@ -80,9 +80,9 @@ impl RelayTransportTuning {
 pub struct RelayClientTuning {
     /// 单次建立或重用中继的整体拨号期限，单位为毫秒
     pub dial_timeout_ms: u32,
-    /// 预热连接保留在池内的空闲上限，单位为毫秒
+    /// 无活跃流的复用连接及备用连接空闲上限，单位为毫秒
     pub pool_idle_ms: u16,
-    /// 连接池后台补充检查间隔，单位为毫秒
+    /// 按需扩容冷却间隔与预热需求采样窗口，单位为毫秒
     pub pool_refill_ms: u16,
     /// 每条 Yamux 承载允许提交的最大工作流数量
     pub yamux_max_streams: u8,

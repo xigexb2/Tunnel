@@ -1,6 +1,9 @@
 //! QUIC 工作中继的连接复用和传输设置。
 
-use super::{ClientConnector, QuicStream, RelayTransportTuning, carriers::Carriers};
+use super::{
+    ClientConnector, QuicStream, RelayClientTuning, RelayTransportTuning,
+    carriers::{Carriers, Peer},
+};
 use anyhow::{Context, Result, ensure};
 use quinn::{
     Connection, Endpoint, TransportConfig,
@@ -22,11 +25,23 @@ struct QuicPeer {
     connection: Connection,
 }
 
+impl Peer for QuicPeer {
+    type Handle = Connection;
+
+    fn available(&self) -> bool {
+        self.connection.close_reason().is_none()
+    }
+
+    fn take(&mut self) -> Self::Handle {
+        self.connection.clone()
+    }
+}
+
 impl QuicDialer {
     /// 仅初始化独立连接槽，各槽共用当前证书代次的传输参数
     pub(super) fn new(
         tls: &ClientConnector,
-        tuning: RelayTransportTuning,
+        tuning: RelayClientTuning,
         pool_size: u8,
     ) -> Result<Self> {
         let mut crypto = (**tls.tls.config()).clone();
@@ -34,10 +49,10 @@ impl QuicDialer {
         let crypto =
             QuicClientConfig::with_initial(Arc::new(crypto), tunnel_pki::quic_initial_suite())?;
         let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-        config.transport_config(quic_transport(tuning, None));
+        config.transport_config(quic_transport(tuning.transport, None));
         Ok(Self {
             config,
-            peers: Carriers::new(pool_size),
+            peers: Carriers::new(pool_size, tuning),
         })
     }
 
@@ -46,47 +61,31 @@ impl QuicDialer {
         tls: &ClientConnector,
         hostname: &str,
         port: u16,
-    ) -> Result<QuicStream> {
-        let connection = self.connection(tls, hostname, port).await?;
-        let (send, recv) = match connection.open_bi().await {
-            Ok(stream) => stream,
-            Err(error) => {
-                // 承载可能在检查存活后关闭。尚未提交票据时可在同一拨号预算内重连一次。
-                tracing::debug!(%error, "打开 QUIC 工作流前承载已结束，重新拨号");
-                self.connection(tls, hostname, port)
-                    .await?
-                    .open_bi()
-                    .await
-                    .context("打开重连后的 QUIC 工作流")?
+    ) -> Result<impl crate::Io + use<>> {
+        let select = || self.peers.acquire(|| self.connect(tls, hostname, port));
+        let (connection, mut lease) = select().await?;
+        // 对端流控额度耗尽时，等待子流也属于传输阻塞。首个等待者超时后复查容量。
+        lease.write(&std::task::Poll::Pending);
+        let (stream, lease) = match timeout(Duration::from_millis(150), connection.open_bi()).await
+        {
+            Ok(Ok(stream)) => {
+                lease.write(&std::task::Poll::Ready(Ok(0)));
+                (stream, lease)
+            }
+            result => {
+                if let Ok(Err(error)) = result {
+                    self.peers.discard(&lease);
+                    tracing::debug!(%error, "QUIC 工作承载已结束，重新选择");
+                }
+                let (next, mut replacement) = select().await?;
+                drop(lease);
+                replacement.write(&std::task::Poll::Pending);
+                let stream = next.open_bi().await.context("重新打开 QUIC 工作流")?;
+                replacement.write(&std::task::Poll::Ready(Ok(0)));
+                (stream, replacement)
             }
         };
-        Ok(QuicStream::new(send, recv))
-    }
-
-    /// 在轮询选中的槽内复用有效连接，失效时串行重建该槽
-    async fn connection(
-        &self,
-        tls: &ClientConnector,
-        hostname: &str,
-        port: u16,
-    ) -> Result<Connection> {
-        // 单条双向流始终使用同一连接，轮询仅在创建新流时发生。
-        let slot = self
-            .peers
-            .candidates()
-            .next()
-            .context("QUIC 中继连接池为空")?;
-        let mut current = slot.lock().await;
-        if let Some(peer) = current
-            .as_ref()
-            .filter(|peer| peer.connection.close_reason().is_none())
-        {
-            return Ok(peer.connection.clone());
-        }
-        let peer = self.connect(tls, hostname, port).await?;
-        let connection = peer.connection.clone();
-        *current = Some(peer);
-        Ok(connection)
+        Ok(lease.track(QuicStream::new(stream.0, stream.1)))
     }
 
     async fn connect(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicPeer> {
