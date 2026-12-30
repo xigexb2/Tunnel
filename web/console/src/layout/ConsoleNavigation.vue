@@ -26,7 +26,7 @@ const groups = [
   ] },
   { title: '系统', icon: 'system', items: [
     ['audit', '审计记录', 'audit'], ['configurationHistory', '配置记录', 'history'],
-    ['jobs', '任务调度', 'calendar'], ['accounts', '账号与权限', 'visitors'],
+    ['jobs', '任务调度', 'calendar'], ['accounts', '账号管理', 'visitors'], ['roles', '角色权限', 'visitors'],
     ['downloadProxies', '代理配置', 'mapping'], ['compatClients', '兼容客户端', 'devices'],
     ['systemSettings', '系统设置', 'appearance'],
   ] },

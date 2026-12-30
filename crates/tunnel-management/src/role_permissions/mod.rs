@@ -11,7 +11,7 @@ use crate::{Api, ApiError, accounts::session_account, failure, write_guard};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
-    extract::{MatchedPath, Path as RoutePath, Request, State as AppState},
+    extract::{MatchedPath, Path as RoutePath, Query, Request, State as AppState},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::Response,
@@ -141,6 +141,18 @@ fn describe(policy: &Policy) -> serde_json::Value {
     })
 }
 
+fn describe_admin() -> serde_json::Value {
+    json!({
+        "role": "admin",
+        "enabled": true,
+        "default_enabled": true,
+        "grants": grant_ceiling("admin"),
+        "default_grants": grant_ceiling("admin"),
+        "max_grants": grant_ceiling("admin"),
+        "revision": 0
+    })
+}
+
 fn allows(grants: &Grants, requirement: Required) -> bool {
     let any = |items: &[&str]| items.iter().any(|item| grants.contains(*item));
     match requirement {
@@ -245,8 +257,73 @@ async fn list(
     admin_session(&state, &headers).await?;
     let policy = permissions.0.policy.read().await;
     Ok(Json(
-        json!({"roles": [describe(&policy)], "catalog": CATALOG}),
+        json!({"roles": [describe_admin(), describe(&policy)], "catalog": CATALOG}),
     ))
+}
+
+#[derive(Deserialize)]
+struct RoleAccountsQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+    keyword: Option<String>,
+    enabled: Option<bool>,
+}
+
+/// 按角色分页读取关联账号，角色数据与账号管理页面解耦。
+async fn role_accounts(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    RoutePath(role): RoutePath<String>,
+    Query(query): Query<RoleAccountsQuery>,
+) -> Api {
+    admin_session(&state, &headers).await?;
+    if role != "admin" && role != USER_ROLE {
+        return Err(ApiError(StatusCode::NOT_FOUND, "角色不存在"));
+    }
+    let page = query.page.unwrap_or(1);
+    let page_size = query
+        .page_size
+        .unwrap_or_else(|| i64::from(crate::DEFAULT_PAGE_SIZE));
+    if !(1..=100).contains(&page_size) || page < 1 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "分页参数无效"));
+    }
+    let keyword = query
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if keyword.is_some_and(|value| value.chars().count() > 96) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "搜索条件过长"));
+    }
+    let keyword = keyword.map(str::to_lowercase);
+    let mut accounts = state.db.accounts().await.map_err(failure)?;
+    accounts.retain(|account| {
+        account.role == role
+            && query
+                .enabled
+                .is_none_or(|enabled| account.enabled == enabled)
+            && keyword
+                .as_deref()
+                .is_none_or(|value| account.username.to_lowercase().contains(value))
+    });
+    let total = accounts.len() as i64;
+    let start = page.saturating_sub(1).saturating_mul(page_size) as usize;
+    let rows = if start >= accounts.len() {
+        Vec::new()
+    } else {
+        accounts
+            .into_iter()
+            .skip(start)
+            .take(page_size as usize)
+            .collect::<Vec<_>>()
+    };
+    Ok(Json(json!({
+        "rows": rows,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": start.saturating_add(page_size as usize) < total as usize
+    })))
 }
 
 async fn update(
@@ -293,6 +370,7 @@ pub(super) fn attach(router: Router<Arc<State>>, state: Arc<State>) -> Router<Ar
     router
         .route("/api/v1/permissions", get(current))
         .route("/api/v1/role-permissions", get(list))
+        .route("/api/v1/roles/{role}/accounts", get(role_accounts))
         .route(
             "/api/v1/role-permissions/{role}",
             axum::routing::put(update),

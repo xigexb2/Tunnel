@@ -35,7 +35,7 @@ export function useConsoleState() {
     canOpen: panel => {
       if (panel === 'ddns' || panel === 'dnsCredentials') return state.can('page.clients')
       if (panel === 'certificates') return state.can('page.public')
-      if (panel === 'systemSettings') return isAdmin.value
+      if (panel === 'systemSettings' || panel === 'roles') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications')
       if (panel === 'activity') return ['traffic', 'mappings', 'public', 'security'].some(page => state.can('page.' + page))
       const adminOnly = panel === 'securityManagement' || panel === 'compatClients'

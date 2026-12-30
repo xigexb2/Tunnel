@@ -256,8 +256,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
                 @refresh="perform(() => refresh())" @changed="perform(() => refresh(true))" />
               <SshGatewayAccess :accounts="state.accounts" />
             </section>
-            <RolePermissions />
           </div>
+          <RolePermissions v-else-if="panel === 'roles'" />
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
           <GeoXSettings v-else-if="panel === 'geox'" />
           <DownloadProxies v-else-if="panel === 'downloadProxies'" />
@@ -359,7 +359,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号" html-for="new-account-name" required><a-input id="new-account-name" v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
-        <a-form-item label="临时密码" html-for="new-account-password" extra="用户角色启用后，用户首次登录须修改临时密码。" required>
+        <a-form-item label="临时密码" html-for="new-account-password" extra="用户首次登录须修改临时密码。" required>
           <a-input-password id="new-account-password" v-model:value="newAccount.password" autocomplete="new-password" />
         </a-form-item>
       </a-form>

@@ -127,8 +127,10 @@ pub(super) const CATALOG: &[Capability] = &[
         "安全",
         Admin
     ),
-    page!(accounts, "账号与权限", "系统", Admin),
-    action!(accounts.manage, "管理账号与角色授权", "系统", Admin),
+    page!(accounts, "账号管理", "系统", Admin),
+    action!(accounts.manage, "管理账号", "系统", Admin),
+    page!(roles, "角色", "系统", Admin),
+    action!(roles.manage, "管理角色权限与关联账号", "系统", Admin),
 ];
 
 pub(super) const USER_ROLE: &str = "user";

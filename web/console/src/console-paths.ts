@@ -24,6 +24,7 @@ export const paths = {
   notifications: '/console/notifications',
   notificationTemplates: '/console/notification-templates',
   accounts: '/console/accounts',
+  roles: '/console/roles',
   securityManagement: '/console/security-management',
   systemSettings: '/console/settings',
   downloadProxies: '/console/download-proxies',

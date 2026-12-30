@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Checkbox, Switch } from 'ant-design-vue'
-import { ApiError, api } from '../api'
+import { ApiError, api, type Account } from '../api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
@@ -18,6 +18,8 @@ type RoleGrant = {
   revision: number
 }
 type RolePolicy = { roles: RoleGrant[]; catalog: Capability[] }
+type RoleAccountsPage = { rows: Account[]; total: number; page: number; page_size: number; has_more: boolean }
+type RoleRow = { key: 'admin' | 'user'; label: string; enabled?: boolean; scope: string }
 type PermissionSection = { page: Capability; actions: Capability[] }
 
 const policy = shallowRef<RolePolicy>()
@@ -32,12 +34,21 @@ const conflict = ref(false)
 const error = ref('')
 const notice = ref('')
 const pendingChange = shallowRef<(() => void)>()
+const memberRole = ref<'admin' | 'user'>()
+const memberRows = shallowRef<Account[]>([])
+const memberKeyword = ref('')
+const memberEnabled = ref<boolean>()
+const memberPage = ref(1)
+const memberPageSize = ref(10)
+const memberTotal = ref(0)
+const membersOpen = ref(false)
+const memberLoading = ref(false)
 const lifecycle = new AbortController()
 
 const userRole = computed(() => policy.value?.roles.find(entry => entry.role === 'user'))
 const current = computed(() => editing.value ? userRole.value : undefined)
 // 管理员权限固定生效，服务端下发并允许修改的是用户角色。
-const roles = computed(() => [
+const roles = computed<RoleRow[]>(() => [
   { key: 'admin', label: platformRoleLabels.admin, enabled: true, scope: '全部权限' },
   {
     key: 'user', label: platformRoleLabels.user, enabled: userRole.value?.enabled,
@@ -149,6 +160,51 @@ async function load() {
   }
 }
 
+/** 打开角色关联账号抽屉，账号列表由服务端分页查询。 */
+async function openMembers(role: 'admin' | 'user') {
+  if (busy.value || memberLoading.value) return
+  memberRole.value = role
+  memberKeyword.value = ''
+  memberEnabled.value = undefined
+  memberPage.value = 1
+  membersOpen.value = true
+  await loadMembers()
+}
+
+async function loadMembers() {
+  if (!memberRole.value) return
+  memberLoading.value = true
+  try {
+    const query = new URLSearchParams({
+      page: String(memberPage.value), page_size: String(memberPageSize.value),
+    })
+    if (memberKeyword.value.trim()) query.set('keyword', memberKeyword.value.trim())
+    if (memberEnabled.value !== undefined) query.set('enabled', String(memberEnabled.value))
+    const result = await api<RoleAccountsPage>(`/roles/${memberRole.value}/accounts?${query}`, 'GET', undefined, lifecycle.signal)
+    memberRows.value = result.rows
+    memberTotal.value = result.total
+    memberPage.value = result.page
+    memberPageSize.value = result.page_size
+  } catch (reason) {
+    if (!lifecycle.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取角色账号失败'
+  } finally {
+    memberLoading.value = false
+  }
+}
+
+function closeMembers() {
+  if (memberLoading.value) return
+  membersOpen.value = false
+  memberRole.value = undefined
+  memberEnabled.value = undefined
+  memberRows.value = []
+  memberTotal.value = 0
+}
+
+function memberRoleLabel() {
+  return memberRole.value === 'admin' ? platformRoleLabels.admin : platformRoleLabels.user
+}
+
 /** 使用已加载的版本保存角色开关和授权项，遇到并发更新时保留草稿。 */
 async function save() {
   const previous = current.value
@@ -204,8 +260,11 @@ onUnmounted(() => lifecycle.abort())
         <span v-else>—</span>
       </template></vxe-column>
       <vxe-column field="scope" title="权限" min-width="110" />
-      <vxe-column title="操作" width="116"><template #default="{ row }">
-        <a-button v-if="row.key === 'user'" type="link" :disabled="!userRole || busy" @click="openRole">管理权限</a-button>
+      <vxe-column title="操作" width="190"><template #default="{ row }">
+        <a-space>
+          <a-button type="link" :disabled="busy || memberLoading" @click="openMembers(row.key)">关联用户</a-button>
+          <a-button v-if="row.key === 'user'" type="link" :disabled="!userRole || busy" @click="openRole">管理权限</a-button>
+        </a-space>
       </template></vxe-column>
     </business-table>
     <BusinessDrawer v-if="current" title="用户权限" :width="880" :busy="busy"
@@ -261,6 +320,34 @@ onUnmounted(() => lifecycle.abort())
       :ok-button-props="{ danger: true }" @ok="confirmChange" @cancel="pendingChange = undefined">
       用户角色的设置尚未保存。
     </a-modal>
+
+    <BusinessDrawer v-if="membersOpen" :title="`${memberRoleLabel()}关联用户`" description="角色与账号绑定" :width="760"
+      :busy="memberLoading" :dirty="false" @close="closeMembers">
+      <template #summary>
+        <a-descriptions :column="1" size="small">
+          <a-descriptions-item label="角色">{{ memberRoleLabel() }}</a-descriptions-item>
+          <a-descriptions-item label="账号数量">{{ memberTotal }}</a-descriptions-item>
+        </a-descriptions>
+      </template>
+      <div class="tools">
+        <a-input-search v-model:value="memberKeyword" allow-clear aria-label="搜索关联账号" placeholder="搜索账号" @search="memberPage = 1; void loadMembers()" />
+        <a-select v-model:value="memberEnabled" allow-clear aria-label="账号状态" placeholder="全部状态"
+          :options="[{ value: true, label: '已启用' }, { value: false, label: '已停用' }]" @change="memberPage = 1; void loadMembers()" />
+        <a-button :loading="memberLoading" @click="void loadMembers()">刷新</a-button>
+      </div>
+      <business-table :data="memberRows" :loading="memberLoading" empty-text="暂无关联账号" :row-config="{ keyField: 'username' }">
+        <vxe-column field="username" title="账号" min-width="180" />
+        <vxe-column title="账号状态" width="140"><template #default="{ row }">
+          <a-tag v-if="row.enabled === false" color="red">已停用</a-tag>
+          <a-tag v-else :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag>
+        </template></vxe-column>
+      </business-table>
+      <ListPagination :page="memberPage" :page-size="memberPageSize" :total="memberTotal" :disabled="memberLoading"
+        @change="value => { memberPage = value; void loadMembers() }" />
+      <template #footer>
+        <a-button :disabled="memberLoading" @click="closeMembers">关闭</a-button>
+      </template>
+    </BusinessDrawer>
   </section>
 </template>
 

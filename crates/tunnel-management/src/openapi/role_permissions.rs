@@ -28,7 +28,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
             "revision",
         ],
         json!({
-            "role":{"type":"string","enum":["user"]},"enabled":{"type":"boolean"},"default_enabled":{"const":false},
+            "role":{"type":"string","enum":["admin","user"]},"enabled":{"type":"boolean"},"default_enabled":{"type":"boolean"},
             "grants":grants,"default_grants":grants,"max_grants":grants,"revision":revision
         }),
     );
@@ -39,6 +39,14 @@ pub(super) fn register(document: &mut Value, write: &Value) {
     schemas["ConsoleRolePermissions"] = object(
         &["roles", "catalog"],
         json!({"roles":array("ConsoleRoleGrant"),"catalog":array("ConsoleCapability")}),
+    );
+    schemas["RoleAccountsPage"] = object(
+        &["rows", "total", "page", "page_size", "has_more"],
+        json!({
+            "rows":array("Account"),"total":{"type":"integer","minimum":0},
+            "page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":100},
+            "has_more":{"type":"boolean"}
+        }),
     );
     let paths = &mut document["paths"];
     paths["/permissions"]["get"] = operation(
@@ -65,10 +73,46 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         )),
         reference("ConsoleRoleGrant"),
     );
+    let role_accounts = vec![
+        parameter(
+            "role",
+            "path",
+            true,
+            json!({"type":"string","enum":["admin","user"]}),
+        ),
+        parameter(
+            "page",
+            "query",
+            false,
+            json!({"type":"integer","minimum":1,"default":1}),
+        ),
+        parameter(
+            "page_size",
+            "query",
+            false,
+            json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
+        ),
+        parameter(
+            "keyword",
+            "query",
+            false,
+            json!({"type":"string","maxLength":96}),
+        ),
+        parameter("enabled", "query", false, json!({"type":"boolean"})),
+    ];
+    let role_accounts_params: Vec<&Value> = role_accounts.iter().collect();
+    paths["/roles/{role}/accounts"]["get"] = operation(
+        "listRoleAccounts",
+        "分页读取角色关联账号",
+        &role_accounts_params,
+        None,
+        reference("RoleAccountsPage"),
+    );
     for (path, method) in [
         ("/permissions", "get"),
         ("/role-permissions", "get"),
         ("/role-permissions/{role}", "put"),
+        ("/roles/{role}/accounts", "get"),
     ] {
         paths[path][method]["security"] = json!([{"sessionCookie":[]}]);
     }
