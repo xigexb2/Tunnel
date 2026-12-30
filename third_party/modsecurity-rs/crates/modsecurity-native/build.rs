@@ -20,8 +20,14 @@ fn main() {
                 link_static_xml(PathBuf::from(dir), "libxml2.a");
             }
             _ => {
-                check_libxml2();
-                println!("cargo:rustc-link-lib=xml2");
+                println!("cargo:rerun-if-env-changed=TUNNEL_LIBXML2_LIB_DIR");
+                if let Some(dir) = env::var_os("TUNNEL_LIBXML2_LIB_DIR").filter(|path| !path.is_empty()) {
+                    // 交叉构建必须显式使用目标架构库，不能让链接器回退到构建机的系统库。
+                    link_static_xml(PathBuf::from(dir), "libxml2.a");
+                } else {
+                    check_libxml2();
+                    println!("cargo:rustc-link-lib=xml2");
+                }
             }
         }
     }
