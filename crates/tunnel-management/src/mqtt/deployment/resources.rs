@@ -180,7 +180,7 @@ async fn remove(
         ));
     }
     profiles
-        .save(state, id.clone(), owner, None, gate)
+        .save(state.clone(), id.clone(), owner, None, gate)
         .await
         .map_err(save_error)?;
     state

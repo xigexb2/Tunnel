@@ -77,5 +77,8 @@ fn parse_ip_header(value: &HeaderValue) -> Option<IpAddr> {
     if value.is_empty() {
         return None;
     }
-    value.parse::<IpAddr>().ok().map(IpAddr::to_canonical)
+    value
+        .parse::<IpAddr>()
+        .ok()
+        .map(|address| address.to_canonical())
 }
