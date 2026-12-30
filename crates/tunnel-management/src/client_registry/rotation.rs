@@ -72,6 +72,9 @@ async fn revoke(
             .await
             .map_err(error)?;
         state.stop_device(&id).await;
+        state
+            .history
+            .operation(&account.username, &id, "revoke", "device");
         Ok::<_, ApiError>(record)
     })
     .await
@@ -120,6 +123,9 @@ pub(crate) async fn start(
         )
         .await
         .map_err(error)?;
+    state
+        .history
+        .operation(&account.username, &id, "rotate", "device");
     Ok(Json(
         json!({"pending":operation.pending(), "operation":operation}),
     ))
@@ -152,10 +158,13 @@ pub(crate) async fn policy(
         )
         .await
         .map_err(error)?;
+    state
+        .history
+        .operation(&account.username, &id, "update_rotation_policy", "device");
     Ok(Json(json!(policy)))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     Cancel,
@@ -176,6 +185,10 @@ pub(crate) async fn action(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    let audit_action = match input.action {
+        Action::Cancel => "cancel_rotation",
+        Action::Retry => "retry_rotation",
+    };
     let action = match input.action {
         Action::Cancel => RotationAction::Cancel,
         Action::Retry => RotationAction::Retry,
@@ -190,6 +203,9 @@ pub(crate) async fn action(
         )
         .await
         .map_err(error)?;
+    state
+        .history
+        .operation(&account.username, &id, audit_action, "device");
     Ok(Json(
         json!({"pending":operation.pending(), "operation":operation}),
     ))

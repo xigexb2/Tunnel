@@ -288,6 +288,12 @@ pub(super) async fn change_password(
         }
         let mut sessions = state.sessions.lock().await;
         sessions.retain(|_, session| session.username != account.username);
+        state.history.operation(
+            &account.username,
+            &account.username,
+            "change_password",
+            "account",
+        );
         Ok(Json(json!({"ok":true})))
     })
     .await
@@ -316,7 +322,7 @@ pub(super) async fn create_account(
     CredentialJson(input): CredentialJson<NewAccount>,
 ) -> Api {
     write_guard(&headers)?;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let actor = auth(&state, &headers, Permission::Accounts).await?;
     policy.validate_password(&input.password).await?;
     let permit = Arc::clone(&state.login_gate)
         .try_acquire_owned()
@@ -347,6 +353,9 @@ pub(super) async fn create_account(
     if !created {
         return Err(ApiError(StatusCode::CONFLICT, "账号名称已存在"));
     }
+    state
+        .history
+        .operation(&actor.username, &input.username, "create", "account");
     Ok(Json(
         json!({"username": input.username,"role":"user","must_change":true,"enabled":true,"revision":"0"}),
     ))

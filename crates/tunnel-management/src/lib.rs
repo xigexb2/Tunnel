@@ -5,8 +5,10 @@
 use anyhow::Result;
 use axum::{
     Extension, Json, Router,
+    extract::Request,
     extract::State as AppState,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -212,10 +214,56 @@ pub fn router(
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::if_not_present(header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
+        .layer(middleware::from_fn(audit_write_request))
         .layer(Extension(login_captcha::LoginCaptcha::default()))
         .layer(Extension(native))
         .layer(Extension(credentials))
         .with_state(state)
+}
+
+/// 对管理 API 的所有写请求统一生成审计事件，确保没有遗漏新增接口。
+async fn audit_write_request(
+    AppState(state): AppState<Arc<State>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let should_audit = path.starts_with("/api/v1/")
+        && matches!(
+            method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+        && path != "/api/v1/login";
+    if !should_audit {
+        return next.run(request).await;
+    }
+    let actor = accounts::session_account(&state, request.headers())
+        .await
+        .ok()
+        .map(|account| account.username);
+    let source = request.extensions().get::<ClientIp>().map(|value| value.0);
+    let response = next.run(request).await;
+    let action = match method {
+        Method::POST => "http_post",
+        Method::PUT => "http_put",
+        Method::PATCH => "http_patch",
+        Method::DELETE => "http_delete",
+        _ => "http_write",
+    };
+    let reason = if response.status().is_success() {
+        "success"
+    } else {
+        "failed"
+    };
+    state.history.operation_with_source(
+        actor.as_deref().unwrap_or(""),
+        &path,
+        action,
+        reason,
+        source,
+    );
+    response
 }
 
 type Api = std::result::Result<Json<Value>, ApiError>;

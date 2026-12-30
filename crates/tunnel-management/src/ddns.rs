@@ -181,6 +181,12 @@ async fn create(
         .save_ddns_task(&account.username, &task, &state_snapshot, tunnel_pki::now())
         .await
         .map_err(failure)?;
+    state.history.operation(
+        &account.username,
+        &task.id.to_string(),
+        "create",
+        "ddns_task",
+    );
     Ok(Json(json!({"task": task, "state": state_snapshot})))
 }
 
@@ -199,6 +205,9 @@ async fn remove(
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "DDNS 任务不存在"));
     }
+    state
+        .history
+        .operation(&account.username, &id.to_string(), "delete", "ddns_task");
     Ok(Json(json!({"deleted": true})))
 }
 

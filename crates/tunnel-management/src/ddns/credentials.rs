@@ -199,6 +199,9 @@ pub(super) async fn save_credential(
             StatusCode::CONFLICT,
             "DNS 凭据编号已存在或版本已变化，请刷新列表",
         ))?;
+    state
+        .history
+        .operation(&account.username, credential_id, "save", "ddns_credential");
     Ok(Json(json!(row)))
 }
 
@@ -283,5 +286,8 @@ pub(super) async fn delete_credential(
     if !deleted {
         return Err(ApiError(StatusCode::NOT_FOUND, "DNS 凭据不存在"));
     }
+    state
+        .history
+        .operation(&account.username, &id, "delete", "ddns_credential");
     Ok(Json(json!({"deleted": true})))
 }

@@ -124,6 +124,9 @@ async fn update_account(
             .await
             .retain(|_, session| session.username != username);
         state.stop_devices(&devices).await;
+        state
+            .history
+            .operation(&actor.username, &username, "update_account", "account");
         Ok(Json(json!(account)))
     })
     .await
@@ -207,6 +210,9 @@ async fn update_device(
         if !access.enabled {
             state.stop_device(&device).await;
         }
+        state
+            .history
+            .operation(&actor.username, &device, "update_access", "device");
         Ok(Json(json!(access)))
     })
     .await
@@ -272,6 +278,9 @@ pub(super) async fn delete_device(
         {
             DeviceDeletion::Deleted => {
                 state.finalize_device_deletion(&device.to_string()).await;
+                state
+                    .history
+                    .operation(&actor.username, &id, "delete", "device");
                 Ok(Json(json!({"deleted":true})))
             }
             DeviceDeletion::Missing => Err(ApiError(StatusCode::NOT_FOUND, "设备不存在")),
