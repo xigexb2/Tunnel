@@ -63,12 +63,12 @@ async fn latest_release(
         return Ok(Json(release_json(&entry.value)));
     }
     let bytes = proxies
-        .fetch(RELEASE_URL, None, MAX_RESPONSE_BYTES, validate_json)
+        .fetch_with_fallback(RELEASE_URL, MAX_RESPONSE_BYTES, validate_json)
         .await
         .map_err(|_| {
             ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "暂时无法连接更新服务，请稍后重试",
+                "无法访问 GitHub，请检查和配置代理后重试",
             )
         })?;
     let release: GithubRelease = serde_json::from_slice(&bytes).map_err(|_| {

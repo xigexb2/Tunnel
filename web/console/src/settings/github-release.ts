@@ -37,19 +37,19 @@ export function compareVersions(current: string, latest: string): number {
 export async function fetchLatestRelease(signal?: AbortSignal, force = false): Promise<LatestRelease> {
   const path = force ? '/system/latest-release?force=true' : '/system/latest-release'
   const payload = await api<GitHubReleaseResponse>(path, 'GET', undefined, signal, 15_000)
-    if (typeof payload.tag_name !== 'string' || typeof payload.html_url !== 'string') {
-      throw new Error('GitHub 返回的版本信息格式不正确')
-    }
-    const releaseUrl = new URL(payload.html_url)
-    if (releaseUrl.origin !== 'https://github.com'
-      || !releaseUrl.pathname.startsWith('/xigexb2/Tunnel/releases/')) {
-      throw new Error('GitHub 返回的发布链接不受信任')
-    }
-    return {
-      tagName: payload.tag_name,
-      name: typeof payload.name === 'string' && payload.name.trim() ? payload.name : payload.tag_name,
-      url: releaseUrl.toString(),
-    }
+  if (typeof payload.tag_name !== 'string' || typeof payload.html_url !== 'string') {
+    throw new Error('GitHub 返回的版本信息格式不正确')
+  }
+  const releaseUrl = new URL(payload.html_url)
+  if (releaseUrl.origin !== 'https://github.com'
+    || !releaseUrl.pathname.startsWith('/xigexb2/Tunnel/releases/')) {
+    throw new Error('GitHub 返回的发布链接不受信任')
+  }
+  return {
+    tagName: payload.tag_name,
+    name: typeof payload.name === 'string' && payload.name.trim() ? payload.name : payload.tag_name,
+    url: releaseUrl.toString(),
+  }
 }
 
 export function releaseErrorMessage(error: unknown): string {

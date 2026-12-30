@@ -38,6 +38,40 @@ impl tunnel_geox::Fetcher for DownloadProxies {
 }
 
 impl DownloadProxies {
+    /// 先直连，再按系统代理配置顺序逐个尝试，成功后立即停止。
+    pub(super) async fn fetch_with_fallback(
+        &self,
+        url: &str,
+        maximum: usize,
+        validate: ValidateDownload,
+    ) -> Result<Vec<u8>> {
+        tracing::info!(url, "更新服务开始直连探测");
+        if let Ok(bytes) = download(url, None, maximum, validate).await {
+            tracing::info!(url, "更新服务直连成功");
+            return Ok(bytes);
+        }
+        let rows = self.snapshot().await.rows;
+        for row in rows {
+            if !row.config.active(now()) {
+                continue;
+            }
+            let name = row.config.name.clone();
+            let endpoint = match self.decrypt(&row) {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    tracing::info!(proxy = %name, %error, "更新服务代理凭据无法解密，跳过");
+                    continue;
+                }
+            };
+            tracing::info!(proxy = %name, "更新服务开始使用代理探测");
+            if let Ok(bytes) = download(url, Some(&endpoint), maximum, validate).await {
+                tracing::info!(proxy = %name, "更新服务代理连接成功");
+                return Ok(bytes);
+            }
+        }
+        bail!("无法访问 GitHub，请检查和配置代理后重试")
+    }
+
     async fn fetch_chain(
         &self,
         url: &str,
