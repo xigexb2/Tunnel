@@ -118,12 +118,16 @@ async fn create(
 ) -> Api {
     let gate = state.mapping_gate.clone().write_owned().await;
     let owner = write_owner(&state, &headers).await?;
+    let audit_owner = owner.clone();
     let id = Uuid::new_v4().to_string();
     let created = profiles
         .save(state, id.clone(), owner, Some(form), gate)
         .await
         .map_err(save_error)?
         .ok_or_else(missing)?;
+    state
+        .history
+        .operation(&audit_owner, &id, "create", "mqtt_relay");
     Ok(Json(describe(&id, &created)))
 }
 
@@ -136,6 +140,7 @@ async fn update(
 ) -> Api {
     let gate = state.mapping_gate.clone().write_owned().await;
     let owner = write_owner(&state, &headers).await?;
+    let audit_owner = owner.clone();
     let id = id.to_string();
     let current = managed_profile(&profiles, &id, &owner)?;
     if !form.preserves_access(&current)
@@ -151,6 +156,9 @@ async fn update(
         .await
         .map_err(save_error)?
         .ok_or_else(missing)?;
+    state
+        .history
+        .operation(&audit_owner, &id, "update", "mqtt_relay");
     Ok(Json(describe(&id, &updated)))
 }
 
@@ -162,6 +170,7 @@ async fn remove(
 ) -> Api {
     let gate = state.mapping_gate.clone().write_owned().await;
     let owner = write_owner(&state, &headers).await?;
+    let audit_owner = owner.clone();
     let id = id.to_string();
     managed_profile(&profiles, &id, &owner)?;
     if state.db.mqtt_profile_in_use(&id).await.map_err(failure)? {
@@ -174,6 +183,9 @@ async fn remove(
         .save(state, id, owner, None, gate)
         .await
         .map_err(save_error)?;
+    state
+        .history
+        .operation(&audit_owner, &id, "delete", "mqtt_relay");
     Ok(Json(json!({ "ok": true })))
 }
 
