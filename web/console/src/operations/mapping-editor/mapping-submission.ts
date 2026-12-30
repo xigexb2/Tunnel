@@ -1,5 +1,5 @@
 import { SERVER_PROVIDER } from '../server-provider'
-import { businessOptions, protocolRestriction } from './native-admission'
+import { businessOptions, comparableProtocols, protocolRestriction } from './native-admission'
 import { targetAuthority, targetHost, targetSettings, validPort, webProtocol, websocketProtocol, type MappingDraftInput, type TargetAdapter,
   type TargetAddress, type TargetProtocol } from './mapping-target'
 
@@ -27,6 +27,7 @@ type UdpPolicy = NonNullable<MappingDraftInput['udp_policy']>
 
 type MappingOptions = {
   native: boolean
+  appliedProtocols?: MappingDraftInput['business_protocols']
   allowedPorts?: readonly (readonly number[])[]
   ingress: 'tcp' | 'udp'
   protocol: TargetProtocol
@@ -48,11 +49,15 @@ function nativeAdmission(mapping: MappingDraftInput, options: MappingOptions, di
   if (protocols.some(name => !supported.has(name))) {
     throw new FormInputError('业务协议与入口不匹配，请重新选择', 'mapping-business-protocols')
   }
-  if (new Set(protocols).size !== protocols.length) {
+  const selected = new Set(protocols)
+  if (selected.size !== protocols.length) {
     throw new FormInputError('业务协议不能重复，请重新选择', 'mapping-business-protocols')
   }
+  // 仅调整勾选顺序并修改其他配置时，保留原协议顺序，避免产生无意义的版本差异。
+  const applied = options.appliedProtocols
+  const ordered = applied && applied.length === selected.size && applied.every(name => selected.has(name)) ? applied : protocols
   const settings: Pick<MappingDraftInput, 'business_protocols' | 'first_data_timeout_secs' | 'server_speaks_first'> = {
-    business_protocols: [...protocols],
+    business_protocols: [...ordered],
   }
   if (ingress === 'tcp') {
     if (mapping.server_speaks_first) {
@@ -127,7 +132,9 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
 
 export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions) {
   try {
-    return mappingSubmission(mapping, target, options)
+    const draft = mappingSubmission(mapping, target, options)
+    if (options.native) draft.business_protocols = comparableProtocols(draft.business_protocols)
+    return draft
   } catch {
     // 新建或无效草稿也保留有效输入，跳过当前不可提交的隐藏字段。
     const path = mapping.path.trim()
@@ -141,7 +148,7 @@ export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddr
       apply_client_security_group: mapping.apply_client_security_group ?? true,
       targetHost: target.host.trim().replace(/^\[(.+)\]$/, '$1'), targetPort: target.port,
       port: native ? mapping.port ?? undefined : undefined,
-      business_protocols: native ? mapping.business_protocols : undefined,
+      business_protocols: native ? comparableProtocols(mapping.business_protocols) : undefined,
       server_speaks_first: native && ingress === 'tcp' ? mapping.server_speaks_first : undefined,
       first_data_timeout_secs: native && ingress === 'tcp' ? mapping.first_data_timeout_secs : undefined,
       proxy_protocol: native && mapping.kind === protocol ? mapping.proxy_protocol ?? undefined : undefined,

@@ -1,5 +1,6 @@
 import type { MappingRelay, RelayProtocol } from '../api'
 import type { MappingDraftInput } from './mapping-editor/mapping-target'
+import { comparableAdmission } from './mapping-editor/native-admission'
 
 export type MappingType = 'native' | 'route' | 'visitor'
 
@@ -23,7 +24,9 @@ const mappingFields: Array<[keyof MappingDraftInput, string]> = [
 ]
 
 export function mappingChanges(previous: MappingDraftInput, desired: MappingDraftInput): string[] {
-  return mappingFields.filter(([key]) => JSON.stringify(previous[key] ?? null) !== JSON.stringify(desired[key] ?? null))
+  const before = { ...previous, ...comparableAdmission(previous) }
+  const after = { ...desired, ...comparableAdmission(desired) }
+  return mappingFields.filter(([key]) => JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null))
     .map(([, label]) => label)
 }
 

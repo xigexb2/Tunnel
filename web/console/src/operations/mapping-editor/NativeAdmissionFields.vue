@@ -10,7 +10,7 @@ import { computed } from 'vue'
 import type { Mapping } from '../../api'
 import NativeProxyProtocolField from '../../ingress/NativeProxyProtocolField.vue'
 import type { TargetProtocol } from './mapping-target'
-import { businessGroups, protocolRestriction, type BusinessProtocols, type Ingress } from './native-admission'
+import { businessGroups, comparableAdmission, protocolRestriction, type BusinessProtocols, type Ingress } from './native-admission'
 
 const props = defineProps<{ ingress: Ingress; target: TargetProtocol; original?: Mapping; busy: boolean }>()
 const protocols = defineModel<BusinessProtocols>('protocols')
@@ -25,6 +25,20 @@ const tcp = computed(() => props.ingress === 'tcp')
 const targetFirst = computed(() => tcp.value && serverFirst.value)
 const filtering = computed(() => Boolean(protocols.value?.length))
 const restriction = computed(() => protocolRestriction(props.ingress !== props.target, !tcp.value && mode.value === 'request'))
+
+/** 以当前生效配置为准，避免把待重试版本误当成仍在服务的版本 */
+const reconnect = computed(() => {
+  const original = props.original
+  if (!original?.enabled) return false
+  if (props.ingress !== original.kind) return true
+  const current = comparableAdmission({
+    kind: props.ingress,
+    business_protocols: protocols.value,
+    first_data_timeout_secs: timeoutSecs.value,
+    server_speaks_first: serverFirst.value,
+  })
+  return JSON.stringify(current) !== JSON.stringify(comparableAdmission(original))
+})
 /** 控制下拉框已选标签的占用高度，更多选项可在下方展开核对 */
 const visibleTagCount = 3
 const selected = computed(() => new Set(protocols.value))
@@ -123,11 +137,14 @@ const protocolHint = computed(() => {
     <a-input-number id="mapping-first-data-timeout" aria-label="首包超时（秒）" v-model:value="timeoutSecs"
       :min="1" :max="120" :precision="0" :disabled="busy" />
   </a-form-item>
+  <a-alert v-if="reconnect" class="admission-reconnect" type="warning" show-icon
+    message="入口协议或首包设置变更生效后，会断开此映射的现有连接。" />
   <NativeProxyProtocolField v-if="ingress === target" v-model="proxy" :kind="ingress" :original="original" :disabled="busy" />
 </template>
 
 <style scoped>
 .admission-warning { margin-block-start: 8px; }
+.admission-reconnect { margin-block-end: 20px; }
 .selected-protocols { margin-block: 4px; }
 .selected-protocols summary { cursor: pointer; min-height: 24px; color: var(--console-muted); }
 .protocol-groups { max-height: 14rem; overflow: auto; }

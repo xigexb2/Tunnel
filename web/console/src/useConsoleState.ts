@@ -219,6 +219,7 @@ export function useConsoleState() {
       if (dialog.value === 'mapping') {
         const payload = mappingSubmission(mapping, mappingTargetAddress, {
           ...mappingOptions.value, allowedPorts: native.value?.ports,
+          appliedProtocols: originalNativeMapping.value?.business_protocols,
         })
         if (editingMapping.value) {
           const saved = await updateMapping(payload, editingRevision.value).catch(preserveMappingDraft)

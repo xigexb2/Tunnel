@@ -15,6 +15,23 @@ export type Ingress = 'tcp' | 'udp'
 /** 与服务端缺省值保持一致，单位为秒 */
 export const defaultFirstDataTimeout = 10
 
+type Admission = Pick<MappingInput, 'kind' | 'business_protocols' | 'first_data_timeout_secs' | 'server_speaks_first'>
+
+/** 业务协议按集合匹配，仅排序副本，不改变控件顺序或清除重复输入 */
+export function comparableProtocols(protocols?: BusinessProtocols): BusinessProtocols {
+  return [...(protocols ?? [])].sort()
+}
+
+/** 比较生效配置时补齐接口默认值，忽略 UDP 入口暂存的 TCP 草稿 */
+export function comparableAdmission(mapping: Admission) {
+  const tcp = mapping.kind === 'tcp'
+  return {
+    business_protocols: comparableProtocols(mapping.business_protocols),
+    first_data_timeout_secs: tcp ? mapping.first_data_timeout_secs ?? defaultFirstDataTimeout : defaultFirstDataTimeout,
+    server_speaks_first: tcp && Boolean(mapping.server_speaks_first),
+  }
+}
+
 /** 显示名、接口值与常用别名都可用于检索 */
 function option(value: BusinessProtocol, label: string, aliases = '') {
   return { value, label, search: `${label} ${value} ${aliases}`.trim() }
