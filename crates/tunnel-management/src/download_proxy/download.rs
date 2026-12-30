@@ -41,7 +41,7 @@ impl tunnel_geox::Fetcher for DownloadProxies {
 
 impl DownloadProxies {
     /// 先直连，再按系统代理配置顺序逐个尝试，成功后立即停止。
-    pub(super) async fn fetch_with_fallback(
+    pub(crate) async fn fetch_with_fallback(
         &self,
         url: &str,
         maximum: usize,
