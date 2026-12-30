@@ -62,7 +62,9 @@ async function readBindings() {
     : result.bindings?.filter(item => item.path === path)
   if (!rows) throw new Error('未能读取完整的安全组绑定，请刷新后重试')
   groups.value = result.groups
-  currentIds.value = rows.sort((a, b) => a.bind_order - b.bind_order || a.group_id.localeCompare(b.group_id)).map(item => item.group_id)
+  const order = new Map(groups.value.map(group => [group.id, group.global_order]))
+  currentIds.value = rows.sort((a, b) => (order.get(a.group_id) ?? 10) - (order.get(b.group_id) ?? 10)
+    || a.bind_order - b.bind_order || a.group_id.localeCompare(b.group_id)).map(item => item.group_id)
   return result
 }
 
@@ -180,7 +182,7 @@ onBeforeUnmount(() => request.abort())
         <span v-else-if="!canConfigure">当前账号无权修改应用范围</span>
       </a-form>
       <a-form layout="vertical" :model="{ selectedIds }" @finish="save">
-        <a-form-item label="安全组" :html-for="selectId" extra="可绑定多个安全组并调整顺序。按当前层的顺序逐个检查，任意安全组拒绝都会拦截。已停用的安全组暂不生效。">
+        <a-form-item label="安全组" :html-for="selectId" extra="可绑定多个安全组。每个层面按安全组自身顺序从小到大检查，同顺序按绑定顺序稳定执行，任意安全组拒绝都会拦截。已停用的安全组暂不生效。">
           <a-select :id="selectId" v-model:value="selectedIds" mode="multiple" :options="options" option-filter-prop="label"
             :disabled="bindingLocked" placeholder="可多选安全组" />
         </a-form-item>

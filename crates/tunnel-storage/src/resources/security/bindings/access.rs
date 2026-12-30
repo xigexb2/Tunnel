@@ -87,7 +87,7 @@ impl Database {
         let statement = self.sql(
             "SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules
              FROM ingress_security_bindings b JOIN ingress_security_groups g ON b.group_id=g.id
-             WHERE b.owner=? AND b.path=? AND g.enabled=1 ORDER BY b.bind_order,g.global_order,g.id",
+             WHERE b.owner=? AND b.path=? AND g.enabled=1 ORDER BY g.global_order,b.bind_order,g.id",
         );
         let groups: Vec<SecurityGroup> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
@@ -129,7 +129,7 @@ impl Database {
     }
 
     async fn client_policies(&self, owner: &str, client_id: &str) -> Result<Vec<AccessPolicy>> {
-        let statement = self.sql("SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules FROM ingress_security_client_bindings b JOIN ingress_security_groups g ON b.group_id=g.id WHERE b.owner=? AND b.client_id=? AND g.enabled=1 ORDER BY b.bind_order,g.global_order,g.id");
+        let statement = self.sql("SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules FROM ingress_security_client_bindings b JOIN ingress_security_groups g ON b.group_id=g.id WHERE b.owner=? AND b.client_id=? AND g.enabled=1 ORDER BY g.global_order,b.bind_order,g.id");
         let groups: Vec<SecurityGroup> = native_read!(self, pool, {
             sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)

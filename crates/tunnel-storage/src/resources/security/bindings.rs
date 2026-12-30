@@ -47,7 +47,7 @@ pub enum BindingChange {
 }
 
 impl Database {
-    /// 原子替换一条穿透业务的全部安全组绑定，按 bind_order 升序生效。
+    /// 原子替换一条穿透业务的全部安全组绑定，同顺序时按 bind_order 稳定排序。
     pub async fn replace_entity_security_bindings(
         &self,
         owner: &str,
@@ -87,7 +87,7 @@ impl Database {
         Ok(BindingChange::Applied(None))
     }
 
-    /// 原子替换一个客户端的全部安全组绑定，按 bind_order 升序生效。
+    /// 原子替换一个客户端的全部安全组绑定，同顺序时按 bind_order 稳定排序。
     pub async fn replace_security_client_bindings(
         &self,
         owner: &str,
@@ -199,7 +199,7 @@ impl Database {
         let sql = self.sql(
             "SELECT g.id,g.name FROM ingress_security_bindings b \
              JOIN ingress_security_groups g ON b.group_id=g.id \
-             WHERE b.owner=? AND b.path=? ORDER BY b.bind_order,g.id LIMIT 1",
+             WHERE b.owner=? AND b.path=? ORDER BY g.global_order,b.bind_order,g.id LIMIT 1",
         );
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
@@ -219,8 +219,7 @@ impl Database {
 
     /// 列出账号下现有的映射安全组绑定
     pub async fn security_bindings(&self, owner: &str) -> Result<Vec<SecurityBinding>> {
-        let statement = self
-            .sql("SELECT path,group_id,bind_order FROM ingress_security_bindings WHERE owner=? ORDER BY path,bind_order,group_id");
+        let statement = self.sql("SELECT b.path,b.group_id,b.bind_order FROM ingress_security_bindings b JOIN ingress_security_groups g ON g.id=b.group_id WHERE b.owner=? ORDER BY b.path,g.global_order,b.bind_order,b.group_id");
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
@@ -242,7 +241,7 @@ impl Database {
         &self,
         owner: &str,
     ) -> Result<Vec<SecurityClientBinding>> {
-        let statement = self.sql("SELECT client_id,group_id,bind_order FROM ingress_security_client_bindings WHERE owner=? ORDER BY client_id,bind_order,group_id");
+        let statement = self.sql("SELECT b.client_id,b.group_id,b.bind_order FROM ingress_security_client_bindings b JOIN ingress_security_groups g ON g.id=b.group_id WHERE b.owner=? ORDER BY b.client_id,g.global_order,b.bind_order,b.group_id");
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
