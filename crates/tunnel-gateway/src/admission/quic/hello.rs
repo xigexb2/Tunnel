@@ -77,21 +77,15 @@ impl ClientHello {
         if self.received < size {
             return Decision::NeedMore;
         }
-        match offers_http3(&self.bytes) {
-            Some(h3)
-                if protocols
-                    .iter()
-                    .any(|p| p == "quic" || (h3 && p == "http3")) =>
-            {
-                Decision::Accept
-            }
+        match offered(&self.bytes, protocols) {
+            Some(true) => Decision::Accept,
             _ => Decision::Reject,
         }
     }
 }
 
 /// 复用 rustls 的握手解析器，仅读取 ALPN，不生成响应也不终止业务 TLS
-fn offers_http3(hello: &[u8]) -> Option<bool> {
+fn offered(hello: &[u8], protocols: &[String]) -> Option<bool> {
     // QUIC 的 CRYPTO 帧省略 TLS 记录头，给解析器补一条内存中的握手记录
     let [hi, lo] = u16::try_from(hello.len()).ok()?.to_be_bytes();
     let header = [22, 3, 3, hi, lo];
@@ -101,14 +95,33 @@ fn offers_http3(hello: &[u8]) -> Option<bool> {
         if let Some(accepted) = acceptor.accept().ok()? {
             check_quic_extensions(hello)?;
             let client = accepted.client_hello();
+            // 通用 QUIC 可匹配任意应用，指定上层协议时严格匹配完整 ALPN。
             return Some(
-                client
-                    .alpn()
-                    .is_some_and(|mut alpn| alpn.any(|p| p == b"h3")),
+                protocols.iter().any(|p| p == "quic")
+                    || client.alpn().is_some_and(|mut names| {
+                        names.any(|name| {
+                            application(name).is_some_and(|id| protocols.iter().any(|p| p == id))
+                        })
+                    }),
             );
         }
     }
     None
+}
+
+/// 仅识别原生 QUIC 的应用标识。通过 HTTP/3 承载的子协议无法从首包区分。
+fn application(name: &[u8]) -> Option<&'static str> {
+    match name {
+        b"h3" => Some("http3"),
+        b"doq" => Some("doq"),
+        b"smb" => Some("smb_quic"),
+        b"mqtt" => Some("mqtt_quic"),
+        b"libp2p" => Some("libp2p_quic"),
+        b"moqt" | b"moq-00" | b"moq-01" | b"moq-02" => Some("moq"),
+        [b'm', b'o', b'q', b't', b'-', b'0'..=b'9', b'0'..=b'9'] => Some("moq"),
+        b"roq" => Some("rtp_quic"),
+        _ => None,
+    }
 }
 
 /// rustls 的通用接收器也接受普通 TLS，额外检查 QUIC 必须携带的扩展

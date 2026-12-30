@@ -40,10 +40,10 @@ pub struct Mapping {
     /// 按入口传输协议匹配的首包白名单，空列表表示不限制业务协议。
     #[serde(default)]
     pub business_protocols: Vec<String>,
-    /// 原生 TCP 连接等待首批业务数据的总时限，单位为秒。
+    /// 原生 TCP 从接入至收到访问方首字节或完成协议识别的总时限，单位为秒。
     #[serde(default = "default_first_data_timeout_secs")]
     pub first_data_timeout_secs: u16,
-    /// 允许目标先发送问候语，开启后不等待外部连接的首包。
+    /// 允许先连接目标接收问候语，访问方仍须在时限内发出首字节。
     #[serde(default)]
     pub server_speaks_first: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

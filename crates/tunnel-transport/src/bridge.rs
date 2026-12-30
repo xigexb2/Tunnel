@@ -75,8 +75,8 @@ pub async fn stream_bridge_limited(
 /// 原生 TCP 桥接同时应用映射总限速和逐连接限速
 pub async fn tcp_bridge_limited<F>(
     socket: Socket,
-    tcp: &mut TcpStream,
-    prefix: Vec<u8>,
+    rd: impl AsyncRead + Unpin + Send,
+    wr: impl AsyncWrite + Unpin + Send,
     bandwidth: bandwidth::ConnectionBandwidth<'_>,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
@@ -85,9 +85,6 @@ pub async fn tcp_bridge_limited<F>(
 where
     F: Future<Output = Result<()>> + Send,
 {
-    let (rd, wr) = tcp.split();
-    // 预读内容和后续字节共用限速、配额、计量与半关闭处理。
-    let rd = io::Cursor::new(prefix).chain(rd);
     stream_bridge(
         socket,
         rd,

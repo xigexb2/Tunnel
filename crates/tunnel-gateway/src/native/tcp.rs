@@ -85,6 +85,7 @@ async fn forward(
 ) -> Result<()> {
     let mut revoked = route.revoked.clone();
     let mut admission = route.admission.clone();
+    let first = route.mapping.server_speaks_first.then_some(deadline);
     tokio::select! {
         biased;
         _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
@@ -114,30 +115,36 @@ async fn forward(
                             },
                             rule.map(|index| format!("index:{index}")),
                         );
-                        return Ok(None);
+                        return Ok::<_, anyhow::Error>(None);
                     }
                     let connection_lease = route
                         .connection_quota
                         .try_acquire(source.ip())
                         .ok_or_else(|| anyhow::anyhow!("映射连接或来源配额已满"))?;
                     let prefix = timeout_at(deadline, admission::read_tcp(&mut tcp, &route.mapping)).await??;
-                    route.admit_user(source.ip()).await?;
-                    let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
-                    if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
-                        bail!(reason);
-                    }
-                    wire::tune_tcp(&tcp);
-                    let addresses = Some((source, destination));
-                    let (bound, member) = route.backends.dial::<TcpStream>(&route, addresses, None).await
-                        .inspect_err(|_| route.traffic.record_failed_attempt())?;
+                    let (bound, member, quota) = admission::during_setup(&tcp, first, async {
+                        route.admit_user(source.ip()).await?;
+                        let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
+                        if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
+                            bail!(reason);
+                        }
+                        wire::tune_tcp(&tcp);
+                        let addresses = Some((source, destination));
+                        let (bound, member) = route.backends.dial::<TcpStream>(&route, addresses, None).await
+                            .inspect_err(|_| route.traffic.record_failed_attempt())?;
+                        Ok((bound, member, quota))
+                    }).await?;
                     Ok(Some((bound, member, quota, source, rule, connection_lease, prefix)))
                 } => match result? { Some(accepted) => accepted, None => return Ok(()) },
             };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             let _connection_lease = connection_lease;
             let provider = route.backends.provider(&route, member);
-            let attribution = route.relay_traffic(member, bound.generation()).await;
-            let defaults = route.provider_limits(member).await;
+            let generation = bound.generation();
+            let (attribution, defaults) = admission::during_setup(&tcp, first, async {
+                let attribution = route.relay_traffic(member, generation).await;
+                Ok((attribution, route.provider_limits(member).await))
+            }).await?;
             let link = route.state.active_links.register(ActiveLinkMetadata {
                 owner: route.owner.to_string(),
                 path: route.mapping.path.clone(),
@@ -162,9 +169,10 @@ async fn forward(
                 biased;
                 _ = ActiveLink::wait_closed(link.as_ref()) => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
                 result = async {
+                    let (reader, writer) = admission::replay(&mut tcp, prefix, first);
                     match bound {
                         Backend::Direct(socket) => {
-                            let local = admission::replay(&mut tcp, prefix);
+                            let local = tokio::io::join(reader, writer);
                             direct_bridge(local, socket, metrics, bandwidth,
                                 Some((quota, route.mapping.target_idle_ms))).await
                         }
@@ -175,7 +183,7 @@ async fn forward(
                             _ = bound.device_use.cancelled() => Ok(()),
                             result = timeout(
                                 lifetime(bound.expires),
-                                wire::tcp_bridge_limited(bound.socket, &mut tcp, prefix, bandwidth,
+                                wire::tcp_bridge_limited(bound.socket, reader, writer, bandwidth,
                                     |len| metrics.record(len, false, true),
                                     |len| metrics.record(len, false, false),
                                     |len, upload| quota.take(len, upload),
