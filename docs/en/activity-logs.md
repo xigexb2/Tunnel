@@ -41,7 +41,7 @@ Open **Security Groups → Activity** and select a group to list every allowed c
 
 System administrators can open **System → System Settings → Activity Logs** and set the retention period in days. The default is `30` days. The server periodically deletes connection records older than the configured period based on their disconnect time. A connection that is still establishing or forwarding is retained until it closes. Cleanup failures are written to the server log and retried on the next run.
 
-Reducing the period does not remove historical data already included in a backup. Protect backups that contain activity logs according to the organization's retention and access-control requirements. Activity logs can contain public source addresses, so restrict export, backup, and troubleshooting access and avoid placing full addresses in public tickets or notification bodies.
+Reducing the period does not remove historical data already included in a backup. Protect backups that contain activity logs according to the system retention and access-control requirements. Activity logs can contain public source addresses, so restrict export, backup, and troubleshooting access and avoid placing full addresses in public tickets or notification bodies.
 
 ## Management API
 
