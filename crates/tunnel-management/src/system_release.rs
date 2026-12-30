@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
-use tunnel_geox::Fetcher;
 use tunnel_session::State;
 
 const RELEASE_URL: &str = "https://api.github.com/repos/xigexb2/Tunnel/releases/latest";
