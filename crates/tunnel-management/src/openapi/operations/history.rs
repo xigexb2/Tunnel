@@ -120,7 +120,8 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "operation_id":uuid_schema(),"owner":{"type":"string"},"kind":reference("ConfigurationResource"),"resource":{"type":"string"},
-            "device":{"type":"string"},"action":{"type":"string"},"revision":integer,"phase":reference("ConfigurationPhase"),
+            "resource_name":{"type":["string","null"]},"device":{"type":"string"},"device_name":{"type":["string","null"]},
+            "action":{"type":"string"},"revision":integer,"phase":reference("ConfigurationPhase"),
             "session":{"type":"string"},"result":{"type":"string"},"at":integer
         }),
     );

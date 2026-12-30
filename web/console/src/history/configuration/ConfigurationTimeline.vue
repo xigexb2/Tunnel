@@ -19,6 +19,14 @@ const phase = ref<ConfigurationFilters['phase']>()
 const filters = ref<ConfigurationFilters>({})
 let pending: AbortController | undefined
 
+function resourceLabel(row: ConfigurationEvent) {
+  return row.resource_name || '未知资源'
+}
+
+function clientLabel(row: ConfigurationEvent) {
+  return row.device_name || (row.device ? '未知客户端' : '—')
+}
+
 async function load(page = response.value?.page ?? 1, size = response.value?.page_size ?? listPageSizes[0]) {
   pending?.abort()
   const request = new AbortController()
@@ -52,8 +60,8 @@ onUnmounted(() => pending?.abort())
       <div><dt>阶段</dt><dd><a-tag :color="configurationPhase(event.phase).color">{{ configurationPhase(event.phase).text }}</a-tag></dd></div>
       <div><dt>版本</dt><dd>{{ event.revision }}</dd></div>
       <div><dt>归属</dt><dd>{{ event.owner }}</dd></div>
-      <div><dt>资源</dt><dd>{{ event.resource }}</dd></div>
-      <div class="configuration-event-wide"><dt>客户端</dt><dd>{{ event.device || '—' }}</dd></div>
+      <div><dt>资源</dt><dd>{{ resourceLabel(event) }}</dd></div>
+      <div class="configuration-event-wide"><dt>客户端</dt><dd>{{ clientLabel(event) }}</dd></div>
       <div class="configuration-event-wide"><dt>操作 ID</dt><dd><code>{{ event.operation_id }}</code></dd></div>
       <div v-if="event.session" class="configuration-event-wide"><dt>客户端会话</dt><dd><code>{{ event.session }}</code></dd></div>
       <div class="configuration-event-wide"><dt>结果</dt><dd>{{ configurationResult(event) }}</dd></div>
@@ -83,7 +91,7 @@ onUnmounted(() => pending?.abort())
         </div>
         <dl class="history-record-fields">
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>
-          <div v-if="row.device" class="history-record-full"><dt>客户端</dt><dd>{{ row.device }}</dd></div>
+          <div v-if="row.device" class="history-record-full"><dt>客户端</dt><dd>{{ clientLabel(row) }}</dd></div>
           <div v-if="row.session" class="history-record-full"><dt>客户端会话</dt><dd>{{ row.session }}</dd></div>
           <div v-if="row.result" class="history-record-full"><dt>结果</dt><dd>{{ configurationResult(row) }}</dd></div>
         </dl>

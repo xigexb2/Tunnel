@@ -19,7 +19,9 @@ export type ConfigurationEvent = {
   owner: string
   kind: string
   resource: string
+  resource_name?: string | null
   device: string | null
+  device_name?: string | null
   action: string
   revision: string | number
   phase: string
