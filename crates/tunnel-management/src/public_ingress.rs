@@ -118,6 +118,7 @@ async fn create_route(
     let reservation = endpoints
         .reserve_route(&input.config)
         .map_err(configuration::listen_error)?;
+    let audit_owner = account.username.clone();
     configuration::complete(async move {
         let _guard = guard;
         let change = state
@@ -125,6 +126,9 @@ async fn create_route(
             .create_public_route(&account.username, input.config, password)
             .await
             .map_err(configuration::write_error)?;
+        state
+            .history
+            .operation(&audit_owner, &change.route.id, "create", "public_route");
         reservation.activate();
         configuration::finish(&state, &endpoints, &change).await;
         Ok(configuration::response(change))
@@ -195,6 +199,7 @@ async fn update_route(
     let reservation = endpoints
         .reserve_route(&input.config)
         .map_err(configuration::listen_error)?;
+    let audit_owner = account.username.clone();
     configuration::complete(async move {
         let owner = &account.username;
         let change = state
@@ -203,6 +208,9 @@ async fn update_route(
             .await
             .map_err(configuration::write_error)?
             .ok_or_else(conflict)?;
+        state
+            .history
+            .operation(&audit_owner, &id, "update", "public_route");
         reservation.activate();
         let updated = &change.route;
         endpoints.invalidate_health(&id);
@@ -280,6 +288,7 @@ async fn delete_route(
     .await?;
     let route = owned_route(&state, owner, &id).await?;
     reject_grouped_config(&route.config)?;
+    let audit_owner = account.username.clone();
     configuration::complete(async move {
         let owner = &account.username;
         let change = state
@@ -288,6 +297,9 @@ async fn delete_route(
             .await
             .map_err(failure)?
             .ok_or_else(|| not_found("公网路由不存在"))?;
+        state
+            .history
+            .operation(&audit_owner, &id, "delete", "public_route");
         endpoints.invalidate_health(&id);
         state
             .forget_route(owner, &change.route.runtime_path())

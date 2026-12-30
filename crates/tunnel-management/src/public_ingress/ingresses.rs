@@ -138,6 +138,12 @@ async fn create(
         .create_route_ingress(&account.username, &row)
         .await
         .map_err(configuration::write_error)?;
+    state.history.operation(
+        &account.username,
+        &row.id.to_string(),
+        "create",
+        "route_ingress",
+    );
     Ok(Json(json!(row)))
 }
 
@@ -199,6 +205,9 @@ async fn update(
                 StatusCode::CONFLICT,
                 "入口已变更或仍有路径，含路径时仅可修改名称和端口",
             ))?;
+        state
+            .history
+            .operation(&owner, &id.to_string(), "update", "route_ingress");
         if let Some(reservation) = reservation {
             reservation.activate();
         }
@@ -242,5 +251,11 @@ async fn remove(
             "入口已变更或仍包含 URL 路径",
         ));
     }
+    state.history.operation(
+        &account.username,
+        &id.to_string(),
+        "delete",
+        "route_ingress",
+    );
     Ok(Json(json!({"deleted":true})))
 }
