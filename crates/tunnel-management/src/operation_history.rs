@@ -220,6 +220,9 @@ async fn run_due(state: &State) -> Result<()> {
     }
     if cleanup_enabled && state.history.retention_pending.load(Relaxed) {
         let cleanup = state.db.continue_history_cleanup().await?;
+        if !cleanup.pending {
+            tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", count = cleanup.removed, "历史记录分批清理已完成");
+        }
         state
             .history
             .retention_pending
@@ -249,6 +252,12 @@ async fn execute(state: &State, job: &OperationJob, next: Option<i64>) -> Result
     if !state.db.start_job(job, &run, next).await? {
         return Ok(None);
     }
+    let code = match job.id.as_str() {
+        "collect" => "collect",
+        "retention" => "retention",
+        _ => "unknown",
+    };
+    tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", code, stage = run.trigger_type.as_str(), "后台任务已启动");
     let result = match job.id.as_str() {
         "collect" => collect(state).await.map(|remaining| {
             if remaining {
@@ -289,5 +298,8 @@ async fn execute(state: &State, job: &OperationJob, next: Option<i64>) -> Result
         }
     }
     state.db.finish_job(&run).await?;
+    if run.status == "success" {
+        tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", code, elapsed_ms = run.finished_at.saturating_sub(run.started_at), "后台任务已完成");
+    }
     Ok(Some(run))
 }

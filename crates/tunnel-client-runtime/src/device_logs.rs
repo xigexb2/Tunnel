@@ -56,6 +56,7 @@ impl DeviceLogCapture {
     }
 
     pub(super) fn record(&self, event: Event) {
+        crate::service::console::device_event(event);
         let record = Record {
             occurred_at: tunnel_pki::now(),
             event,

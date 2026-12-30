@@ -102,7 +102,6 @@ impl Settings {
 
 /// 复用同一份已落盘的候选申请，等待服务端恢复首次签发或取回传输口令。
 async fn ensure_identity(config: &identity::Config) -> Result<identity::ActiveIdentity> {
-    let expired = config.saved_identity_expired()?;
     let mut backoff = forward::RetryBackoff::default();
     loop {
         match config.ensure_identity().await {
@@ -114,9 +113,6 @@ async fn ensure_identity(config: &identity::Config) -> Result<identity::ActiveId
                     "设备身份初始化暂未完成，将按退避间隔重试"
                 );
                 sleep(delay).await;
-            }
-            Err(error) if expired => {
-                return Err(error).context("设备证书已过期，请配置管理员授权的同一设备恢复包");
             }
             result => return result,
         }

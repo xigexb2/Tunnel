@@ -19,7 +19,11 @@ pub(super) fn register(document: &mut Value) {
     );
     history["responses"]["200"]["content"]["application/json"]["schema"]["maxItems"] = json!(5);
     history["responses"]["404"] = error("域名不存在");
-    paths["/public-domains/{host}/certificate/history"] = json!({"get":history});
+    let clear=Access::AdminWrite.operation("clearDetachedCertificateHistory",
+        "按确认的指纹顺序清理已无当前证书的域名历史",&[parameter("host","path",true,json!({"type":"string"}))],
+        Some(object(&["fingerprints"],json!({"fingerprints":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string"}}}))),
+        object(&["deleted"],json!({"deleted":{"const":true}})));
+    paths["/public-domains/{host}/certificate/history"] = json!({"get":history,"delete":clear});
     let selection = object(
         &["host", "fingerprint"],
         json!({
@@ -42,6 +46,50 @@ pub(super) fn register(document: &mut Value) {
     );
     paths["/public-domain-certificates/fullchain"] = json!({"post":chain});
     paths["/public-domain-certificates/private-key"] = json!({"post":key});
+    let mut upload = Access::AdminWrite.operation(
+        "uploadPublicCertificateMaterial",
+        "上传手动类型的SSL证书，替换时须覆盖全部已绑定域名",
+        &[parameter("id", "path", true, json!({"type":"string"}))],
+        Some(object(
+            &["certificate_pem", "private_key_pem", "revision"],
+            json!({
+                "certificate_pem":{"type":"string","maxLength":49152},
+                "private_key_pem":{"type":"string","maxLength":16384,"writeOnly":true},
+                "revision":{"type":"integer","format":"int64","minimum":1}
+            }),
+        )),
+        object(
+            &["id", "fingerprint", "expires_at"],
+            json!({
+                "id":{"type":"string"},"fingerprint":{"type":"string"},
+                "expires_at":{"type":"integer","format":"int64"}
+            }),
+        ),
+    );
+    upload["responses"]["400"] = error("证书类型、材料或域名覆盖范围无效");
+    upload["responses"]["409"] = error("证书版本或域名关联已变化");
+    paths["/public-certificates/{id}/material"] = json!({"put":upload});
+    let mut archive = Access::AdminWrite.operation(
+        "downloadPublicCertificateArchive",
+        "二次验证后按主域名下载SSL证书完整链、叶证书和私钥",
+        &[parameter("id", "path", true, json!({"type":"string"}))],
+        Some(verification(
+            object(&["fingerprint"], json!({"fingerprint":{"type":"string"}})),
+            "password",
+        )),
+        Value::Null,
+    );
+    archive["responses"]["200"] = json!({
+        "description":"主域名.tar.gz，含 -full.pem、-single.pem 和 .key 三个文件",
+        "headers":{
+            "Content-Disposition":{"schema":{"type":"string"}},
+            "Cache-Control":{"schema":{"type":"string","const":"no-store"}}
+        },
+        "content":{"application/gzip":{"schema":{"type":"string","format":"binary"}}}
+    });
+    archive["responses"]["404"] = error("SSL证书不存在或未签发");
+    archive["responses"]["409"] = error("证书已更新，请刷新后重新确认");
+    paths["/public-certificates/{id}/download"] = json!({"post":archive});
 }
 
 fn attachment(id: &str, summary: &str, filename: &str, request: Value) -> Value {

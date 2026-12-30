@@ -2,7 +2,7 @@
 
 mod bindings;
 mod replacement;
-pub(crate) use bindings::bind_public;
+pub(crate) use bindings::{bind_public, refresh_paths};
 
 use crate::{
     Api, ApiError, auth, failure,
@@ -30,9 +30,11 @@ use tunnel_storage::{
 const GROUPS: &str = "/api/v1/security-groups";
 const GROUP: &str = "/api/v1/security-groups/{id}";
 const DISABLE: &str = "/api/v1/security-groups/{id}/disable";
+const ENABLE: &str = "/api/v1/security-groups/{id}/enable";
 const REPLACE: &str = "/api/v1/security-groups/{id}/replace";
 const BINDING: &str = "/api/v1/security-bindings/{*path}";
 const CLIENT_BINDING: &str = "/api/v1/clients/{id}/security-group";
+const DEFAULT_SECURITY_GROUP_ORDER: i64 = 10;
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -41,6 +43,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route("/api/v1/security-groups/{id}/preview", get(preview))
         .route("/api/v1/security-groups/{id}/impact", get(impact))
         .route(DISABLE, post(disable))
+        .route(ENABLE, post(enable))
         .route(REPLACE, post(replacement::replace))
         .route(BINDING, put(bindings::bind_mapping))
         .route(CLIENT_BINDING, put(bindings::bind_client))
@@ -79,20 +82,30 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn create(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Json(input): Json<SecurityGroupInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let _guard = state.mapping_gate.write().await;
-    role_permissions::authorize(&permissions, &state, &headers, GROUPS, &Method::POST).await?;
-    let account = auth(&state, &headers, Permission::Configure).await?;
-    let row = state
-        .db
-        .create_security_group(&account.username, input)
-        .await
-        .map_err(failure)?;
-    Ok(Json(json!(group_view(row).map_err(failure)?)))
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, GROUPS, &Method::POST).await?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        let row = state
+            .db
+            .create_security_group(&account.username, input)
+            .await
+            .map_err(failure)?;
+        // 新增全局组与修改全局组一样，需要替换正在监听的策略快照。
+        if row.config.enabled && row.config.global_enabled {
+            native.refresh_all_access(&state).await;
+        }
+        Ok(Json(json!(group_view(row).map_err(failure)?)))
+    })
+    .await
+    .map_err(failure)?
 }
 
 async fn impact(
@@ -120,7 +133,7 @@ struct GroupUpdate {
     enabled: bool,
     #[serde(default)]
     global_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_security_group_order")]
     global_order: i64,
     #[serde(default)]
     global_forced: bool,
@@ -129,6 +142,10 @@ struct GroupUpdate {
     default_action: AccessAction,
     #[serde(default)]
     rules: Vec<SecurityRule>,
+}
+
+fn default_security_group_order() -> i64 {
+    DEFAULT_SECURITY_GROUP_ORDER
 }
 
 async fn update(
@@ -256,6 +273,40 @@ async fn disable(
                     Json(json!({ "disabled": true, "paths": paths, "revocation_requested": true }))
                         .into_response(),
                 )
+            }
+        }
+    })
+    .await
+    .map_err(failure)?
+}
+
+async fn enable(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<DisableInput>,
+) -> Result<Response, ApiError> {
+    write_guard(&headers)?;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        role_permissions::authorize(&permissions, &state, &headers, ENABLE, &Method::POST).await?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        match state
+            .db
+            .enable_security_group(&account.username, &id, &input.revision)
+            .await
+            .map_err(failure)?
+        {
+            SecurityChange::Missing => Err(group_missing()),
+            SecurityChange::Conflict(current) => {
+                Ok(conflict("安全组配置或关联入口已变更，请重新确认", current))
+            }
+            SecurityChange::Applied(paths) => {
+                native.refresh_all_access(&state).await;
+                Ok(Json(json!({ "enabled": true, "paths": paths })).into_response())
             }
         }
     })

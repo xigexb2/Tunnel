@@ -8,7 +8,11 @@ use super::{
     ingress::{self, IngressListeners, ManagementListeners},
     mqtt, relay_args,
 };
-use crate::{acme, backup, metrics};
+use crate::{
+    acme, backup,
+    console_assets::{ASSETS, PATHS},
+    metrics,
+};
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -254,27 +258,26 @@ pub(super) async fn run(
         kcp_relay.port(),
     );
     let port_probe = admin::PortPoolProbe::default();
-    let management_router =
-        admin::router(state.clone(), native.clone(), crate::console_assets::ASSETS)
-            .layer(axum::Extension(admin::backup::BackupExtension(
-                backup.service(state.clone()),
-            )))
-            .layer(axum::Extension(visitor_gateway))
-            .layer(axum::Extension(client_public_endpoints))
-            .layer(axum::Extension(geo.clone()))
-            .layer(axum::Extension(proxies.clone()))
-            .layer(axum::Extension(port_probe.clone()))
-            .layer(axum::Extension(mqtt.catalog().clone()))
-            .layer(axum::Extension(mqtt.clone()))
-            .layer(axum::Extension(acme.availability()))
-            .layer(axum::Extension(hooks.clone()))
-            .layer(axum::Extension(notification_cipher))
-            .layer(axum::Extension(device_key_cipher.clone()))
-            .layer(axum::Extension(rotation.clone()))
-            .layer(axum::Extension(compat_clients))
-            .layer(axum::Extension(public_endpoints.clone()))
-            .layer(axum::Extension(token.status()))
-            .layer(axum::Extension(material_rotation.clone()));
+    let management_router = admin::router(state.clone(), native.clone(), ASSETS, PATHS)
+        .layer(axum::Extension(admin::backup::BackupExtension(
+            backup.service(state.clone()),
+        )))
+        .layer(axum::Extension(visitor_gateway))
+        .layer(axum::Extension(client_public_endpoints))
+        .layer(axum::Extension(geo.clone()))
+        .layer(axum::Extension(proxies.clone()))
+        .layer(axum::Extension(port_probe.clone()))
+        .layer(axum::Extension(mqtt.catalog().clone()))
+        .layer(axum::Extension(mqtt.clone()))
+        .layer(axum::Extension(acme.availability()))
+        .layer(axum::Extension(hooks.clone()))
+        .layer(axum::Extension(notification_cipher))
+        .layer(axum::Extension(device_key_cipher.clone()))
+        .layer(axum::Extension(rotation.clone()))
+        .layer(axum::Extension(compat_clients))
+        .layer(axum::Extension(public_endpoints.clone()))
+        .layer(axum::Extension(token.status()))
+        .layer(axum::Extension(material_rotation.clone()));
     // 设备初始领证不是管理 Web，不继承管理 Web WAF 规则，避免规则误伤新客户端入网。
     let enrollment_router = super::enrollment::router(state.clone(), token.clone());
     let management_router = management::apply_settings(management_router, &state).await?;

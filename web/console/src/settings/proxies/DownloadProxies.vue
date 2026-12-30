@@ -4,6 +4,7 @@ import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { Checkbox, message } from 'ant-design-vue'
 import { ApiError } from '../../api'
 import ListPagination from '../../lists/ListPagination.vue'
+import { listPageSizes } from '../../lists/useListPage'
 import BusinessDrawer from '../../layout/BusinessDrawer.vue'
 import ProxyEditor from './ProxyEditor.vue'
 import ProxyReportDrawer from './ProxyReportDrawer.vue'
@@ -19,7 +20,7 @@ const rows = ref<DownloadProxy[]>([])
 const choices = ref<DownloadProxy[]>([])
 const query = reactive<ProxyQuery>({})
 const currentPage = ref(1)
-const pageSize = ref(20)
+const pageSize = ref<number>(listPageSizes[0])
 const total = ref(0)
 const names = computed(() => new Map([...choices.value, ...rows.value].map(row => [row.id, row.name])))
 const selected = reactive(new Set<string>())

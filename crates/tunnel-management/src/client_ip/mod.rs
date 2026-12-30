@@ -39,7 +39,7 @@ async fn identify(
     let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let client = peer.ip().to_canonical();
+    let client = forwarded_client_ip(peer.ip(), &request);
     let version = request.version();
     let mut response = if bans.locked_until(client).is_some() {
         denied_response()
@@ -54,4 +54,31 @@ async fn identify(
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     response
+}
+
+fn forwarded_client_ip(peer: IpAddr, request: &Request) -> IpAddr {
+    let peer = peer.to_canonical();
+    request
+        .headers()
+        .get("x-real-ip")
+        .and_then(parse_ip_header)
+        .or_else(|| {
+            request
+                .headers()
+                .get("x-forwarded-for")
+                .and_then(parse_ip_header)
+        })
+        .unwrap_or(peer)
+}
+
+fn parse_ip_header(value: &HeaderValue) -> Option<IpAddr> {
+    let value = value.to_str().ok()?.trim();
+    let value = value.split(',').next()?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    value
+        .parse::<IpAddr>()
+        .ok()
+        .map(|address| address.to_canonical())
 }

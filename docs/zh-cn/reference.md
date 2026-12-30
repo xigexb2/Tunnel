@@ -19,7 +19,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `native_bind` | 原生 TCP/UDP 映射与路由穿透动态监听共用的本地绑定 IP，默认为 `0.0.0.0`。端口由各业务从端口池选择。 |
 | `advertised_control_port`、`advertised_web_port` | 配置导出使用的对外控制端口和 HTTP/3 领证端口。网关外有 NAT 或 Docker 端口转发时填外部端口，域名使用 `host`。 |
 | `advertised_relay_port`、`advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 TLS、QUIC 和 KCP 公网端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
-| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。 |
+| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。经 Nginx 反代时直接采用 `X-Real-IP`，没有该头时读取 `X-Forwarded-For` 第一段。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
@@ -79,7 +79,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 在 macOS 上，新建访问者 TCP 监听、FRP 或中微子 TCP 业务监听时，现有的通配地址或具体地址监听都可能占用该端口。如果系统仍将端口保留在 `TIME_WAIT`，待端口释放后可重新申请。
 
-前置 Nginx 负责终止公网 HTTPS，再通过 HTTP 回源到服务端的 `9650/TCP` 管理入口。Tunnel 使用实际 TCP 对端作为来源并采用 TCP 管理会话策略。无需 Unix 套接字或运行目录挂载。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
+前置 Nginx 负责终止公网 HTTPS，再通过 HTTP 回源到服务端的 `9650/TCP` 管理入口。Tunnel 直接采用 Nginx 写入的 `X-Real-IP`，没有该头时读取 `X-Forwarded-For` 第一段，两个来源头都不存在时回退到实际 TCP 对端。无需 Unix 套接字或运行目录挂载。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### 兼容客户端
 
@@ -87,7 +87,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 | 类型 | 客户端认证 | 客户端部署所需材料 |
 | --- | --- | --- |
-| 原生 | `client_key` 领证，由原生 Tunnel CA 签发 PQC 设备证书 | `client.yml` 与 `cert/root.pem`（首次领证） |
+| 原生 | `client_key` 领证，由原生 Tunnel CA 签发 PQC 设备证书 | `client.yml` 与 `cert/root.pem`（首次领证和自动重新领证） |
 | FRP | 实例的 `clientID`、`auth.token` 和配套的客户端证书 | `frpc.toml`、`frp-ca.pem`、`frpc-cert.pem`、`frpc-key.pem` |
 | 中微子 | 新实例将 Tunnel ID 写入 `client-id`，将密钥写入 `license-key` | `app.yml`，TLS 接入再配合中微子统一的 `neutrino-trust.jks` |
 
@@ -132,7 +132,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 同域同路径可以分别配置 HTTP 与 HTTPS 反向代理。启用强制跳转时，HTTPS 路由也要处理明文请求，因此不能同时配置匹配条件相同的 HTTP 路由。
 
-[正式版 v0.0.1-v0.0.8 单向升级](setup.md#从正式版-v001-v008-升级)时，HTTP 和 TCPMUX 沿用 `listen_port`，WS/WSS 沿用 `port`，HTTPS 透传从旧 `--https-proxy` 读取端口。网关重建 TLS Web 和透传路由的匹配键，保留路由 ID、认证、目标和安全组。按原业务归属补充端口授权，多账号共享入口仅为原账号补充授权。TCP 和 UDP 分开校验。同端口 TLS 终止与透传的域名范围冲突时拒绝升级。
+[正式版 v0.0.1-v0.0.9 单向升级](setup.md#从正式版-v001-v009-升级)时，HTTP 和 TCPMUX 沿用 `listen_port`，WS/WSS 沿用 `port`，HTTPS 透传从旧 `--https-proxy` 读取端口。网关重建 TLS Web 和透传路由的匹配键，保留路由 ID、认证、目标和安全组。按原业务归属补充端口授权，多账号共享入口仅为原账号补充授权。TCP 和 UDP 分开校验。同端口 TLS 终止与透传的域名范围冲突时拒绝升级。
 
 原部署暂可保留 `--http-proxy`、`--https-proxy`、`--https-terminate`、`--public-listen-always` 及对应 YAML 或环境变量。升级后改由 `native_bind` 和已启用的路由动态监听。已安装库保留原身份和管理员，旧 `--managed-pki-seed`、`TUNNEL_MANAGED_PKI_SEED`、`--admin-password-file`、`TUNNEL_ADMIN_PASSWORD_FILE` 和 YAML 中的 `admin_password`、`admin_password_file` 不会重新初始化身份或读取旧密码文件。验收后移除旧参数和首次初始化密码，保留数据库配置、证书和数据卷。
 
@@ -144,26 +144,30 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 受控服务端与原生客户端之间的控制和业务转发链路始终强制使用 PQC，包括 ML-DSA-87 双向证书认证与 `MLKEM1024` 密钥交换。公网证书的更换不会改变这两类链路的认证要求。
 
-HTTP-01 使用 `provider: "http01"`、`credentials: {}`，要求该域名的公网 `80/TCP` 可访问验证路径。DNS-01 使用下表中的服务商和凭据写入 TXT 记录，支持通配域名。
+HTTP-01 使用 `provider: "http01"`，省略 DNS 服务商和凭据字段。要求公网 `80/TCP` 可访问该域名的验证路径。DNS-01 通过 TXT 记录验证域名，支持通配域名。
 
-| 服务商 | `provider` | 必填凭据字段 |
+下表列出支持 DNS-01 的服务商。仅在「资源 → DNS 凭据」维护认证字段。签发或续签时选择凭据即可，调用接口时传入 `credential_id` 并使用[对应的 ACME 服务商标识](management-api.md#业务证书与续签)。
+
+| 服务商 | 凭据服务商标识 | DNS-01 所需的凭据字段 |
 | --- | --- | --- |
 | Cloudflare | `cloudflare` | `api_token` |
-| 阿里云 DNS | `alidns` | `access_key_id`, `access_key_secret` |
+| 阿里云 DNS | `ali_dns` | `access_key_id`, `access_key_secret` |
 | 腾讯云 DNSPod | `tencentcloud` | `secret_id`, `secret_key` |
-| Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
+| Amazon Route 53 | `route53` | `access_key_id`, `secret_access_key` |
 | 华为云 DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
 | 百度智能云 DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
 | DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
 | Gname | `gname` | `access_key_id`, `access_key_secret` |
 | DigitalOcean | `digitalocean` | `api_token` |
-| GoDaddy v3 | `godaddyv3` | `api_token` |
+| GoDaddy v3 | `godaddyv3` | `access_key_id`, `access_key_secret` |
 | Porkbun | `porkbun` | `access_key_id`, `access_key_secret` |
 | Linode | `linode` | `api_token` |
 | Vultr | `vultr` | `api_token` |
 | Vercel | `vercel` | `api_token` |
 | Netlify | `netlify` | `api_token` |
 | Gandi LiveDNS | `gandiv5` | `api_token` |
+
+阿里云凭据使用 `ali_dns`，签发和续签接口使用 `alidns`。Route 53 的动态 DNS 任务还需要 `hosted_zone_id`。DNS-01 验证会自行查找区域。腾讯云 DNSPod 的 DNS-01 验证使用 `tencentcloud` 的 SecretId 和 SecretKey。传统 DNSPod Token（`dnspod`）和自定义 Webhook 仅供动态 DNS 使用。`tencentcloud`、`dnsla` 和 `gname` 仅供 DNS-01 使用。
 
 凭据值须为 1–256 个不含空格的可见 ASCII 字符。华为云 `region` 为 1–64 个小写字母、数字或短横线，首尾须是字母或数字，例如 `cn-north-4`。仅填写所选服务商要求的字段。将权限限制在验证所需的 DNS 区域和操作。[签发和下载](examples.md#部署业务证书) · [管理 API](management-api.md#业务证书与续签)
 
@@ -268,7 +272,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |
-| `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。MQTT 接入使用部署包中的 PEM。 |
+| `root` | 公开 ML-DSA-87 根证书 PEM 文件。对应 `--root` 和 `TUNNEL_CLIENT_ROOT`。有此设置时，原生接入选择根证书领证模式，客户端使用登记密钥申请证书并在本机生成私钥。设备证书过期或身份失效时，客户端使用当前登记密钥和根证书[自动重新领证](operations.md#证书轮换)。MQTT 接入使用部署包中的 PEM。 |
 | `data_path`、`log_path` | 本机状态和身份保存在数据目录。见 [数据和日志目录](#数据和日志目录)。 |
 | `client_key` | 管理台签发的客户端密钥。可直接填写在 YAML 中，也可通过 `TUNNEL_CLIENT_KEY` 提供。新密钥由 64 个小写十六进制字符组成。 |
 | `tunnel_server_web_endpoint` | 网关直连 HTTP/3 的 HTTPS 地址，例如 `https://api.tunnel.example.com`。也可通过 `--web-endpoint` 或 `TUNNEL_SERVER_WEB_ENDPOINT` 设置。省略时从主端点推导 `9650/UDP`。旧键 `web_endpoint` 和旧环境变量仍兼容。客户端通过此地址获取传输口令和更新证书信任。 |
@@ -285,11 +289,11 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | `upstream_proxy` | — | 无认证信息的 HTTP CONNECT 或 SOCKS5 代理 URL。与 `upstream_proxy_file` 互斥。 |
 | `upstream_proxy_file` | — | 包含代理 URL 的普通 UTF-8 文件，最大 2050 字节。需要凭据时使用此字段。 |
 | `use_environment_proxy` | `false` | 未配置显式代理时，允许按拨号路径读取进程的代理环境变量。 |
-| `relay_pool_size` | `0` | 预建工作连接数，0–8。非零值要求设置默认中继。 |
+| `relay_pool_size` | `0` | 按需连接池上限，0–8。0 禁用备用连接，0 或 1 只使用一个复用槽，2–8 允许 QUIC 或 Yamux 按负载扩容。非零值要求设置默认中继。 |
 | `relay_multiplex` / `relay_compression` | `false` / `false` | 分别启用复用与压缩，要求设置默认中继。 |
 | `relay_dial_timeout_ms` | `10000` | 认证工作中继的总拨号预算，100–30000 毫秒。 |
-| `relay_pool_idle_ms` | `3000` | 池内空闲连接保留时间，1000–30000 毫秒。 |
-| `relay_pool_refill_ms` | `500` | 补充检查和退避间隔，100–10000 毫秒且小于池空闲时间。 |
+| `relay_pool_idle_ms` | `3000` | 复用连接无活跃业务流或备用连接未取用时的保留时间，1000–30000 毫秒。 |
+| `relay_pool_refill_ms` | `500` | 复用扩容冷却、非复用需求采样窗口和初始退避间隔，100–10000 毫秒且小于池空闲时间。 |
 | `relay_yamux_max_streams` | `32` | 每条 Yamux 承载累计打开的流数，1–32。 |
 
 客户端也支持以下环境变量，Docker Compose 通过它们传入连接地址和凭据。
@@ -297,7 +301,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 | 环境变量 | 用途 |
 | --- | --- |
 | `TUNNEL_SERVER_ENDPOINT` | 服务端控制地址，对应 `tunnel_server_endpoint`。可只写主机，默认 `tls://主机:9651`。 |
-| `TUNNEL_CLIENT_ROOT` | 对应 `root`，原生客户端首次领证使用的公开根证书 PEM 路径。 |
+| `TUNNEL_CLIENT_ROOT` | 对应 `root`，原生客户端首次领证和自动重新领证使用的公开根证书 PEM 路径。 |
 | `TUNNEL_CLIENT_KEY` | 管理台签发的客户端密钥。 |
 | `TUNNEL_CLIENT_CERTIFICATE` | 客户端 PEM 证书链路径，对应 `certificate`。容器中使用容器内的路径。 |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | 客户端 PEM 私钥的路径，对应 `certificate_key`。 |

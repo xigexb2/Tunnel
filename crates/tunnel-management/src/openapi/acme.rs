@@ -17,7 +17,7 @@ pub(super) fn register(document: &mut Value) {
     logs::register(document, &host);
     let revision = json!({"type":"integer","format":"int64","minimum":1});
     let days = json!({
-        "type":"integer","minimum":1,"maximum":60,"default":10,
+        "type":"integer","minimum":2,"maximum":60,"default":10,
         "description":"到期前的续签天数。若证书安装后的有效期短于或等于该窗口，则在约三分之二有效期后续签。"
     });
     let input_revision =
@@ -31,7 +31,7 @@ pub(super) fn register(document: &mut Value) {
         reference("DomainRenewalResponse"),
     );
     save["description"] = json!(
-        "HTTP-01 不使用 DNS 凭据且不支持通配域名。启用策略后，没有证书或已到期时自动安排签发。保存策略不会重置五分钟签发冷却时间。更新时省略 options 保留原设置，首次省略使用默认值。"
+        "DNS-01 必须引用所属账号已有的 DNS 凭据，续签时读取最新密钥。HTTP-01 不使用 DNS 凭据且不支持通配域名。启用策略后，没有证书或已到期时自动安排签发。保存策略不会重置五分钟签发冷却时间。更新时省略 options 保留原设置，首次省略使用默认值。"
     );
     save["responses"]["413"] = error("域名续签配置超过 64 KiB");
     save["responses"]["503"] = error("服务端未启用 ACME 签发组件");
@@ -48,10 +48,18 @@ pub(super) fn register(document: &mut Value) {
     );
     schedule["responses"]["503"] = error("服务端未启用 ACME 签发组件");
     let paths = &mut document["paths"];
+    paths["/public-domains/{host}/renewal/credentials"] = json!({
+        "get":Access::AdminRead.operation("listDomainRenewalCredentials","列出域名所属账号可用于 DNS-01 的凭据",
+            std::slice::from_ref(&host),None,reference("AcmeDnsCredentialChoices"))
+    });
+    paths["/public-certificates/{id}/issuance/credentials"] = json!({
+        "get":Access::AdminRead.operation("listPublicCertificateIssuanceCredentials","列出SSL证书所属账号可用于 DNS-01 的凭据",
+            &[parameter("id","path",true,json!({"type":"string"}))],None,reference("AcmeDnsCredentialChoices"))
+    });
     paths["/public-domains/{host}/renewal"] = json!({
         "get":Access::Read.operation("getDomainRenewal","读取域名续签状态",std::slice::from_ref(&host),None,reference("DomainRenewalResponse")),
         "put":save,
-        "delete":Access::AdminWrite.operation("deleteDomainRenewal","删除续签策略及其 DNS、EAB 凭据和自定义私钥",&[host,revision_query],None,object(
+        "delete":Access::AdminWrite.operation("deleteDomainRenewal","删除续签策略、独立 EAB 凭据和私钥，保留共享 DNS 凭据",&[host,revision_query],None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
         ))
     });
@@ -66,29 +74,24 @@ pub(super) fn register(document: &mut Value) {
         ],
         "description":"http01 使用 HTTP-01 验证，需要公网 80 端口可访问。其余服务商使用 DNS-01，支持通配域名。"
     });
-    let secret = json!({"type":"string","minLength":1,"maxLength":256,"pattern":"^[!-~]+$",
-        "format":"password","writeOnly":true});
-    schemas["DomainRenewalCredentials"] = object(
-        &[],
-        json!({
-            "api_token":secret, "access_key_id":secret, "access_key_secret":secret,
-            "secret_id":secret, "secret_key":secret,
-            "region":{"type":"string","writeOnly":true,"minLength":1,"maxLength":64,
-                "pattern":"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$","examples":["cn-north-4"]}
-        }),
+    schemas["AcmeDnsCredentialId"] = json!({
+        "type":"string","minLength":1,"maxLength":96,
+        "description":"资源所属账号的 DNS 凭据编号，支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。控制字符、空白、路径分隔符和命令边界字符会被拒绝。仅在资源菜单维护认证信息。"
+    });
+    schemas["AcmeDnsProvider"] = json!({
+        "allOf":[reference("DomainRenewalProvider"),{"not":{"const":"http01"}}]
+    });
+    schemas["AcmeDnsCredentialChoices"] = object(
+        &["items"],
+        json!({"items":{"type":"array","items":object(
+            &["credential_id","provider"],
+            json!({"credential_id":reference("AcmeDnsCredentialId"),"provider":reference("AcmeDnsProvider")}),
+        )}}),
     );
-    schemas["DomainRenewalCredentials"]["writeOnly"] = json!(true);
-    schemas["DomainRenewalCredentials"]["additionalProperties"] = json!(false);
-    schemas["DomainRenewalCredentials"]["description"] = json!(concat!(
-        "HTTP-01 省略凭据或传空对象。DNS-01 首次保存或更换服务商时必须提供对应字段，服务商不变时可省略整个对象保留原凭据。",
-        "cloudflare、digitalocean、linode、vultr、vercel、netlify、gandiv5 使用 api_token。",
-        "tencentcloud 使用 secret_id 和 secret_key。",
-        "alidns、route53、baiducloud、dnsla、gname、godaddyv3、porkbun 使用 access_key_id 和 access_key_secret。",
-        "huaweicloud 使用 access_key_id、access_key_secret 和 region。"
-    ));
     schemas["DomainRenewalPolicy"] = object(
         &[
             "provider",
+            "credential_id",
             "email",
             "enabled",
             "renew_before_days",
@@ -104,6 +107,7 @@ pub(super) fn register(document: &mut Value) {
             "custom_key_configured",
         ],
         json!({
+            "credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]},
             "provider":reference("DomainRenewalProvider"), "email":{"type":"string","format":"email"},
             "enabled":{"type":"boolean"}, "revision":revision, "renew_before_days":days,
             "options":reference("AcmeOptions"),

@@ -23,6 +23,14 @@ const selected = ref<ConfigurationEvent>()
 const formId = useId()
 let pending: AbortController | undefined
 
+function resourceLabel(row: ConfigurationEvent) {
+  return row.resource_name || '未知资源'
+}
+
+function clientLabel(row: ConfigurationEvent) {
+  return row.device_name || (row.device ? '未知客户端' : '—')
+}
+
 async function load(page = response.value?.page ?? 1, size = pageSize.value) {
   pending?.abort()
   const request = new AbortController()
@@ -78,9 +86,9 @@ onUnmounted(() => pending?.abort())
       </div>
     </a-form>
     <div v-if="filters.resource || filters.device || filters.operation_id" class="history-scope">
-      <a-tag v-if="filters.resource">资源 {{ filters.resource }}</a-tag>
-      <a-tag v-if="filters.device">客户端 {{ filters.device }}</a-tag>
-      <a-tag v-if="filters.operation_id">操作 {{ filters.operation_id }}</a-tag>
+      <a-tag v-if="filters.resource">资源筛选已锁定</a-tag>
+      <a-tag v-if="filters.device">客户端筛选已锁定</a-tag>
+      <a-tag v-if="filters.operation_id">操作时间线已锁定</a-tag>
     </div>
     <a-alert v-if="error" class="history-error" type="error" :message="error" show-icon />
     <HistoryRecords :items="response?.items ?? []" :loading="loading" empty="暂无配置记录" :table-min-width="1180">
@@ -90,8 +98,8 @@ onUnmounted(() => pending?.abort())
           <vxe-column title="发生时间" min-width="156"><template #default="{ row }"><HistoryTimestamp :value="row.at" /></template></vxe-column>
           <vxe-column field="owner" title="归属" min-width="82" />
           <vxe-column title="资源类型" min-width="98"><template #default="{ row }">{{ configurationKind(row.kind) }}</template></vxe-column>
-          <vxe-column title="资源标识" field="resource" min-width="136" />
-          <vxe-column title="客户端" min-width="116"><template #default="{ row }">{{ row.device || '—' }}</template></vxe-column>
+          <vxe-column title="资源" min-width="160"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
+          <vxe-column title="客户端" min-width="140"><template #default="{ row }">{{ clientLabel(row) }}</template></vxe-column>
           <vxe-column title="动作" min-width="74"><template #default="{ row }">{{ configurationAction(row.action) }}</template></vxe-column>
           <vxe-column title="版本" field="revision" min-width="70" />
           <vxe-column title="阶段" min-width="128"><template #default="{ row }">
@@ -110,8 +118,8 @@ onUnmounted(() => pending?.abort())
           <a-button type="link" size="small" @click="selected = row">详情</a-button>
         </div>
         <dl class="history-record-fields">
-          <div class="history-record-full"><dt>资源</dt><dd>{{ row.resource }}</dd></div>
-          <div v-if="row.device && row.device !== lockedFilters?.device" class="history-record-full"><dt>客户端</dt><dd>{{ row.device }}</dd></div>
+          <div class="history-record-full"><dt>资源</dt><dd>{{ resourceLabel(row) }}</dd></div>
+          <div v-if="row.device && row.device !== lockedFilters?.device" class="history-record-full"><dt>客户端</dt><dd>{{ clientLabel(row) }}</dd></div>
           <div><dt>发生时间</dt><dd><HistoryTimestamp :value="row.at" /></dd></div>
           <div><dt>归属</dt><dd>{{ row.owner }}</dd></div>
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>

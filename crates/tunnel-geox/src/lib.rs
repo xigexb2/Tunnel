@@ -196,11 +196,13 @@ impl GeoX {
     pub async fn run(&self, fetcher: Arc<dyn Fetcher>) {
         loop {
             if let Some((settings, revision)) = self.next_update() {
+                tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", revision, "开始更新 GeoX 数据");
                 let result = self.update(&settings, revision, fetcher.as_ref()).await;
                 let mut state = self.write();
-                if let Err(error) = result
-                    && state.settings_revision == revision
-                {
+                if state.settings_revision != revision {
+                    tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", revision, "GeoX 配置已更改，旧任务结束");
+                } else if let Err(error) = result {
+                    tracing::warn!(target: "tunnel_console::server", runtime_event = "console.step", revision, "GeoX 数据更新失败，请检查下载源和代理");
                     tracing::warn!(%error, "GeoX 更新未完成");
                     state.status.error = Some("更新失败，请检查下载地址和代理配置后重试");
                 }
@@ -288,6 +290,8 @@ impl GeoX {
         state.status.last_success_at = Some(updated);
         state.status.error = None;
         state.status.ready = true;
+        drop(state);
+        tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", revision, "GeoX 新数据已加载");
         Ok(())
     }
 

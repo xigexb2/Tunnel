@@ -94,8 +94,13 @@ impl Sessions {
             .connected
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if device.is_revoked() {
+            return None;
+        }
         let slot = connected.entry(identity.provider_id.clone()).or_default();
-        if let Some(previous) = &slot.current {
+        if let Some(previous) = &slot.current
+            && !previous.command.device.is_revoked()
+        {
             let current = &previous.command.identity;
             if current.license_key != identity.license_key
                 || current.client_id != identity.client_id
@@ -144,6 +149,7 @@ impl Sessions {
         let (link, connection) = oneshot::channel();
         {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            ensure!(!command.device.is_revoked(), "中微子客户端已被撤销");
             ensure!(!pending.contains_key(&visitor), "中微子访问者标识已存在");
             pending.insert(
                 visitor,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatDuration } from '../display/quantities'
-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Tabs as ATabs, TabPane as ATabPane, message } from 'ant-design-vue'
 import { when } from '../notifications/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -10,6 +10,7 @@ import ListPagination from '../lists/ListPagination.vue'
 import RecordTime from '../lists/RecordTime.vue'
 import {
   clearSystemLogs, getSystemLogs, logLevels, saveLogSettings, type LogLevel, type LogSettings, type SystemLogFilter, type SystemLogRow,
+  initialFilters, logComponents, resolveLogFilter,
 } from './log-api'
 import './records.css'
 
@@ -21,14 +22,9 @@ const ranges = [
   { value: 2_592_000, label: '近 30 天' }, { value: 0, label: '自定义时间' },
 ]
 const tones = { debug: 'info', info: 'ok', warn: 'warn', error: 'danger' }
-const components = new Map([
-  ['server', '服务端'], ['gateway', '网关'], ['management', '管理接口'], ['storage', '数据存储'],
-  ['notifications', '通知'], ['session', '会话'], ['logging', '日志'],
-])
-const initialFilters = () => ({ range: 3600, from: '', to: '', level: undefined as LogLevel | undefined, component: '', keyword: '' })
 const draft = reactive(initialFilters())
 const applied = shallowRef(initialFilters())
-const result = ref<Awaited<ReturnType<typeof getSystemLogs>>>()
+const result = shallowRef<Awaited<ReturnType<typeof getSystemLogs>>>()
 const details = ref<SystemLogRow>()
 const busy = ref(false)
 const saving = ref(false)
@@ -44,16 +40,53 @@ const notice = ref('')
 const clearTarget = ref<{ filter: SystemLogFilter; total: number }>()
 const lifetime = new AbortController()
 let request: AbortController | undefined
+let background: AbortController | undefined
+const surface = ref<HTMLElement>()
+const auto = ref(true)
+const refreshError = ref('')
+const componentOptions = computed(() => {
+  const query = draft.component?.trim().toLowerCase() ?? ''
+  return [...logComponents].map(([code, value]) => ({ value, label: value + '（' + code + '）' }))
+    .filter(option => option.label.includes(query))
+})
+const pauseReason = computed(() => {
+  if (!auto.value) return '已暂停'
+  if (page.value !== 1) return '翻页时暂停'
+  if (!applied.value.range && applied.value.to) return '固定结束时间时暂停'
+  if (details.value || runtimeSettings.value || clearTarget.value) return '查看详情或操作时暂停'
+  if (error.value) return '请检查错误后刷新'
+  return ''
+})
+
+function canFollow() {
+  // 离开列表顶部或正在选择文字时，保留当前行及滚动位置。
+  const selection = window.getSelection()
+  const table = surface.value
+  return !document.hidden && !pauseReason.value && !saving.value && !clearing.value && !busy.value
+    && table && table.getBoundingClientRect().top >= 0
+    && !(selection && !selection.isCollapsed && table.contains(selection.anchorNode))
+}
+
+function follow() {
+  if (!request && canFollow()) {
+    const filter = resolveFilter(applied.value)
+    if (filter) void load(filter, 1, pageSize.value, true)
+  }
+}
+
+watch(pauseReason, reason => {
+  if (reason) background?.abort()
+})
 
 const hasFilter = computed(() => Object.values(active.value).some(value => value !== undefined))
-const canClear = computed(() => props.canManage && hasFilter.value && (result.value?.total ?? 0) > 0 && !busy.value && !error.value)
+const canClear = computed(() => props.canManage && hasFilter.value && (result.value?.total ?? 0) > 0 && !busy.value && !error.value && !refreshError.value)
 
 function levelLabel(level: LogLevel) {
   return logLevels.find(option => option.value === level)?.label ?? '未知级别'
 }
 
 function componentLabel(component: string) {
-  return components.get(component) ?? '未知组件'
+  return logComponents.get(component) ?? (component || '未知组件')
 }
 
 async function copyLog() {
@@ -67,60 +100,58 @@ async function copyLog() {
   }
 }
 
-async function load(filter: SystemLogFilter, nextPage = 1, size = pageSize.value) {
+async function load(filter: SystemLogFilter, nextPage = 1, size = pageSize.value, silent = false, selection = applied.value) {
   request?.abort()
   const controller = new AbortController()
   request = controller
-  busy.value = true
-  error.value = ''
+  if (silent) background = controller
+  else {
+    busy.value = true
+    error.value = ''
+    refreshError.value = ''
+  }
   try {
     const data = await getSystemLogs(filter, nextPage, size, controller.signal)
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || (silent && !canFollow())) return
     const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
     if (data.page > lastPage) {
-      await load(filter, lastPage, size)
+      await load(filter, lastPage, size, silent, selection)
       return
     }
     active.value = filter
+    applied.value = selection
+    refreshError.value = ''
+    // 只更新统计数据时复用原行，避免表格重建并丢失当前焦点。
+    const previous = result.value?.items
+    if (silent && previous && previous.length === data.items.length && data.items.every((row, index) => {
+      const old = previous[index]
+      return old && row.id === old.id && row.occurred_at === old.occurred_at && row.message === old.message
+        && row.level === old.level && row.component === old.component
+    })) data.items = previous
     result.value = data
     page.value = data.page
     pageSize.value = data.page_size
   } catch (reason) {
     if (!controller.signal.aborted) {
-      error.value = reason instanceof Error ? reason.message : '无法读取系统日志'
-      result.value = undefined
+      const text = reason instanceof Error ? reason.message : '无法读取系统日志'
+      if (silent) refreshError.value = text + '，已保留上次结果，将自动重试。'
+      else error.value = result.value ? text + '，当前仍显示上次查询结果。' : text
     }
   } finally {
-    if (request === controller) busy.value = false
+    if (request === controller) {
+      request = undefined
+      busy.value = false
+    }
+    if (background === controller) background = undefined
   }
 }
 
-function resolveFilter(selected: ReturnType<typeof initialFilters>): SystemLogFilter | undefined {
-  const now = Math.floor(Date.now() / 1000)
-  const custom = selected.range === 0
-  const from = custom ? (selected.from ? Math.floor(Date.parse(selected.from) / 1000) : undefined) : now - selected.range
-  const to = custom && selected.to ? Math.floor(Date.parse(selected.to) / 1000) : now
-  if (custom) {
-    if (from === undefined && !selected.to) error.value = '请至少选择开始时间或结束时间。'
-    else if (!Number.isFinite(to) || to < 0) error.value = '请重新选择有效的结束时间。'
-    else if (from !== undefined && (!Number.isFinite(from) || from < 0)) error.value = '请重新选择有效的开始时间。'
-    else if (from !== undefined && from > to) error.value = '开始时间须早于或等于结束时间。'
-    else error.value = ''
-    if (error.value) return
+function resolveFilter(selected: ReturnType<typeof initialFilters>) {
+  try {
+    return resolveLogFilter(selected)
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '请检查筛选条件。'
   }
-  const component = selected.component.trim()
-  const componentCode = [...components].find(([, label]) => label === component)?.[0] ?? component
-  const keyword = selected.keyword.trim()
-  const bytes = new TextEncoder()
-  if (bytes.encode(componentCode).length > 64) {
-    error.value = '组件筛选最多 64 字节，请缩短组件名称。'
-    return
-  }
-  if (bytes.encode(keyword).length > 160) {
-    error.value = '搜索关键词最多 160 字节，请缩短关键词。'
-    return
-  }
-  return { from, to, level: selected.level, component: componentCode || undefined, keyword: keyword || undefined }
 }
 
 function search() {
@@ -128,9 +159,8 @@ function search() {
   const selected = { ...draft }
   const filter = resolveFilter(selected)
   if (!filter) return
-  applied.value = selected
   notice.value = ''
-  void load(filter)
+  void load(filter, 1, pageSize.value, false, selected)
 }
 
 function refresh() {
@@ -159,7 +189,8 @@ async function save(settings: LogSettings) {
     runtimeSettings.value = saved
     if (result.value) result.value = { ...result.value, settings: saved }
     notice.value = '日志配置已应用'
-    await load(active.value, page.value)
+    const filter = resolveFilter(applied.value)
+    if (filter) await load(filter, page.value)
   } catch (reason) {
     if (!lifetime.signal.aborted) settingsError.value = reason instanceof Error ? reason.message : '无法保存日志配置'
   } finally {
@@ -186,6 +217,8 @@ async function clear() {
   error.value = ''
   try {
     const { deleted } = await clearSystemLogs(target.filter, lifetime.signal)
+    if (lifetime.signal.aborted) return
+    if (result.value) result.value = { ...result.value, items: [], total: 0 }
     clearTarget.value = undefined
     notice.value = '已清理 ' + deleted.toLocaleString('zh-CN') + ' 条系统日志'
     await load(target.filter)
@@ -196,8 +229,15 @@ async function clear() {
   }
 }
 
-onMounted(search)
+let timer: number | undefined
+onMounted(() => {
+  search()
+  timer = window.setInterval(follow, 5000)
+  document.addEventListener('visibilitychange', follow)
+})
 onUnmounted(() => {
+  window.clearInterval(timer)
+  document.removeEventListener('visibilitychange', follow)
   request?.abort()
   lifetime.abort()
 })
@@ -208,7 +248,7 @@ onUnmounted(() => {
     <header class="monitor-records__header">
       <div>
         <h2 id="monitor-system-logs">系统日志</h2>
-        <p>按时间、级别和组件查找当前网关进程的日志</p>
+        <p>按时间、级别和组件查找当前服务进程的日志</p>
       </div>
       <div v-if="result" class="log-stats" aria-label="日志缓冲区统计">
         <span>已保留 {{ result.stats.stored }} / {{ result.stats.capacity }}</span>
@@ -224,21 +264,30 @@ onUnmounted(() => {
           <label>结束时间 <a-input v-model:value="draft.to" type="datetime-local" /></label>
         </template>
         <label>级别 <a-select v-model:value="draft.level" aria-label="日志级别" :options="logLevels" allow-clear placeholder="全部级别" /></label>
-        <label>组件 <a-input v-model:value="draft.component" :maxlength="64" allow-clear placeholder="输入组件名称或标识" /></label>
+        <label>组件 <a-auto-complete v-model:value="draft.component" :options="componentOptions" allow-clear
+          :default-active-first-option="false" :show-action="['focus', 'click']" :dropdown-match-select-width="240"
+          placeholder="选择组件或输入标识" aria-label="日志组件" /></label>
         <label>关键词 <a-input v-model:value="draft.keyword" :maxlength="160" allow-clear placeholder="搜索组件、级别或日志内容" /></label>
       </div>
       <p v-if="draft.range === 0" class="monitor-records__text">至少选择一个时间，结束时间留空时使用当前时间。</p>
+      <p v-if="active.component === 'admin.api'" class="monitor-records__text">
+        管理请求记录方法、路由模板、状态码和耗时，不含参数和正文。
+        <span v-if="!result?.settings.include_api_access">当前 Web 已关闭管理请求记录，仍可查看服务端控制台。</span>
+      </p>
       <div class="monitor-records__actions">
         <a-button type="primary" html-type="submit" :disabled="saving || clearing" :loading="busy">搜索</a-button>
         <a-button :disabled="saving || clearing" :loading="busy" @click="refresh">刷新</a-button>
+        <a-button :aria-pressed="auto" @click="auto = !auto; auto && follow()">{{ auto ? '暂停自动刷新' : '恢复自动刷新' }}</a-button>
+        <span class="log-refresh">{{ pauseReason || '列表顶部每 5 秒刷新' }}</span>
         <a-button :disabled="busy || saving || clearing" @click="reset">重置</a-button>
         <a-button v-if="canManage && result" @click="openSettings">运行时配置</a-button>
         <a-button v-if="canManage" danger :disabled="!canClear" @click="confirmClear">清理当前筛选结果</a-button>
       </div>
     </form>
     <a-alert v-if="error" class="monitor-records__notice" :message="error" type="error" show-icon />
+    <a-alert v-else-if="refreshError" class="monitor-records__notice" :message="refreshError" type="warning" show-icon />
     <a-alert v-if="notice" class="monitor-records__notice" :message="notice" type="success" show-icon />
-    <div class="monitor-records__surface" :aria-busy="busy">
+    <div ref="surface" class="monitor-records__surface" :aria-busy="busy">
       <business-table custom-selection :data="result?.items ?? []" :loading="busy" :row-config="{ keyField: 'id' }"
         :empty-text="error ? '日志读取失败' : '没有符合筛选条件的日志'" :first-row="((page) - 1) * (pageSize)">
         <vxe-column field="message" title="日志" :min-width="compact ? 116 : 230">
@@ -246,11 +295,12 @@ onUnmounted(() => {
             <span class="monitor-records__preview">{{ row.message }}</span>
             <div v-if="compact" class="monitor-records__row-meta">
               <RecordTime :seconds="row.occurred_at" />
+              <span>{{ componentLabel(row.component) }}</span>
               <span class="monitor-records__badge" :data-tone="tones[(row as SystemLogRow).level]">{{ levelLabel(row.level) }}</span>
             </div>
           </template>
         </vxe-column>
-        <vxe-column v-if="!compact" title="时间" width="144">
+        <vxe-column v-if="!compact" title="时间" width="190">
           <template #default="{ row }"><RecordTime :seconds="row.occurred_at" /></template>
         </vxe-column>
         <vxe-column v-if="!compact" title="级别" width="80">
@@ -309,4 +359,5 @@ onUnmounted(() => {
 .log-stats { display: flex; flex-wrap: wrap; gap: 6px; color: var(--console-muted); }
 .log-stats span { padding: 3px 8px; border-radius: 6px; background: var(--console-surface-muted); font-size: 12px; }
 .log-stats__dropped { color: var(--console-warning); }
+.log-refresh { color: var(--console-muted); font-size: 12px; }
 </style>

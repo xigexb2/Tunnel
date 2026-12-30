@@ -1,6 +1,6 @@
 # 传输与协议验收
 
-在隔离环境的项目根目录执行。需要支持 ML-DSA-87 的 Node.js 24、Python 3 和 OpenSSL 3。管理台验收通过服务端的 `9650/TCP` 回环监听完成，无需准备 Unix 套接字目录。
+在隔离环境的项目根目录执行。需要支持 ML-DSA-87 的 Node.js 26.15.1、Python 3 和 OpenSSL 3。如果环境里只有 `python3` 命令，先设置 `TUNNEL_SMOKE_PYTHON=python3`。管理台验收通过服务端的 `9650/TCP` 回环监听完成，无需准备 Unix 套接字目录。
 
 ```sh
 node deploy/smoke/check.mjs target/debug/server target/debug/client
@@ -19,7 +19,7 @@ node deploy/smoke/check.mjs target/debug/server target/debug/client
 
 ## S3 在线备份与双因素恢复
 
-预先安装本次验收数据库对应的命令行导出和导入工具。脚本通过本机回环发出 S3 协议请求。外部数据库使用独立空库，连接串文件建议仅供当前用户读取。
+预先安装本次验收数据库对应的命令行导出和导入工具、`tar` 和系统 CA 证书包。脚本通过本机回环发出 S3 协议请求，初始化存储客户端仍需系统根证书。缺少根证书时，保存 S3 配置可能返回 HTTP 400。外部数据库使用独立空库，连接串文件建议仅供当前用户读取。
 
 ```sh
 node deploy/smoke/online-backup.mjs target/debug/server target/debug/client

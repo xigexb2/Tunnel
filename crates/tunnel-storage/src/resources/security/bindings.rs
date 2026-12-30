@@ -1,5 +1,8 @@
 //! 安全组绑定的原子变更与入口策略读取。
 
+mod access;
+mod single;
+
 use super::{AccessPolicy, AccessPolicySet, GlobalSecurityPolicy, SecurityGroup};
 use crate::{
     Database,
@@ -44,7 +47,7 @@ pub enum BindingChange {
 }
 
 impl Database {
-    /// 原子替换一条穿透业务的全部安全组绑定，按 bind_order 升序生效。
+    /// 原子替换一条穿透业务的全部安全组绑定，同顺序时按 bind_order 稳定排序。
     pub async fn replace_entity_security_bindings(
         &self,
         owner: &str,
@@ -84,7 +87,7 @@ impl Database {
         Ok(BindingChange::Applied(None))
     }
 
-    /// 原子替换一个客户端的全部安全组绑定，按 bind_order 升序生效。
+    /// 原子替换一个客户端的全部安全组绑定，同顺序时按 bind_order 稳定排序。
     pub async fn replace_security_client_bindings(
         &self,
         owner: &str,
@@ -196,7 +199,7 @@ impl Database {
         let sql = self.sql(
             "SELECT g.id,g.name FROM ingress_security_bindings b \
              JOIN ingress_security_groups g ON b.group_id=g.id \
-             WHERE b.owner=? AND b.path=?",
+             WHERE b.owner=? AND b.path=? ORDER BY g.global_order,b.bind_order,g.id LIMIT 1",
         );
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
@@ -216,8 +219,7 @@ impl Database {
 
     /// 列出账号下现有的映射安全组绑定
     pub async fn security_bindings(&self, owner: &str) -> Result<Vec<SecurityBinding>> {
-        let statement = self
-            .sql("SELECT path,group_id,bind_order FROM ingress_security_bindings WHERE owner=? ORDER BY path,bind_order,group_id");
+        let statement = self.sql("SELECT b.path,b.group_id,b.bind_order FROM ingress_security_bindings b JOIN ingress_security_groups g ON g.id=b.group_id WHERE b.owner=? ORDER BY b.path,g.global_order,b.bind_order,b.group_id");
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
@@ -239,7 +241,7 @@ impl Database {
         &self,
         owner: &str,
     ) -> Result<Vec<SecurityClientBinding>> {
-        let statement = self.sql("SELECT client_id,group_id,bind_order FROM ingress_security_client_bindings WHERE owner=? ORDER BY client_id,bind_order,group_id");
+        let statement = self.sql("SELECT b.client_id,b.group_id,b.bind_order FROM ingress_security_client_bindings b JOIN ingress_security_groups g ON g.id=b.group_id WHERE b.owner=? ORDER BY b.client_id,g.global_order,b.bind_order,b.group_id");
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
@@ -260,8 +262,9 @@ impl Database {
     /// 返回客户端承载的全部穿透业务路径，供客户端安全组变更时刷新运行中的监听。
     pub async fn security_client_paths(&self, owner: &str, client_id: &str) -> Result<Vec<String>> {
         let statement = self.sql(
-            "SELECT path FROM native_routes WHERE owner=? AND provider=?
-             UNION SELECT path FROM account_routes WHERE owner=? AND provider=? ORDER BY path",
+            "SELECT path,'mapping' AS resource_type FROM native_routes WHERE owner=? AND provider=?
+             UNION SELECT path,'mapping' FROM account_routes WHERE owner=? AND provider=?
+             UNION SELECT id,'public' FROM public_routes WHERE owner=? AND provider=? ORDER BY path",
         );
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -269,196 +272,21 @@ impl Database {
                 .bind(client_id)
                 .bind(owner)
                 .bind(client_id)
+                .bind(owner)
+                .bind(client_id)
                 .fetch_all(pool)
                 .await?
                 .into_iter()
-                .map(|row| row.try_get_unchecked("path"))
+                .map(|row| {
+                    let path: String = row.try_get_unchecked("path")?;
+                    if row.try_get_unchecked::<String, _>("resource_type")? == "public" {
+                        Ok(format!("{}{path}", crate::PublicRoute::RUNTIME_PREFIX))
+                    } else {
+                        Ok(path)
+                    }
+                })
                 .collect::<sqlx::Result<_>>()?
         }))
-    }
-
-    /// 在客户端自身页面维护安全组绑定，客户端必须属于当前账号。
-    pub async fn update_security_client_binding(
-        &self,
-        owner: &str,
-        client_id: &str,
-        group_id: Option<&str>,
-        previous_group_id: Option<Option<&str>>,
-        previous_group_revision: Option<&str>,
-        group_revision: Option<&str>,
-    ) -> Result<BindingChange> {
-        let mut tx = self.begin_native_security_write(owner).await?;
-        let owned = self.sql("SELECT 1 FROM client_owners WHERE owner=? AND client_id=?");
-        let exists = native_transaction!(&mut tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*owned))
-                .bind(owner)
-                .bind(client_id)
-                .fetch_optional(connection)
-                .await?
-                .is_some()
-        });
-        if !exists {
-            return Ok(BindingChange::GroupMissing);
-        }
-        let query = self.sql(
-            "SELECT group_id FROM ingress_security_client_bindings WHERE owner=? AND client_id=?",
-        );
-        let previous: Option<String> = native_transaction!(&mut tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*query))
-                .bind(owner)
-                .bind(client_id)
-                .fetch_optional(connection)
-                .await?
-                .map(|row| row.try_get_unchecked("group_id"))
-                .transpose()?
-        });
-        let previous = previous.as_deref();
-        if previous_group_id.is_some_and(|expected| previous != expected)
-            || (previous.is_some() && previous != group_id && previous_group_id.is_none())
-        {
-            return Ok(BindingChange::Conflict);
-        }
-        if let (Some(id), Some(expected)) = (previous, previous_group_revision) {
-            let Some(group) = self.read_security_group(&mut tx, owner, id).await? else {
-                return Ok(BindingChange::GroupMissing);
-            };
-            if group.revision()? != expected {
-                return Ok(BindingChange::Conflict);
-            }
-        }
-        if previous == group_id {
-            return Ok(BindingChange::Unchanged);
-        }
-        let access = if let Some(id) = group_id {
-            let Some(group) = self.read_security_group(&mut tx, owner, id).await? else {
-                return Ok(BindingChange::GroupMissing);
-            };
-            if !group.config.enabled {
-                return Ok(BindingChange::GroupDisabled);
-            }
-            if let Some(expected) = group_revision
-                && group.revision()? != expected
-            {
-                return Ok(BindingChange::Conflict);
-            }
-            Some(AccessPolicy::compile(&group.config)?)
-        } else {
-            None
-        };
-        let delete =
-            self.sql("DELETE FROM ingress_security_client_bindings WHERE owner=? AND client_id=?");
-        native_transaction!(&mut tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*delete))
-                .bind(owner)
-                .bind(client_id)
-                .execute(connection)
-                .await?;
-        });
-        if let Some(id) = group_id {
-            let insert = self.sql("INSERT INTO ingress_security_client_bindings(owner,client_id,group_id) VALUES(?,?,?)");
-            native_transaction!(&mut tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(&*insert))
-                    .bind(owner)
-                    .bind(client_id)
-                    .bind(id)
-                    .execute(connection)
-                    .await?;
-            });
-        }
-        self.audit_security(
-            &mut tx,
-            owner,
-            client_id,
-            if group_id.is_some() {
-                "security_group_client_bind"
-            } else {
-                "security_group_client_free"
-            },
-            group_id.unwrap_or_default(),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(BindingChange::Applied(access))
-    }
-
-    /// 在同事务校验账号归属并保存新的映射安全组绑定
-    pub async fn update_security_binding(
-        &self,
-        owner: &str,
-        path: &str,
-        group_id: Option<&str>,
-        previous_group_id: Option<Option<&str>>,
-        previous_group_revision: Option<&str>,
-        group_revision: Option<&str>,
-    ) -> Result<BindingChange> {
-        let mut tx = self.begin_native_security_write(owner).await?;
-        let statement =
-            self.sql("SELECT group_id FROM ingress_security_bindings WHERE owner=? AND path=?");
-        let previous: Option<String> = native_transaction!(&mut tx, connection, {
-            sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
-                .bind(path)
-                .fetch_optional(connection)
-                .await?
-                .map(|row| row.try_get_unchecked("group_id"))
-                .transpose()?
-        });
-        let previous = previous.as_deref();
-        // 已有绑定的换组和解绑都必须确认原组，避免覆盖同时生效的保护。
-        let stale = previous_group_id.is_some_and(|expected| previous != expected);
-        let unconfirmed_change =
-            previous.is_some() && previous != group_id && previous_group_id.is_none();
-        if stale || unconfirmed_change {
-            return Ok(BindingChange::Conflict);
-        }
-        if let (Some(id), Some(expected)) = (previous, previous_group_revision) {
-            let Some(group) = self.read_security_group(&mut tx, owner, id).await? else {
-                return Ok(BindingChange::GroupMissing);
-            };
-            if group.revision()? != expected {
-                return Ok(BindingChange::Conflict);
-            }
-        }
-        if previous == group_id {
-            return Ok(BindingChange::Unchanged);
-        }
-        let access = if let Some(id) = group_id {
-            let Some(group) = self.read_security_group(&mut tx, owner, id).await? else {
-                return Ok(BindingChange::GroupMissing);
-            };
-            if !group.config.enabled {
-                return Ok(BindingChange::GroupDisabled);
-            }
-            if let Some(expected) = group_revision
-                && group.revision()? != expected
-            {
-                return Ok(BindingChange::Conflict);
-            }
-            Some(AccessPolicy::compile(&group.config)?)
-        } else {
-            None
-        };
-        self.remove_security_binding(&mut tx, owner, path).await?;
-        let action = if let Some(id) = group_id {
-            let statement = self
-                .sql("INSERT INTO ingress_security_bindings(owner,path,group_id) VALUES(?,?,?)");
-            native_transaction!(&mut tx, connection, {
-                sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
-                    .bind(path)
-                    .bind(id)
-                    .execute(connection)
-                    .await?;
-            });
-            "security_group_bind"
-        } else {
-            "security_group_free"
-        };
-        let group = group_id.or(previous).unwrap_or_default();
-        self.audit_security(&mut tx, owner, path, action, group)
-            .await?;
-        tx.commit().await?;
-        Ok(BindingChange::Applied(access))
     }
 
     /// 删除账号内指定映射的安全组绑定并记录变更
@@ -477,138 +305,5 @@ impl Database {
                 .await?;
         });
         Ok(())
-    }
-
-    /// 为指定映射读取当前访问控制策略，供新连接准入使用
-    pub async fn route_access_set(
-        &self,
-        owner: &str,
-        path: &str,
-    ) -> Result<Option<AccessPolicySet>> {
-        let mapping = self.mapping(owner, path).await?;
-        // 客户端开关与穿透业务开关共同决定是否应用全局安全组，强制全局组可覆盖两者。
-        let client_apply_global = if let Some(row) = mapping.as_ref() {
-            let statement = self.sql("SELECT apply_global_security_group FROM clients WHERE id=?");
-            native_read!(self, pool, {
-                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*statement))
-                    .bind(&row.provider)
-                    .fetch_optional(pool)
-                    .await?
-                    .map_or(true, |value| value != 0)
-            })
-        } else {
-            true
-        };
-        let global_statement = self.sql(
-            "SELECT id,name,description,enabled,global_enabled,global_order,global_forced,default_action,rules
-             FROM ingress_security_groups WHERE global_enabled=1 AND enabled=1 ORDER BY global_order,id",
-        );
-        let globals: Vec<SecurityGroup> = native_read!(self, pool, {
-            sqlx::query_as(sqlx::AssertSqlSafe(&*global_statement))
-                .fetch_all(pool)
-                .await?
-        });
-        let mut global = Vec::new();
-        let apply_global = mapping
-            .as_ref()
-            .is_none_or(|row| row.apply_global_security_group && client_apply_global);
-        for group in globals {
-            // 强制全局组始终参与求值，普通全局组遵循业务和客户端的开关。
-            if apply_global || group.config.global_forced {
-                global.push(AccessPolicy::compile(&group.config)?);
-            }
-        }
-
-        let mut client = Vec::new();
-        let mut route = Vec::new();
-        if let Some(row) = mapping {
-            if row.apply_client_security_group {
-                let statement = self.sql(
-                    "SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules
-                     FROM ingress_security_client_bindings b JOIN ingress_security_groups g ON b.group_id=g.id
-                     WHERE b.owner=? AND b.client_id=? AND g.enabled=1 ORDER BY b.bind_order,g.global_order,g.id",
-                );
-                let groups: Vec<SecurityGroup> = native_read!(self, pool, {
-                    sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                        .bind(owner)
-                        .bind(&row.provider)
-                        .fetch_all(pool)
-                        .await?
-                });
-                for group in groups {
-                    client.push(AccessPolicy::compile(&group.config)?);
-                }
-            }
-            let statement = self.sql(
-                "SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules
-                 FROM ingress_security_bindings b JOIN ingress_security_groups g ON b.group_id=g.id
-                 WHERE b.owner=? AND b.path=? AND g.enabled=1 ORDER BY b.bind_order,g.global_order,g.id",
-            );
-            let groups: Vec<SecurityGroup> = native_read!(self, pool, {
-                sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
-                    .bind(path)
-                    .fetch_all(pool)
-                    .await?
-            });
-            for group in groups {
-                route.push(AccessPolicy::compile(&group.config)?);
-            }
-        }
-        let set = AccessPolicySet::from_layers([global, client, route]);
-        if set.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(set))
-    }
-
-    /// 为既有入口返回保留分层语义的单策略适配。
-    pub async fn route_access(&self, owner: &str, path: &str) -> Result<Option<AccessPolicy>> {
-        Ok(self
-            .route_access_set(owner, path)
-            .await?
-            .map(|set| set.as_policy()))
-    }
-
-    /// 全局安全组优先于具体路径绑定，禁用安全组不会参与求值。
-    pub async fn global_access(&self, _owner: &str) -> Result<Option<AccessPolicy>> {
-        let statement = self.sql("SELECT id,name,description,enabled,global_enabled,global_order,global_forced,default_action,rules FROM ingress_security_groups WHERE global_enabled=1 AND enabled=1 ORDER BY global_order,id");
-        let groups: Vec<SecurityGroup> = native_read!(self, pool, {
-            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                .fetch_all(pool)
-                .await?
-        });
-        if groups.is_empty() {
-            return Ok(None);
-        }
-        let policies = groups
-            .into_iter()
-            .map(|group| AccessPolicy::compile(&group.config))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Some(AccessPolicySet::new(policies).as_policy()))
-    }
-
-    /// 读取客户端显式绑定策略，全局安全组优先。
-    pub async fn client_access(
-        &self,
-        owner: &str,
-        client_id: &str,
-    ) -> Result<Option<AccessPolicy>> {
-        let statement = self.sql("SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules FROM ingress_security_client_bindings b JOIN ingress_security_groups g ON b.group_id=g.id WHERE b.owner=? AND b.client_id=? AND g.enabled=1 ORDER BY b.bind_order,g.global_order,g.id");
-        let groups: Vec<SecurityGroup> = native_read!(self, pool, {
-            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
-                .bind(owner)
-                .bind(client_id)
-                .fetch_all(pool)
-                .await?
-        });
-        if groups.is_empty() {
-            return Ok(None);
-        }
-        let policies = groups
-            .into_iter()
-            .map(|group| AccessPolicy::compile(&group.config))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Some(AccessPolicySet::new(policies).as_policy()))
     }
 }

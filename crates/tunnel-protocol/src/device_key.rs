@@ -73,7 +73,7 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tunnel_ca: Option<String>,
     },
-    /// 原生客户端已证明持有过期首证的私钥，可重新生成候选。
+    /// 申请公钥已过期或退出接入，客户端应以新密钥对重试。
     InitialCandidateExpired,
     Rejected,
 }

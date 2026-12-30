@@ -121,13 +121,13 @@ watch(() => quota.value?.relay_after_ms, (deadline, _, cleanup) => {
       <p v-if="relayStart" class="quota-relay-status" role="status">中继将在 {{ relayStart }} 起受理访问</p>
     </template>
   </section>
-  <a-modal :open="editing" centered :title="`${mapping.label} · 流量配额`" ok-text="保存配额"
+  <a-modal :open="editing" centered :title="`${mapping.label} · 流量配额`" ok-text="保存"
     :confirm-loading="saving" :mask-closable="false" :closable="!saving" :keyboard="!saving"
     :cancel-button-props="{ disabled: saving }" @cancel="editing = false" @ok="save">
     <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />
     <p class="traffic-settings-help">入向是访问方发往内网的流量。保存配额会断开当前连接。</p>
     <p v-if="mapping.kind === 'xtcp'" class="traffic-settings-help">启用配额后，访问统一经过中继。首次启用时先等待原直连授权到期。</p>
-    <a-form class="traffic-settings-grid quota-form" layout="vertical" @finish="save">
+    <a-form class="traffic-settings-grid quota-form" layout="vertical" :model="draft" @finish="save">
       <a-form-item v-for="{ key, label } in directions" :key="key" :label="`${label}累计上限（字节）`" :html-for="`${formId}-${key}`">
         <a-input :id="`${formId}-${key}`" v-model:value="draft[key]"
           :disabled="saving" maxlength="19" inputmode="numeric" placeholder="留空表示不限额" />

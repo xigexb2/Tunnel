@@ -6,15 +6,16 @@ export type Account = {
   username: string
 }
 
-export type AccountRole = ("admin" | "user")
+export type AccountRole = ("admin" | "user" | "")
 
 export type Client = {
-  access: ClientAccess;   capabilities: ((ClientCapabilities) | (null))
-  certificate: (string | null);   client_type: ClientType
-  control_heartbeat_secs: (number | null);   default_relay_compression: (boolean | null)
-  default_relay_protocol: ((RelayProtocol) | (null));   has_legacy_neutrino: boolean
-  id: string;   label: string;   note: string;   apply_global_security_group: boolean
-  last_connected_at: (number | null);   last_peer_generation: (number | null)
+  access: ClientAccess;   apply_global_security_group: boolean
+  capabilities: ((ClientCapabilities) | (null));   certificate: (string | null)
+  client_type: ClientType;   control_heartbeat_secs: (number | null)
+  default_relay_compression: (boolean | null);   default_relay_protocol: ((RelayProtocol) | (null))
+  has_legacy_neutrino: boolean;   id: string
+  label: string;   last_connected_at: (number | null)
+  last_peer_generation: (number | null);   note: string
   online: boolean;   peer_generation: (number | null)
   profile: ((ClientProfile) | (null));   protocol_enabled: boolean
   relay_protocols: Array<RelayProtocol>;   resources?: ((DeviceResources) | (null))
@@ -170,7 +171,7 @@ export type CredentialEnvelope = {
 
 export type DdnsAddressFamily = ("ipv4" | "ipv6")
 
-export type DdnsMode = ("server_managed" | "client_managed" | "hybrid")
+export type DdnsMode = ("server_managed")
 
 export type DdnsObservation = {
   client_id: string;   config_revision: number
@@ -179,27 +180,30 @@ export type DdnsObservation = {
   task_id: string
 }
 
+export type DdnsRecordType = ("A" | "AAAA" | "TXT" | "CNAME" | "MX" | "SRV" | "CAA" | "NS" | "PTR")
+
 export type DdnsTask = {
-  client_fallback: boolean;   client_id: string
-  confirm_samples: number;   credential_id: (string | null)
-  enabled: boolean;   id: string
-  interval_secs: number;   min_change_interval_secs: number
-  mode: DdnsMode;   name: string
-  owner: string;   probe_urls: Array<string>
-  provider: string;   record_name: string
-  record_type: DdnsAddressFamily;   revision: Decimal
-  ttl: number;   zone: string
+  client_id: string;   confirm_samples: number
+  credential_id: (string | null);   enabled: boolean
+  id: string;   interval_secs: number
+  min_change_interval_secs: number;   mode: DdnsMode
+  name: string;   owner: string
+  probe_urls: Array<string>;   provider: string
+  record_kind: DdnsRecordType;   record_name: string
+  record_type: DdnsAddressFamily;   remark: string
+  revision: Decimal;   ttl: number
+  zone: string
 }
 
 export type DdnsTaskInput = {
-  client_fallback?: boolean;   client_id: string
-  confirm_samples?: number;   credential_id: string
-  enabled?: boolean;   interval_secs?: number
-  min_change_interval_secs?: number;   mode: DdnsMode
-  name: string;   probe_urls: Array<string>
-  provider: string;   record_name: string
-  record_type: DdnsAddressFamily;   ttl?: number
-  zone: string
+  client_id: string;   confirm_samples?: number
+  credential_id?: string;   enabled?: boolean
+  interval_secs?: number;   min_change_interval_secs?: number
+  mode?: DdnsMode;   name: string
+  probe_urls?: Array<string>;   provider: string
+  record_kind: DdnsRecordType;   record_name: string
+  record_type: DdnsAddressFamily;   remark?: string
+  ttl?: number;   zone: string
 }
 
 export type Decimal = string
@@ -223,9 +227,10 @@ export type HttpHeaderRule = {
 }
 
 export type Mapping = ((MappingInput) & (MappingConfigVersion) & (MappingRelay) & ({
+  apply_client_security_group: boolean;   apply_global_security_group: boolean
   drain_until?: (number | null);   effective_relay_compression: (boolean | null)
   effective_relay_protocol: ((RelayProtocol) | (null));   listening?: boolean
-  relay_protocol_source: ("mapping" | "provider")
+  note: string;   relay_protocol_source: ("mapping" | "provider")
 }))
 
 export type MappingConfigVersion = {
@@ -235,12 +240,14 @@ export type MappingConfigVersion = {
 }
 
 export type MappingInput = {
-  enabled: boolean;   apply_global_security_group: boolean;   apply_client_security_group: boolean
-  kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
-  label: string;   note: string;   path: string
-  port?: number;   provider: MappingProvider
-  proxy_protocol?: ("v1" | "v2" | null);   relay_compression?: (boolean | null)
-  relay_protocol?: ((RelayProtocol) | (null));   target: string
+  apply_client_security_group?: boolean;   apply_global_security_group?: boolean
+  business_protocols?: Array<("http" | "http2" | "websocket" | "tls" | "https" | "mqtts" | "dot" | "mqtt" | "redis" | "postgresql" | "mongodb" | "mssql" | "amqp" | "kafka" | "memcached" | "zookeeper" | "cassandra" | "stomp" | "ssh" | "rdp" | "smb" | "socks4" | "socks5" | "modbus_tcp" | "s7" | "iec104" | "opcua" | "dnp3" | "bgp" | "ldap" | "rtmp" | "dns" | "sip" | "stun" | "turn" | "rtsp" | "syslog" | "xmpp" | "webdav" | "ipp" | "http_connect" | "doh" | "grpc_web" | "soap" | "upnp" | "git" | "irc" | "rsync" | "ajp" | "fastcgi" | "clickhouse" | "oracle_tns" | "bolt" | "dubbo" | "thrift" | "hazelcast" | "pulsar" | "rocketmq" | "java_rmi" | "jdwp" | "drda" | "nsq" | "bittorrent" | "bitcoin" | "monero" | "openvpn_tcp" | "pptp" | "iscsi" | "nfs" | "adb" | "ethernet_ip" | "fins_tcp" | "mc_protocol" | "smpp" | "quic" | "http3" | "ntp" | "snmp" | "dhcp" | "tftp" | "coap" | "ssdp" | "wireguard" | "dtls" | "ikev2" | "radius" | "rtp" | "rtcp" | "bacnet" | "ipfix" | "netflow" | "mdns" | "llmnr" | "openvpn_udp" | "l2tp" | "vxlan" | "geneve" | "gtpu" | "gtpc" | "pfcp" | "dhcpv6" | "nbns" | "nat_pmp" | "pcp" | "sflow" | "rip" | "bfd" | "hsrp" | "ptp" | "mqtt_sn" | "knx_ip" | "fins_udp" | "artnet" | "sacn" | "osc" | "srt" | "udt" | "rtp_midi" | "bittorrent_dht" | "utp" | "source_query" | "bedrock" | "doq" | "smb_quic" | "mqtt_quic" | "libp2p_quic" | "moq" | "rtp_quic")>;   enabled: boolean
+  first_data_timeout_secs?: number;   kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
+  label: string;   note?: string
+  path: string;   port?: number
+  provider: MappingProvider;   proxy_protocol?: ("v1" | "v2" | null)
+  relay_compression?: (boolean | null);   relay_protocol?: ((RelayProtocol) | (null))
+  server_speaks_first?: boolean;   target: string
   target_adapter?: TargetAdapter;   target_idle_ms?: number
   target_protocol?: TargetProtocol;   udp_policy?: {
     responses: number;     timeout_ms: number
@@ -296,6 +303,15 @@ export type TargetProtocol = ("tcp" | "udp" | "http" | "https" | "ws" | "wss")
 export type VisitorMappingInput = {
   device: string;   gateway_endpoint?: string
   listen: string;   mapping: MappingInput
+}
+
+export type WafPolicy = {
+  enabled: boolean;   limits?: {
+    max_body_bytes: number;     max_header_bytes: number
+    request_timeout_ms: number
+  }
+  management_enabled?: boolean;   mode?: ("Detect" | "Block")
+  seclang?: string
 }
 
 export type WebTerminalSessionInput = {

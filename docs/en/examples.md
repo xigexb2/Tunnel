@@ -23,6 +23,69 @@ The default service ports are HTTP `80`, HTTPS `443`, MySQL `3306`, PostgreSQL `
 
 To publish a UDP service, register its external port, create a UDP mapping, and allow the corresponding UDP port through the firewall. A port number used by a TCP mapping can also be used by a UDP mapping.
 
+## Filter application protocols on a native port
+
+Edit a native mapping with matching TCP or UDP ingress and target transports. Select any combination of the supported application protocols. A match on any selection admits the connection. An empty list disables protocol filtering. The gateway waits for admission before it requests a client work stream or dials a direct target. Cross-protocol adapters and per-request UDP response budgets do not support filtering.
+
+The native TCP deadline runs from accept. It defaults to 10 seconds and accepts integers from 1 to 120. With no protocols selected, the gateway waits for one application byte from the caller. With filters enabled, it must identify a protocol within the same deadline. Fragments never reset the timer. The gateway buffers up to 64 KiB and forwards all bytes in order, including any subsequent messages already received.
+
+For plaintext services that greet the caller first, such as MySQL, SMTP, FTP, POP3, IMAP and VNC, clear the protocol list and enable server-first mode. This opens the target early and can expose the greeting to silent callers. Callers must still send a byte before the deadline.
+
+### Protocol options and API values
+
+The management API uses the `business_protocols` array, `first_data_timeout_secs` and `server_speaks_first`. Reordering the same protocols keeps the current revision and sessions. Adding or removing protocols, changing the timeout or toggling server-first mode closes existing sessions when the change takes effect. Use per-source sessions for UDP.
+
+| Transport | Category | Accepted values |
+| --- | --- | --- |
+| TCP | Web and encryption | `http` `http2` `websocket` `tls` `https` `mqtts` `dot` |
+| TCP | Databases and caches | `redis` `postgresql` `mongodb` `mssql` `memcached` `cassandra` |
+| TCP | Messaging and coordination | `mqtt` `amqp` `kafka` `zookeeper` `stomp` `xmpp` |
+| TCP | Remote access and proxies | `ssh` `rdp` `smb` `socks4` `socks5` |
+| TCP | Industrial | `modbus_tcp` `s7` `iec104` `opcua` `dnp3` |
+| TCP | Networking and media | `bgp` `ldap` `rtmp` `rtsp` |
+| TCP | HTTP applications | `webdav` `ipp` `http_connect` `doh` `grpc_web` `soap` `upnp` |
+| TCP | Development and gateways | `git` `irc` `rsync` `ajp` `fastcgi` `java_rmi` `jdwp` |
+| TCP | Databases and middleware | `clickhouse` `oracle_tns` `bolt` `dubbo` `thrift` `hazelcast` `pulsar` `rocketmq` `drda` `nsq` |
+| TCP | Peers, private networks and storage | `bittorrent` `bitcoin` `monero` `openvpn_tcp` `pptp` `iscsi` `nfs` |
+| TCP | Devices and messaging | `adb` `ethernet_ip` `fins_tcp` `mc_protocol` `smpp` |
+| TCP / UDP | Network services and signaling | `dns` `sip` `stun` `turn` `syslog` |
+| UDP | Web, security and authentication | `quic` `http3` `wireguard` `dtls` `ikev2` `radius` |
+| UDP | Discovery and infrastructure | `ntp` `dhcp` `tftp` `ssdp` `mdns` `llmnr` |
+| UDP | Monitoring | `snmp` `ipfix` `netflow` |
+| UDP | QUIC applications | `doq` `smb_quic` `mqtt_quic` `libp2p_quic` `moq` `rtp_quic` |
+| UDP | Tunnels and mobile networks | `openvpn_udp` `l2tp` `vxlan` `geneve` `gtpu` `gtpc` `pfcp` |
+| UDP | Addressing, routing and monitoring | `dhcpv6` `nbns` `nat_pmp` `pcp` `sflow` `rip` `bfd` `hsrp` `ptp` |
+| UDP | Industrial and automation | `mqtt_sn` `knx_ip` `fins_udp` `artnet` `sacn` `osc` |
+| UDP | Streaming, peers and games | `srt` `udt` `rtp_midi` `bittorrent_dht` `utp` `source_query` `bedrock` |
+| UDP | Media and IoT | `rtp` `rtcp` `coap` `bacnet` |
+
+- HTTP accepts HTTP/1.0 and 1.1 request heads and the HTTP/2 cleartext preface. HTTP/2 alone accepts only the cleartext preface. WebSocket checks an HTTP/1.1 upgrade request. MQTT accepts plaintext 3.1, 3.1.1 and 5.0 CONNECT packets.
+- HTTPS, MQTTS and DoT require the corresponding ALPN offer in a TLS ClientHello. Some clients omit ALPN. Selecting TLS also admits other valid TLS handshakes. Encrypted application data remains opaque.
+- QUIC accepts v1/v2 Initial packets. HTTP/3 alone requires an offer of `h3`. Selecting QUIC as well admits other QUIC applications. Reassembly handles out-of-order handshake fragments per source and local address, with limits of 3 seconds, 16 datagrams, 32 KiB total and 16 KiB per ClientHello. Other UDP filters inspect the first datagram.
+- The QUIC application filters match ClientHello ALPN offers. DNS, SMB, MQTT, libp2p and RTP over QUIC use `doq`, `smb`, `mqtt`, `libp2p` and `roq` respectively. MoQ recognizes `moqt`, `moqt-XX` (two digits) and `moq-00` through `moq-02`. Applications carried inside HTTP/3 are only identifiable as HTTP/3.
+- WebDAV, DoH, gRPC-Web and SOAP require visible HTTP/1 request heads. Terminate TLS upstream to distinguish these applications on HTTPS. Selecting HTTP permits other HTTP requests too. SRT and UDT handshakes can overlap. A NAT-PMP address query has just two zero bytes. Select only the protocols you need.
+- Database, middleware and device filters cover common initial messages such as PostgreSQL startup, Kafka ApiVersions and ADB CNXN. Extensions, encrypted traffic and nonstandard first messages may be rejected. Restrict source addresses for management and debugging services.
+- Filters cover common initial handshakes and requests. SSH requires the caller to send its identification line proactively. RTMP and RTP use structural hints. DNS variants can overlap. Filtering cannot hide open ports or authenticate callers. Keep security groups and application authentication in place.
+
+## Scale and reclaim relay connections
+
+This client configuration allows up to three assignable multiplexed connections per relay protocol and compression profile. Restart the client after saving it.
+
+```yaml
+relay_pool_size: 3
+relay_multiplex: true
+relay_pool_idle_ms: 3000
+relay_pool_refill_ms: 500
+```
+
+QUIC multiplexes natively. Other supported relays use Yamux when enabled. The first work stream opens a connection. A pending stream can trigger one additional connection if all available connections are busy and the cooldown has elapsed. Busy means at least 64 KiB of combined reads and writes in each of four consecutive 125 ms windows and at least 512 KiB in total, or a blocked write or QUIC stream opening for at least 150 ms. Each stream stays on one connection.
+
+When a QUIC connection runs out of stream credit, the request keeps its place in the queue and rechecks available connections and capacity after the cooldown. Waiting and opening a connection share the same dial timeout. If expansion fails, the client tries to reuse an existing connection. The pool waits one cooldown before retrying and doubles that delay after each consecutive failure, up to 30 seconds. A successful connection resets the delay.
+
+An unused connection is reclaimed after three idle seconds. Quiet streams retain their connections. A Yamux connection that reaches its cumulative stream limit stops accepting new streams. While it drains, the total physical connection count per profile is capped at eight.
+
+Unmultiplexed relays dial per stream. The default relay estimates spare capacity only after two consecutive sampling windows with at least two successful acquisitions each. It uses the lower request rate and smoothed dial time, with one background dial at a time. Expiry alone never triggers a refill. Automatic relay selection may still probe endpoints briefly. These settings do not apply to MQTT bridging.
+
 ## Use a KCP work relay
 
 The server listens on `0.0.0.0:9654` by default. Allow `9654/UDP` from the client. A client with the control address `tls://api.tunnel.example.com` defaults to `kcp://api.tunnel.example.com`. Keep the mapping's default relay. If you configure another primary relay, choose KCP when editing the mapping. Native work carriers use mutual TLS 1.3 with ML-DSA-87 certificates, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. To use QUIC, add `quic://api.tunnel.example.com` to the provider's `relay_endpoints`, allow `9652/UDP`, restart the provider, and select QUIC in the mapping editor. [Work relay settings](reference.md#client-configuration)
@@ -106,36 +169,51 @@ Save the file as `docker-compose.yml`. The client uses the image’s default sta
 
 ## Forward a WebSocket path to TCP and UDP targets
 
-Register the domain under **Resources → Domains and Certificates** (资源 → 域名与证书). For WSS terminated by Tunnel, [configure a business certificate](#deploy-business-certificates) for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
+Register the domain under **Resources → Domain Management** (资源 → 域名管理). For WSS terminated by Tunnel, [configure a business certificate](#deploy-business-certificates) for the domain. Create an entry under **Mappings → Route Tunnels → WebSocket to TCP/UDP**. Select WS or WSS and an authorized port from the pool. In the entry details, add exact URL paths starting with `/`, select a client or **Server direct**, enter the target protocol and address, and enable the paths.
 
 Each path can have up to eight TCP or UDP targets. Every WebSocket message goes to all targets. UDP preserves message boundaries, and TCP receives the payload as a byte stream. Raw replies reach the caller as binary WebSocket messages and may interleave.
 
 ## Deploy business certificates
 
-For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, an administrator registers the domain under **Resources → Domains and Certificates** and opens **Manage Certificate**. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
+For business HTTPS, WSS, or HTTP/3 terminated by Tunnel, create a certificate under **Resources → SSL Certificates**. Enter the name, choose the account, and select **Manual upload** or **Automatic issuance (ACME)**. The type is fixed at creation. Different SNI names on a shared port can use different certificates. Each domain uses only its current valid certificate. [Deploy the ACME component](../../deploy/README.en.md#automatic-business-certificates)
+
+When adding or editing a domain under **Resources → Domain Management**, you may leave the certificate unassigned. Once upload or issuance succeeds, assign a valid certificate from the same account to each domain that needs HTTPS. On save, the server checks the actual certificate for domain coverage. If the association fails, [check name coverage](acme.md#verify-certificate-domains).
 
 ### Issue and renew
 
-1. Under **Automatic Issuance and Renewal**, select **Configure Issuance** and enter the ACME contact email. The domain inherits global settings by default, initially Let’s Encrypt with ECDSA P-256. For a domain override, see [ACME issuers and advanced options](acme.md). Choose the validation method for the domain.
+1. Save a new **Automatic issuance (ACME)** certificate or open **Issuance Settings** for an existing one. On the first tab, enable issuance, enter the ACME contact email, set the renewal lead time (2–60 days, default 10), and choose a validation method. Configure the [default issuer](acme.md#issuers) under **Resources → SSL Certificates → Global Issuance Settings**.
 
    | Method | Requirements |
    | --- | --- |
-   | DNS-01 | The built-in issuer writes and cleans TXT records through supported DNS providers for specific and wildcard names. |
+   | DNS-01 | Choose a credential from **Resources → DNS credentials** that can create and remove TXT records. Supports specific and wildcard names. |
    | HTTP-01 | For a specific domain like `app.example.com`. Requests to the challenge path on public `80/TCP` must reach Tunnel. No DNS credentials are needed. |
 
-2. Set the renewal lead time to 1–60 days (default 10), enable the policy, and select **Save renewal configuration**. The server schedules issuance automatically for a missing or expired certificate. The built-in issuer executes HTTP-01 and DNS-01. To schedule a request manually, select **Issue now** or **Reissue now**. Check the issuance logs, then verify the new validity dates. By default a failed first attempt allows up to [5 automatic retries](acme.md#automatic-retries).
-3. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
+2. On **Issuance domains**, enter 1–100 names in order, primary first. For an existing certificate, use **Coverage query** to check a single name without changing the list.
+3. Select **Save**, review the saved settings, then select **Issue now** and confirm. After issuance succeeds, check expiration and scheduled renewal times. The server schedules subsequent renewals automatically.
+4. Under **Notifications → Notification Channels → Alert Rules**, configure a domain certificate expiry warning (1–90 days, default 14). This warning operates independently of renewal. With the defaults, the warning window opens 4 days before the renewal window. Set the warning to 7 days to allow time for the scheduled renewal first.
+
+For existing per-domain policies, open **Resources → SSL Certificates → Domain renewal and history**. Choose a domain to view issuance logs, review [automatic retries](acme.md#automatic-retries), or edit the policy. Avoid duplicate orders for the same names.
 
 ### Upload and download
 
-For a manual upload, supply a complete PEM certificate chain (up to 48 KiB) and its matching unencrypted private key (up to 16 KiB) separately. Public business endpoints accept only [ECDSA P-256, P-384, or RSA](acme.md#key-sources-and-algorithms) site certificates. The SAN must cover the registered domain.
+Save a new **Manual upload** certificate or select **Upload certificate** on an existing manual certificate. Choose the full PEM chain (up to 48 KiB) and matching unencrypted PEM private key (up to 16 KiB) as separate files, then select **Save**. Public business endpoints accept only [ECDSA P-256, P-384, or RSA](acme.md#key-sources-and-algorithms) site certificates. The leaf certificate’s SAN must include a valid DNS name. Uploads are allowed before assigning domains.
 
 - **CA-issued certificates** must start with the site certificate, followed by its direct issuer and then the remaining intermediates in order. Use `fullchain.pem` when available. A CA-issued leaf alone is rejected. Normally omit the root certificate unless the root issued the leaf directly, in which case include that root.
 - **Self-signed site certificates** may be uploaded alone if the certificate is a non-CA leaf with a valid self-signature. For a private CA or self-signed site, visitors must trust the corresponding root or leaf. Uploading a certificate leaves the system trust store unchanged.
 
-Replace uploaded certificates manually or configure automatic renewal separately.
+Before a manual certificate expires, select **Upload certificate** to replace the certificate and key. The replacement must cover all associated domains. To switch to automatic issuance, create a separate ACME certificate and reassign the domains after successful issuance.
 
-For a current or historical certificate, select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
+Under **Resources → SSL Certificates**, select **Download certificate** for a certificate with available material. Check its fingerprint and confirm with your current password or authenticator code. The archive uses the issued certificate’s primary domain. For example, `app.example.com.tar.gz` contains the following files.
+
+| File | Purpose |
+| --- | --- |
+| `app.example.com-full.pem` | Full chain including the site certificate and intermediates. |
+| `app.example.com-single.pem` | Site certificate only. |
+| `app.example.com.key` | Matching private key. Restrict read access to the key and the archive. |
+
+For a primary name of `*.example.com`, both the archive name and its files start with `wildcard.example.com`. The certificate name is a console label only.
+
+Under **Resources → SSL Certificates → Domain renewal and history**, choose a domain and its current or historical certificate. Select **Download full certificate chain** or **Download private key**. Each domain retains up to 5 historical certificates in addition to the current one. Expired entries remain downloadable while retained. The gateway does not automatically serve historical entries. Each private key download requires the administrator’s current password or authenticator code when two-factor authentication is enabled. Use a trusted HTTPS management endpoint and restrict access to key files. [Certificate management API](management-api.md#business-certificates-and-renewal)
 
 If the internal service holds the site certificate, select HTTPS passthrough under **Business Routes** so the service completes the handshake. Frontend Nginx manages the public HTTPS certificate for the web console. Business certificates leave the Tunnel root CA, device identities, and PQC enrollment on `9650/UDP` unchanged. [Listener reference](reference.md#dynamic-listeners-and-port-sharing)
 
@@ -155,7 +233,7 @@ Once these routes are enabled, Tunnel uses SNI to pass Git connections through a
 ## Publish an internal application with Web Reverse Proxy
 
 1. In **Resources → Port Resources**, register and enable port `62500` and grant access to the corresponding account or provider if needed. Allow public access to `62500/TCP`.
-2. Under **Resources → Domains and Certificates**, register and assign `app.example.com` and point DNS at the application ingress. [Configure a business certificate](#deploy-business-certificates) when Tunnel terminates HTTPS.
+2. Under **Resources → Domain Management**, register and assign `app.example.com` and point DNS at the application ingress. [Configure a business certificate](#deploy-business-certificates) when Tunnel terminates HTTPS.
 3. Open **Mappings → Route Tunnels → Business Routes**, select **New Route**, and choose **Web Reverse Proxy**. Select HTTPS/WSS, port `62500`, domain `app.example.com`, and path prefix `/`.
 4. Choose a client that can reach the application, or select [Server direct](reference.md#server-direct) if the gateway can reach it. Set the upstream to `http://127.0.0.1:3000`. Here `127.0.0.1` refers to the host or container making the connection. For an application on another machine, use its reachable address.
 5. Save and enable the route, then open `https://app.example.com:62500/`. You can also route `/chat` on the same port to `wss://chat.example.net`. Use Web Reverse Proxy to preserve the WebSocket protocol. Use **WebSocket to TCP/UDP** only when forwarding message payloads to a TCP or UDP service.
@@ -190,7 +268,7 @@ tunnel:
 
 1. Expand **Import configuration** in the Web Reverse Proxy editor. Paste text or select a local file up to 256 KiB. The browser parses the configuration locally. Keep private keys out of the input.
 2. Select **Parse and preview** and choose one route at a time. Review warnings and unsupported directives by line. Correct any errors and select **Apply to form**. The changes remain in the form until saved.
-3. Check the domain, listener port, provider, upstream address, and access permissions. For HTTPS, configure the entry certificate under **Domains and Certificates**. Save and enable the route when ready.
+3. Check the domain, listener port, provider, upstream address, and access permissions. For HTTPS, associate a valid uploaded or issued certificate under **Domain Management**. Save and enable the route when ready.
 
 Select **Export** in the Business Routes list or **Export configuration** in the editor. Choose Nginx `.conf` or Pingora YAML `.yaml`, review the preview, then copy or download the result. Conversion covers supported route fields only. Configure certificates and private keys, client bindings, authentication, security groups, relays, and health checks separately in the destination environment.
 
@@ -199,7 +277,7 @@ Place the exported Nginx snippet in the `http` block. Check that Nginx can reach
 ## Share a TCP entry point with TCPMUX
 
 1. Under **Resources → Port Resources**, enable port `62510`, grant access to the corresponding account or provider if needed, and allow access to `62510/TCP` on the gateway.
-2. Register and assign `ssh.example.com` under **Domains and Certificates**. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route on `62510`. Select the registered name as the CONNECT target, choose the provider, and set its destination to `192.168.1.10:22`. For a raw SSH target, leave CONNECT forwarding off so the gateway handles the handshake.
+2. Register and assign `ssh.example.com` under **Domain Management**. Under **Mappings → Route Tunnels → Business Routes** (穿透映射 → 路由穿透 → 业务路由), create a TCPMUX route on `62510`. Select the registered name as the CONNECT target, choose the provider, and set its destination to `192.168.1.10:22`. For a raw SSH target, leave CONNECT forwarding off so the gateway handles the handshake.
 3. Enable the route. Configure an HTTP CONNECT client to request `ssh.example.com:22` through `api.tunnel.example.com:62510`. Additional routes can match a different target name or Basic username from `Proxy-Authorization`. The username selects the route. Enable route Basic authentication when you need to verify a password.
 
 ## Allow access from a specific device

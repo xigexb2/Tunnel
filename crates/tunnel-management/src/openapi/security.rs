@@ -30,7 +30,7 @@ pub(super) fn register(document: &mut Value) {
         "delete":with_conflict(Access::Write.operation("deleteSecurityGroup", "删除无绑定的安全组", std::slice::from_ref(&id), None, flag("deleted")))
     });
     paths["/security-groups/{id}/preview"] = json!({
-        "get":Access::Read.operation("previewSecurityGroup", "预览来源和业务端口命中的安全组规则", &[
+        "get":Access::Read.operation("previewSecurityGroup", "验证来源和业务端口命中的安全组规则", &[
             id.clone(), parameter("ip","query",true,json!({"type":"string","description":"IPv4 或 IPv6 地址"})),
             parameter("protocol","query",false,reference("SecurityProtocol")), parameter("local_port","query",false,port.clone())
         ], None, object(&["action","rule_index","matched_rule","group_enabled"], json!({"action":reference("SecurityAction"),
@@ -45,6 +45,13 @@ pub(super) fn register(document: &mut Value) {
             &["revision"], json!({"revision":{"type":"string"}})
         )), object(&["disabled","paths","revocation_requested"], json!({
             "disabled":{"type":"boolean"},"paths":{"type":"array","items":{"type":"string"}},"revocation_requested":{"type":"boolean"}
+        }))))
+    });
+    paths["/security-groups/{id}/enable"] = json!({
+        "post":with_conflict(Access::Write.operation("enableSecurityGroup", "按影响版本启用安全组并刷新入口", std::slice::from_ref(&id), Some(object(
+            &["revision"], json!({"revision":{"type":"string"}})
+        )), object(&["enabled","paths"], json!({
+            "enabled":{"type":"boolean"},"paths":{"type":"array","items":{"type":"string"}}
         }))))
     });
     paths["/security-groups/{id}/replace"] = json!({
@@ -76,7 +83,7 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "name":{"type":"string"},"description":{"type":"string"},"enabled":{"type":"boolean"},
             "global_enabled":{"type":"boolean","description":"是否参加全局安全组策略链"},
-            "global_order":{"type":"integer","minimum":0,"maximum":2147483647,"description":"全局策略顺序，数值越小越先执行"},
+            "global_order":{"type":"integer","minimum":0,"maximum":2147483647,"default":10,"description":"安全组顺序，数值越小越先执行。每个层面按各自顺序检查，任意拒绝都会拦截"},
             "global_forced":{"type":"boolean","description":"强制应用到所有系统入口、客户端和穿透业务"},
             "default_action":reference("SecurityAction"),"rules":{"type":"array","maxItems":128,"items":reference("SecurityRule")}
         }),

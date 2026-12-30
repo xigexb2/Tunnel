@@ -137,30 +137,36 @@ async fn observe(
     request: Request,
     next: Next,
 ) -> Response {
-    let tracked = request
-        .extensions()
-        .get::<MatchedPath>()
-        .is_some_and(|path| {
-            let path = path.as_str();
-            path.starts_with("/api/v1/")
-                && !path.starts_with("/api/v1/monitoring/")
-                && !path.starts_with("/api/v1/operations/")
-                && !path.starts_with("/api/v1/system-logs")
-                && path != "/api/v1/events"
-                && !path.ends_with("/logs/events")
-        });
-    if !tracked {
+    let Some(route) = request.extensions().get::<MatchedPath>().cloned() else {
+        return next.run(request).await;
+    };
+    let path = route.as_str();
+    if !path.starts_with("/api/v1/") {
         return next.run(request).await;
     }
+    // 日志页面自身的自动刷新不产生新的访问记录，其他管理请求均使用路由模板。
+    let record = request.method() != axum::http::Method::GET || path != "/api/v1/system-logs";
+    let tracked = !path.starts_with("/api/v1/monitoring/")
+        && !path.starts_with("/api/v1/operations/")
+        && !path.starts_with("/api/v1/system-logs")
+        && path != "/api/v1/events"
+        && !path.ends_with("/logs/events");
+    let method = request.method().clone();
     let start = Instant::now();
     let response = next.run(request).await;
     let micros = start.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
     let status = response.status().as_u16();
     // 时间戳在锁内获取，多个请求并发完成时分桶序号保持递增。
-    let mut requests = lock(&runtime.requests);
-    requests.record(runtime.started.elapsed().as_secs(), status, micros);
-    drop(requests);
-    tunnel_logging::runtime::global().record_api(status);
+    if tracked {
+        lock(&runtime.requests).record(runtime.started.elapsed().as_secs(), status, micros);
+    }
+    if record || status >= 400 {
+        let verb = match method.as_str() {
+            name @ ("GET" | "PUT" | "POST" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") => name,
+            _ => "OTHER",
+        };
+        tunnel_logging::runtime::global().record_api(verb, path, status, micros);
+    }
     response
 }
 

@@ -49,7 +49,7 @@ async function check(port: number) {
 </script>
 
 <template>
-  <business-table :data="rows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口"
+  <business-table auto-resize :data="rows" :loading="busy" :row-config="{ keyField: 'port' }" empty-text="暂无匹配的端口"
     custom-selection :first-row="firstRow">
     <template #selection>
       <vxe-column v-if="canManage" title="选择" width="66">

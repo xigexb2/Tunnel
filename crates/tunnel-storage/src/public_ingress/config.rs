@@ -293,8 +293,10 @@ pub struct PublicRoute {
 }
 
 impl PublicRoute {
+    pub(crate) const RUNTIME_PREFIX: &'static str = "/_xigexb/public/";
+
     /// 供现有安全组及流量协调器使用，不与用户映射路径冲突
     pub fn runtime_path(&self) -> String {
-        format!("/_xigexb/public/{}", self.id)
+        format!("{}{}", Self::RUNTIME_PREFIX, self.id)
     }
 }

@@ -8,6 +8,7 @@ use tunnel_protocol::proxy_protocol::Version;
 pub(crate) mod connection_quota;
 mod declarative;
 pub(crate) mod lifecycle;
+pub(crate) mod model;
 pub(crate) mod native_ports;
 pub(crate) mod ownership;
 pub(crate) mod provider;

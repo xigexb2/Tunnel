@@ -70,8 +70,10 @@ pub(super) async fn accept(
     } else {
         (VISITOR_HANDSHAKE_TIMEOUT, 0)
     };
-    let secured =
-        secured::accept(tcp, &config, &role, handshake_timeout, tcp_keepalive_secs).await?;
+    let secured = secured::accept(tcp, &config, &role, handshake_timeout, tcp_keepalive_secs)
+        .await
+        .inspect_err(|_| tunnel_session::metrics::communication::handshake_failed())?;
+    tunnel_session::metrics::communication::secure();
     let secured::Secured {
         stream,
         fingerprint,
@@ -127,7 +129,7 @@ pub(super) async fn accept(
             super::http_stream::SessionOrigin {
                 fingerprint,
                 device_use,
-                source: source.ip(),
+                source,
                 local_port,
                 server_expires,
                 token,

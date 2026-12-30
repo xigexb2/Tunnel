@@ -240,8 +240,12 @@ impl Database {
         previous: &Mapping,
         session: &str,
     ) -> Result<()> {
-        let mut tx = self.begin_native_write().await?;
         let desired = &change.desired;
+        // 重启后可能直接恢复已提交的期望版本，发布前须重新核对入口策略。
+        desired
+            .validate_business_protocols()
+            .map_err(anyhow::Error::msg)?;
+        let mut tx = self.begin_native_write().await?;
         if desired.port.is_none() {
             self.lock_visitor_mapping(&mut tx, &change.owner, &desired.path)
                 .await?;

@@ -28,12 +28,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         false,
         json!({"type":"integer","minimum":1,"maximum":5000,"default":1}),
     );
-    let page_size = parameter(
-        "page_size",
-        "query",
-        false,
-        json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
-    );
+    let page_size = super::page_size_parameter();
 
     let schemas = &mut document["components"]["schemas"];
     schemas["SystemLog"] = object(
@@ -53,7 +48,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
             "sample_initial":{"type":"integer","minimum":0,"maximum":10000,"default":100},
             "sample_every":{"type":"integer","minimum":1,"maximum":10000,"default":1},
             "retention_hours":{"type":"integer","minimum":1,"maximum":720,"default":720},
-            "include_api_access":{"type":"boolean","default":false}
+            "include_api_access":{"type":"boolean","default":true}
         }),
     );
     schemas["SystemLogPage"] = object(

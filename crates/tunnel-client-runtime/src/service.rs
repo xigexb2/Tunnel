@@ -17,6 +17,7 @@ use tunnel_transport::{self as wire, Socket};
 
 use super::relay_pool::RelayConnectors;
 
+pub(crate) mod console;
 mod identity_recovery;
 
 const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -98,6 +99,8 @@ pub async fn prepare_control_with_mqtt(
     mqtt: Option<&MqttOptions>,
 ) -> Result<PreparedControl> {
     ensure!(id.identity.expires_at > tunnel_pki::now(), "设备证书已过期");
+    tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
+        code = "connecting", mqtt = mqtt.is_some(), "正在连接网关并认证设备身份");
     if let Some(mqtt) = mqtt {
         ensure!(relay.is_none(), "MQTT 接入不能同时配置直连工作中继");
         let (socket, bridge) = timeout(CONTROL_CONNECT_TIMEOUT, async {
@@ -221,6 +224,8 @@ pub async fn serve_monitored_with_mqtt(
     let mut retry = RetryBackoff::default();
     let mut retry_attempt = 0_u64;
     let mut refresh_after = Instant::now();
+    // 同一登记密钥在两处误启动时，每次运行仅允许被拒后主动接管一次，正常到期恢复独立。
+    let mut allow_reenrollment = true;
     loop {
         let old = identity.borrow().clone();
         if old.identity.expires_at <= tunnel_pki::now() {
@@ -286,12 +291,29 @@ pub async fn serve_monitored_with_mqtt(
                 }
                 if mqtt.is_none() && connection_failed && Instant::now() >= refresh_after {
                     refresh_after = Instant::now() + TOKEN_REFRESH_INTERVAL;
-                    match config.refresh_transport_token(&old).await {
+                    match config.refresh_or_reenroll(&old, allow_reenrollment).await {
                         Ok(Some(updated)) => {
+                            let replaced = updated.identity.chain != old.identity.chain;
+                            if replaced {
+                                allow_reenrollment = false;
+                                jobs.shutdown().await;
+                                if let Some(mut workers) = reports.take() {
+                                    workers.shutdown().await;
+                                }
+                                extensions.logs.record(Event::IdentityRotated);
+                                tracing::info!("原设备身份已失效，已重新加载设备证书和传输口令");
+                            } else {
+                                tracing::info!("已更新设备传输口令");
+                            }
                             identity.send_replace(Arc::new(updated));
+                            if replaced {
+                                reports = Some(crate::p2p::report_queue::start(
+                                    config.clone(),
+                                    identity.subscribe(),
+                                ));
+                            }
                             retry = RetryBackoff::default();
                             retry_attempt = 0;
-                            tracing::info!("已更新设备传输口令");
                             continue;
                         }
                         Ok(None) => {}

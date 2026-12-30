@@ -1,7 +1,7 @@
 //! 百度智能云 BCE DNS DDNS 适配器。
 
 use anyhow::{Context, Result, anyhow, ensure};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::Sha256;

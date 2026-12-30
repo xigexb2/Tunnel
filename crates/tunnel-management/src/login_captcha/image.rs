@@ -3,7 +3,7 @@
 use crate::ApiError;
 use axum::http::StatusCode;
 use data_encoding::BASE64;
-use rand_core::{OsRng, RngCore};
+use ring::rand::{SecureRandom, SystemRandom};
 
 pub(super) const DIGIT_COUNT: usize = 6;
 const WIDTH: usize = 188;
@@ -41,28 +41,33 @@ const GLYPHS: [[u8; 7]; 10] = [
     ],
 ];
 
-pub(super) fn digits() -> [u8; DIGIT_COUNT] {
+fn random_bytes(buffer: &mut [u8]) -> Result<(), ApiError> {
+    SystemRandom::new()
+        .fill(buffer)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "验证码生成失败"))
+}
+
+pub(super) fn digits() -> Result<[u8; DIGIT_COUNT], ApiError> {
     let mut output = [0; DIGIT_COUNT];
+    random_bytes(&mut output)?;
     for digit in &mut output {
-        loop {
-            let value = OsRng.next_u32() as u8;
-            if value < 250 {
-                *digit = b'0' + value % 10;
-                break;
-            }
+        // 排除不能均分成十组的尾部取值，保持每个数字等概率。
+        while *digit >= 250 {
+            random_bytes(std::slice::from_mut(digit))?;
         }
+        *digit = b'0' + *digit % 10;
     }
-    output
+    Ok(output)
 }
 
 pub(super) fn data_url(digits: &[u8; DIGIT_COUNT]) -> Result<String, ApiError> {
     let mut pixels = [0; WIDTH * HEIGHT];
-    OsRng.fill_bytes(&mut pixels);
+    random_bytes(&mut pixels)?;
     for pixel in &mut pixels {
         *pixel = 223 + *pixel % 32;
     }
     let mut shape = [0; DIGIT_COUNT * 4];
-    OsRng.fill_bytes(&mut shape);
+    random_bytes(&mut shape)?;
     for (index, digit) in digits.iter().enumerate() {
         let [left, top, tilt, shade] = shape[index * 4..][..4]
             .try_into()

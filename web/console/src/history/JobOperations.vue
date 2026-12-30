@@ -230,7 +230,7 @@ onMounted(() => perform(refresh))
       <template #footer="{ requestClose }">
         <a-space wrap>
           <a-button :disabled="busy || testing" @click="requestClose">关闭</a-button>
-          <a-button v-if="canManage && selectedTab === 'schedule'" type="primary" :loading="busy" :disabled="testing" @click="save">保存计划</a-button>
+          <a-button v-if="canManage && selectedTab === 'schedule'" type="primary" :loading="busy" :disabled="testing" @click="save">保存</a-button>
         </a-space>
       </template>
     </BusinessDrawer>

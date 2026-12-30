@@ -15,6 +15,7 @@ const ClientDeployment = defineAsyncComponent(() => import('./deployment/ClientD
 const ClientFrpProxies = defineAsyncComponent(() => import('./ClientFrpProxies.vue'))
 const ClientNeutrinoMappings = defineAsyncComponent(() => import('./neutrino/ClientNeutrinoMappings.vue'))
 const DeviceRuntimeDetails = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeDetails.vue'))
+const ClientWafControl = defineAsyncComponent(() => import('../accounts/security/ClientWafControl.vue'))
 const DeviceAccessControl = defineAsyncComponent(() => import('../accounts/DeviceAccessControl.vue'))
 const DeviceBandwidth = defineAsyncComponent(() => import('../operations/DeviceBandwidth.vue'))
 const DeviceRuntimeExtensions = defineAsyncComponent(() => import('../operations/extensions/DeviceRuntimeExtensions.vue'))
@@ -32,6 +33,7 @@ const tab = ref(isNative.value ? 'runtime' : 'access')
 const saving = ref(false)
 const bandwidthDirty = ref(false)
 const extensionsDirty = ref(false)
+const securityDirty = ref(false)
 const deleteOpen = ref(false)
 const canConfigure = computed(() => state.can('clients.configure'))
 const canDelete = computed(() => state.can('clients.delete'))
@@ -63,7 +65,7 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
 
 <template>
   <BusinessDrawer :title="client.label" description="客户端详情" :width="840" :busy="saving"
-    :dirty="bandwidthDirty || extensionsDirty" @close="emit('close')">
+    :dirty="bandwidthDirty || extensionsDirty || securityDirty" @close="emit('close')">
     <template #summary>
       <div class="client-summary">
         <span>{{ clientTypeLabel(client.client_type) }}</span>
@@ -77,7 +79,10 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
         <DeviceRuntimeDetails :device="client" />
       </a-tab-pane>
       <a-tab-pane key="access" tab="管理" :disabled="saving && tab !== 'access'">
-        <DeviceAccessControl v-if="tab === 'access'" :device="client" @saving="saving = $event" @changed="emit('changed')" />
+        <DeviceAccessControl v-if="tab === 'access'" :device="client" :disabled="saving" @saving="saving = $event" @changed="emit('changed')" />
+        <ClientWafControl v-if="tab === 'access' && state.account?.role === 'admin' && state.can('page.security')"
+          :key="client.id" :client-id="client.id" :can-manage="state.can('security.manage')" :disabled="saving"
+          @saving="saving = $event" />
         <a-button v-if="canDelete" class="client-delete" danger :disabled="busy || saving" @click="deleteOpen = true">
           删除客户端
         </a-button>
@@ -95,8 +100,10 @@ watch([canDelete, canViewKey, canReadLogs, canRotate, canReadHistory], () => {
       <a-tab-pane v-if="client.client_type === 'neutrino' || client.has_legacy_neutrino" key="neutrino" tab="中微子映射" :disabled="saving">
         <ClientNeutrinoMappings v-if="tab === 'neutrino'" :client-id="client.id" :legacy="client.has_legacy_neutrino" />
       </a-tab-pane>
-      <a-tab-pane key="security" tab="安全组" :disabled="saving">
-        <SecurityBindingEditor :id="client.id" resource="client" :client="client" :can-configure="state.can('clients.configure') || state.can('security.manage')" />
+      <a-tab-pane key="security" tab="安全组" :disabled="saving && tab !== 'security'">
+        <SecurityBindingEditor :id="client.id" resource="client" :client="client" :can-configure="canConfigure"
+          :can-bind="canConfigure || state.can('mappings.edit') || state.can('security.manage')"
+          @saving="saving = $event" @dirty="securityDirty = $event" />
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话" :disabled="saving">
         <ActiveLinks :mappings="state.mappings" :device-label="id => state.devices.find(device => device.id === id)?.label ?? id"

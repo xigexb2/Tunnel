@@ -133,7 +133,13 @@ pub struct ConfigurationEvent {
     pub owner: String,
     pub kind: ResourceKind,
     pub resource: String,
+    /// 管理台展示用的资源名称，历史记录仍保留原始资源标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_name: Option<String>,
     pub device: String,
+    /// 管理台展示用的客户端名称，找不到已删除客户端时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub action: String,
     pub revision: i64,
     pub phase: Phase,
@@ -166,7 +172,9 @@ macro_rules! configuration_event_row {
                     owner: $text(value, "owner")?,
                     kind: ResourceKind::parse(&$text(value, "kind")?)?,
                     resource: $text(value, "resource")?,
+                    resource_name: None,
                     device: $text(value, "device")?,
+                    device_name: None,
                     action: $text(value, "action")?,
                     revision: value.try_get("revision")?,
                     phase: Phase::parse(&$text(value, "phase")?)?,

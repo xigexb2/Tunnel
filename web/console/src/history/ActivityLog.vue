@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListCursorPagination from '../lists/ListCursorPagination.vue'
+import { listPageSizes } from '../lists/useListPage'
 import { byteDisplayUnit, byteParts, formatDuration } from '../display/quantities'
 import { ApiError } from '../api'
 import {
@@ -27,7 +28,7 @@ const page = ref<ActivityPage>()
 const displayed = ref<ActivityRow>()
 const active = ref<ActivityQuery>()
 const pageIndex = ref(0)
-const pageSize = ref(20)
+const pageSize = ref<number>(listPageSizes[0])
 const loading = ref(false)
 const error = ref('')
 const lifetime = new AbortController()
@@ -70,7 +71,7 @@ function statusLabel(value: ActivityStatus) {
   return statuses.find(item => item.value === value)?.label ?? value
 }
 function mappingLabel(row: ActivityRow) {
-  return row.mapping_label || row.mapping_path || row.public_route || '—'
+  return row.mapping_label || '未命名业务'
 }
 
 async function load(target = 0, submitted = query()) {
@@ -112,7 +113,7 @@ onUnmounted(() => lifetime.abort())
   <section class="table-panel activity-page" :aria-busy="loading">
     <div class="section-bar"><h2>{{ title }}</h2><a-button :loading="loading" @click="refresh">刷新</a-button></div>
     <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
-    <a-form class="filters" layout="vertical" @finish="search">
+    <a-form class="filters" layout="vertical" :model="filters" @finish="search">
       <a-form-item label="来源 IP"><a-input v-model:value="filters.sourceIp" placeholder="例如 192.0.2.10" allow-clear /></a-form-item>
       <a-form-item label="IP 网段"><a-input v-model:value="filters.cidr" placeholder="例如 192.168.0.0/16" allow-clear /></a-form-item>
       <a-form-item label="开始日期"><a-input v-model:value="filters.from" type="date" /></a-form-item>

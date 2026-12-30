@@ -8,10 +8,12 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_session::State;
-use tunnel_storage::configuration_history::{HistoryFilter, Phase, ResourceKind};
+use tunnel_storage::configuration_history::{
+    ConfigurationEvent, HistoryFilter, Phase, ResourceKind,
+};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -34,7 +36,7 @@ pub(super) async fn history(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let page = query.page.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(10);
+    let page_size = crate::list_page_size(query.page_size);
     let keyword = query
         .keyword
         .as_deref()
@@ -63,10 +65,65 @@ pub(super) async fn history(
         keyword_codes: &codes,
         phase: query.phase,
     };
-    let history = state
+    let mut history = state
         .db
         .configuration_history(filter, page, page_size)
         .await
         .map_err(failure)?;
+    enrich_names(&state, &mut history.items)
+        .await
+        .map_err(failure)?;
     Ok(Json(json!(history)))
+}
+
+/// 为当前页批量解析资源和客户端名称，历史表仍只保存稳定标识。
+async fn enrich_names(state: &State, events: &mut [ConfigurationEvent]) -> anyhow::Result<()> {
+    let owners: Vec<String> = events
+        .iter()
+        .map(|event| event.owner.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut clients = HashMap::new();
+    let mut mappings = HashMap::new();
+    let mut routes = HashMap::new();
+    for owner in owners {
+        let (client_rows, mapping_rows, native_mapping_rows, route_rows) = tokio::try_join!(
+            state.db.clients(&owner),
+            state.db.mappings(&owner),
+            state.db.native_mappings(&owner),
+            state.db.public_routes(&owner),
+        )?;
+        for row in client_rows {
+            clients.insert((owner.clone(), row.id), row.label);
+        }
+        for row in mapping_rows {
+            mappings.insert((owner.clone(), row.path), row.label);
+        }
+        for row in native_mapping_rows {
+            mappings.insert((owner.clone(), row.path), row.label);
+        }
+        for row in route_rows {
+            routes.insert((owner.clone(), row.id), row.config.label);
+        }
+    }
+    for event in events {
+        if !event.device.is_empty() {
+            event.device_name = clients
+                .get(&(event.owner.clone(), event.device.clone()))
+                .cloned();
+        }
+        event.resource_name = match event.kind {
+            ResourceKind::PublicRoute => routes
+                .get(&(event.owner.clone(), event.resource.clone()))
+                .cloned(),
+            ResourceKind::DeviceRuntime => clients
+                .get(&(event.owner.clone(), event.resource.clone()))
+                .cloned(),
+            _ => mappings
+                .get(&(event.owner.clone(), event.resource.clone()))
+                .cloned(),
+        };
+    }
+    Ok(())
 }

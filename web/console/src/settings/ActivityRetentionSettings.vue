@@ -40,7 +40,7 @@ onMounted(() => { void load() })
   <section class="settings-card" aria-labelledby="activity-retention-title">
     <h2 id="activity-retention-title">连接活动日志</h2>
     <p>仅保留最近的活动日志，超出时间的记录会由后台任务自动清理。</p>
-    <a-form layout="inline" @finish="save">
+    <a-form layout="inline" :model="form" @finish="save">
       <a-form-item label="保留时间"><a-input-number v-model:value="form.retention_days" :min="1" :max="3650" :precision="0" :disabled="loading || saving" /> <span class="suffix">天</span></a-form-item>
       <a-form-item><a-button type="primary" html-type="submit" :loading="saving" :disabled="loading">保存</a-button></a-form-item>
     </a-form>

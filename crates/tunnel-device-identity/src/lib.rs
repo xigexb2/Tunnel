@@ -17,6 +17,7 @@ pub use wire::{DialConfig, TransportToken, UpstreamProxy, server_authority};
 
 mod bootstrap;
 mod deployment;
+mod enrollment;
 mod replacement;
 mod store;
 pub use deployment::DeploymentFiles;
@@ -129,6 +130,16 @@ impl Config {
         let store = IdentityStore::lock(&self.directory)?;
         // 锁跨请求持有，确保同一身份目录内只有一份待提交的候选私钥
         let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
+        // 同卷的新客户端可能已经换钥成功，旧进程不得通过轮换路径接管新身份。
+        let credential = if socket.is_some() {
+            b"mqtt".as_slice()
+        } else {
+            self.client_key.as_bytes()
+        };
+        anyhow::ensure!(
+            stored.device_key_fingerprint == pki::fingerprint(credential),
+            "本机设备登记凭据已更换，请检查客户端密钥并重启"
+        );
         if socket.is_some() {
             // MQTT 换证沿用已协商的网关信任，包括本机刚切换的 Tunnel CA。
             stored.tunnel_ca = Some(old.trust.to_string());

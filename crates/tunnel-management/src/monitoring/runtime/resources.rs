@@ -1,9 +1,7 @@
 //! 采样主机和当前网关进程资源，文件与系统调用在阻塞线程执行。
 
 use serde::Serialize;
-use sysinfo::{
-    CpuRefreshKind, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System,
-};
+use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Resources {
@@ -16,22 +14,24 @@ pub(super) struct Resources {
 
 #[derive(Default)]
 pub(super) struct Sampler {
-    system: System,
+    system: Option<System>,
     warmed: bool,
 }
 
 impl Sampler {
     pub(super) fn sample(&mut self) -> Resources {
-        if !sysinfo::IS_SUPPORTED_SYSTEM {
-            return Resources::default();
-        }
-        self.system
-            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage());
-        self.system
-            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        let system = match &mut self.system {
+            Some(system) => system,
+            None => match System::new() {
+                Ok(system) => self.system.insert(system),
+                Err(_) => return Resources::default(),
+            },
+        };
+        system.refresh_cpu_usage();
+        system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
 
         let pid = Pid::from_u32(std::process::id());
-        self.system.refresh_processes_specifics(
+        system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
             true,
             ProcessRefreshKind::nothing()
@@ -42,12 +42,12 @@ impl Sampler {
 
         let ready = self.warmed;
         self.warmed = true;
-        let cores = self.system.cpus().len();
-        let total_memory = self.system.total_memory();
-        let process = self.system.process(pid);
+        let cores = system.cpus().len();
+        let total_memory = system.total_memory();
+        let process = system.process(pid);
         Resources {
-            cpu_percent: (ready && cores != 0).then(|| self.system.global_cpu_usage()),
-            memory_used_bytes: (total_memory != 0).then(|| self.system.used_memory()),
+            cpu_percent: (ready && cores != 0).then(|| system.global_cpu_usage()),
+            memory_used_bytes: (total_memory != 0).then(|| system.used_memory()),
             memory_total_bytes: (total_memory != 0).then_some(total_memory),
             // 归一化到整机逻辑处理器总容量，与主机 CPU 指标使用同一百分比尺度。
             process_cpu_percent: process

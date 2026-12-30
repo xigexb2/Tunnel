@@ -20,7 +20,9 @@ pub(super) async fn watch(
     poll.tick().await;
     let withdraw = || {
         // Broker 配置失效时先撤下旧会话，数据库查询可中断或尚未恢复。
-        updates.send_if_modified(|current| profiles.retain_current_peers(current));
+        if updates.send_if_modified(|current| profiles.retain_current_peers(current)) {
+            tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", "已撤销配置失效的 MQTT 会话");
+        }
     };
     loop {
         tokio::select! {
@@ -37,13 +39,16 @@ pub(super) async fn watch(
         match synced {
             Ok(mut peers) => {
                 profiles.retain_current_peers(&mut peers);
-                updates.send_if_modified(|current| {
+                let count = peers.len();
+                if updates.send_if_modified(|current| {
                     if *current == peers {
                         return false;
                     }
                     *current = peers;
                     true
-                });
+                }) {
+                    tracing::info!(target: "tunnel_console::server", runtime_event = "console.step", count, "已同步 MQTT 客户端登记");
+                }
             }
             Err(error) => tracing::warn!(%error, "同步 MQTT 客户端登记失败"),
         }

@@ -82,6 +82,8 @@ export const getSecurityImpact = (id: string, signal: AbortSignal) =>
 
 export const disableSecurityGroup = (id: string, revision: string) =>
   api<{ disabled: true; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/disable`, 'POST', { revision })
+export const enableSecurityGroup = (id: string, revision: string) =>
+  api<{ enabled: true; paths: string[] }>(`${securityGroupPath(id)}/enable`, 'POST', { revision })
 
 export const replaceSecurityGroup = (id: string, sourceRevision: string, target: SecurityGroup) =>
   api<{ group_id: string; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/replace`, 'POST', {
@@ -90,10 +92,10 @@ export const replaceSecurityGroup = (id: string, sourceRevision: string, target:
 
 export const deleteSecurityGroup = (id: string) => api(securityGroupPath(id), 'DELETE')
 
-export const bindSecurity = (path: string, bindings: SecurityBindingSpec[]) => {
+export const bindSecurity = (path: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) => {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-  return api(`/security-bindings${encodedPath}`, 'PUT', { bindings })
+  return api(`/security-bindings${encodedPath}`, 'PUT', { bindings }, signal)
 }
 
-export const bindClientSecurity = (clientId: string, bindings: SecurityBindingSpec[]) =>
-  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', { bindings })
+export const bindClientSecurity = (clientId: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) =>
+  api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', { bindings }, signal)

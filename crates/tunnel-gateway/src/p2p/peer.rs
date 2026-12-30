@@ -1,7 +1,7 @@
 //! 已认证 XTCP 连接的身份、入口和协商能力。
 
 use crate::control::ControlCapabilities;
-use std::net::IpAddr;
+use std::net::SocketAddr;
 use tunnel_storage::Client;
 use tunnel_transport::Socket;
 
@@ -10,7 +10,7 @@ pub(crate) struct Peer {
     pub(crate) device: Client,
     pub(crate) certificate: String,
     pub(crate) expires: i64,
-    pub(crate) source: IpAddr,
+    pub(crate) source: SocketAddr,
     pub(crate) local_port: u16,
     pub(crate) candidates: bool,
     pub(crate) managed: bool,
@@ -26,7 +26,7 @@ impl Peer {
         socket: Socket,
         device: Client,
         certificate: String,
-        (expires, source, local_port): (i64, IpAddr, u16),
+        (expires, source, local_port): (i64, SocketAddr, u16),
         capabilities: &ControlCapabilities,
     ) -> Self {
         Self {

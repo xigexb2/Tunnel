@@ -257,7 +257,7 @@ impl P2pIngress {
             _ = managed_life.cancelled() => Ok(()),
             result = async {
                 if let Err(error) = hooks.admit_user(
-                    state, &owner, (&mapping).into(), visitor.source, Some(&visitor.device.id),
+                    state, &owner, (&mapping).into(), visitor.source.ip(), Some(&visitor.device.id),
                 ).await {
                     return reject(&mut visitor.socket, &error.to_string()).await;
                 }

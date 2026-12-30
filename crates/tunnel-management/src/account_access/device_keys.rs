@@ -1,6 +1,6 @@
 //! 添加客户端、修改名称以及按管理会话读取或替换登记密钥。
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Extension, Json,
@@ -10,11 +10,12 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use tunnel_authorization::Permission;
+use tunnel_gateway::NativeIngress;
 use tunnel_protocol::device_key::valid_client_key;
 use tunnel_session::State;
 use tunnel_storage::{
-    ClientKeyUpdate, ClientMqttBinding, ClientType, DeviceKeyCipher, MqttAuthentication,
-    MqttCredentialInUse,
+    ClientDetails, ClientKeyUpdate, ClientMqttBinding, ClientPatch, ClientType, ClientUpdate,
+    DeviceKeyCipher, MqttAuthentication, MqttCredentialInUse,
 };
 use uuid::Uuid;
 
@@ -41,20 +42,15 @@ pub(crate) struct ClientInput {
     label: String,
     #[serde(default)]
     note: String,
+    #[serde(default = "apply_global_security_by_default")]
+    apply_global_security_group: bool,
     #[serde(default)]
     client_type: ClientType,
     access: Option<ClientAccessInput>,
 }
 
-fn validate_note(note: &str) -> Result<&str, ApiError> {
-    let note = note.trim();
-    if note.len() > 360 || note.chars().any(char::is_control) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "客户端备注最多 360 字节，且不能包含控制字符",
-        ));
-    }
-    Ok(note)
+fn apply_global_security_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -78,7 +74,8 @@ pub(crate) async fn create(
     Json(input): Json<ClientInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let note = validate_note(&input.note)?;
+    let details = ClientDetails::new(&input.label, &input.note, input.apply_global_security_group)
+        .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))?;
     let _guard = state.mapping_gate.read().await;
     role_permissions::authorize(&permissions, &state, &headers, CREATE_PATH, &Method::POST).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
@@ -106,20 +103,9 @@ pub(crate) async fn create(
         }
         let (id, _) = state
             .db
-            .create_keyed_client(&cipher, &owner.username, &input.label, input.client_type)
+            .create_keyed_client(&cipher, &owner.username, details, input.client_type)
             .await
             .map_err(issue_failure)?;
-        if !note.is_empty() {
-            state
-                .db
-                .update_client_note(
-                    &owner.username,
-                    Uuid::parse_str(&id).map_err(failure)?,
-                    note,
-                )
-                .await
-                .map_err(failure)?;
-        }
         return Ok(Json(json!({"id": id})));
     }
     let access = match input.access {
@@ -151,7 +137,7 @@ pub(crate) async fn create(
             &cipher,
             &state.issuer,
             &owner.username,
-            &input.label,
+            details,
             access.as_ref(),
         )
         .await
@@ -162,17 +148,6 @@ pub(crate) async fn create(
                 issue_failure(error)
             }
         })?;
-    if !note.is_empty() {
-        state
-            .db
-            .update_client_note(
-                &owner.username,
-                Uuid::parse_str(&id).map_err(failure)?,
-                note,
-            )
-            .await
-            .map_err(failure)?;
-    }
     Ok(Json(json!({"id": id})))
 }
 
@@ -201,66 +176,59 @@ pub(crate) async fn reveal(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClientNameInput {
-    label: String,
+    label: Option<String>,
     #[serde(default)]
     note: Option<String>,
     #[serde(default)]
     apply_global_security_group: Option<bool>,
 }
 
-/// 修改当前账号所属客户端的显示名称
+/// 原子更新当前账号所属客户端的名称、备注和全局安全组开关。
 pub(crate) async fn rename(
     AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
     Path(device): Path<Uuid>,
     Json(input): Json<ClientNameInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let label = input.label.trim();
-    if label.is_empty() || label.len() > 120 {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "客户端名称无效"));
-    }
-    let note = input
-        .note
-        .as_deref()
-        .map(validate_note)
-        .transpose()?
-        .unwrap_or("");
-    let _guard = state.mapping_gate.read().await;
-    role_permissions::authorize(&permissions, &state, &headers, CLIENT_PATH, &Method::PATCH)
-        .await?;
-    let actor = session_account(&state, &headers).await?;
-    let owner = auth(&state, &headers, Permission::Configure).await?;
-    if !state
-        .db
-        .rename_client(&owner.username, &actor.username, device, label)
-        .await
-        .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
-    }
-    if input.note.is_some() {
-        if !state
+    // 变更安全策略时，确保请求取消也不会中断提交后的路由刷新。
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        let details = ClientPatch::new(
+            input.label.as_deref(),
+            input.note.as_deref(),
+            input.apply_global_security_group,
+        )
+        .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))?;
+        role_permissions::authorize(&permissions, &state, &headers, CLIENT_PATH, &Method::PATCH)
+            .await?;
+        let actor = session_account(&state, &headers).await?;
+        let owner = auth(&state, &headers, Permission::Configure).await?;
+        let result = state
             .db
-            .update_client_note(&owner.username, device, note)
+            .update_client_details(&owner.username, &actor.username, device, details)
             .await
-            .map_err(failure)?
-        {
-            return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
+            .map_err(failure)?;
+        match result {
+            ClientUpdate::Missing => return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在")),
+            ClientUpdate::SecurityChanged => {
+                let paths = state
+                    .db
+                    .security_client_paths(&owner.username, &device.to_string())
+                    .await
+                    .map_err(failure)?;
+                crate::resources::security::refresh_paths(&state, &native, &owner.username, &paths)
+                    .await?;
+            }
+            ClientUpdate::Saved => {}
         }
-    }
-    if let Some(apply) = input.apply_global_security_group {
-        if !state
-            .db
-            .update_client_global_security(&owner.username, device, apply)
-            .await
-            .map_err(failure)?
-        {
-            return Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在"));
-        }
-    }
-    Ok(Json(json!({"updated": true})))
+        Ok(Json(json!({"updated": true})))
+    })
+    .await
+    .map_err(failure)?
 }
 
 #[derive(Deserialize)]
@@ -271,7 +239,7 @@ pub(crate) struct ReplaceKeyInput {
     code: Option<Password>,
 }
 
-/// 验证本次敏感操作后替换登记密钥，已签发证书仍按原授权生效
+/// 重新认证后替换登记密钥并撤销旧证书，持久化成功才断开该设备的旧会话。
 pub(crate) async fn replace(
     AppState(state): AppState<Arc<State>>,
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
@@ -313,28 +281,38 @@ pub(crate) async fn replace(
         .await
         .map_err(failure)??;
     }
-    // 即使验证后的 HTTP 请求被取消，也要让已轮换凭据的全部兼容会话退出。
+    // 即使管理请求被取消，也必须完成已提交密钥对应的会话撤销。
     tokio::spawn(async move {
-        let _guard = state.mapping_gate.write().await;
+        let guard = state.mapping_gate.write().await;
         role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
         let owner = auth(&state, &headers, Permission::Configure).await?;
         let current = session_account(&state, &headers).await?;
         verify_actor_revision(&actor.username, actor.revision, &current)?;
-        let client_type = state
-            .db
-            .client_type(&device.to_string())
-            .await
-            .map_err(failure)?;
         match state
             .db
-            .update_client_key(&cipher, &owner.username, &actor.username, device, &key)
+            .update_client_key(
+                &cipher,
+                &state.issuer,
+                &owner.username,
+                &actor.username,
+                device,
+                &key,
+            )
             .await
             .map_err(failure)?
         {
             ClientKeyUpdate::Updated => {
-                if client_type != Some(ClientType::Native) {
-                    state.stop_device(&device.to_string()).await;
-                }
+                let drain = state.stop_device(&device.to_string()).await;
+                // 旧会话退出时也可能需要映射锁，等待期间允许其他客户端正常工作。
+                drop(guard);
+                tokio::time::timeout(Duration::from_secs(10), drain.wait())
+                    .await
+                    .map_err(|_| {
+                        ApiError(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "客户端密钥已更新，旧会话授权已撤销，但等待连接释放超时，请刷新查看",
+                        )
+                    })?;
                 Ok(Json(json!({"updated": true})))
             }
             ClientKeyUpdate::Missing => Err(ApiError(StatusCode::NOT_FOUND, "客户端不存在")),

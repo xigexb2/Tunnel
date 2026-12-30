@@ -23,6 +23,7 @@ const feedback = ref<HTMLElement>()
 watch(error, value => { if (value) feedback.value?.focus() }, { flush: 'post' })
 const policy = computed(() => view.value?.policy)
 const http = computed(() => policy.value?.provider === 'http01')
+const legacyDns = computed(() => !!policy.value && !http.value && !policy.value.credential_id)
 const maxRetries = computed(() => policy.value?.options?.max_retries ?? defaultMaxRetries)
 const dateTime = (timestamp: number | null) => formatDateTime(timestamp)
 const exhausted = computed(() => policy.value?.status === 'exhausted')
@@ -163,6 +164,10 @@ function save(input: RenewalWrite) {
   return mutate(async () => {
     const next = await saveRenewal(props.host, input, scope.signal)
     if (scope.signal.aborted) return
+    if (!next.policy || next.policy.provider !== input.provider
+      || (next.policy.credential_id ?? undefined) !== input.credential_id) {
+      throw new ApiError(409, '服务端返回的验证方式或 DNS 凭据与提交内容不一致，请重新打开核对')
+    }
     applyView(next)
     editing.value = undefined
     message.success('续签配置已保存')
@@ -171,7 +176,7 @@ function save(input: RenewalWrite) {
 
 function run() {
   const saved = policy.value
-  if (!view.value?.available || !saved?.enabled || cooldownEnd.value || saved.status === 'running' || saved.status === 'scheduled') return
+  if (!view.value?.available || !saved?.enabled || legacyDns.value || cooldownEnd.value || saved.status === 'running' || saved.status === 'scheduled') return
   return mutate(async () => {
     const next = await runRenewal(props.host, saved.revision, scope.signal)
     if (scope.signal.aborted) return
@@ -218,7 +223,10 @@ function remove() {
             <dt>附加域名</dt><dd>{{ policy.options.additional_domains.join('、') }}</dd>
           </div>
           <div><dt>验证方式</dt><dd>{{ http ? 'HTTP-01' : 'DNS-01' }}</dd></div>
-          <div v-if="policy.provider !== 'http01'"><dt>DNS 服务商</dt><dd>{{ dnsProviders[policy.provider]?.label ?? '未知服务商' }}</dd></div>
+          <div v-if="policy.provider !== 'http01'">
+            <dt>DNS 凭据</dt>
+            <dd>{{ policy.credential_id || '尚未关联' }}（{{ dnsProviders[policy.provider]?.label ?? '未知服务商' }}）</dd>
+          </div>
           <div><dt>续签时间</dt><dd>到期前 {{ policy.renew_before_days ?? 10 }} 天</dd></div>
           <div><dt>自动续签</dt><dd>{{ policy.enabled ? '已启用' : '已停用' }}</dd></div>
           <div><dt>失败后自动重试</dt><dd>{{ maxRetries ? '最多 ' + maxRetries + ' 次' : '不自动重试' }}</dd></div>
@@ -229,7 +237,8 @@ function remove() {
           <div><dt>下次尝试</dt><dd>{{ exhausted ? '等待手动重试' : dateTime(policy.next_attempt_at) }}</dd></div>
           <div><dt>联系邮箱</dt><dd>{{ policy.email }}</dd></div>
         </dl>
-        <p v-else class="compact-empty">尚未配置自动签发。{{ host.startsWith('*.') ? '通配域名需通过 DNS-01 验证。' : '可通过 DNS-01 或 HTTP-01 验证域名所有权。' }}</p>
+        <p v-else class="compact-empty">该域名没有独立续签任务。需要签发时，请新建自动签发类型的 SSL 证书。</p>
+        <a-alert v-if="legacyDns" type="warning" show-icon message="旧配置尚未关联 DNS 凭据。请在续签配置中选择凭据并保存。" />
         <a-alert v-if="policy?.last_error" type="warning" show-icon
           :description="exhausted ? '本轮签发已停止。排查原因后，可由管理员手动重试，开始新一轮签发。' : undefined"
           :message="http && ['provider', 'timeout'].includes(policy.last_error) ? '请检查域名解析和公网 80 端口的验证路径。'
@@ -239,11 +248,11 @@ function remove() {
         </span>
         <div class="renewal-actions">
           <a-button :loading="loading" :disabled="writing" @click="load()">刷新状态</a-button>
-          <a-button v-if="canManage" :type="policy ? 'default' : 'primary'" :disabled="writing || loading" @click="edit">
-            {{ policy ? '编辑续签配置' : '配置签发' }}
+          <a-button v-if="canManage && policy" :disabled="writing || loading" @click="edit">
+            编辑续签配置
           </a-button>
           <a-button v-if="canManage && view.available && policy?.enabled" type="primary"
-            :disabled="loading || writing || !!cooldownEnd || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
+            :disabled="loading || writing || legacyDns || !!cooldownEnd || policy.status === 'running' || policy.status === 'scheduled'" @click="run">
             {{ issueLabel }}
           </a-button>
           <a-button v-if="canManage && policy" danger type="text" :disabled="writing || loading" @click="remove">
@@ -266,7 +275,7 @@ function remove() {
   border: 1px solid var(--console-border);
   border-radius: 10px;
 }
-.renewal-details dd { margin-block-start: 4px; }
+.renewal-details dd { margin-block-start: 4px; overflow-wrap: anywhere; }
 .renewal-details :deep(.ant-tag) { margin-inline-end: 0; white-space: normal; }
 .extra-hosts { grid-column: 1 / -1; max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
 .renewal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

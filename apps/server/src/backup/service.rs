@@ -258,7 +258,7 @@ fn verified_body(body: Body, size: u64, expected: String) -> Body {
                         ensure!(extra?.is_empty(), "下载数据超过备份记录大小");
                     }
                     ensure!(
-                        format!("{:x}", digest.clone().finalize()) == expected,
+                        data_encoding::HEXLOWER.encode(&digest.clone().finalize()) == expected,
                         "下载备份摘要不匹配"
                     );
                 }

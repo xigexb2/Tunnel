@@ -85,7 +85,7 @@ impl QuicVisitor {
                         continue;
                     }
                     let source = incoming.remote_address();
-                    if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                    if !global_security_allows(&state, source, SecurityProtocol::Udp, local_port).await? {
                         tracing::debug!(source = %source, local_port, "全局安全组拒绝 QUIC 访问者入口连接");
                         incoming.refuse();
                         continue;

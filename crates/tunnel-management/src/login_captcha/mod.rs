@@ -139,7 +139,7 @@ async fn challenge(
     let slot = IMAGE_WORKERS.try_acquire().map_err(|_| busy())?;
     let (rendered, challenge) = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let digits = image::digits();
+        let digits = image::digits()?;
         let rendered = image::data_url(&digits)?;
         Ok::<_, ApiError>((
             rendered,

@@ -1,20 +1,24 @@
 //! QUIC 工作中继的连接复用和传输设置。
 
-use super::{ClientConnector, QuicStream, RelayTransportTuning};
+use super::{
+    ClientConnector, QuicStream, RelayClientTuning, RelayTransportTuning,
+    carriers::{Carriers, Lease, Peer},
+};
 use anyhow::{Context, Result, ensure};
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use quinn::{
     Connection, Endpoint, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::Mutex, time::timeout};
+use tokio::time::timeout;
 
 const QUIC_ALPN: &[u8] = b"xigexb-relay/quic-msgpack/1";
 const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
 pub(super) struct QuicDialer {
     config: quinn::ClientConfig,
-    peer: Mutex<Option<QuicPeer>>,
+    peers: Carriers<QuicPeer>,
 }
 
 struct QuicPeer {
@@ -22,17 +26,34 @@ struct QuicPeer {
     connection: Connection,
 }
 
+impl Peer for QuicPeer {
+    type Handle = Connection;
+
+    fn available(&self) -> bool {
+        self.connection.close_reason().is_none()
+    }
+
+    fn take(&mut self) -> Self::Handle {
+        self.connection.clone()
+    }
+}
+
 impl QuicDialer {
-    pub(super) fn new(tls: &ClientConnector, tuning: RelayTransportTuning) -> Result<Self> {
+    /// 仅初始化独立连接槽，各槽共用当前证书代次的传输参数
+    pub(super) fn new(
+        tls: &ClientConnector,
+        tuning: RelayClientTuning,
+        pool_size: u8,
+    ) -> Result<Self> {
         let mut crypto = (**tls.tls.config()).clone();
         crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
         let crypto =
             QuicClientConfig::with_initial(Arc::new(crypto), tunnel_pki::quic_initial_suite())?;
         let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-        config.transport_config(quic_transport(tuning, None));
+        config.transport_config(quic_transport(tuning.transport, None));
         Ok(Self {
             config,
-            peer: Mutex::new(None),
+            peers: Carriers::new(pool_size, tuning),
         })
     }
 
@@ -41,40 +62,48 @@ impl QuicDialer {
         tls: &ClientConnector,
         hostname: &str,
         port: u16,
-    ) -> Result<QuicStream> {
-        let connection = self.connection(tls, hostname, port).await?;
-        let (send, recv) = match connection.open_bi().await {
-            Ok(stream) => stream,
-            Err(error) => {
-                // 承载可能在检查存活后关闭。尚未提交票据时可在同一拨号预算内重连一次。
-                tracing::debug!(%error, "打开 QUIC 工作流前承载已结束，重新拨号");
-                self.connection(tls, hostname, port)
-                    .await?
-                    .open_bi()
-                    .await
-                    .context("打开重连后的 QUIC 工作流")?
-            }
-        };
-        Ok(QuicStream::new(send, recv))
-    }
-
-    async fn connection(
-        &self,
-        tls: &ClientConnector,
-        hostname: &str,
-        port: u16,
-    ) -> Result<Connection> {
-        let mut current = self.peer.lock().await;
-        if let Some(peer) = current
-            .as_ref()
-            .filter(|peer| peer.connection.close_reason().is_none())
-        {
-            return Ok(peer.connection.clone());
+    ) -> Result<impl crate::Io + use<>> {
+        let select = || self.peers.acquire(|| self.connect(tls, hostname, port));
+        let (connection, lease) = select().await?;
+        // 正常开流只需一次轮询，不创建候选队列和定时器。
+        if let Some(Ok((send, recv))) = connection.open_bi().now_or_never() {
+            return Ok(lease.track(QuicStream::new(send, recv)));
         }
-        let peer = self.connect(tls, hostname, port).await?;
-        let connection = peer.connection.clone();
-        *current = Some(peer);
-        Ok(connection)
+        // 多个承载都可能用完额度。每个承载只排队一次，谁先取得额度就用谁，
+        // 其他等待随本次请求释放。所有等待与扩容共用外层拨号期限。
+        let mut ids = vec![connection.stable_id()];
+        let mut waiting = FuturesUnordered::new();
+        waiting.push(wait_stream(connection, lease));
+        let mut retried = false;
+        loop {
+            let candidate = tokio::select! {
+                biased;
+                Some((id, lease, result)) = waiting.next() => match result {
+                    Ok((send, recv)) => return Ok(lease.track(QuicStream::new(send, recv))),
+                    Err(error) => {
+                        self.peers.discard(&lease);
+                        ids.retain(|&value| value != id);
+                        if !waiting.is_empty() {
+                            continue;
+                        }
+                        if retried {
+                            return Err(error).context("重新打开 QUIC 工作流");
+                        }
+                        retried = true;
+                        select().await?
+                    }
+                },
+                selected = async {
+                    self.peers.wait_to_reselect(ids.len()).await;
+                    select().await
+                } => selected?,
+            };
+            let id = candidate.0.stable_id();
+            if !ids.contains(&id) {
+                ids.push(id);
+                waiting.push(wait_stream(candidate.0, candidate.1));
+            }
+        }
     }
 
     async fn connect(&self, tls: &ClientConnector, hostname: &str, port: u16) -> Result<QuicPeer> {
@@ -99,6 +128,21 @@ impl QuicDialer {
         }
         Err(error.unwrap_or_else(|| anyhow::anyhow!("中继地址解析为空")))
     }
+}
+
+/// 在流控额度不足期间保留阻塞计时。未获选的等待通过租约自动注销。
+async fn wait_stream(
+    connection: Connection,
+    mut lease: Lease,
+) -> (
+    usize,
+    Lease,
+    Result<(quinn::SendStream, quinn::RecvStream), quinn::ConnectionError>,
+) {
+    lease.write(&std::task::Poll::Pending);
+    let result = connection.open_bi().await;
+    lease.write(&std::task::Poll::Ready(Ok(0)));
+    (connection.stable_id(), lease, result)
 }
 
 pub fn quic_server_config(tls: &rustls::ServerConfig) -> Result<quinn::ServerConfig> {

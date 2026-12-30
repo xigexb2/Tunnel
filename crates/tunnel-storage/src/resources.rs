@@ -8,9 +8,9 @@ pub use ports::{
     PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
 };
 pub use security::{
-    AccessAction, AccessPolicy, AccessPolicySet, BindingChange, GlobalSecurityPolicy,
-    SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact, SecurityGroupInput,
-    SecurityProtocol, SecurityRule,
+    AccessAction, AccessDecision, AccessPolicy, AccessPolicySet, BindingChange,
+    GlobalSecurityPolicy, SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact,
+    SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 
 pub(super) const RESOURCE_SCHEMA: &str = r#"
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS ingress_port_policy (
 CREATE TABLE IF NOT EXISTS ingress_security_groups (
     owner VARCHAR(40), id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL,
     description VARCHAR(360) NOT NULL, enabled BIGINT NOT NULL, global_enabled BIGINT NOT NULL DEFAULT 0,
-    global_order BIGINT NOT NULL DEFAULT 0, global_forced BIGINT NOT NULL DEFAULT 0,
+    global_order BIGINT NOT NULL DEFAULT 10, global_forced BIGINT NOT NULL DEFAULT 0,
     default_action VARCHAR(5) NOT NULL,
     rules TEXT NOT NULL, PRIMARY KEY(id)
 );

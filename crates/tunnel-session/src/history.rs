@@ -96,15 +96,27 @@ impl History {
         action: &'static str,
         reason: &'static str,
     ) {
+        self.operation_with_source(owner, subject, action, reason, None);
+    }
+
+    /// 记录管理写请求，来源地址由管理入口的来源识别中间件提供。
+    pub fn operation_with_source(
+        &self,
+        owner: &str,
+        subject: &str,
+        action: &str,
+        reason: &str,
+        source: Option<IpAddr>,
+    ) {
         self.push(AuditRow {
             happened_at: now_ms(),
             id: Uuid::new_v4().to_string(),
             category: "operation".into(),
             owner: owner.into(),
             subject: subject.chars().take(96).collect(),
-            source_addr: String::new(),
-            action: action.into(),
-            reason: reason.into(),
+            source_addr: source.map_or_else(String::new, |ip| ip.to_string()),
+            action: action.chars().take(64).collect(),
+            reason: reason.chars().take(48).collect(),
             generation: String::new(),
             protocol_version: String::new(),
         });
@@ -178,6 +190,7 @@ impl Drop for ConnectionAudit<'_> {
     fn drop(&mut self) {
         if let Some(mut close) = self.close.take() {
             close.happened_at = now_ms();
+            crate::metrics::communication::disconnected_for(&close.reason);
             self.history.push(close);
         }
     }

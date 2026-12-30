@@ -69,7 +69,7 @@ async fn list(
 ) -> Api {
     admin(&state, &headers, false).await?;
     let page = search.page.unwrap_or(1);
-    let size = search.page_size.unwrap_or(10);
+    let size = crate::list_page_size(search.page_size);
     let keyword = search.keyword.as_deref().unwrap_or_default().trim();
     if page == 0 || !(1..=100).contains(&size) || keyword.len() > 256 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "封禁规则分页条件无效"));

@@ -56,7 +56,8 @@ pub(super) fn register(document: &mut Value) {
     paths["/password"]["post"]["description"] =
         json!("需要登录会话。首次登录待改密的账号也可调用。");
     paths["/accounts/{username}"] = json!({
-        "patch":Access::AdminWrite.operation("setAccountAccess", "按版本启停普通用户或重置其密码", &[username], Some(update_account), reference("Account"))
+        "patch":Access::AdminWrite.operation("setAccountAccess", "按版本启停普通用户或重置其密码", &[username.clone()], Some(update_account), reference("Account")),
+        "delete":Access::AdminWrite.operation("deleteAccount", "删除没有业务资源的账号", &[username], Some(verification(object(&[], json!({})), "password")), reference("Ok"))
     });
     let mut deletion = Access::Write.operation(
         "deleteClient",
@@ -72,20 +73,24 @@ pub(super) fn register(document: &mut Value) {
     let updated = object(&["updated"], json!({"updated":{"const":true}}));
     let mut rename = Access::Write.operation(
         "renameClient",
-        "修改客户端名称",
+        "修改客户端名称、备注或全局安全组应用范围",
         std::slice::from_ref(&device),
         Some(object(
-            &["label"],
+            &[],
             json!({"label":{
                 "type":"string","minLength":1,"maxLength":120,
                 "description":"去除首尾空白后最多 120 个 UTF-8 字节"
-            },"note":{"type":"string","maxLength":360,"description":"客户端备注，最多 360 个 UTF-8 字节"},"apply_global_security_group":{"type":"boolean","description":"是否应用普通全局安全组，默认开启"}}),
+            },"note":{"type":"string","maxLength":360,"description":"客户端备注，最多 360 个 UTF-8 字节"},"apply_global_security_group":{"type":"boolean","description":"是否应用普通全局安全组，省略时保留原值"}}),
         )),
         updated.clone(),
     );
+    let fields = &mut rename["requestBody"]["content"]["application/json"]["schema"];
+    fields["minProperties"] = json!(1);
+    fields["additionalProperties"] = json!(false);
     rename["security"] = json!([{"sessionCookie":[]}]);
-    rename["description"] =
-        json!("需要管理会话和 clients.configure 权限，仅修改当前账号所属客户端的显示名称。");
+    rename["description"] = json!(
+        "需要管理会话和 clients.configure 权限，仅修改当前账号所属客户端。至少指定一个字段，省略的字段保留原值，空备注表示清除。"
+    );
     paths["/clients/{id}"] = json!({"delete":deletion,"patch":rename});
     let mut reveal = Access::SessionWrite.operation(
         "revealClientKey",
@@ -115,7 +120,7 @@ pub(super) fn register(document: &mut Value) {
         updated,
     );
     replace["description"] = json!(
-        "需要管理会话和 clients.key 权限，以及本次操作的当前密码或动态码。仅修改当前账号所属客户端的登记密钥。旧密钥停止用于登记，已签发证书和现有连接继续有效。"
+        "需要管理会话和 clients.key 权限，以及本次操作的当前密码或动态码。仅修改当前账号所属客户端的登记密钥。更换后撤销旧密钥和设备身份，关闭该客户端的既有会话。请用新密钥重新领证或下载新的部署材料。"
     );
     replace["responses"]["409"] = json!({
         "description":"密钥与当前值相同、已被其他客户端使用或该客户端的密钥不可替换",
@@ -340,12 +345,7 @@ fn mqtt_paths(paths: &mut Value, id: &Value) {
             false,
             json!({"type":"integer","minimum":1,"default":1}),
         ),
-        parameter(
-            "page_size",
-            "query",
-            false,
-            json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
-        ),
+        super::page_size_parameter(),
     ];
     paths["/mqtt-relays"] = json!({
         "get":Access::Read.operation("listMqttRelays", "分页查询可见的 MQTT 中继", &params, None, reference("MqttRelayPage")),

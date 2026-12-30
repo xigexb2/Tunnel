@@ -20,16 +20,16 @@
 
 use modsecurity_types::DebugSink;
 
-#[cfg(any(not(feature = "libxml2"), windows))]
+#[cfg(not(feature = "libxml2"))]
 mod disabled;
-#[cfg(all(feature = "libxml2", not(windows)))]
+#[cfg(feature = "libxml2")]
 mod encoding;
-#[cfg(all(feature = "libxml2", not(windows)))]
+#[cfg(feature = "libxml2")]
 mod processor;
 
-#[cfg(any(not(feature = "libxml2"), windows))]
+#[cfg(not(feature = "libxml2"))]
 pub use self::disabled::Xml;
-#[cfg(all(feature = "libxml2", not(windows)))]
+#[cfg(feature = "libxml2")]
 pub use self::processor::Xml;
 
 /// Initialises libxml2, once per process (see

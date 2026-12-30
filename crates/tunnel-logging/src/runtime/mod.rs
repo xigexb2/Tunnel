@@ -57,7 +57,7 @@ pub struct Settings {
     pub sample_every: u32,
     /// 按加入缓冲区计算的日志保留小时数
     pub retention_hours: u32,
-    /// 是否采集 API 的响应状态码
+    /// 是否采集管理接口的路由模板与响应统计
     pub include_api_access: bool,
 }
 
@@ -68,7 +68,7 @@ impl Default for Settings {
             sample_initial: 100,
             sample_every: 1,
             retention_hours: 720,
-            include_api_access: false,
+            include_api_access: true,
         }
     }
 }
@@ -163,7 +163,6 @@ struct Stats {
 }
 
 /// 进程内有界运行日志，采集与查询共享同一个缓冲区
-#[derive(Default)]
 pub struct RuntimeLogs {
     state: Mutex<LogBuffer>,
     include_api_access: AtomicBool,
@@ -176,6 +175,16 @@ struct LogBuffer {
     sampling_count: u64,
     written: u64,
     dropped: u64,
+}
+
+impl Default for RuntimeLogs {
+    fn default() -> Self {
+        let buffer = LogBuffer::default();
+        Self {
+            include_api_access: AtomicBool::new(buffer.settings.include_api_access),
+            state: Mutex::new(buffer),
+        }
+    }
 }
 
 impl RuntimeLogs {
@@ -238,8 +247,19 @@ impl RuntimeLogs {
         before - buffer.items.len()
     }
 
-    /// 访问日志只使用状态码，不收集请求地址、参数、用户或请求内容。
-    pub fn record_api(&self, status: u16) {
+    /// 仅接受路由模板，不记录实际路径、查询参数、请求头和正文。
+    pub fn record_api(&self, method: &str, route: &str, status: u16, micros: u64) {
+        match status {
+            500..=599 => {
+                tracing::error!(target: "tunnel_console::api", method, route, status, micros, "管理请求异常")
+            }
+            400..=499 => {
+                tracing::warn!(target: "tunnel_console::api", method, route, status, micros, "管理请求未通过")
+            }
+            _ => {
+                tracing::info!(target: "tunnel_console::api", method, route, status, micros, "管理请求完成")
+            }
+        }
         if !self.include_api_access.load(Ordering::Relaxed) {
             return;
         }
@@ -253,7 +273,7 @@ impl RuntimeLogs {
             _ => Level::Info,
         };
         buffer.record(level, "admin.api", || {
-            format!("管理请求完成（HTTP {status}）")
+            format!("{method} {route} · HTTP {status} · {micros} μs")
         });
     }
 }

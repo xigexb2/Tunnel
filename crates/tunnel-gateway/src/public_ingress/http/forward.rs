@@ -7,8 +7,8 @@ use super::{
     headers, rules,
     upstream::Upstream,
     waf::{
-        Context as WafContext, content_length_exceeds, inspect_response, is_streaming_response,
-        response_headers as waf_response_headers, start as start_waf,
+        Audit, Context as WafContext, content_length_exceeds, inspect_response,
+        is_streaming_response, response_headers as waf_response_headers, start as start_waf,
     },
     websocket::Switched,
 };
@@ -27,7 +27,7 @@ use std::{net::SocketAddr, sync::Arc};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tunnel_storage::PublicRouteConfig;
-use tunnel_waf::{Decision, Engine};
+use tunnel_waf::Engine;
 
 fn limit(config: &PublicRouteConfig) -> Option<u64> {
     config
@@ -90,6 +90,7 @@ where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<ProxyError>,
 {
+    let audit = Audit::new(Some(&work), config, client_addr);
     if waf.is_some() {
         let (parts, body) = request.into_parts();
         let route_limit = limit(config).map(|value| usize::try_from(value).unwrap_or(usize::MAX));
@@ -106,13 +107,16 @@ where
             .map(|engine| engine.limits().timeout())
             .unwrap_or_default();
         if content_length_exceeds(&parts.headers, max_body_bytes) {
-            tracing::debug!(max_body_bytes, "WAF 请求 Content-Length 超过预算");
+            audit.event("request", "请求体超限，拒绝", "");
             return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let body_deadline = deadline.min(Instant::now() + waf_timeout);
         let collected =
             match timeout_at(body_deadline, Limited::new(body, max_body_bytes).collect()).await {
-                Err(_) => return Ok(error_response(StatusCode::GATEWAY_TIMEOUT)),
+                Err(_) => {
+                    audit.event("request", "请求体超时，拒绝", "");
+                    return Ok(error_response(StatusCode::GATEWAY_TIMEOUT));
+                }
                 Ok(Ok(collected)) => collected.to_bytes(),
                 Ok(Err(error)) => {
                     let status = if error
@@ -123,7 +127,7 @@ where
                     } else {
                         StatusCode::BAD_REQUEST
                     };
-                    tracing::debug!(%error, %status, "WAF 请求体读取失败");
+                    audit.event("request", "请求体读取失败，拒绝", "");
                     return Ok(error_response(status));
                 }
             };
@@ -135,8 +139,8 @@ where
             client_protocol,
         ) {
             Ok(context) => context,
-            Err(error) => {
-                tracing::debug!(%error, "WAF 请求头含有无法安全转换的字节");
+            Err(_) => {
+                audit.event("request", "请求头无效，拒绝", "");
                 return Ok(error_response(StatusCode::BAD_REQUEST));
             }
         };
@@ -151,6 +155,7 @@ where
             frontend_upgrade,
             switched,
             deadline,
+            audit,
             Some(waf_context),
             waf,
         )
@@ -164,6 +169,7 @@ where
         frontend_upgrade,
         switched,
         deadline,
+        audit,
         None,
         waf,
     )
@@ -178,6 +184,7 @@ async fn forward_inner<B>(
     frontend_upgrade: Option<(OnUpgrade, String)>,
     switched: Option<&Mutex<Option<Switched>>>,
     deadline: Instant,
+    audit: Audit<'_>,
     waf_context: Option<WafContext>,
     waf: Option<Arc<Engine>>,
 ) -> Result<ProxyResponse>
@@ -192,32 +199,30 @@ where
         (Some(engine), Some(context)) => {
             match tokio::task::block_in_place(|| start_waf(engine, context)) {
                 Ok(session) => Some(session),
-                Err(error) => {
-                    tracing::error!(%error, path = %request.uri().path(), "WAF 请求事务创建失败");
+                Err(_) => {
+                    audit.event("request", "创建检查事务失败，拒绝", "");
+                    tracing::error!("WAF 请求事务创建失败");
                     return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
                 }
             }
         }
-        _ => None,
+        _ => {
+            audit.event("request", "未启用", "");
+            None
+        }
     };
     if let Some(session) = waf_session.as_mut() {
         let decision = match tokio::task::block_in_place(|| session.request_decision()) {
             Ok(decision) => decision,
-            Err(error) => {
-                tracing::error!(%error, path = %request.uri().path(), "WAF 请求检查超过预算");
+            Err(_) => {
+                audit.event("request", "检查超时，拒绝", "");
+                tracing::error!("WAF 请求检查超过预算");
                 return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
             }
         };
-        match decision {
-            Decision::Block(findings) => {
-                tokio::task::block_in_place(|| session.abort());
-                tracing::warn!(path = %request.uri().path(), findings = ?findings, "WAF 已阻断公网请求");
-                return Ok(error_response(StatusCode::FORBIDDEN));
-            }
-            Decision::Detect(findings) => {
-                tracing::info!(path = %request.uri().path(), findings = ?findings, "WAF 检测到公网请求风险");
-            }
-            Decision::Allow => {}
+        if audit.blocked(session, &decision, false) {
+            tokio::task::block_in_place(|| session.abort());
+            return Ok(error_response(StatusCode::FORBIDDEN));
         }
     }
     rules::request(&mut request, config, work.origin())?;
@@ -289,7 +294,7 @@ where
             .map(|engine| engine.limits().max_body_bytes)
             .unwrap_or(64 * 1024 * 1024);
         if content_length_exceeds(response.headers(), max_body_bytes) {
-            tracing::debug!(max_body_bytes, "WAF 上游响应 Content-Length 超过预算");
+            audit.event("response", "响应体超限，拒绝", "");
             return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let total = waf
@@ -299,7 +304,7 @@ where
         match collect_response_body(&mut session, &mut revoked, read, total, max_body_bytes).await {
             Ok(body) => Some(body),
             Err(error) => {
-                tracing::debug!(%error, "WAF 响应体读取失败或超过预算");
+                audit.event("response", "响应读取失败或超限，拒绝", "");
                 return Ok(error_response(response_body_error_status(&error)));
             }
         }
@@ -318,8 +323,8 @@ where
         }
         let response_headers = match waf_response_headers(response.headers()) {
             Ok(headers) => headers,
-            Err(error) => {
-                tracing::warn!(%error, "WAF 上游响应头含有无法安全转换的字节");
+            Err(_) => {
+                audit.event("response", "响应头无效，拒绝", "");
                 return Ok(error_response(StatusCode::BAD_GATEWAY));
             }
         };
@@ -334,20 +339,14 @@ where
             )
         }) {
             Ok(decision) => decision,
-            Err(error) => {
-                tracing::error!(%error, "WAF 响应检查失败");
+            Err(_) => {
+                audit.event("response", "检查异常，拒绝", "");
+                tracing::error!("WAF 响应检查失败");
                 return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
             }
         };
-        match decision {
-            Decision::Block(findings) => {
-                tracing::warn!(findings = ?findings, "WAF 已阻断公网响应");
-                return Ok(error_response(StatusCode::FORBIDDEN));
-            }
-            Decision::Detect(findings) => {
-                tracing::info!(findings = ?findings, "WAF 检测到公网响应风险");
-            }
-            Decision::Allow => {}
+        if audit.blocked(session, &decision, true) {
+            return Ok(error_response(StatusCode::FORBIDDEN));
         }
     }
     if let Some(frontend) = pending_upgrade {

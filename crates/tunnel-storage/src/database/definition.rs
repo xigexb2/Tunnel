@@ -79,4 +79,5 @@ pub(super) const INDEXES: &[&str] = &[
     indexes::HISTORY,
     indexes::DEVICE_ROTATION,
     indexes::ACTIVITY,
+    indexes::SECURITY,
 ];

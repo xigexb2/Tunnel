@@ -1,6 +1,9 @@
 //! 领取到期任务，在租约及配置版本仍有效时发布续签结果。
 
-use super::{AcmeOptions, DUE, DomainAcmeJob, DomainAcmeOutcome, DomainAcmeScope, POLICY_COLUMNS};
+use super::{
+    AcmeOptions, DUE, DomainAcmeJob, DomainAcmeOutcome, DomainAcmeScope, POLICY_COLUMNS,
+    UNBOUND_GROUP,
+};
 use crate::{
     Database,
     repository::{native_read, native_transaction},
@@ -17,7 +20,7 @@ impl Database {
         ensure!((1..=3_600).contains(&lease_secs), "续签任务租期无效");
         let due = format!(
             "SELECT host,owner,revision,failure_count,issue_options
-             FROM public_domain_acme_policies WHERE {DUE}
+             FROM public_domain_acme_policies WHERE {DUE} AND {UNBOUND_GROUP}
              ORDER BY next_attempt_at,host LIMIT 16"
         );
         let select = self.adapt_sql(&due);
@@ -54,13 +57,16 @@ impl Database {
             && failure_count
                 > i64::from(serde_json::from_str::<AcmeOptions>(&issue_options)?.max_retries);
         let mut tx = self.begin_native_write().await?;
-        if !self.lock_acme_domain(&mut tx, &host, &owner).await? {
+        if !self.lock_acme_owner(&mut tx, &owner).await?
+            || !self.lock_acme_domain(&mut tx, &host, &owner).await?
+        {
             tx.commit().await?;
             return Ok(None);
         }
         // 读取候选后可能发生手动重试、配置变更或同名重建，只有同一版本和失败次数可更新。
         let condition = format!(
-            "WHERE host=? AND owner=? AND revision=? AND failure_count=? AND issue_options=? AND {DUE}"
+            "WHERE host=? AND owner=? AND revision=? AND failure_count=? AND issue_options=?
+             AND {DUE} AND {UNBOUND_GROUP}"
         );
         if exhausted {
             let pause = format!(
@@ -89,7 +95,7 @@ impl Database {
         );
         let update = self.adapt_sql(&update);
         let job = format!(
-            "SELECT host,owner,claim_id,sealed_credentials,{POLICY_COLUMNS}
+            "SELECT host,owner,claim_id,{POLICY_COLUMNS}
              FROM public_domain_acme_policies WHERE host=? AND owner=? AND claim_id=?"
         );
         let select = self.adapt_sql(&job);

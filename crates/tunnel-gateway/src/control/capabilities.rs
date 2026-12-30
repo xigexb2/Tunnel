@@ -43,3 +43,24 @@ pub(crate) struct ControlCapabilities {
     /// 对端已声明能够解码 PROXY Protocol v1 工作命令。
     pub(crate) proxy_protocol_v1: bool,
 }
+
+impl ControlCapabilities {
+    /// 只接受当前网关和客户端均可兑现的设备功能要求。
+    pub(super) fn validate_profile(&self, state: &tunnel_session::State) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering;
+        use tunnel_protocol::device_profile::FeatureGate;
+        let Some(profile) = &self.profile else {
+            return Ok(());
+        };
+        for (gate, expected) in &profile.feature_gates {
+            let enabled = match gate {
+                FeatureGate::ConfigSnapshot => self.config_snapshot,
+                FeatureGate::P2p => self.p2p && state.p2p_enabled.load(Ordering::Relaxed),
+                FeatureGate::ProxyProtocol => self.proxy_protocol,
+                FeatureGate::UdpSession => self.udp_session,
+            };
+            anyhow::ensure!(enabled == *expected, "网关无法协商设备功能 {gate:?}");
+        }
+        Ok(())
+    }
+}

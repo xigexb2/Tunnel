@@ -1,5 +1,6 @@
 //! 进程内运行统计汇总，不读取持久化报表
 
+pub mod communication;
 mod relay;
 mod work;
 

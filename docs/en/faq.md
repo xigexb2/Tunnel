@@ -10,6 +10,15 @@ Port `9650/TCP` provides direct console and management API access over HTTP/1.1 
 
 For first enrollment, check the provisioned `root`, the device enrollment key, and the Web endpoint derived from `tunnel_server_endpoint`. The enrollment endpoint must reach the gateway's UDP listener directly, `9650/UDP` by default, and its hostname or IP must match the gateway certificate SAN. For a certificate ZIP deployment, check the three PEM files, certificate validity, and the trust configured by `web_ca` or the default Tunnel CA. For an existing identity, check the `9651/TCP` control endpoint and then the work relay address. Use `client --config client.yml verify` to check the local identity and configuration, and `client --config client.yml status` to query a running client. [Configuration reference](reference.md)
 
+## What if the server rejects first enrollment with the key and root.pem?
+
+Direct native clients automatically enroll again with the current `client_key` and `root.pem`. This works even after activation, certificate expiry, or loss of a pending request. Keep `data/` and the current registration key. The client handles identity replacement automatically.
+
+1. Run only one instance per client record. Stop the old instance before moving to another device. Instances sharing a key can replace each other's identities and cause repeated disconnects.
+2. In the console, verify the client type, check that the client and owner are enabled, and confirm the device has not been revoked. Check the running process or container for the current registration key, the gateway's public root certificate, and the correct HTTP/3 endpoint.
+3. If you changed Compose environment variables, run `docker compose up -d client` in the client directory to apply them. Verify both ends support automatic re-enrollment and check the client's online status in the console.
+4. If you suspect key exposure, [replace the registration key](features.md) immediately and distribute the new key only to the trusted device. For pre-issued certificates or MQTT, follow [Certificate rotation](operations.md#certificate-rotation).
+
 ## Why can't I reach a mapping when the client is online?
 
 Test the target from the provider host, then check that the mapping is enabled and assigned to the correct provider. For public mappings, check the gateway listener and firewall. For private mappings, check visitor authorization and local port conflicts. [Examples](examples.md)

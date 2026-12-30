@@ -190,7 +190,7 @@ onScopeDispose(() => {
       </a-space>
       <div class="security-code-saved"><Checkbox v-model:checked="savedCodes">我已妥善保存恢复码</Checkbox></div>
     </template>
-    <a-form v-else-if="enabled !== undefined" layout="vertical" @finish="submit">
+    <a-form v-else-if="enabled !== undefined" layout="vertical" :model="{ verification }" @finish="submit">
       <template v-if="setup">
         <p>在认证器中添加基于时间的一次性密码，输入下方设置密钥，再填写认证器生成的 6 位验证码。</p>
         <a-form-item label="设置密钥" html-for="two-factor-secret">

@@ -140,7 +140,7 @@ watch(() => props.readonly, () => { if (action.value) close() })
       <p class="remove-entry">确认从草稿中删除「{{ removal.name }} · {{ removal.point }}」？</p>
       <p>保存整份配置后，客户端才会停用该条目。</p>
     </template>
-    <a-form v-else class="extension-fields" layout="vertical" @finish="confirm">
+    <a-form v-else class="extension-fields" layout="vertical" :model="{ action }" @finish="confirm">
       <PluginFields v-if="isPlugin" ref="pluginFields" :source="modelValue.plugins[action.index]" :listeners="listeners"
         :disabled="disabled" :readonly="readonly" />
       <NetworkFields v-else ref="networkFields" :source="modelValue.virtual_networks[action.index]" :listeners="listeners"

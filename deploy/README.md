@@ -12,9 +12,9 @@
 
 连接活动日志保存在服务端数据库中，包含穿透连接时间线、来源 IP、安全组决策和双向字节统计。管理台在「穿透映射 → 活动日志」和「安全组 → 活动连接」提供查询，来源 IP 支持精确值和 CIDR。系统管理员可在「系统 → 系统设置 → 活动日志」配置保留天数，默认保留 30 天。该保留策略只清理活动记录，不会清理容器标准输出或 `logs/` 下的运行日志。字段、权限和清理行为见[连接活动日志](../docs/zh-cn/activity-logs.md)。
 
-## 从正式版 v0.0.1-v0.0.8 升级
+## 从正式版 v0.0.1-v0.0.9 升级
 
-正式 `v0.0.1`、`v0.0.2`、`v0.0.3`、`v0.0.4`、`v0.0.5`、`v0.0.6`、`v0.0.7` 和 `v0.0.8` 均支持直接替换镜像或程序后自动单向升级到当前版本。先备份并停旧服务端，保持同一数据库、数据卷、证书和身份材料。首次启动保留原参数，特别是 HTTPS 透传使用的 `--https-proxy`。跳过 `init-ca`，先升级服务端，验收后再逐台升级客户端。原公网 PQC 证书须更换为受信任的常规站点证书。升级后禁止降级，旧程序不得接入已升级的库或卷。后续版本继续沿用按数据库格式签名匹配迁移计划的机制，支持从受支持的历史格式直接升级到当前版本。[完整步骤和限制](../docs/zh-cn/setup.md#从正式版-v001-v008-升级) · [启动参数与端口转换](../docs/zh-cn/reference.md#动态监听与端口复用)
+正式 `v0.0.1`、`v0.0.2`、`v0.0.3`、`v0.0.4`、`v0.0.5`、`v0.0.6`、`v0.0.7`、`v0.0.8` 和 `v0.0.9` 均支持直接替换镜像或程序后自动单向升级到 v0.0.10。先备份并停旧服务端，保持同一数据库、数据卷、证书和身份材料。首次启动保留原参数，特别是 HTTPS 透传使用的 `--https-proxy`。跳过 `init-ca`，先升级服务端，验收后再逐台升级客户端。原公网 PQC 证书须更换为受信任的常规站点证书。升级后禁止降级，旧程序不得接入已升级的库或卷。后续版本继续沿用按数据库格式签名匹配迁移计划的机制，支持从受支持的历史格式直接升级到 v0.0.10。[完整步骤和限制](../docs/zh-cn/setup.md#从正式版-v001-v009-升级) · [启动参数与端口转换](../docs/zh-cn/reference.md#动态监听与端口复用)
 
 ## Docker Compose 启动
 
@@ -74,7 +74,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 在同一台 Linux 主机上运行 Tunnel 和 Nginx。配置管理台域名和站点证书，监听 `443/TCP`，需要 HTTP/3 时再启用 `443/UDP`。Tunnel 通过 `9650/TCP` 提供管理台和管理 API，Nginx 使用示例中的 `tunnel_admin` 上游以 HTTP 回源。上游 `Host` 使用站点域名。通过此 HTTPS 入口登录时，公网 TLS 由 Nginx 终止，会话仍按 Tunnel 的 TCP 管理入口处理。 [Nginx 配置](nginx-console.conf)
 
-Tunnel 以实际 TCP 对端作为管理请求来源，使用 TCP 管理会话策略。
+Tunnel 通过 Nginx 转发时直接采用 `X-Real-IP`，没有该头时读取 `X-Forwarded-For` 的第一段，两个来源头都不存在时回退到实际 TCP 对端。
 
 WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，同时保存到数据库运行状态并在重启时恢复。策略损坏或重新编译失败会阻止服务启动，不会静默关闭 WAF。不需要 Unix Socket、Named Pipe 或独立 worker。管理 API 的 `PUT /api/v1/waf/policy` 可提交完整 SecLang 规则、模式、预算和入口开关，两个入口开关默认关闭。`PUT /api/v1/waf/catalog` 可管理独立规则库并把规则关联到全局、客户端、单个穿透业务或管理 Web。客户端开关默认关闭，单个业务的 `waf_enabled` 省略时继承客户端开关。规则库写入只允许管理员。管理 WAF 只覆盖管理 TCP Web，设备初始领证 HTTP/3 不进入管理 WAF。HTTPS 透传、TCPMUX、WS/WSS、原生 TCP/UDP 不会进入 HTTP WAF。使用持久集合时，服务端会自动在数据目录下创建受控的 `waf/` 子目录，不需要单独部署 WAF 进程。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 
@@ -98,7 +98,7 @@ XTCP 在可达时使用对等 QUIC 直连，超时后从 `9653` 经网关转到�
 
 服务端内置纯 Rust ACME 签发器，与服务端运行在同一进程内，不需要额外安装或启动外部程序。原生部署默认关闭自动签发。设置 `TUNNEL_ACME_STAGING=true` 可将签发机构切换到隔离测试目录，生产环境保持默认值即可。服务端账号需要能够写入数据目录和系统临时目录，并能访问所选 ACME 机构。
 
-- **DNS-01** 会创建并清理 TXT 验证记录，支持有限次数指数退避和 DNS 传播等待。配置代理但未填写 DoH 解析器时，使用阿里云 DoH 与 Cloudflare DoH 作为备用解析器。通配域名使用 DNS-01 验证。
+- **DNS-01** 在「资源 → DNS 凭据」保存服务商密钥，签发时选择对应的凭据。服务端创建并清理 TXT 验证记录，支持有限次数指数退避和 DNS 传播等待。配置代理但未填写 DoH 解析器时，使用阿里云 DoH 与 Cloudflare DoH 作为备用解析器。通配域名使用 DNS-01 验证。
 - **HTTP-01** 要求明确的域名，签发和续签时公网 `80/TCP` 必须能访问 `/.well-known/acme-challenge/`。Tunnel 会尝试临时监听 `0.0.0.0:80`。如果该端口已被占用或服务账号无绑定权限，可复用已启用的 Tunnel 明文 HTTP 业务入口。前置反代须将验证路径转发到该入口并保留原始 `Host` 和完整路径。没有可用的入口时，请改用 DNS-01 或手动上传证书。
 
 若 Nginx 已接收该域名的公网 80 端口，可在其 `server` 块加入以下片段。示例假设 Nginx 能通过 `127.0.0.1:62500` 访问已启用的 Tunnel HTTP 业务入口。请替换为实际地址，避免将验证请求重定向或发往管理端口。
@@ -135,6 +135,8 @@ location ^~ /.well-known/acme-challenge/ {
 3. 执行 `docker compose up -d client`。运行 `docker compose exec -T client /app/xtc status`，并在管理台确认客户端在线。客户端会自动尝试服务端提供的 TLS、QUIC 和 KCP 工作中继。
 
 使用根证书直接领证时，客户端仅复制公开根证书到 `./cert/root.pem`，并在 Compose 的客户端 `environment` 中增加 `TUNNEL_CLIENT_ROOT: /app/cert/root.pem`。切勿分发根私钥或挂载服务端证书目录。自定义 YAML 时，增加 `./app.yml:/app/app.yml:ro` 并使用容器内的路径。 [客户端配置](../docs/zh-cn/reference.md#客户端配置) · [MQTT 部署](../docs/zh-cn/examples.md#通过-mqtt-broker-接入内网客户端) · [证书轮换](../docs/zh-cn/operations.md#证书轮换)
+
+保留 `TUNNEL_CLIENT_KEY` 和 `TUNNEL_CLIENT_ROOT`。设备证书过期或原身份失效时，直连客户端会自动重新领证。更换登记密钥后，更新 `.env` 并执行 `docker compose up -d client`，保留原 `./data` 挂载。用新公钥重新领证会让旧身份失效并断开旧会话，请先停止使用同一登记密钥的其他实例。
 
 ### 重新部署与验收
 
@@ -178,6 +180,8 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
+按[正式发布规范](../docs/zh-cn/release.md)选择程序包。Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供服务端和客户端。历史版本请以对应发行页的附件为准。
+
 首次部署在工作目录执行 `./server init-ca`，生成 `cert/root.pem` 和 `cert/root.key`。设置 `TUNNEL_HOST` 和 `TUNNEL_INIT_ADMIN_PASSWORD` 后启动服务端，程序自动签发 Tunnel CA 并写入数据库。 [自定义路径与参数](../docs/zh-cn/setup.md#首次启动服务端)
 
 在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
@@ -189,33 +193,28 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 从源码部署
 
-如需自行构建，客户端和服务端使用不同的 builder，客户端不会构建 WAF 的 libxml2。已部署的业务节点不作为默认编译环境。无法访问 Docker Hub 时，从公司私服拉取基础镜像。
+下文的 `--load` 命令用于本地单平台验证。正式发布时，所有构建都在预制容器中完成。客户端和服务端运行镜像均须覆盖 `linux/amd64` 和 `linux/arm64`，各自的 `latest` 与版本标签须指向同一多架构索引摘要。
 
-```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
-```
+运行镜像构建使用 `deploy/Dockerfile` 中固定摘要的管理台、客户端和服务端构建镜像。构建环境变更时，先按[构建说明](../docs/zh-cn/build.md)核验构建镜像、锁定新摘要并同步 Dockerfile。原生构建脚本的 `--local-images` 仅使用本地验证镜像，产物单独存放，不会更新正式锁文件。
 
-基础镜像版本变化时才需要重新准备。源码变化会复用工具链、Cargo registry、Git 依赖、target 和 pnpm store 缓存。
+Linux、Windows 和 macOS 服务端构建镜像都包含 libxml2 2.15.4。Windows 和 macOS 服务端静态链接各自目标架构的 XML 库。Windows 客户端和服务端构建镜像内置 SDK、MSVC CRT 及运行时 DLL。macOS 客户端构建镜像内置 [macOS SDK 27.3](../docs/zh-cn/build.md#macos-sdk-与目标架构)，服务端镜像从对应架构的客户端构建镜像继承 SDK。编译两端程序无需宿主机 SDK。所有构建镜像均支持匿名只读访问，上传需提供写入凭据。SDK 的使用与分发须符合实际授权。
 
-基础镜像准备完成后，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
+原生程序包和 Compose 包在断网容器中压缩和校验。详见[正式发布规范](../docs/zh-cn/release.md)。
+
+确认对应构建镜像可用后，在仓库根目录执行以下命令，生成与 Compose 模板同名的本地镜像。
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
   --tag xigexb/xigexb-tunnels:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
   --tag xigexb/xigexb-tunnelc:latest --load .
 ```
 
-构建容器时限制 BuildKit 并行度，完成验证后清理没有使用的中间缓存。服务端 builder 固定包含 libxml2 2.14.6，运行镜像保留兼容外部服务端二进制的动态库。客户端运行镜像使用 scratch，不包含 Rust、Node.js、pnpm 或 libxml2。
+构建容器时限制 BuildKit 并行度，完成验证后清理没有使用的中间缓存。服务端运行镜像保留兼容外部服务端二进制的动态库。客户端运行镜像使用 scratch，不包含 Rust、Node.js、pnpm 或 libxml2。
 
 使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
 
-如果在其他主机构建，可用 `docker image save` 和 `docker image load` 传输镜像，并确保目标架构匹配。准备可复用 builder 时先在指定构建环境完成构建和验证。需要原生程序时，编译后按原生命令启动。 [构建说明](../docs/zh-cn/build.md)
+使用 `docker image save` 和 `docker image load` 传输单平台镜像时，确保目标架构匹配。部署原生程序时，解压对应平台的归档并按原生命令启动。
 
-在本地或自有构建机使用同一提交构建管理台及两端程序，运行 `v1_wire` 线格式测试和端到端协议验收。按报告中的 SHA-256 追溯制品。 [协议验收命令](smoke/README.md)
+在预制容器中使用同一提交构建管理台及两端程序，运行 `v1_wire` 线格式测试和端到端协议验收。按报告中的 SHA-256 追溯制品。 [协议验收命令](smoke/README.md)

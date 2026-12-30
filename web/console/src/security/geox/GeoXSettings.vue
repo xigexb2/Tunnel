@@ -241,7 +241,7 @@ onScopeDispose(() => {
         <a-alert v-if="saveError && dirty" type="error" show-icon :message="saveError" />
         <div v-if="canManage" class="form-actions">
           <a-button :disabled="busy" @click="resetUrls">恢复全部默认地址</a-button>
-          <a-button type="primary" html-type="submit" :loading="saving" :disabled="busy || !dirty">保存设置</a-button>
+          <a-button type="primary" html-type="submit" :loading="saving" :disabled="busy || !dirty">保存</a-button>
         </div>
       </a-form>
     </template>

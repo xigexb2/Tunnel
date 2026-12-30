@@ -14,7 +14,8 @@ const groups = [
     ['ddns', '动态 DNS', 'globe'],
   ] },
   { title: '资源', icon: 'resources', items: [
-    ['mappings', '穿透映射', 'mapping'], ['public', '域名管理', 'globe'], ['certificates', '证书资源', 'certificate'], ['rotation', '证书轮换', 'certificate'],
+    ['mappings', '穿透映射', 'mapping'], ['public', '域名管理', 'globe'], ['dnsCredentials', 'DNS 凭据', 'lock'],
+    ['certificates', 'SSL证书', 'certificate'], ['rotation', '证书轮换', 'certificate'],
     ['ports', '端口资源', 'ports'], ['mqttRelays', '中继 MQTT', 'protocols'], ['targetPresets', '常用目标', 'mapping'], ['protocols', '协议目录', 'protocols'],
   ] },
   { title: '通知', icon: 'bell', items: [
@@ -25,7 +26,7 @@ const groups = [
   ] },
   { title: '系统', icon: 'system', items: [
     ['audit', '审计记录', 'audit'], ['configurationHistory', '配置记录', 'history'],
-    ['jobs', '任务调度', 'calendar'], ['accounts', '账号与权限', 'visitors'],
+    ['jobs', '任务调度', 'calendar'], ['accounts', '账号管理', 'visitors'], ['roles', '角色权限', 'visitors'],
     ['downloadProxies', '代理配置', 'mapping'], ['compatClients', '兼容客户端', 'devices'],
     ['systemSettings', '系统设置', 'appearance'],
   ] },

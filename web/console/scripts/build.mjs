@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'vite';
+import { paths } from '../src/console-paths.ts';
 
 async function addPublicFiles(directory, prefix, assets) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -27,6 +28,15 @@ for (const bundle of Array.isArray(result) ? result : [result]) {
   }
 }
 if (!assets.has('/index.html')) throw new Error('管理台构建缺少入口页面');
+// 导航清单与本次页面资源一起原子发布，服务端构建时取出，不作为静态文件公开。
+const routes = Object.values(paths);
+if (!routes.length || new Set(routes).size !== routes.length) throw new Error('管理台页面路径为空或重复');
+for (const path of routes) {
+  if (!/^\/console\/[a-z0-9-]+$/.test(path) || assets.has(path) || assets.has(path + '/')) {
+    throw new Error('无效或与静态资源冲突的管理台路径：' + path);
+  }
+}
+assets.set('consoleRoutes', Buffer.from(JSON.stringify(routes)));
 const encoded = Object.fromEntries([...assets].map(([name, bytes]) => [name, bytes.toString('base64')]));
 const output = 'dist-embed';
 await mkdir(output, { recursive: true });

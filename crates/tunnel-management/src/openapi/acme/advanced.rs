@@ -133,13 +133,17 @@ pub(super) fn policy_input(revision: Value, days: Value) -> Value {
             "provider":reference("DomainRenewalProvider"),
             "email":{"type":"string","format":"email","maxLength":254},
             "enabled":{"type":"boolean"},"revision":revision,"renew_before_days":days,
-            "credentials":{"anyOf":[reference("DomainRenewalCredentials"),{"type":"null"}],"writeOnly":true},
+            "credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]},
             "options":{"anyOf":[reference("AcmeOptions"),{"type":"null"}]},"eab":eab(),
             "custom_private_key_pem":{"type":["string","null"],"maxLength":16384,"writeOnly":true,"format":"password",
                 "description":"仅自定义来源可提供最多 16 KiB 的未加密 PEM 私钥。继续使用自定义来源时，省略或传 null 沿用原私钥。"}
         }),
     );
     schema["additionalProperties"] = json!(false);
+    schema["if"] = json!({"properties":{"provider":{"const":"http01"}}});
+    schema["then"] = json!({"properties":{"credential_id":{"type":"null"}}});
+    schema["else"] =
+        json!({"required":["credential_id"],"properties":{"credential_id":{"type":"string"}}});
     let mut constraints = vec![condition(
         &["http01"],
         json!({

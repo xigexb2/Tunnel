@@ -5,8 +5,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_ddns::{
-    DdnsMode, DdnsState, DdnsTask, DdnsTaskState, ObservedAddress, ProbeObservation,
-    UpdateDecision, decide_update,
+    DdnsState, DdnsTask, DdnsTaskState, ObservedAddress, ProbeObservation, UpdateDecision,
+    decide_update,
 };
 use uuid::Uuid;
 
@@ -163,7 +163,7 @@ impl crate::Database {
         Ok(decision)
     }
 
-    /// 保存客户端直接更新 DNS 的结果，并校验任务归属和地址族。
+    /// 拒绝客户端直接更新 DNS，DDNS 统一由服务端调度。
     pub async fn record_ddns_client_result(
         &self,
         owner: &str,
@@ -174,35 +174,8 @@ impl crate::Database {
         success: bool,
         now: i64,
     ) -> Result<()> {
-        let row = self
-            .ddns_task(owner, task_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("DDNS 任务不存在"))?;
-        ensure!(row.task.client_id == client_id, "DDNS 客户端归属不匹配");
-        ensure!(
-            row.task.mode != DdnsMode::ServerManaged,
-            "服务端托管任务禁止客户端写入"
-        );
-        ensure!(address.family == row.task.record_type, "DDNS 地址族不匹配");
-        let mut next = row.state;
-        next.last_observed = Some(address.clone());
-        if success {
-            next.state = DdnsState::Healthy;
-            next.last_confirmed = Some(address.clone());
-            next.pending_samples.clear();
-            next.server_record = Some(address.address);
-            next.last_written = Some(address.address);
-            next.last_provider_record_id = record_id;
-            next.last_success_at = Some(now);
-            next.next_attempt_at = None;
-            next.failure_code = None;
-        } else {
-            next.state = DdnsState::Backoff;
-            next.failure_code = Some("client_update_failed".into());
-            next.next_attempt_at = Some(now.saturating_add(30));
-        }
-        self.update_ddns_state(owner, task_id, &next, now).await?;
-        Ok(())
+        let _ = (owner, client_id, task_id, address, record_id, success, now);
+        anyhow::bail!("DDNS 仅支持服务端更新")
     }
 
     pub async fn save_ddns_task(

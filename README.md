@@ -39,13 +39,17 @@ Web 管理台组成。
 | `9654/UDP`     | KCP 工作中继，默认监听 `0.0.0.0:9654`。                          |
 
 设备控制、工作中继和访问者会话采用 ML-DSA-87 双向证书认证、TLS 1.3、`MLKEM1024` 密钥交换与 `TLS_AES_256_GCM_SHA384`
-套件。首次领证使用 PQC HTTP/3、设备登记密钥和 CSR
-持钥证明。 [配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
+套件。原生直连客户端使用登记密钥和公开的 `root.pem`，通过 PQC HTTP/3 提交带持钥证明的 CSR。设备证书过期或旧身份失效时，客户端自动重新领证。每个实例应独享一个登记密钥。
+[配置参考](docs/zh-cn/reference.md) · [证书轮换](docs/zh-cn/operations.md#证书轮换)
 
 ## 快速开始
 
-部署请先看[单向升级说明](docs/zh-cn/setup.md#从正式版-v001-v008-升级)。
+部署请先看[单向升级说明](docs/zh-cn/setup.md#从正式版-v001-v009-升级)。
 保留原数据库、数据卷、证书和设备身份，先替换服务端镜像或程序并正常启动，再逐台替换客户端。已安装实例跳过首次初始化。升级后禁止降级，旧程序不得回接已升级的库或卷。
+
+原生部署请按[发布清单](docs/zh-cn/release.md#发布清单)选择 Linux、Windows 或 macOS 对应架构的 `server` 和 `client`。后续正式版本均覆盖 `amd64` 和 `arm64`。历史版本请以对应发行页的附件为准。
+
+从源码编译 macOS 客户端或服务端时，使用内置 [macOS SDK 27.3](docs/zh-cn/build.md#macos-sdk-与目标架构) 的构建镜像，宿主机无需另装 SDK。镜像支持匿名拉取，SDK 的使用和分发须符合实际授权。
 
 服务端默认使用 SQLite，首次启动自动创建 `data/state.db`。也可选择 [PostgreSQL 或 MySQL](deploy/README.md#可选数据库)
 。请使用同一版本的服务端和客户端。

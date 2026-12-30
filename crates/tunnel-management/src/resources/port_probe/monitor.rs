@@ -56,8 +56,12 @@ impl PortPoolProbe {
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            if let Err(error) = self.sweep(state, native, endpoints).await {
-                tracing::warn!(%error, "端口池定时检测失败");
+            match self.sweep(state, native, endpoints).await {
+                Ok(0) => {}
+                Ok(count) => {
+                    tracing::info!(target: "tunnel_console::management", runtime_event = "console.step", count, "端口池定时检测已完成")
+                }
+                Err(error) => tracing::warn!(%error, "端口池定时检测失败"),
             }
         }
     }
@@ -67,7 +71,7 @@ impl PortPoolProbe {
         state: &State,
         native: &NativeIngress,
         endpoints: &PublicEndpoints,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<usize> {
         let _mapping = state.mapping_gate.read().await;
         let _probe = PROBE_GATE.lock().await;
         let mut entries = state.db.port_pool_entries().await?;
@@ -81,7 +85,7 @@ impl PortPoolProbe {
             .iter()
             .map(|entry| (entry.entry.port, Sample::record(entry, measured)))
             .collect();
-        Ok(())
+        Ok(checked.len())
     }
 
     pub(in crate::resources) async fn checks(

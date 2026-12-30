@@ -62,6 +62,11 @@ impl Identity {
         }
     }
 
+    /// 登记和移交连接时同步复验，避免控制任务尚未被唤醒时接纳旧身份。
+    pub(super) fn is_revoked(&self) -> bool {
+        matches!(self, Self::Device { guard, .. } if guard.is_revoked())
+    }
+
     pub(super) fn verify_scope(&self, auth: &Authenticator, time: i64, proof: &str) -> Result<()> {
         match self {
             Self::Device { token, .. } => {

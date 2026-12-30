@@ -1,4 +1,13 @@
-import { ApiError } from '../api'
+import { api, ApiError, type MappingConfigVersion, type MappingInput } from '../api'
+
+/** 映射编辑和安全组范围沿用同一版本校验及生效流程，路径自带前导斜杠。 */
+export function updateMapping(mapping: MappingInput, revision?: string, signal?: AbortSignal) {
+  if (mapping.enabled && revision !== undefined) {
+    return api<MappingConfigVersion>('/mapping-changes', 'POST', { expected_revision: revision, mapping }, signal)
+  }
+  const query = new URLSearchParams({ expected_revision: revision ?? '0' })
+  return api<MappingConfigVersion>('/mappings' + mapping.path + '?' + query, 'PUT', mapping, signal)
+}
 
 export function preserveMappingDraft(reason: unknown): never {
   if (reason instanceof ApiError && reason.status === 409) {

@@ -35,6 +35,7 @@ pub(crate) struct RelayConfig {
         hide = true
     )]
     pub(crate) legacy_relay_endpoints: Vec<String>,
+    /// 中继按需连接池上限（0–8）。0 禁用预热，2–8 允许 QUIC、Yamux 按负载增加承载。
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=i64::from(forward::MAX_RELAY_POOL_SIZE)))]
     pub(crate) relay_pool_size: u8,
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]

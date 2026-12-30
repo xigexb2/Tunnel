@@ -63,22 +63,16 @@ impl<'a> IdentityStore<'a> {
     /// 先处理候选文件，最后提交主身份。中断重启时两种文件各自独立识别。
     pub(super) fn upgrade(&self, replacement: Option<Vec<u8>>) -> Result<()> {
         if let Some(bytes) = replacement {
-            self.load_pending(None)?;
+            self.load_pending()?;
             self.commit(CURRENT, &bytes)?;
         }
         Ok(())
     }
 
-    fn load_pending(&self, enrollment: Option<&str>) -> Result<Option<Pending>> {
+    fn load_pending(&self) -> Result<Option<Pending>> {
         let Some(record) = self.checked_pending()? else {
             return Ok(None);
         };
-        if let Some(fingerprint) = enrollment {
-            ensure!(
-                record.value.enrollment_key_fingerprint.as_deref() == Some(fingerprint),
-                "本机已有其他身份申请，请使用原客户端 key 或独立身份目录"
-            );
-        }
         if let Some(bytes) = record.replacement {
             self.commit(PENDING, &bytes)?;
         }
@@ -97,7 +91,7 @@ impl<'a> IdentityStore<'a> {
     /// 只复用匹配旧证书与申请操作的候选密钥，避免重试变成另一份申请
     pub(super) fn pending(&self, old: &Identity, operation_id: Option<Uuid>) -> Result<Pending> {
         let previous = Some(pki::fingerprint(old.chain.as_bytes()));
-        if let Some(saved) = self.load_pending(None)?
+        if let Some(saved) = self.load_pending()?
             && old.key != saved.key
             && saved.previous == previous
             && saved.operation_id.is_none_or(|id| Some(id) == operation_id)
@@ -116,24 +110,50 @@ impl<'a> IdentityStore<'a> {
         Ok(pending)
     }
 
-    pub(super) fn pending_enrollment(
+    /// 读不到安全文件时保持拒绝，只有格式已知但内容损坏才允许使用独立候选重建。
+    pub(super) fn root_current(&self) -> Result<Option<document::Loaded<StoredIdentity>>> {
+        match self.load_current() {
+            Err(error) if error.is::<document::Damaged>() => Ok(None),
+            result => result,
+        }
+    }
+
+    /// 原证书、换证候选及其他登记凭据的待确认私钥均不能作为新申请使用。
+    pub(super) fn root_pending(
         &self,
         fingerprint: &str,
         previous_key: Option<&str>,
-    ) -> Result<Pending> {
-        if let Some(saved) = self.load_pending(Some(fingerprint))? {
-            return Ok(saved);
+    ) -> Result<Option<Pending>> {
+        let saved = match document::read::<Pending>(self.dir, PENDING) {
+            Err(error) if error.is::<document::Damaged>() => return Ok(None),
+            result => result?,
+        };
+        Ok(saved.map(|record| record.value).filter(|pending| {
+            pending.enrollment_key_fingerprint.as_deref() == Some(fingerprint)
+                && previous_key != Some(pending.key.as_str())
+                && document::verify_pending(pending).is_ok()
+        }))
+    }
+
+    /// 原申请失配时在独立目录重试，直到新证书通过本地校验才覆盖主身份和旧申请。
+    pub(super) fn needs_isolation(&self) -> Result<bool> {
+        Ok(self.dir.join(PENDING).try_exists()?)
+    }
+
+    /// 指纹由本机计算或已通过候选文档的定长字符集校验，归档路径不得指向链接
+    pub(super) fn enrollment_archive(&self, fingerprint: &str) -> Result<std::path::PathBuf> {
+        let path = self.dir.join(format!("enrollment-{fingerprint}"));
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => ensure!(metadata.is_dir(), "申请归档目录无效"),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        // 已落盘的私钥可直接证明持有原申请，只有新密钥才需要写入待确认文件。
-        self.enrollment_request(fingerprint, previous_key)
+        Ok(path)
     }
 
+    /// 先原子落盘新私钥，再提交领证请求，避免响应丢失导致重复替换身份。
     pub(super) fn new_pending_enrollment(&self, fingerprint: &str) -> Result<Pending> {
-        self.enrollment_request(fingerprint, None)
-    }
-
-    fn enrollment_request(&self, fingerprint: &str, previous_key: Option<&str>) -> Result<Pending> {
-        let (key, csr) = pki::make_csr(previous_key)?;
+        let (key, csr) = pki::make_csr(None)?;
         let pending = Pending {
             key,
             csr,
@@ -141,9 +161,7 @@ impl<'a> IdentityStore<'a> {
             operation_id: None,
             previous: None,
         };
-        if previous_key.is_none() {
-            self.write(PENDING, &pending)?;
-        }
+        self.write(PENDING, &pending)?;
         Ok(pending)
     }
 
@@ -165,9 +183,14 @@ impl<'a> IdentityStore<'a> {
         self.replace_current(identity)?;
         // 只有本次已提交的候选可以清理。其他申请由下一次轮换按原证书指纹重新判断。
         if consumed {
-            let _ = fs::remove_file(self.dir.join(PENDING));
+            self.clear_pending();
         }
         Ok(())
+    }
+
+    /// 仅在持有卷锁且当前身份已提交后清除本次完成的申请
+    pub(super) fn clear_pending(&self) {
+        let _ = fs::remove_file(self.dir.join(PENDING));
     }
 
     /// 原子更新当前身份文件，保留可能仍在等待确认的换证请求

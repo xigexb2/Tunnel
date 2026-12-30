@@ -126,7 +126,7 @@ pub(super) async fn run(
                 let (socket, legacy) = accepted?;
                 let Ok(peer) = socket.peer_addr() else { continue };
                 let local_port = socket.local_addr()?.port();
-                if !global_security_allows(&state, peer.ip(), SecurityProtocol::Tcp, local_port).await? {
+                if !global_security_allows(&state, peer, SecurityProtocol::Tcp, local_port).await? {
                     tracing::debug!(source = %peer, local_port, "全局安全组拒绝 FRP TCP 入口连接");
                     continue;
                 }

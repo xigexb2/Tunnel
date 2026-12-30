@@ -11,11 +11,12 @@ const props = defineProps<{
 }>()
 
 const forwardSourceAddress = computed({
-  get: () => version.value ?? undefined,
+  // 切换 UDP 时与提交逻辑一致，切回 TCP 仍可恢复原来的 v1 草稿。
+  get: () => props.kind === 'udp' && version.value === 'v1' ? undefined : version.value ?? undefined,
   set: selected => { version.value = selected ?? null },
 })
 const reconnect = computed(() => props.original?.enabled
-  && props.original.proxy_protocol !== forwardSourceAddress.value)
+  && (props.original.proxy_protocol ?? undefined) !== forwardSourceAddress.value)
 </script>
 
 <template>

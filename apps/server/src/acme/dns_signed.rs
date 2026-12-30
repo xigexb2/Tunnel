@@ -65,36 +65,57 @@ impl AliDnsProvider {
             .send()
             .await?;
         let status = response.status();
-        let body = response.text().await?;
-        ensure!(
-            status.is_success() && !body.contains("\"Code\""),
-            "AliDNS API 请求失败"
-        );
-        serde_json::from_str(&body).context("AliDNS 响应格式无效")
+        let body: Value = response.json().await.context("AliDNS 响应格式无效")?;
+        if !status.is_success() || body.get("Code").is_some() {
+            // 服务商错误正文可能带有签名串或密钥标识，仅输出固定分类。
+            let code = match body["Code"].as_str().unwrap_or_default() {
+                value if value.starts_with("Forbidden") || value.contains("Permission") => {
+                    "permission"
+                }
+                value if value.contains("AccessKey") || value.contains("Signature") => "credential",
+                value if value.starts_with("Throttling") => "rate_limit",
+                _ => "provider",
+            };
+            tracing::warn!(target: "tunnel_console::server",
+                runtime_event = "acme.step",
+                provider = "alidns",
+                stage = action,
+                code,
+                status = status.as_u16(),
+                "阿里云 DNS 接口执行失败"
+            );
+            anyhow::bail!("AliDNS API 请求失败");
+        }
+        Ok(body)
     }
 
     async fn zone(&self, name: &str) -> Result<(String, String)> {
         let labels = name.trim_end_matches('.').split('.').collect::<Vec<_>>();
         ensure!(labels.len() >= 3, "AliDNS 域名层级不足");
-        for start in 0..labels.len().saturating_sub(1) {
+        // 首个标签是挑战记录名。按最长后缀精确查询，避免只匹配账号下的第一个区域。
+        for start in 1..labels.len().saturating_sub(1) {
             let candidate = labels[start..].join(".");
             let mut values = BTreeMap::new();
-            values.insert("DomainName".into(), candidate.clone());
+            values.insert("KeyWord".into(), candidate.clone());
+            values.insert("SearchMode".into(), "EXACT".into());
             let listed = self.call("DescribeDomains", values).await?;
-            if listed["Domains"]["Domain"]
-                .as_array()
-                .and_then(|rows| rows.first())
-                .and_then(|row| row["DomainName"].as_str())
-                .is_some_and(|domain| domain.eq_ignore_ascii_case(&candidate))
-            {
+            if listed["Domains"]["Domain"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["DomainName"]
+                        .as_str()
+                        .is_some_and(|domain| domain.eq_ignore_ascii_case(&candidate))
+                })
+            }) {
                 let suffix = format!(".{candidate}");
                 let record = name
                     .trim_end_matches('.')
                     .strip_suffix(&suffix)
                     .unwrap_or("@");
+                tracing::info!(target: "tunnel_console::server", runtime_event = "acme.step", provider = "alidns", domain = %candidate, "已定位阿里云 DNS 验证区域");
                 return Ok((candidate, record.to_owned()));
             }
         }
+        tracing::warn!(target: "tunnel_console::server", runtime_event = "acme.step", provider = "alidns", domain = %name, "阿里云 DNS 未找到可管理的验证区域");
         Err(anyhow::anyhow!("AliDNS 区域不存在"))
     }
 }
@@ -115,7 +136,13 @@ impl DnsProvider for AliDnsProvider {
             let listed = self.call("DescribeDomainRecords", values).await?;
             if let Some(row) = listed["DomainRecords"]["Record"]
                 .as_array()
-                .and_then(|rows| rows.iter().find(|row| row["Value"].as_str() == Some(value)))
+                .and_then(|rows| {
+                    rows.iter().find(|row| {
+                        row["RR"].as_str() == Some(rr.as_str())
+                            && row["Type"].as_str() == Some("TXT")
+                            && row["Value"].as_str() == Some(value)
+                    })
+                })
             {
                 return Ok(TxtLease {
                     name: name.into(),
@@ -146,11 +173,13 @@ impl DnsProvider for AliDnsProvider {
             if !lease.owned {
                 return Ok(());
             }
-            if let Some(id) = &lease.record_id {
-                let mut values = BTreeMap::new();
-                values.insert("RecordId".into(), id.clone());
-                self.call("DeleteDomainRecord", values).await?;
-            }
+            let id = lease
+                .record_id
+                .as_ref()
+                .context("AliDNS 缺少验证记录编号")?;
+            let mut values = BTreeMap::new();
+            values.insert("RecordId".into(), id.clone());
+            self.call("DeleteDomainRecord", values).await?;
             Ok(())
         })
     }

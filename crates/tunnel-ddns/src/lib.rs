@@ -18,7 +18,7 @@ pub use address::{AddressFamily, ObservedAddress, normalize_address};
 pub use fallback::{ClientFallbackCoordinator, ExecutionOwner, FallbackState};
 pub use model::{
     DdnsMode, DdnsState, DdnsTask, DdnsTaskState, ProbeId, ProbeObservation, UpdateDecision,
-    compact_samples, decide_update,
+    compact_samples, decide_update, valid_credential_id,
 };
 pub use probe::{EchoResponse, ProbePlan, consensus, validate_probe_url};
 pub use provider::{

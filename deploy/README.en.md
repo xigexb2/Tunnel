@@ -12,9 +12,9 @@ The `logs/` directory holds operational logs. Mount `./logs:/app/logs` to retain
 
 Connection activity logs are stored in the server database. They include tunnel connection timelines, source IPs, security-group decisions, and byte counters in both directions. The console exposes them under **Tunnel Mappings → Activity Logs** and **Security Groups → Activity**. Source filters accept an exact IP or CIDR. System administrators can open **System → System Settings → Activity Logs** and set the retention period, which defaults to 30 days. This policy removes activity records only. It does not remove container stdout or runtime files under `logs/`. See [Connection activity logs](../docs/en/activity-logs.md) for fields, permissions, and cleanup behavior.
 
-## Upgrade from official v0.0.1-v0.0.8
+## Upgrade from official v0.0.1-v0.0.9
 
-Official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, and `v0.0.8` deployments support automatic one-way upgrade to the current version by replacing images or binaries. Back up and stop the old server first. Preserve the database, volumes, certificates, and identities. Keep launch arguments for the initial startup, especially `--https-proxy` for HTTPS passthrough. Skip `init-ca`. Upgrade and verify the server before replacing clients individually. Replace old public PQC certificates with trusted conventional site certificates. Downgrades are prohibited. Keep older programs away from upgraded databases and volumes. Future versions continue this migration-plan mechanism, matching the recorded database format signature and applying the registered path directly to the current format. [Steps and limits](../docs/en/setup.md#upgrade-from-official-v001-v008) · [Launch options and port conversion](../docs/en/reference.md#dynamic-listeners-and-port-sharing)
+Official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, `v0.0.8`, and `v0.0.9` deployments support automatic one-way upgrade to v0.0.10 by replacing images or binaries. Back up and stop the old server first. Preserve the database, volumes, certificates, and identities. Keep launch arguments for the initial startup, especially `--https-proxy` for HTTPS passthrough. Skip `init-ca`. Upgrade and verify the server before replacing clients individually. Replace old public PQC certificates with trusted conventional site certificates. Downgrades are prohibited. Keep older programs away from upgraded databases and volumes. Future versions continue this migration-plan mechanism, matching the recorded database format signature and applying the registered path directly to the current format. [Steps and limits](../docs/en/setup.md#upgrade-from-official-v001-v009) · [Launch options and port conversion](../docs/en/reference.md#dynamic-listeners-and-port-sharing)
 
 ## Start with Docker Compose
 
@@ -74,7 +74,7 @@ Control, work relay, and visitor sessions use separate v1 protocols and MessageP
 
 Run Nginx and Tunnel on the same Linux host. Configure the site hostname and certificate, and listen on `443/TCP`. Enable `443/UDP` if you use HTTP/3. Tunnel serves the console and management API on `9650/TCP`. Use the `tunnel_admin` upstream from the Nginx example to proxy HTTP. Use the site hostname as `Host`. Nginx terminates public TLS, while the session follows Tunnel's TCP management policy. [Nginx configuration](nginx-console.conf)
 
-Tunnel uses the actual TCP peer as the management request source and applies the TCP management session policy.
+When Nginx proxies the management endpoint, Tunnel uses `X-Real-IP` directly, then the first value in `X-Forwarded-For`, and falls back to the actual TCP peer when neither header is present.
 
 The WAF is embedded in the Tunnel server process. Policies are compiled and atomically replaced in server memory, persisted in the database runtime state, and restored on restart. Corrupt or un-compilable policies stop startup instead of silently disabling the WAF. Requests and responses are inspected in-process. Unix sockets, named pipes, and a separate worker are not required. `PUT /api/v1/waf/policy` accepts full SecLang rules, the mode, resource budgets, and entry switches, which are disabled by default. `PUT /api/v1/waf/catalog` manages the independent rule catalog and associates rules with the global server, a client, an individual public route, or the management Web. Client WAF is disabled by default, and a route without `waf_enabled` inherits its client switch. Rule catalog writes are restricted to administrators. Management WAF covers the management TCP Web only, and initial device enrollment over HTTP/3 is excluded. HTTPS passthrough, TCPMUX, WS/WSS, and native TCP/UDP do not enter the HTTP WAF. When persistent collections are used, the server creates a controlled `waf/` subdirectory under its data directory automatically, so no separate WAF process is needed. With bridge networking, publish `9650/TCP` to the host and proxy Nginx to the host address. With `network_mode: host`, Nginx can proxy to `127.0.0.1:9650`. [Server template](server/docker-compose.yml) · [Configuration reference](../docs/en/reference.md#server-configuration)
 
@@ -98,7 +98,7 @@ Public business HTTPS, WSS, and HTTP/3 accept conventional ECDSA P-256, P-384, o
 
 The server includes a pure-Rust ACME issuer that runs in the same process. No external ACME executable is installed or started. Native deployments leave automatic issuance disabled by default. Set `TUNNEL_ACME_STAGING=true` to use the isolated staging directory, and keep the default for production. The server account needs permission to write its data and temporary directories and to reach the selected ACME authority.
 
-- **DNS-01** creates and cleans TXT validation records with bounded exponential retry and propagation waits. When a proxy is configured without a DoH resolver, AliDNS DoH and Cloudflare DoH are used as fallbacks. Wildcard issuance uses DNS-01.
+- **DNS-01** Save provider secrets under **Resources → DNS credentials** and select the credential in issuance settings. The server creates and cleans TXT validation records with bounded exponential retry and propagation waits. When a proxy is configured without a DoH resolver, AliDNS DoH and Cloudflare DoH are used as fallbacks. Wildcard issuance uses DNS-01.
 - **HTTP-01** requires a specific domain and public access to `/.well-known/acme-challenge/` on `80/TCP` during issuance and renewal. Tunnel attempts a temporary listener on `0.0.0.0:80`. If port 80 is busy or the server account cannot bind it, an existing plain HTTP business listener can serve the challenge. A frontend proxy must preserve the original `Host` and complete request path. Use DNS-01 or a manually uploaded certificate if no suitable HTTP listener exists.
 
 If Nginx already serves port 80 for the domain, add the following location to its `server` block. This example assumes Nginx can reach an enabled Tunnel HTTP business listener at `127.0.0.1:62500`. Replace the address as needed. Keep the challenge path free of redirects and away from the management port.
@@ -135,6 +135,8 @@ Use `--acme-staging` or `TUNNEL_ACME_STAGING=true` in an isolated test deploymen
 3. Run `docker compose up -d client`. Run `docker compose exec -T client /app/xtc status` and confirm the client is online in the console. The client automatically tries the server's TLS, QUIC, and KCP work relay candidates.
 
 For direct enrollment, place only the public root certificate at `./cert/root.pem` and add `TUNNEL_CLIENT_ROOT: /app/cert/root.pem` under the client service's `environment`. Never distribute the root key or mount the server certificate directory on a client. To use custom YAML, add `./app.yml:/app/app.yml:ro` and use paths from inside the container. [Client settings](../docs/en/reference.md#client-configuration) · [MQTT deployment](../docs/en/examples.md#connect-an-internal-client-through-an-mqtt-broker) · [Certificate rotation](../docs/en/operations.md#certificate-rotation)
+
+Keep `TUNNEL_CLIENT_KEY` and `TUNNEL_CLIENT_ROOT` configured for direct enrollment. The client automatically enrolls again if its certificate expires or its identity becomes unusable. After replacing the registration key, update `.env` and run `docker compose up -d client` with the existing `./data` mount. Enrollment with a new public key retires the old identity and disconnects old sessions. Stop any other instance using that registration key first.
 
 ### Redeploy and verify
 
@@ -178,6 +180,8 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
+Choose an archive using the [release requirements](../docs/en/release.md). Linux, Windows, and macOS each require separate server and client archives for both `amd64` and `arm64`. For older versions, check the assets on the release page.
+
 On first installation, run `./server init-ca` in the working directory to generate `cert/root.pem` and `cert/root.key`. Set `TUNNEL_HOST` and `TUNNEL_INIT_ADMIN_PASSWORD`, then start the server. It issues the Tunnel CA and stores it in the database. [Custom paths and options](../docs/en/setup.md#start-the-server-for-the-first-time)
 
 Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
@@ -189,33 +193,28 @@ Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign
 
 ## Deploy from source
 
-Use separate client and server builders. The client does not compile the WAF libxml2 dependency. Deployment nodes are not default compilation hosts. When Docker Hub is unavailable, pull the builder images from the company registry.
+The `--load` commands below are for local, single-platform checks. All official builds run in prebuilt containers. Both runtime images must cover `linux/amd64` and `linux/arm64`. For each image, `latest` and the version tag must have the same multi-platform index digest.
 
-```sh
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23
-docker pull mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6
-```
+Runtime builds use the console, client, and server builder digests pinned in `deploy/Dockerfile`. When the build environment changes, follow the [build instructions](../docs/en/build.md) to verify the builder images, lock the new digests, and update the Dockerfile. The native build script's `--local-images` option uses local builders, keeps verification output separate, and leaves the official lockfile unchanged.
 
-Prepare the builder images again only when the builder environment changes. Source changes reuse the toolchain, Cargo registry, Git dependencies, target files, and pnpm store caches.
+Linux, Windows, and macOS server builders include libxml2 2.15.4. Windows and macOS servers statically link the XML library for their target architecture. Windows client and server builders include the SDK, MSVC CRT, and runtime DLLs. The macOS client builder includes [macOS SDK 27.3](../docs/en/build.md#macos-sdk-and-target-architectures). The matching server builder inherits it. Both applications compile without a host SDK. All builder images allow anonymous read-only access. Uploads require write credentials. SDK use and distribution are subject to the applicable license.
 
-After the builder images are available, run these commands from the repository root. They use the same image names as the Compose templates.
+An offline container compresses and verifies native and Compose archives. See the [release requirements](../docs/en/release.md).
+
+Once the required builder images are available, run these commands from the repository root. They use the same image names as the Compose templates.
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
-  --build-arg CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node24-pnpm12.23.0 \
-  --build-arg SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.100.1-alpine3.23-libxml2.2.14.6 \
   --tag xigexb/xigexb-tunnels:latest --load .
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
-  --build-arg CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.100.1-alpine3.23 \
   --tag xigexb/xigexb-tunnelc:latest --load .
 ```
 
-Limit BuildKit parallelism on shared builders and remove unused intermediate caches after validation. The server builder includes libxml2 2.14.6, and the server runtime keeps the shared library for externally built server binaries. The client runtime uses scratch and contains no Rust, Node.js, pnpm, or libxml2.
+Limit BuildKit parallelism on shared builders and remove unused intermediate caches after validation. The server runtime keeps the shared library for externally built server binaries. The client runtime uses scratch and contains no Rust, Node.js, pnpm, or libxml2.
 
 When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. A server package must provide the `server` binary and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, with WAF functionality embedded in the server process.
 
-If you build on another host, transfer matching architecture images with `docker image save` and `docker image load`. Prepare reusable builders in the approved build environment first. For native binaries, build from source and use the native startup commands. [Build instructions](../docs/en/build.md)
+When transferring single-platform images with `docker image save` and `docker image load`, ensure the target architecture matches. For native deployments, extract the archive for the target platform and follow the native startup instructions.
 
-Build the console and both binaries from the same commit on a local or self-hosted machine. Run the `v1_wire` format test and end-to-end protocol checks. Use the SHA-256 hashes in the report to identify the artifacts. [Protocol smoke commands](smoke/README.md)
+Use prebuilt containers to build the console and both binaries from the same commit. Run the `v1_wire` format test and end-to-end protocol checks. Use the SHA-256 hashes in the report to identify the artifacts. [Protocol smoke commands](smoke/README.md)

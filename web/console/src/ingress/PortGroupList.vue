@@ -28,18 +28,15 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
 </script>
 
 <template>
-  <section class="table-panel">
-    <div class="resource-toolbar">
-      <h2>端口组</h2>
-      <a-button v-if="canManage" type="primary" :disabled="busy || !ready" @click="emit('edit')">新建端口组</a-button>
-    </div>
+  <section aria-label="端口组列表">
     <div class="tools">
       <a-input-search v-model:value="keyword" aria-label="搜索端口组" placeholder="搜索组名或授权目标" allow-clear />
       <a-select v-model:value="scope" aria-label="按授权范围筛选端口组" placeholder="全部授权范围" :options="scopes" allow-clear />
       <a-select v-model:value="status" aria-label="按状态筛选端口组" placeholder="全部状态" :options="statuses" allow-clear />
       <a-button :loading="busy" @click="emit('refresh')">刷新</a-button>
+      <a-button v-if="canManage" type="primary" :disabled="busy || !ready" @click="emit('edit')">新建端口组</a-button>
     </div>
-    <business-table :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无端口组"
+    <business-table auto-resize :data="visibleRows" :loading="busy" :row-config="{ keyField: 'id' }" empty-text="暂无端口组"
       :first-row="(page - 1) * pageSize">
       <vxe-column field="name" title="组名" min-width="140" />
       <vxe-column title="授权目标" min-width="140">
@@ -60,8 +57,3 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
     <ListPagination :page="page" :page-size="pageSize" :total="total" @change="setPage" />
   </section>
 </template>
-
-<style scoped>
-.resource-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
-.resource-toolbar h2 { margin: 0; font-size: 18px; font-weight: 650; }
-</style>

@@ -190,6 +190,9 @@ pub(super) async fn create_path(
             .create_public_route(owner, config, None)
             .await
             .map_err(configuration::write_error)?;
+        state
+            .history
+            .operation(owner, &change.route.id, "create", "route_path");
         reservation.activate();
         configuration::finish(&state, &endpoints, &change).await;
         saved_path(&state, &endpoints, change.route, editable).await
@@ -261,6 +264,9 @@ pub(super) async fn update_path(
             .await
             .map_err(configuration::write_error)?
             .ok_or_else(conflict)?;
+        state
+            .history
+            .operation(owner, &path_id.to_string(), "update", "route_path");
         reservation.activate();
         endpoints.invalidate_health(&before.id);
         // 仅调整探测参数时保留存量 WebSocket 会话，后续调度读取新一代健康状态。
@@ -318,6 +324,9 @@ pub(super) async fn remove_path(
             .await
             .map_err(failure)?
             .ok_or_else(conflict)?;
+        state
+            .history
+            .operation(owner, &path_id.to_string(), "delete", "route_path");
         endpoints.invalidate_health(&change.route.id);
         state
             .forget_route(owner, &change.route.runtime_path())

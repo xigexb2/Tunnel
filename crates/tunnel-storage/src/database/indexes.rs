@@ -18,6 +18,8 @@ CREATE INDEX device_rotation_active ON device_rotation_operations(device,status)
 CREATE INDEX device_rotation_history ON device_rotation_operations(device,created_at,updated_at,id);
 ";
 pub(super) const ACTIVITY: &str = crate::activity::INDEXES;
+pub(super) const SECURITY: &str =
+    "CREATE INDEX ingress_security_groups_order ON ingress_security_groups(global_order,id);";
 
 const SQLITE: &str = "SELECT CASE WHEN c.\"desc\"=0 THEN COALESCE(c.name,'') ELSE '' END AS column_name \
     FROM pragma_index_list(?,'main') i JOIN pragma_index_xinfo(i.name,'main') c ON c.\"key\"=1 \

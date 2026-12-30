@@ -222,7 +222,7 @@ onScopeDispose(() => lifetime.abort())
           </template>
         </NeutrinoTlsFields>
         <div class="neutrino-save">
-          <a-button type="primary" html-type="submit" :disabled="disabled || !dirty" :loading="saving">保存设置</a-button>
+          <a-button type="primary" html-type="submit" :disabled="disabled || !dirty" :loading="saving">保存</a-button>
           <span role="status">{{ feedback }}</span>
         </div>
       </a-form>

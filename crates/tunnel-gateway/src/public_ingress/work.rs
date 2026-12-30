@@ -25,10 +25,11 @@ use tokio::{
 };
 use tunnel_protocol::{Kind, relay_protocol::RelayProtocol};
 use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
-use tunnel_storage::{Mapping, PublicRoute, SERVER_PROVIDER, WebOrigin};
+use tunnel_storage::{PublicRoute, SERVER_PROVIDER, WebOrigin};
 use tunnel_transport::bandwidth::BandwidthLimiter;
 
 mod backend;
+pub(super) use backend::tcp_mapping;
 
 const PIPE_CAPACITY: usize = 16 * 1024;
 const GROUP_DIAL_BUDGET: Duration = Duration::from_secs(8);
@@ -129,6 +130,7 @@ impl PublicIngress {
             public_route: true,
             can_limit: true,
         });
+        let activity = link.as_ref().map(ActiveLink::id);
         link.as_ref().map(ActiveLink::establish);
         let (stream, bridge) = duplex(PIPE_CAPACITY);
         let (complete, completion) = oneshot::channel();
@@ -161,6 +163,8 @@ impl PublicIngress {
             }
         });
         Ok(PublicStream {
+            activity,
+            member: index,
             stream,
             origin,
             task: Some(PublicWorkTask {
@@ -231,31 +235,9 @@ impl PublicIngress {
     }
 }
 
-/// 生成后端拨号参数。健康检查没有访问端地址，仅检查目标连通性
-pub(super) fn tcp_mapping(route: &PublicRoute, (provider, target): (&str, &str)) -> Mapping {
-    Mapping {
-        path: route.runtime_path(),
-        label: route.config.label.clone(),
-        note: String::new(),
-        apply_global_security_group: true,
-        apply_client_security_group: true,
-        kind: Kind::Tcp.name().into(),
-        provider: provider.to_owned(),
-        port: None,
-        udp_policy: None,
-        proxy_protocol: None,
-        relay_protocol: route.config.relay_protocol,
-        relay_compression: route.config.relay_compression,
-        applied_revision: None,
-        target: target.to_owned(),
-        target_protocol: None,
-        target_idle_ms: None,
-        target_adapter: None,
-        enabled: true,
-    }
-}
-
 pub struct PublicStream {
+    pub(super) activity: Option<uuid::Uuid>,
+    pub(super) member: usize,
     stream: DuplexStream,
     origin: WebOrigin,
     task: Option<PublicWorkTask>,

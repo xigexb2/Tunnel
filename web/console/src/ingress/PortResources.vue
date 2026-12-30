@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Modal, message } from 'ant-design-vue'
+import { Modal, Switch, TabPane as ATabPane, Tabs as ATabs, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { formatCount, formatDuration } from '../display/quantities'
 import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
@@ -14,6 +14,7 @@ import { useConsole } from '../store'
 const props = defineProps<{ accounts: Account[]; nativeEnabled: boolean }>()
 const consoleState = useConsole()
 const canManage = computed(() => consoleState.can('ports.manage'))
+const tab = ref<'ports' | 'groups'>('ports')
 const resources = ref<PortResources>()
 const busy = ref(false)
 const testing = ref(false)
@@ -89,7 +90,8 @@ async function run(action: () => Promise<void>, dialog = false) {
   try {
     await action()
   } catch (reason) {
-    error.value = explain(reason)
+    const displayed = dialog && !groupDialog.value && !entriesDialog.value ? readyError : error
+    displayed.value = explain(reason)
   } finally {
     busy.value = false
   }
@@ -97,8 +99,9 @@ async function run(action: () => Promise<void>, dialog = false) {
 
 onMounted(() => {
   void run(() => refresh())
-  // 读取后台检测结果，页面隐藏或正在手动复测时跳过。
+  // 端口探测只刷新当前展示的端口列表，避免干扰端口组操作和正在编辑的表单。
   refreshTimer = setInterval(() => {
+    if (tab.value !== 'ports' || entriesDialog.value || groupDialog.value) return
     if (resources.value?.probe_interval_seconds && !testing.value && !document.hidden) void run(() => refresh())
   }, 15_000)
 })
@@ -151,8 +154,8 @@ function saveGroup() {
     }
     await api('/port-resources/groups' + (groupId.value ? '/' + groupId.value : ''), groupId.value ? 'PUT' : 'POST', input)
     groupDialog.value = false
-    await refresh()
     message.success('端口组已保存')
+    await refresh()
   }, true)
 }
 
@@ -211,8 +214,8 @@ function saveBatch() {
     await api('/port-resources/entries', adding ? 'POST' : 'PATCH', { ports, group_id: batchDraft.group })
     entriesDialog.value = null
     selected.value = []
-    await refresh()
     message.success(adding ? '端口已加入端口池' : '所选端口已移动')
+    await refresh()
   }, true)
 }
 
@@ -257,52 +260,56 @@ function scopeLabel(row: PortGroup) {
 </script>
 
 <template>
-  <div class="resource-stack">
+  <section class="table-panel resource-stack" aria-label="端口资源">
     <a-alert v-if="readyError" :message="readyError" type="error" show-icon />
     <a-alert v-if="resources && !nativeEnabled" message="网关尚未启用业务端口监听，当前可先登记端口资源。" type="info" show-icon />
-    <section class="table-panel">
-      <div class="resource-toolbar">
-        <div>
-          <h2>端口池</h2>
+    <a-tabs v-model:active-key="tab" :animated="false" :destroy-inactive-tab-pane="false">
+      <a-tab-pane key="ports" tab="端口">
+        <div class="resource-toolbar">
           <p v-if="resources?.probe_interval_seconds" class="port-probe-hint">
             每{{ formatDuration(resources.probe_interval_seconds * 1000) }}检测一次，也可以手动测试单个端口。
           </p>
+          <a-space wrap>
+            <a-tag v-if="resources" color="blue">TCP 与 UDP 可使用同一端口号</a-tag>
+            <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
+            <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
+          </a-space>
         </div>
-        <a-space wrap>
-          <a-tag v-if="resources" color="blue">TCP 与 UDP 可使用同一端口号</a-tag>
-          <a-button :loading="busy" @click="run(() => refresh())">刷新</a-button>
-          <a-button v-if="canManage" type="primary" :disabled="busy || !resources || !groupOptions.length" @click="openBatch('add')">添加端口</a-button>
-        </a-space>
-      </div>
-      <p v-if="resources && !groupOptions.length" class="port-hint">请先新建端口组，再添加端口。</p>
+        <p v-if="resources && !groupOptions.length" class="port-hint">
+          暂无端口组。
+          <a-button v-if="canManage" type="link" size="small" @click="tab = 'groups'">前往端口组</a-button>
+        </p>
 
-      <div class="resource-toolbar resource-filters">
-        <div class="port-search">
-          <a-input-search v-model:value="filter" aria-label="搜索端口" placeholder="搜索端口号或端口组"
-            :maxlength="100" :disabled="busy" allow-clear @search="searchPorts" />
-          <a-select :value="filterGroup || undefined" aria-label="筛选端口组" placeholder="全部端口组"
-            :options="groupOptions" :disabled="busy" allow-clear @change="selectGroup($event ? String($event) : undefined)" />
-          <a-select :value="filterStatus || undefined" aria-label="按状态筛选端口" placeholder="全部状态" :options="statuses"
-            :disabled="busy" allow-clear @change="selectStatus" />
-          <a-select :value="occupation || undefined" aria-label="按实际状态筛选端口" placeholder="全部实际状态" :options="occupations"
-            :disabled="busy" allow-clear @change="selectOccupation" />
+        <div class="resource-toolbar resource-filters">
+          <div class="port-search">
+            <a-input-search v-model:value="filter" aria-label="搜索端口" placeholder="搜索端口号或端口组"
+              :maxlength="100" :disabled="busy" allow-clear @search="searchPorts" />
+            <a-select :value="filterGroup || undefined" aria-label="筛选端口组" placeholder="全部端口组"
+              :options="groupOptions" :disabled="busy" allow-clear @change="selectGroup($event ? String($event) : undefined)" />
+            <a-select :value="filterStatus || undefined" aria-label="按状态筛选端口" placeholder="全部状态" :options="statuses"
+              :disabled="busy" allow-clear @change="selectStatus" />
+            <a-select :value="occupation || undefined" aria-label="按实际状态筛选端口" placeholder="全部实际状态" :options="occupations"
+              :disabled="busy" allow-clear @change="selectOccupation" />
+          </div>
+          <a-space v-if="canManage && selected.length" wrap>
+            <span>已选 {{ formatCount(selected.length) }} 个</span>
+            <a-button size="small" :disabled="busy" @click="openBatch('move')">移动到组</a-button>
+            <a-button size="small" :disabled="busy" @click="updateSelected(true)">启用</a-button>
+            <a-button size="small" :disabled="busy" @click="updateSelected(false)">停用</a-button>
+            <a-button size="small" danger :disabled="busy" @click="removeSelected">删除</a-button>
+            <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
+          </a-space>
         </div>
-        <a-space v-if="canManage && selected.length" wrap>
-          <span>已选 {{ formatCount(selected.length) }} 个</span>
-          <a-button size="small" :disabled="busy" @click="openBatch('move')">移动到组</a-button>
-          <a-button size="small" :disabled="busy" @click="updateSelected(true)">启用</a-button>
-          <a-button size="small" :disabled="busy" @click="updateSelected(false)">停用</a-button>
-          <a-button size="small" danger :disabled="busy" @click="removeSelected">删除</a-button>
-          <a-button size="small" type="link" :disabled="busy" @click="selected = []">清除选择</a-button>
-        </a-space>
-      </div>
-      <PortPoolTable :rows="pageRows" :busy="busy" :can-manage="canManage"
-        :first-row="(page - 1) * pageSize" :selected="selectedSet"
-        @select-port="selectPort" @select-page="selectPage" @tested="applyPortTest" @testing="testing = $event" />
-      <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />
-    </section>
-    <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
-      :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
+        <PortPoolTable :rows="pageRows" :busy="busy" :can-manage="canManage"
+          :first-row="(page - 1) * pageSize" :selected="selectedSet"
+          @select-port="selectPort" @select-page="selectPage" @tested="applyPortTest" @testing="testing = $event" />
+        <ListPagination :page="page" :page-size="pageSize" :total="resources?.total ?? 0" :disabled="busy" @change="changePage" />
+      </a-tab-pane>
+      <a-tab-pane key="groups" tab="端口组">
+        <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
+          :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
+      </a-tab-pane>
+    </a-tabs>
     <BusinessDrawer :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'"
       :busy="busy" :dirty="JSON.stringify(groupInput()) !== initialGroup" @close="groupDialog = false">
       <a-alert v-if="formError" :message="formError" type="error" show-icon />
@@ -314,8 +321,8 @@ function scopeLabel(row: PortGroup) {
         <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee" required>
           <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
         </a-form-item>
-        <a-form-item label="状态" name="enabled" required>
-          <a-select v-model:value="draft.enabled" :options="[{ value: true, label: '启用' }, { value: false, label: '停用' }]" />
+        <a-form-item label="状态" name="enabled">
+          <Switch v-model:checked="draft.enabled" aria-label="启用端口组" checked-children="启用" un-checked-children="停用" :disabled="busy" />
         </a-form-item>
       </a-form>
       <template #footer="{ requestClose }">
@@ -341,15 +348,14 @@ function scopeLabel(row: PortGroup) {
         <a-button type="primary" :loading="busy" html-type="submit" form="port-entries-form">保存</a-button>
       </template>
     </BusinessDrawer>
-  </div>
+  </section>
 </template>
 
 <style scoped>
 .port-probe-hint { margin: 4px 0 0; color: var(--console-muted); }
-.resource-stack { display: grid; gap: 16px; }
+.resource-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .port-hint { color: var(--console-muted); }
 .resource-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-.resource-toolbar h2 { margin: 0; font-size: 18px; font-weight: 650; }
 .port-search { display: flex; flex-wrap: wrap; gap: 8px; min-inline-size: 0; }
 .port-search > * { flex: 1 1 160px; min-inline-size: 0; }
 @media (max-width: 767px) {

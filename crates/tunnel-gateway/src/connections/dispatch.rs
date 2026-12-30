@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 use tunnel_protocol::{CONTROL, RELAY, Request, Response};
-use tunnel_session::State;
+use tunnel_session::{State, metrics::communication};
 use tunnel_storage as store;
 use tunnel_transport::{self as wire, Socket};
 
@@ -67,7 +67,9 @@ pub(super) async fn serve_negotiated(
         wire::receive(&mut socket).await?
     };
     let (device, expires) = if path == CONTROL && matches!(request, Request::ControlManaged) {
-        store::authorize_control(&state.db, &fingerprint).await?
+        store::authorize_control(&state.db, &fingerprint)
+            .await
+            .inspect_err(|_| communication::auth_failed())?
     } else {
         store::authorize(&state.db, &fingerprint).await?
     };
@@ -78,6 +80,7 @@ pub(super) async fn serve_negotiated(
         ) {
             Ok(expiry) => expiry,
             Err(_) => {
+                communication::oidc_failed();
                 tracing::debug!(device_id = %device.id, "设备 OIDC 验证失败");
                 return wire::send(
                     &mut socket,
@@ -137,7 +140,7 @@ pub(super) async fn serve_negotiated(
                 socket,
                 device,
                 fingerprint,
-                (expires, source.ip(), local_port),
+                (expires, source, local_port),
                 &capabilities,
             );
             p2p.provider(&state, access_id, peer).await
@@ -175,7 +178,7 @@ pub(super) async fn serve_negotiated(
                     expires,
                     fingerprint,
                     device_use,
-                    source: source.ip(),
+                    source,
                     local_port,
                     p2p,
                     hooks,
@@ -188,6 +191,11 @@ pub(super) async fn serve_negotiated(
 }
 
 pub(super) async fn finish_issue(mut socket: Socket, result: Result<store::Issued>) -> Result<()> {
+    if result.is_ok() {
+        communication::rotation();
+    } else {
+        communication::rotation_failed();
+    }
     let response = match result {
         Ok(cert) => Response::Certificate {
             chain: cert.chain,

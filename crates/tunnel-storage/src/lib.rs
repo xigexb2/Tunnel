@@ -30,6 +30,7 @@ pub use device_key::mqtt_access::{
 };
 pub use mappings::connection_quota::ConnectionQuotaPolicy;
 pub use mappings::lifecycle::{ChangePhase, MappingAssignment, MappingChange};
+pub use mappings::model::{DEFAULT_FIRST_DATA_TIMEOUT_SECS, Mapping, UdpPolicy};
 pub use mappings::provider::SERVER_PROVIDER;
 pub use mappings::route_quota::{QuotaDirection, RouteQuotaRow};
 pub use mappings::validation::validate_mapping;
@@ -44,15 +45,17 @@ mod write_queue;
 pub use accounts::target_presets;
 pub use accounts::totp::AccountTotp;
 pub use accounts::{
-    AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
+    AccessChange, Account, AccountAccessUpdate, AccountDeletion, DeviceAccess, DeviceAccessUpdate,
+    DeviceDeletion, RoleChange,
 };
 pub use database::enable_gateway_upgrade;
 pub use database::gateway_owner::GatewayDatabaseGuard;
 pub use database::maintenance;
 pub use ddns::DdnsTaskRow;
-pub use ddns_credentials::{DdnsCredentialRow, DdnsCredentialSecret};
+pub use ddns_credentials::{DdnsCredentialRow, DdnsCredentialSecret, acme_credential_id};
 pub use device_key::{
-    ClientCertificateBundle, ClientKeyUpdate, DeviceKeyCipher, Issued, authorize, authorize_control,
+    ClientCertificateBundle, ClientDetails, ClientKeyUpdate, ClientPatch, ClientUpdate,
+    DeviceKeyCipher, Issued, authorize, authorize_control,
 };
 pub use device_rotation::{DeviceRotationError, RotationAction};
 pub use native_backends::{NativeBackend, normalize_native_health, validate_native_backends};
@@ -61,6 +64,9 @@ pub use public_ingress::acme::global::AcmeSettings;
 pub use public_ingress::acme::{
     AcmeAuthority, AcmeOptions, DomainAcmeFailure, DomainAcmeJob, DomainAcmeLog, DomainAcmeOutcome,
     DomainAcmePolicy, DomainAcmePolicyInput, DomainAcmeProvider, next_renewal_at,
+};
+pub use public_ingress::certificate_resources::{
+    CertificateAcmeJob, CertificateAcmeMaterial, CertificateIssuance,
 };
 pub use public_ingress::{
     DomainCertificate, DomainCertificateMaterial, MAX_PUBLIC_BACKENDS, PublicBackend, PublicDomain,
@@ -71,10 +77,10 @@ pub use public_ingress::{
 };
 pub use public_ingress::{WebProxyError, WebProxyOptions, WebProxyRedirect};
 pub use resources::{
-    AccessAction, AccessPolicy, AccessPolicySet, BindingChange, GlobalSecurityPolicy,
-    PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
-    SecurityBindingSpec, SecurityChange, SecurityGroup, SecurityGroupImpact, SecurityGroupInput,
-    SecurityProtocol, SecurityRule,
+    AccessAction, AccessDecision, AccessPolicy, AccessPolicySet, BindingChange,
+    GlobalSecurityPolicy, PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput,
+    PortPoolEntry, PortScope, SecurityBindingSpec, SecurityChange, SecurityGroup,
+    SecurityGroupImpact, SecurityGroupInput, SecurityProtocol, SecurityRule,
 };
 pub use visitor_operations::{
     VisitorAccess, VisitorConfigOperation, VisitorConfigWrite, VisitorDispatchOutcome, VisitorInput,
@@ -82,15 +88,11 @@ pub use visitor_operations::{
 
 use anyhow::{Result, ensure};
 use repository::{NativeTransaction, native_transaction};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{borrow::Cow, sync::Arc};
 use tunnel_pki as pki;
 use tunnel_protocol as protocol;
 use write_queue::WriteQueue;
-
-fn default_true() -> bool {
-    true
-}
 
 /// 数据库连接驱动及 SQL 方言，初始化后随存储句柄固定
 #[derive(Clone, Copy)]
@@ -187,98 +189,6 @@ pub struct Client {
     pub rotate: i64,
     #[serde(skip)]
     pub mqtt_access: Option<ClientMqttSummary>,
-}
-
-/// 归属账号下的映射期望配置，`port` 为空时由访问端提供监听入口
-/// 已应用版本仅用于运行状态，配置比较和序列化均忽略它
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Mapping {
-    pub path: String,
-    pub label: String,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default = "default_true")]
-    pub apply_global_security_group: bool,
-    #[serde(default = "default_true")]
-    pub apply_client_security_group: bool,
-    pub kind: String,
-    pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub udp_policy: Option<UdpPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_protocol: Option<protocol::target::TargetProtocol>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_idle_ms: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_adapter: Option<protocol::target::TargetAdapter>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_protocol: Option<protocol::proxy_protocol::Version>,
-    #[serde(default)]
-    pub relay_protocol: Option<protocol::relay_protocol::RelayProtocol>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_compression: Option<bool>,
-    #[serde(skip)]
-    pub applied_revision: Option<i64>,
-    pub target: String,
-    pub enabled: bool,
-}
-
-impl Mapping {
-    /// 带独立端口的 TCP/UDP 映射可按实际目标的传输协议执行健康检查。
-    pub fn supports_native_health(&self) -> bool {
-        self.port.is_some() && matches!(self.kind.as_str(), "tcp" | "udp")
-    }
-
-    /// 入口和目标协议可能不同，探测链路需要跳过业务转换后直接连接目标。
-    pub fn native_target_is_udp(&self) -> bool {
-        self.target_protocol.map_or_else(
-            || self.kind == "udp",
-            |protocol| protocol == protocol::target::TargetProtocol::Udp,
-        )
-    }
-
-    /// 组装协议层目标配置，目标适配设置由返回值持有
-    pub fn target_settings(&self) -> protocol::target::TargetSettings {
-        protocol::target::TargetSettings {
-            target_protocol: self.target_protocol,
-            target_idle_ms: self.target_idle_ms,
-            target_adapter: self.target_adapter.clone(),
-        }
-    }
-}
-
-impl PartialEq for Mapping {
-    fn eq(&self, other: &Self) -> bool {
-        // 工作代次只随运行快照走，业务字段比较仍面向实际配置内容。
-        self.path == other.path
-            && self.label == other.label
-            && self.note == other.note
-            && self.kind == other.kind
-            && self.provider == other.provider
-            && self.port == other.port
-            && self.udp_policy == other.udp_policy
-            && self.target_protocol == other.target_protocol
-            && self.target_idle_ms == other.target_idle_ms
-            && self.target_adapter == other.target_adapter
-            && self.proxy_protocol == other.proxy_protocol
-            && self.relay_protocol == other.relay_protocol
-            && self.relay_compression == other.relay_compression
-            && self.target == other.target
-            && self.enabled == other.enabled
-    }
-}
-
-impl Eq for Mapping {}
-
-/// 原生 UDP 映射的响应约束，最多 1024 个响应，超时单位为毫秒
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct UdpPolicy {
-    pub responses: u16,
-    pub timeout_ms: u32,
 }
 
 /// 在同一事务写入账号映射与版本记录，私有映射返回一次性可见的访问密钥

@@ -30,7 +30,7 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route(
             "/api/v1/public-domains/{host}/certificate/history",
-            get(history),
+            get(history).delete(clear_history),
         )
         .route(
             "/api/v1/public-domain-certificates/fullchain",
@@ -77,6 +77,45 @@ async fn history(
         .await
         .map_err(failure)?;
     Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistorySelection {
+    fingerprints: Vec<String>,
+}
+
+async fn clear_history(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(host): Path<String>,
+    Json(input): Json<HistorySelection>,
+) -> Api {
+    write_guard(&headers)?;
+    let actor = auth(&state, &headers, Permission::Accounts).await?;
+    let _guard = state.mapping_gate.write().await;
+    let domain = registered_domain(&state, &host).await?;
+    if actor.role != "admin" && actor.username != domain.owner {
+        return Err(ApiError(StatusCode::FORBIDDEN, "无权清理该域名的历史证书"));
+    }
+    if !state
+        .db
+        .delete_detached_certificate_history(&domain.host, &domain.owner, &input.fingerprints)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "当前证书或历史记录已变化，请刷新后重新确认",
+        ));
+    }
+    state.history.operation(
+        &actor.username,
+        &domain.host,
+        "delete",
+        "public_domain_certificate_history",
+    );
+    Ok(Json(json!({"deleted":true})))
 }
 
 async fn fullchain(

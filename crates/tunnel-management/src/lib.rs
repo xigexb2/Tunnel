@@ -5,8 +5,10 @@
 use anyhow::Result;
 use axum::{
     Extension, Json, Router,
+    extract::Request,
     extract::State as AppState,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -77,6 +79,7 @@ pub use role_permissions::RolePermissions;
 mod ddns;
 mod security_policy;
 mod system_logs;
+mod system_release;
 mod waf;
 mod waf_middleware;
 pub use waf::restore_waf_policy;
@@ -96,40 +99,19 @@ pub use public_ingress::configuration::recover_public_configuration;
 pub use resources::port_probe::PortPoolProbe;
 pub use security_policy::{SecurityPolicy, SecurityPolicyDocument, SecuritySettings};
 
-// 与控制台的 History 页面地址对应，未注册的路径继续由静态服务处理
-const CONSOLE_PATHS: &[&str] = &[
-    "/console/overview",
-    "/console/monitoring",
-    "/console/mappings",
-    "/console/public",
-    "/console/clients",
-    "/console/rotation",
-    "/console/ports",
-    "/console/target-presets",
-    "/console/security",
-    "/console/security-management",
-    "/console/protocols",
-    "/console/diagnostics",
-    "/console/traffic",
-    "/console/activity",
-    "/console/audit",
-    "/console/configuration-history",
-    "/console/jobs",
-    "/console/notifications",
-    "/console/notification-templates",
-    "/console/accounts",
-    "/console/settings",
-    "/console/compat-clients",
-    "/console/geox",
-    "/console/download-proxies",
-    "/console/mqtt-relays",
-];
+/// 列表与管理 API 契约共用默认页长，显式请求的页长由各入口校验。
+const DEFAULT_PAGE_SIZE: u8 = 10;
+
+fn list_page_size<T: From<u8>>(requested: Option<T>) -> T {
+    requested.unwrap_or_else(|| T::from(DEFAULT_PAGE_SIZE))
+}
 
 /// 注册管理路由并挂载账号授权和请求观测，监听地址及来源识别由调用方配置
 pub fn router(
     state: Arc<State>,
     native: Arc<NativeIngress>,
     assets: &'static [ConsoleAsset],
+    console_paths: &[&str],
 ) -> Router {
     let credentials = Arc::new(credential_input::Challenges::new(Arc::clone(&state)));
     let index = get(move |method: Method| async move {
@@ -138,7 +120,7 @@ pub fn router(
     let mut router = Router::new()
         .route("/console", index.clone())
         .route("/console/", index.clone());
-    for path in CONSOLE_PATHS {
+    for path in console_paths {
         router = router
             .route(path, index.clone())
             .route(&format!("{path}/"), index.clone());
@@ -220,6 +202,7 @@ pub fn router(
         .merge(availability::router())
         .merge(ssh_grants::router())
         .merge(system_logs::router())
+        .merge(system_release::router())
         .merge(ddns::router());
     let router = router.merge(firewall::router());
     let router = router.merge(webterminal::router());
@@ -232,11 +215,60 @@ pub fn router(
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::if_not_present(header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
+            HeaderValue::from_static("default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            audit_write_request,
+        ))
         .layer(Extension(login_captcha::LoginCaptcha::default()))
         .layer(Extension(native))
         .layer(Extension(credentials))
         .with_state(state)
+}
+
+/// 对管理 API 的所有写请求统一生成审计事件，确保没有遗漏新增接口。
+async fn audit_write_request(
+    AppState(state): AppState<Arc<State>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let should_audit = path.starts_with("/api/v1/")
+        && matches!(
+            method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+        && path != "/api/v1/login";
+    if !should_audit {
+        return next.run(request).await;
+    }
+    let actor = accounts::session_account(&state, request.headers())
+        .await
+        .ok()
+        .map(|account| account.username);
+    let source = request.extensions().get::<ClientIp>().map(|value| value.0);
+    let response = next.run(request).await;
+    let action = match method {
+        Method::POST => "http_post",
+        Method::PUT => "http_put",
+        Method::PATCH => "http_patch",
+        Method::DELETE => "http_delete",
+        _ => "http_write",
+    };
+    let reason = if response.status().is_success() {
+        "success"
+    } else {
+        "failed"
+    };
+    state.history.operation_with_source(
+        actor.as_deref().unwrap_or(""),
+        &path,
+        action,
+        reason,
+        source,
+    );
+    response
 }
 
 type Api = std::result::Result<Json<Value>, ApiError>;

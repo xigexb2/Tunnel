@@ -102,11 +102,14 @@ pub(crate) fn pem_block(label: &str, bytes: &[u8]) -> String {
     pem
 }
 
-pub(crate) struct CsrPublicKey(Vec<u8>);
+pub(crate) struct CsrPublicKey {
+    key: Vec<u8>,
+    pub(crate) common_name: Option<String>,
+}
 
 impl PublicKeyData for CsrPublicKey {
     fn der_bytes(&self) -> &[u8] {
-        &self.0
+        &self.key
     }
 
     fn algorithm(&self) -> &'static SignatureAlgorithm {
@@ -140,10 +143,17 @@ pub(crate) fn csr_public_key(input: &str) -> Result<CsrPublicKey> {
         info.raw,
         csr.signature_value.data.as_ref(),
     )?;
-    // 签发时只复用已验证的公钥。主题、用途和扩展由服务端填写。
-    Ok(CsrPublicKey(
-        info.subject_pki.subject_public_key.data.to_vec(),
-    ))
+    // 签名覆盖的通用名只约束设备目标，签发证书的主体、用途和扩展仍由服务端填写。
+    let mut names = info.subject.iter_common_name();
+    let common_name = names
+        .next()
+        .filter(|_| names.next().is_none())
+        .and_then(|name| name.as_str().ok())
+        .map(str::to_owned);
+    Ok(CsrPublicKey {
+        key: info.subject_pki.subject_public_key.data.to_vec(),
+        common_name,
+    })
 }
 
 fn verify(public_key: &ParsedPublicKey<'_>, message: &[u8], signature: &[u8]) -> Result<()> {

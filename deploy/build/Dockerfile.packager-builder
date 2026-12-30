@@ -1,0 +1,9 @@
+ARG PYTHON_IMAGE=mirrors.sweetsbyte.com/docker/library/python:3.13-alpine
+FROM ${PYTHON_IMAGE}
+
+# 只提供离线归档和校验工具，源码、程序和输出目录在运行时单独传入。
+RUN apk add --no-cache git && git --version && \
+    python -c 'import sys, tomllib; assert sys.version_info >= (3, 11)' && \
+    touch /etc/tunnel-packager
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+WORKDIR /build

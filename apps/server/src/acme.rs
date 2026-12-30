@@ -24,9 +24,11 @@ mod dns_route53;
 mod dns_signed;
 mod files;
 mod http_client;
+mod progress;
 mod signing;
 
 use files::{ChallengeCleanup, DnsCleanup, set_private_directory, valid_email, valid_host};
+use progress::{Progress, step};
 use tunnel_management::{
     DownloadProxies,
     acme::{Availability, IssueError, IssueRequest, IssuedCertificate, Issuer},
@@ -88,11 +90,20 @@ impl RustAcme {
     }
     async fn issue_once(&self, request: IssueRequest) -> Result<IssuedCertificate, IssueError> {
         let mut cleanup = None;
-        let result = self.issue_inner(request, &mut cleanup).await;
-        if let Some(mut cleanup) = cleanup {
-            if cleanup.cleanup().await.is_err() && result.is_ok() {
-                return Err(IssueError::Provider);
+        let progress = Progress::new(&request);
+        let result = self.issue_inner(request, &mut cleanup, &progress).await;
+        if let Err(error) = &result {
+            progress.failed(error);
+        }
+        if let Some(mut cleanup) = cleanup
+            && !cleanup.is_empty()
+        {
+            if cleanup.cleanup().await.is_err() {
+                progress.cleanup("failed");
+                progress.reason("dns_cleanup");
+                return result.and(Err(IssueError::Provider));
             }
+            progress.cleanup("completed");
         }
         result
     }
@@ -101,13 +112,14 @@ impl RustAcme {
         &self,
         request: IssueRequest,
         cleanup: &mut Option<DnsCleanup>,
+        progress: &Progress,
     ) -> Result<IssuedCertificate, IssueError> {
         let IssueRequest {
             host,
             email,
             provider,
             credentials,
-            diagnostics,
+            diagnostics: _,
             mut options,
             eab,
             private_key_pem,
@@ -141,6 +153,7 @@ impl RustAcme {
         }
         let order_timeout = authority.order_timeout_seconds;
         let directory = authority.directory().map_err(|_| IssueError::Credential)?;
+        step!(progress, "prepare", "正在连接 ACME 机构并准备签发账号");
         let account = self
             .account(&directory, &email, eab.as_ref(), authority.proxy_id)
             .await?;
@@ -173,6 +186,7 @@ impl RustAcme {
         if let Some(profile) = options.profile.as_deref() {
             new_order = new_order.profile(profile);
         }
+        step!(progress, "order", "正在提交 ACME 订单");
         let mut order = account
             .new_order(&new_order)
             .await
@@ -194,13 +208,16 @@ impl RustAcme {
         } else {
             None
         };
+        step!(progress, "challenge", "正在读取 ACME 域名验证要求");
         let mut authzs = order.authorizations();
         while let Some(result) = authzs.next().await {
             let mut authz = result.map_err(|_| IssueError::Provider)?;
             if authz.status == AuthorizationStatus::Valid {
+                tracing::info!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %host, "复用 ACME 已有的有效授权");
                 continue;
             }
             if provider == DomainAcmeProvider::Http01 {
+                step!(progress, "challenge", "正在准备 HTTP-01 验证文件");
                 let mut challenge = authz
                     .challenge(ChallengeType::Http01)
                     .ok_or(IssueError::Provider)?;
@@ -225,20 +242,32 @@ impl RustAcme {
                     .ok_or(IssueError::Provider)?;
                 let domain = challenge.identifier().to_string();
                 let domain = domain.strip_prefix("*.").unwrap_or(&domain);
+                // 服务端响应不得指定订单之外的 DNS 写入目标或日志内容。
+                if !names
+                    .iter()
+                    .any(|name| name.trim_start_matches("*.").eq_ignore_ascii_case(domain))
+                {
+                    return Err(IssueError::Provider);
+                }
                 let name = format!("_acme-challenge.{domain}");
                 let value = challenge.key_authorization().dns_value();
                 let ttl = options.dns_ttl_seconds.unwrap_or(300);
+                step!(progress, "challenge", domain, "正在写入 DNS 验证 TXT 记录");
                 let lease = dns::retry_with_backoff(
+                    domain,
                     || provider_impl.upsert_txt(&name, &value, ttl),
                     3,
                     Duration::from_secs(1),
                     Duration::from_secs(8),
                 )
                 .await
-                .map_err(|_| IssueError::Provider)?;
-                if let Some(cleanup) = cleanup.as_mut() {
-                    cleanup.push(lease.clone());
-                }
+                .map_err(|_| {
+                    progress.reason("dns_present");
+                    IssueError::Provider
+                })?;
+                progress.cleanup("pending");
+                cleanup.as_mut().ok_or(IssueError::Unavailable)?.push(lease);
+                step!(progress, "propagation", domain, "正在等待 DNS 验证记录传播");
                 dns::wait_for_txt(
                     &name,
                     &value,
@@ -248,7 +277,16 @@ impl RustAcme {
                     validation_proxy.as_ref(),
                 )
                 .await
-                .map_err(|_| IssueError::Timeout)?;
+                .map_err(|_| {
+                    progress.reason("dns_propagation");
+                    IssueError::Timeout
+                })?;
+                step!(
+                    progress,
+                    "validation",
+                    domain,
+                    "DNS 验证记录已可见，正在请求 ACME 验证"
+                );
                 challenge
                     .set_ready()
                     .await
@@ -256,7 +294,7 @@ impl RustAcme {
             }
         }
         drop(authzs);
-        diagnostics.lock().unwrap_or_else(|p| p.into_inner()).stage = "validation".into();
+        step!(progress, "validation", "正在等待 ACME 机构确认域名验证结果");
         let retry_policy = RetryPolicy::new()
             .initial_delay(Duration::from_secs(2))
             .backoff(2.0)
@@ -269,6 +307,7 @@ impl RustAcme {
         {
             return Err(IssueError::Provider);
         }
+        step!(progress, "validation", "正在生成并提交证书签名请求");
         let (csr, signing_key) = signing::signing_request(
             &names,
             &options.key_algorithm,
@@ -279,10 +318,12 @@ impl RustAcme {
             .finalize_csr(&csr)
             .await
             .map_err(|_| IssueError::Certificate)?;
+        step!(progress, "download", "正在等待并下载 ACME 证书链");
         let certificate_pem = order
             .poll_certificate(&retry_policy)
             .await
             .map_err(|_| IssueError::Certificate)?;
+        tracing::warn!(target: "tunnel_console::server", runtime_event = "acme.step", domain = %host, provider = provider.as_str(), "ACME 证书链下载成功，等待校验与发布");
         let suggested_renewal_at = if options.disable_ari {
             None
         } else {

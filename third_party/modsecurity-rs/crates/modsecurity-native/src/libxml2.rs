@@ -250,7 +250,6 @@ mod ffi {
         }
     }
 
-    #[link(name = "xml2")]
     unsafe extern "C" {
         pub static xmlFree: Option<xmlFreeFunc>;
 

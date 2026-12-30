@@ -42,6 +42,11 @@ const primaryTarget = ref<InstanceType<typeof PublicTargetField>>()
 const backendTargets = new Map<number, InstanceType<typeof PublicTargetField>>()
 const maxExtraBackends = 7
 const draft = reactive(createRouteDraft(props.domains[0]?.host ?? '', original))
+// 下拉框使用字符串，提交时保留继承、开启、关闭三种状态。
+const wafMode = computed({
+  get: () => draft.wafEnabled == null ? 'inherit' : draft.wafEnabled ? 'enabled' : 'disabled',
+  set: (value: string) => { draft.wafEnabled = value === 'inherit' ? null : value === 'enabled' },
+})
 if (!original && !props.devices.length) draft.provider = SERVER_PROVIDER
 let nextBackendId = draft.backends.length
 const importRevision = ref(0)
@@ -285,10 +290,10 @@ function submit(preview = false) {
       </template>
       <template v-if="draft.kind === 'http'">
         <a-form-item label="WAF 防护" extra="默认继承所属客户端开关。全局规则库和客户端开关在安全管理中配置。">
-          <a-select v-model:value="draft.wafEnabled" :disabled="busy" :options="[
-            { label: '继承客户端', value: null },
-            { label: '开启', value: true },
-            { label: '关闭', value: false },
+          <a-select v-model:value="wafMode" aria-label="WAF 防护" :disabled="busy" :options="[
+            { label: '继承客户端', value: 'inherit' },
+            { label: '开启', value: 'enabled' },
+            { label: '关闭', value: 'disabled' },
           ]" />
         </a-form-item>
         <WebProxyEditor ref="webProxyEditor" v-model="draft.webProxy" :https="secureUpstream" :disabled="busy" />

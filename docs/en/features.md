@@ -45,6 +45,8 @@ Under **Security Groups → Activity**, inspect every connection evaluated by a 
 
 In **Clients → List**, select **Edit** in the client's row to change its name. To replace the enrollment key, open **Client Key** in the client details, enter or generate a new key, and confirm with your current password or authenticator code. After saving, update `client_key` on the client for its next enrollment.
 
+**Replacing the enrollment key disconnects this client's current sessions.** The old key, native device certificates and previous certificate ZIPs become invalid. Pending enrollment and certificate rotations are cancelled. The client ID, mappings and security groups remain in place. Direct native clients can enroll again with the new key and `root.pem`. Clients that use a certificate ZIP, including MQTT clients, must download and deploy a fresh certificate and private key. Update the corresponding access credentials for FRP and Neutrino clients.
+
 Open **Management** (管理) in the client details to view its access state. Confirm a pause or resume with your authenticator code or your current password if two-factor authentication is off. Select an event in **Client Logs** (客户端日志) to view its full details and original record, or download retained logs as JSONL. Open **Details** (详情) in **Configuration records** (配置记录) to view the selected record and the operation timeline.
 
 **Resources → MQTT Relays** (资源 → 中继 MQTT) shows each relay's configuration state and live device counts for online, waiting, connecting, and retrying devices, along with recent connection and failure times. [MQTT relays](reference.md#geox-data-download-proxies-and-mqtt-relays)

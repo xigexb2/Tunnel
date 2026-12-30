@@ -60,7 +60,7 @@ pub(super) async fn check(route: &PublicRoute, credentials: Option<Credentials>)
                 PasswordHash::new(&password_hash).map_err(|_| anyhow!("入口认证配置无效"))?;
             match Argon2::default().verify_password(&credentials.password, &hash) {
                 Ok(()) => Ok(true),
-                Err(argon2::password_hash::Error::Password) => Ok(false),
+                Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
                 Err(_) => Err(anyhow!("入口认证散列无法验证")),
             }
         }),

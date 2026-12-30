@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 pub(super) fn schemas(schemas: &mut Value) {
     schemas["DdnsMode"] = json!({
         "type":"string",
-        "enum":["server_managed","client_managed","hybrid"]
+        "enum":["server_managed"]
     });
     schemas["DdnsAddressFamily"] = json!({
         "type":"string",
@@ -21,15 +21,13 @@ pub(super) fn schemas(schemas: &mut Value) {
         "type":"array",
         "items":{"type":"string","format":"uri","pattern":"^https://"},
         "minItems":0,
-        "maxItems":8
+        "maxItems":9
     });
     schemas["DdnsTaskInput"] = object(
         &[
             "client_id",
             "name",
-            "mode",
             "provider",
-            "credential_id",
             "zone",
             "record_name",
             "record_kind",
@@ -37,10 +35,12 @@ pub(super) fn schemas(schemas: &mut Value) {
         ],
         json!({
             "client_id":uuid_schema(),
-            "name":{"type":"string"},
+            "name":{"type":"string","minLength":1,"maxLength":120},
+            "remark":{"type":"string","maxLength":500},
             "mode":reference("DdnsMode"),
             "provider":{"type":"string"},
-            "credential_id":{"type":"string","maxLength":96},
+            "credential_id":{"type":"string","maxLength":96,
+                "description":"凭据编号支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。不能包含空白、控制字符、路径分隔符或命令边界字符。"},
             "zone":{"type":"string"},
             "record_name":{"type":"string"},
             "record_kind":reference("DdnsRecordType"),
@@ -50,7 +50,6 @@ pub(super) fn schemas(schemas: &mut Value) {
             "min_change_interval_secs":{"type":"integer"},
             "confirm_samples":{"type":"integer"},
             "probe_urls":probe_urls,
-            "client_fallback":{"type":"boolean"},
             "ttl":{"type":"integer"}
         }),
     );
@@ -60,6 +59,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "owner",
             "client_id",
             "name",
+            "remark",
             "mode",
             "provider",
             "credential_id",
@@ -73,17 +73,18 @@ pub(super) fn schemas(schemas: &mut Value) {
             "confirm_samples",
             "revision",
             "probe_urls",
-            "client_fallback",
             "ttl",
         ],
         json!({
             "id":uuid_schema(),
             "owner":{"type":"string"},
             "client_id":uuid_schema(),
-            "name":{"type":"string"},
+            "name":{"type":"string","minLength":1,"maxLength":120},
+            "remark":{"type":"string","maxLength":500},
             "mode":reference("DdnsMode"),
             "provider":{"type":"string"},
-            "credential_id":{"type":["string","null"],"maxLength":96},
+            "credential_id":{"type":["string","null"],"maxLength":96,
+                "description":"凭据编号支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。不能包含空白、控制字符、路径分隔符或命令边界字符。"},
             "zone":{"type":"string"},
             "record_name":{"type":"string"},
             "record_kind":reference("DdnsRecordType"),
@@ -94,7 +95,6 @@ pub(super) fn schemas(schemas: &mut Value) {
             "confirm_samples":{"type":"integer"},
             "revision":reference("Decimal"),
             "probe_urls":probe_urls,
-            "client_fallback":{"type":"boolean"},
             "ttl":{"type":"integer"}
         }),
     );
@@ -121,9 +121,10 @@ pub(super) fn schemas(schemas: &mut Value) {
     schemas["DdnsCredentialInput"] = object(
         &["credential_id", "provider", "credentials"],
         json!({
-            "credential_id":{"type":"string","maxLength":96},
-            "provider":{"enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","porkbun","vercel","netlify","gandiv5","custom_webhook"]},
-            "credentials":{"type":"object"},
+            "credential_id":{"type":"string","minLength":1,"maxLength":96,
+                "description":"支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。不能包含空白、控制字符、路径分隔符或命令边界字符。"},
+            "provider":{"type":"string","enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","porkbun","vercel","netlify","gandiv5","custom_webhook","tencentcloud","dnsla","gname"]},
+            "credentials":{"type":"object","writeOnly":true,"minProperties":1,"additionalProperties":{"type":"string"}},
             "revision":reference("Decimal")
         }),
     );
@@ -170,11 +171,11 @@ pub(super) fn register(document: &mut Value) {
         "post": Access::Write.operation("submitDdnsObservation", "提交客户端公网地址观测", &[], Some(reference("DdnsObservation")), serde_json::json!({"type":"object"}))
     }));
     paths.insert("/ddns/credentials".into(), serde_json::json!({
-        "get": operation("listDdnsCredentials", "列出 DDNS 凭据元数据", &[], None, serde_json::json!({"type":"array","items":reference("DdnsCredential")})),
-        "post": Access::Write.operation("saveDdnsCredential", "保存 DDNS 服务商凭据", &[], Some(reference("DdnsCredentialInput")), reference("DdnsCredential"))
+        "get": operation("listDdnsCredentials", "列出 DNS 凭据元数据", &[], None, serde_json::json!({"type":"array","items":reference("DdnsCredential")})),
+        "post": Access::Write.operation("saveDdnsCredential", "保存 DNS 服务商凭据", &[], Some(reference("DdnsCredentialInput")), reference("DdnsCredential"))
     }));
     paths.insert("/ddns/credentials/{id}".into(), serde_json::json!({
-        "delete": Access::Write.operation("deleteDdnsCredential", "删除 DDNS 服务商凭据", &[], None, object(&["deleted"], serde_json::json!({"deleted":{"type":"boolean"}})))
+        "delete": Access::Write.operation("deleteDdnsCredential", "删除未被引用的 DNS 服务商凭据", &[], None, object(&["deleted"], serde_json::json!({"deleted":{"type":"boolean"}})))
     }));
     paths.insert("/ddns/echo".into(), serde_json::json!({"get": operation("ddnsEcho", "返回当前请求的公网地址", &[], None, serde_json::json!({"type":"object"}))}));
 }

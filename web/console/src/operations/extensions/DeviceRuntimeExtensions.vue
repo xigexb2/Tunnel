@@ -218,7 +218,7 @@ onUnmounted(() => {
         <div class="group">
           <a-button v-if="changed && !conflict" :disabled="paused" @click="confirm = 'discard'">撤销更改</a-button>
           <a-button :disabled="paused" @click="check">校验</a-button>
-          <a-button v-if="canConfigure" type="primary" :loading="busy" :disabled="!canSave || paused" @click="save()">保存配置</a-button>
+          <a-button v-if="canConfigure" type="primary" :loading="busy" :disabled="!canSave || paused" @click="save()">保存</a-button>
         </div>
       </footer>
       <a-button v-else-if="!busy" @click="load">重新加载</a-button>
@@ -226,7 +226,7 @@ onUnmounted(() => {
     <ExtensionTransfer v-if="transfer" :base="transfer.base" :incoming="transfer.incoming" :format="format"
       :can-apply="canConfigure && !loading" @apply="acceptImport" @close="transfer = undefined" />
     <a-modal v-if="confirm" open :title="confirm === 'clear' ? '停用全部扩展' : '放弃当前草稿'"
-      :ok-text="confirm === 'clear' ? '保存并停用' : '放弃草稿'" :ok-button-props="{ danger: true }"
+      :ok-text="confirm === 'clear' ? '保存' : '放弃草稿'" :ok-button-props="{ danger: true }"
       @cancel="confirm = undefined" @ok="confirmAction">
       {{ confirm === 'clear' ? '客户端应用后将停止所有插件和虚拟网络，依赖它们的连接会中断。'
         : '将重新载入已保存的配置，当前未保存的修改会丢失。' }}

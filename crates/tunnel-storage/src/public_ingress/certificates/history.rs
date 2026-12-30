@@ -11,7 +11,7 @@ const HISTORY_LIMIT: i64 = 5;
 
 impl Database {
     /// 调用方已锁定域名行，手动上传和续签共用这一事务。
-    pub(super) async fn archive_domain_certificate(
+    pub(in crate::public_ingress) async fn archive_domain_certificate(
         &self,
         tx: &mut NativeTransaction,
         host: &str,
@@ -96,6 +96,45 @@ impl Database {
                 .await?;
         });
         Ok(())
+    }
+
+    /// 仅在没有在线证书且历史列表与操作者确认内容完全一致时清理历史。
+    pub async fn delete_detached_certificate_history(
+        &self,
+        host: &str,
+        owner: &str,
+        expected: &[String],
+    ) -> Result<bool> {
+        if expected.is_empty() || expected.len() > HISTORY_LIMIT as usize {
+            return Ok(false);
+        }
+        let mut tx = self.begin_native_write().await?;
+        if !self.lock_acme_owner(&mut tx, owner).await?
+            || !self.lock_acme_domain(&mut tx, host, owner).await?
+        {
+            return Ok(false);
+        }
+        let query = self.sql(
+            "SELECT fingerprint FROM public_domain_certificate_history h
+            WHERE h.host=? AND h.owner=? AND NOT EXISTS(
+                SELECT 1 FROM public_domain_certificates c WHERE c.host=h.host AND c.owner=h.owner
+            ) ORDER BY replacement_order DESC LIMIT ?",
+        );
+        let rows = native_transaction!(&mut tx, connection, {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*query))
+                .bind(host)
+                .bind(owner)
+                .bind(HISTORY_LIMIT + 1)
+                .fetch_all(connection)
+                .await?
+        });
+        if rows.as_slice() != expected {
+            return Ok(false);
+        }
+        self.clear_domain_certificate_history(&mut tx, host, owner)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// 仅返回指定账号与域名的历史摘要，最近被替换的证书在前。

@@ -42,7 +42,7 @@ pub(super) async fn list(
 ) -> Api {
     auth(&state, &headers, Permission::Accounts).await?;
     let page = query.page.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(10);
+    let page_size = crate::list_page_size(query.page_size);
     let filter = PortPoolFilter {
         group_id: query.group_id.as_deref().unwrap_or_default(),
         port: query.port.as_deref().unwrap_or_default(),

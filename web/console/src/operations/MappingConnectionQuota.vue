@@ -96,12 +96,12 @@ onUnmounted(() => controller.abort())
       </dl>
     </template>
   </section>
-  <a-modal :open="editing" centered :title="`${mapping.label} · 连接配额`" ok-text="保存配额"
+  <a-modal :open="editing" centered :title="`${mapping.label} · 连接配额`" ok-text="保存"
     :confirm-loading="saving" :mask-closable="false" :closable="!saving" :keyboard="!saving"
     :cancel-button-props="{ disabled: saving }" @cancel="editing = false" @ok="save">
     <a-alert v-if="error" :message="error" type="error" show-icon class="traffic-settings-feedback" />
     <p class="traffic-settings-help">限制只作用于当前原生入口，已经建立的连接不会因为修改策略而被强制断开。</p>
-    <a-form class="traffic-settings-grid quota-form" layout="vertical" @finish="save">
+    <a-form class="traffic-settings-grid quota-form" layout="vertical" :model="draft" @finish="save">
       <a-form-item label="最大并发连接">
         <a-input v-model:value="draft.max_connections" :disabled="saving" maxlength="7" inputmode="numeric" />
       </a-form-item>

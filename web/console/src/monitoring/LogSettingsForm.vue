@@ -60,10 +60,11 @@ watch(() => props.settings, value => {
             aria-required="true" :disabled="busy" @change="draft[field.key] = typeof $event === 'number' ? $event : null" />
         </label>
       </div>
-      <a-checkbox v-model:checked="draft.include_api_access" :disabled="busy">记录管理接口访问</a-checkbox>
+      <a-checkbox v-model:checked="draft.include_api_access" :disabled="busy">记录管理请求</a-checkbox>
+      <p class="log-settings__hint">此开关只控制 Web 系统日志。服务端控制台仍会输出请求方法、路由模板、状态码和耗时，不记录参数和正文。</p>
       <p class="log-settings__hint">保存后立即生效。超时或超出容量的日志会自动清理。</p>
       <div class="monitor-records__actions">
-        <a-button type="primary" html-type="submit" :loading="busy" :disabled="!changed">保存并应用</a-button>
+        <a-button type="primary" html-type="submit" :loading="busy" :disabled="!changed">保存</a-button>
         <a-button :disabled="busy" @click="reset">恢复默认值</a-button>
       </div>
     </form>

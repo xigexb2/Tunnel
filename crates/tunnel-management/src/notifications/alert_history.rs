@@ -49,7 +49,7 @@ pub(super) async fn list(
         rule_id: query.rule_id.as_deref().unwrap_or(""),
         keyword,
         page: query.page.unwrap_or(1).clamp(1, 5_001),
-        page_size: query.page_size.unwrap_or(10).clamp(1, 100),
+        page_size: crate::list_page_size(query.page_size).clamp(1, 100),
     };
     let (total, events) = state
         .db

@@ -108,7 +108,7 @@ watch(() => props.devices, devices => {
   if (editing.value && !devices.some(row => row.id === editing.value?.id)) editing.value = undefined
 })
 const clientRevision = computed(() => JSON.stringify(props.devices.map(device =>
-  [device.id, device.label, device.online, device.protocol_enabled, device.client_type, device.has_legacy_neutrino])))
+  [device.id, device.label, device.note, device.online, device.protocol_enabled, device.client_type, device.has_legacy_neutrino])))
 watch([keyword, status, clientType, page, pageSize, revision, clientRevision, () => state.account?.username], (_, previous, cleanup) => {
   const request = new AbortController()
   const filtersChanged = previous?.[0] !== keyword.value
@@ -149,15 +149,15 @@ function reloadClients() {
   emit('changed')
 }
 
-/** 立即更新已显示的名称，再重新读取服务器分页和客户端选项。 */
-function renamed(label: string, note: string) {
+/** 只更新本次修改的资料，再重新读取服务器分页和客户端选项。 */
+function renamed(patch: Partial<Pick<Client, 'label' | 'note'>>) {
   const id = editing.value?.id
   if (!id) return
-  rows.value = rows.value.map(row => row.id === id ? { ...row, label, note } : row)
-  state.devices = state.devices.map(device => device.id === id ? { ...device, label, note } : device)
-  if (selected.value?.id === id) selected.value = { ...selected.value, label, note }
+  rows.value = rows.value.map(row => row.id === id ? { ...row, ...patch } : row)
+  state.devices = state.devices.map(device => device.id === id ? { ...device, ...patch } : device)
+  if (selected.value?.id === id) selected.value = { ...selected.value, ...patch }
   editing.value = undefined
-  message.success('客户端名称已更新')
+  message.success('客户端资料已更新')
   reloadClients()
 }
 

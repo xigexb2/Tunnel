@@ -71,7 +71,7 @@ async fn audit(
     Query(query): Query<AuditQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let size = query.page_size.unwrap_or(10);
+    let size = crate::list_page_size(query.page_size);
     let keyword = query
         .keyword
         .as_deref()
@@ -138,7 +138,7 @@ async fn job_runs(
 ) -> Api {
     auth(&state, &headers, Permission::Maintenance).await?;
     let page = query.page.unwrap_or(1);
-    let page_size = query.page_size.unwrap_or(10);
+    let page_size = crate::list_page_size(query.page_size);
     let keyword = query
         .keyword
         .as_deref()

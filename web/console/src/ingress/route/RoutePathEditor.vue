@@ -157,7 +157,7 @@ function enrolled(client: Client) {
     </a-form>
     <template #footer="{ requestClose }">
       <a-button :disabled="busy" @click="requestClose">取消</a-button>
-      <a-button type="primary" html-type="submit" :form="formId" :loading="busy">保存路径</a-button>
+      <a-button type="primary" html-type="submit" :form="formId" :loading="busy">保存</a-button>
     </template>
     <MqttClientEnrollment v-if="enrollingTarget && state.can('clients.create')"
       @close="enrollingTarget = undefined" @saved="enrolled" />

@@ -15,6 +15,8 @@ const ASN_PROBE: &str =
     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const RELEASE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
+const RELEASE_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl tunnel_geox::Fetcher for DownloadProxies {
     fn fetch<'a>(
@@ -38,6 +40,44 @@ impl tunnel_geox::Fetcher for DownloadProxies {
 }
 
 impl DownloadProxies {
+    /// 先直连，再按系统代理配置顺序逐个尝试，成功后立即停止。
+    pub(crate) async fn fetch_with_fallback(
+        &self,
+        url: &str,
+        maximum: usize,
+        validate: ValidateDownload,
+    ) -> Result<Vec<u8>> {
+        let started = Instant::now();
+        tracing::info!(url, "更新服务开始直连探测");
+        if let Ok(bytes) = release_download(url, None, maximum, validate).await {
+            tracing::info!(url, "更新服务直连成功");
+            return Ok(bytes);
+        }
+        let rows = self.snapshot().await.rows;
+        for row in rows {
+            if started.elapsed() >= RELEASE_TOTAL_TIMEOUT {
+                break;
+            }
+            if !row.config.active(now()) {
+                continue;
+            }
+            let name = row.config.name.clone();
+            let endpoint = match self.decrypt(&row) {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    tracing::info!(proxy = %name, %error, "更新服务代理凭据无法解密，跳过");
+                    continue;
+                }
+            };
+            tracing::info!(proxy = %name, "更新服务开始使用代理探测");
+            if let Ok(bytes) = release_download(url, Some(&endpoint), maximum, validate).await {
+                tracing::info!(proxy = %name, "更新服务代理连接成功");
+                return Ok(bytes);
+            }
+        }
+        bail!("无法访问 GitHub，请检查和配置代理后重试")
+    }
+
     async fn fetch_chain(
         &self,
         url: &str,
@@ -87,6 +127,20 @@ impl DownloadProxies {
         };
         self.save_report(endpoint.row, report).await
     }
+}
+
+async fn release_download(
+    url: &str,
+    endpoint: Option<&Endpoint>,
+    maximum: usize,
+    validate: ValidateDownload,
+) -> Result<Vec<u8>> {
+    timeout(
+        RELEASE_ATTEMPT_TIMEOUT,
+        download(url, endpoint, maximum, validate),
+    )
+    .await
+    .map_err(|_| anyhow!("更新服务连接超时"))?
 }
 
 async fn download(

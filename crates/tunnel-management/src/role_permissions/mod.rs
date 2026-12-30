@@ -11,7 +11,7 @@ use crate::{Api, ApiError, accounts::session_account, failure, write_guard};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
-    extract::{MatchedPath, Path as RoutePath, Request, State as AppState},
+    extract::{MatchedPath, Path as RoutePath, Query, Request, State as AppState},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::Response,
@@ -24,7 +24,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tunnel_session::State;
-use tunnel_storage::Account;
+use tunnel_storage::{Account, RoleChange};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +68,7 @@ impl RolePermissions {
     /// 登录签发持有映射读锁时检查用户角色启停
     pub(crate) async fn sign_in_allowed(&self, account: &Account) -> bool {
         match account.role.as_str() {
-            "admin" => account.username == "admin",
+            "admin" => true,
             USER_ROLE if account.username != "admin" => self
                 .0
                 .policy
@@ -141,6 +141,18 @@ fn describe(policy: &Policy) -> serde_json::Value {
     })
 }
 
+fn describe_admin() -> serde_json::Value {
+    json!({
+        "role": "admin",
+        "enabled": true,
+        "default_enabled": true,
+        "grants": grant_ceiling("admin"),
+        "default_grants": grant_ceiling("admin"),
+        "max_grants": grant_ceiling("admin"),
+        "revision": 0
+    })
+}
+
 fn allows(grants: &Grants, requirement: Required) -> bool {
     let any = |items: &[&str]| items.iter().any(|item| grants.contains(*item));
     match requirement {
@@ -158,7 +170,7 @@ fn denied() -> ApiError {
 
 pub(super) async fn admin_session(state: &State, headers: &HeaderMap) -> Result<Account, ApiError> {
     let account = session_account(state, headers).await?;
-    if account.username != "admin" || account.role != "admin" || account.must_change {
+    if account.role != "admin" || account.must_change {
         return Err(denied());
     }
     Ok(account)
@@ -169,7 +181,7 @@ pub(super) async fn effective(permissions: &RolePermissions, account: &Account) 
         return Arc::clone(&EMPTY_GRANTS);
     }
     match account.role.as_str() {
-        "admin" if account.username == "admin" => Arc::clone(grant_ceiling("admin")),
+        "admin" => Arc::clone(grant_ceiling("admin")),
         USER_ROLE if account.username != "admin" => permissions
             .0
             .policy
@@ -245,8 +257,121 @@ async fn list(
     admin_session(&state, &headers).await?;
     let policy = permissions.0.policy.read().await;
     Ok(Json(
-        json!({"roles": [describe(&policy)], "catalog": CATALOG}),
+        json!({"roles": [describe_admin(), describe(&policy)], "catalog": CATALOG}),
     ))
+}
+
+#[derive(Deserialize)]
+struct RoleAccountsQuery {
+    page: Option<i64>,
+    page_size: Option<i64>,
+    keyword: Option<String>,
+    enabled: Option<bool>,
+}
+
+/// 按角色分页读取关联账号，角色数据与账号管理页面解耦。
+async fn role_accounts(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    RoutePath(role): RoutePath<String>,
+    Query(query): Query<RoleAccountsQuery>,
+) -> Api {
+    admin_session(&state, &headers).await?;
+    if role != "admin" && role != USER_ROLE {
+        return Err(ApiError(StatusCode::NOT_FOUND, "角色不存在"));
+    }
+    let page = query.page.unwrap_or(1);
+    let page_size = query
+        .page_size
+        .unwrap_or_else(|| i64::from(crate::DEFAULT_PAGE_SIZE));
+    if !(1..=100).contains(&page_size) || page < 1 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "分页参数无效"));
+    }
+    let keyword = query
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if keyword.is_some_and(|value| value.chars().count() > 96) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "搜索条件过长"));
+    }
+    let keyword = keyword.map(str::to_lowercase);
+    let mut accounts = state.db.accounts().await.map_err(failure)?;
+    accounts.retain(|account| {
+        account.role == role
+            && query
+                .enabled
+                .is_none_or(|enabled| account.enabled == enabled)
+            && keyword
+                .as_deref()
+                .is_none_or(|value| account.username.to_lowercase().contains(value))
+    });
+    let total = accounts.len() as i64;
+    let start = page.saturating_sub(1).saturating_mul(page_size) as usize;
+    let rows = if start >= accounts.len() {
+        Vec::new()
+    } else {
+        accounts
+            .into_iter()
+            .skip(start)
+            .take(page_size as usize)
+            .collect::<Vec<_>>()
+    };
+    Ok(Json(json!({
+        "rows": rows,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": start.saturating_add(page_size as usize) < total as usize
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleAccountInput {
+    expected_revision: String,
+}
+
+/// 将一个未关联账号显式绑定到角色，并立即撤销旧会话。
+async fn bind_role_account(
+    AppState(state): AppState<Arc<State>>,
+    RoutePath((role, username)): RoutePath<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<RoleAccountInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let actor = admin_session(&state, &headers).await?;
+    // 角色变更与登录共用写锁，避免变更窗口内签发新的旧角色会话。
+    let _guard = state.mapping_gate.write().await;
+    if !matches!(role.as_str(), "admin" | USER_ROLE) || username == "admin" {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "角色或账号无效"));
+    }
+    let revision = input
+        .expected_revision
+        .parse::<i64>()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "账号版本无效"))?;
+    let changed = state
+        .db
+        .set_account_role(&username, &role, revision)
+        .await
+        .map_err(failure)?;
+    let account = match changed {
+        RoleChange::Applied(account) => account,
+        RoleChange::Missing => return Err(ApiError(StatusCode::NOT_FOUND, "账号不存在")),
+        RoleChange::Conflict => {
+            return Err(ApiError(StatusCode::CONFLICT, "账号已变化，请刷新后重试"));
+        }
+        RoleChange::Protected => return Err(ApiError(StatusCode::FORBIDDEN, "内置管理员受保护")),
+    };
+    state
+        .sessions
+        .lock()
+        .await
+        .retain(|_, session| session.username != username);
+    state
+        .history
+        .operation(&actor.username, &username, "bind_role", "success");
+    Ok(Json(json!(account)))
 }
 
 async fn update(
@@ -273,11 +398,20 @@ async fn update(
         let enabled = input.enabled;
         let row = permissions.commit(input).await?;
         if !enabled {
+            let admins = state
+                .db
+                .accounts()
+                .await
+                .map_err(failure)?
+                .into_iter()
+                .filter(|account| account.role == "admin")
+                .map(|account| account.username)
+                .collect::<std::collections::HashSet<_>>();
             state
                 .sessions
                 .lock()
                 .await
-                .retain(|_, session| session.username == "admin");
+                .retain(|_, session| admins.contains(&session.username));
         }
         state
             .history
@@ -293,6 +427,11 @@ pub(super) fn attach(router: Router<Arc<State>>, state: Arc<State>) -> Router<Ar
     router
         .route("/api/v1/permissions", get(current))
         .route("/api/v1/role-permissions", get(list))
+        .route("/api/v1/roles/{role}/accounts", get(role_accounts))
+        .route(
+            "/api/v1/roles/{role}/accounts/{username}",
+            axum::routing::put(bind_role_account),
+        )
         .route(
             "/api/v1/role-permissions/{role}",
             axum::routing::put(update),

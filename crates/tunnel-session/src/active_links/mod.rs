@@ -112,6 +112,8 @@ impl ActiveLinks {
             registry: Arc::downgrade(&self.registry),
             entry,
         };
+        drop(registry);
+        crate::metrics::communication::opening();
         link.emit(ActivityPhase::Opened, None);
         Some(link)
     }
@@ -155,6 +157,7 @@ impl ActiveLinks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        crate::metrics::communication::blocked();
         recorder.record(event);
     }
 

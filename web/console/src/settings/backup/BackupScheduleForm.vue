@@ -56,7 +56,7 @@ function save() {
         </a-form-item>
       </div>
       <p v-if="draft.retention" class="backup-hint">保留最近 {{ draft.retention }} 天的备份。</p>
-      <a-button type="primary" html-type="submit" :disabled="busy || !pending" :loading="saving">保存备份策略</a-button>
+      <a-button type="primary" html-type="submit" :disabled="busy || !pending" :loading="saving" aria-label="保存备份策略">保存</a-button>
     </a-form>
   </section>
 </template>

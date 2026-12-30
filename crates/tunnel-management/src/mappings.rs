@@ -123,7 +123,8 @@ pub(super) async fn update_mapping(
         }
     }
     let change = reserve(&state, &native, owner, &row).await?;
-    if row.enabled && previous != row && row.provider != store::SERVER_PROVIDER {
+    let changed = previous != row;
+    if row.enabled && changed && row.provider != store::SERVER_PROVIDER {
         let pending = state
             .db
             .queue_mapping_activation(owner, &row, "update")
@@ -150,7 +151,7 @@ pub(super) async fn update_mapping(
         Vec::new()
     };
     if row.port.is_some() {
-        if previous != row {
+        if changed {
             state
                 .db
                 .update_native_mapping(owner, &row, "update")
@@ -167,12 +168,13 @@ pub(super) async fn update_mapping(
         return Err(not_found());
     }
     // 普通目标更新保留旧会话，停用或变更提供端及业务协议时立即撤销旧会话。
-    if revokes_sessions(&previous, &row, change.has_backends()) {
+    if changed && revokes_sessions(&previous, &row, change.has_backends()) {
         state.stop_route(owner, &row.path).await;
     }
+    // 仅调整勾选顺序时，响应与监听快照沿用数据库中的原顺序。
+    let row = if changed { row } else { snapshot };
     let providers = backends.iter().map(|member| member.provider.as_str());
     let mut result = view(&state, &row, row.port.is_some() && row.enabled, providers).await;
-    let changed = previous != row;
     let provider_changed = previous.provider != row.provider;
     let path = row.path.clone();
     let closed = previous.enabled && !row.enabled;
@@ -181,13 +183,14 @@ pub(super) async fn update_mapping(
         result["listening"] = json!(native.listening(owner, &path).await);
     }
     let operation = if changed {
-        let operation = lifecycle::operation_id(&state, owner, &path).await?;
-        result["operation_id"] = json!(operation);
+        let change = lifecycle::load_and_wake(&state, owner, &path).await?;
+        lifecycle::merge(&mut result, change.as_ref());
         if provider_changed && previous.provider != store::SERVER_PROVIDER {
             state.wake_mapping_provider(&previous.provider).await;
         }
-        operation
+        change.map(|change| change.version.operation_id)
     } else {
+        lifecycle::attach(&state, owner, &path, &mut result).await?;
         None
     };
     drop(guard);
@@ -227,6 +230,7 @@ fn revokes_sessions(previous: &Mapping, row: &Mapping, grouped: bool) -> bool {
     !row.enabled
         || row.provider != previous.provider
         || row.kind != previous.kind
+        || !previous.same_admission(row)
         || row.proxy_protocol != previous.proxy_protocol
         || row.target_settings() != previous.target_settings()
         || (grouped && row.target != previous.target)

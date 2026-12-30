@@ -4,6 +4,7 @@ import { message, Modal } from 'ant-design-vue'
 import { ApiError } from '../../../api'
 import { useCompactContent } from '../../../layout/useCompactContent'
 import ListPagination from '../../../lists/ListPagination.vue'
+import { listPageSizes } from '../../../lists/useListPage'
 import { useConsole } from '../../../store'
 import { brokerAddress, deleteMqttRelay, mqttRelays, securityLabel, type MqttRelay } from './api'
 import MqttRelayActivityCell from './MqttRelayActivityCell.vue'
@@ -14,7 +15,7 @@ const compact = useCompactContent()
 const canManage = computed(() => state.can('mqttRelays.manage'))
 const search = ref('')
 const page = ref(1)
-const pageSize = ref(20)
+const pageSize = ref<number>(listPageSizes[0])
 const total = ref(0)
 const rows = ref<MqttRelay[]>([])
 const loading = ref(false)

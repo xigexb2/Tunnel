@@ -1,4 +1,5 @@
 import { SERVER_PROVIDER } from '../server-provider'
+import { businessOptions, comparableProtocols, protocolRestriction } from './native-admission'
 import { targetAuthority, targetHost, targetSettings, validPort, webProtocol, websocketProtocol, type MappingDraftInput, type TargetAdapter,
   type TargetAddress, type TargetProtocol } from './mapping-target'
 
@@ -26,6 +27,7 @@ type UdpPolicy = NonNullable<MappingDraftInput['udp_policy']>
 
 type MappingOptions = {
   native: boolean
+  appliedProtocols?: MappingDraftInput['business_protocols']
   allowedPorts?: readonly (readonly number[])[]
   ingress: 'tcp' | 'udp'
   protocol: TargetProtocol
@@ -34,9 +36,50 @@ type MappingOptions = {
   udpPolicy?: UdpPolicy
 }
 
+/** 校验当前入口的协议白名单，隐藏字段不得改变其他入口的转发行为 */
+function nativeAdmission(mapping: MappingDraftInput, options: MappingOptions, direct: boolean) {
+  const { ingress } = options
+  const protocols = mapping.business_protocols ?? []
+  const crossProtocol = !direct && ingress !== options.protocol
+  const restriction = protocolRestriction(crossProtocol, Boolean(options.udpPolicy))
+  if (restriction && protocols.length) {
+    throw new FormInputError(restriction + '，请调整配置或取消勾选', 'mapping-business-protocols')
+  }
+  const supported = businessOptions[ingress]
+  if (protocols.some(name => !supported.has(name))) {
+    throw new FormInputError('业务协议与入口不匹配，请重新选择', 'mapping-business-protocols')
+  }
+  const selected = new Set(protocols)
+  if (selected.size !== protocols.length) {
+    throw new FormInputError('业务协议不能重复，请重新选择', 'mapping-business-protocols')
+  }
+  // 仅调整勾选顺序并修改其他配置时，保留原协议顺序，避免产生无意义的版本差异。
+  const applied = options.appliedProtocols
+  const ordered = applied && applied.length === selected.size && applied.every(name => selected.has(name)) ? applied : protocols
+  const settings: Pick<MappingDraftInput, 'business_protocols' | 'first_data_timeout_secs' | 'server_speaks_first'> = {
+    business_protocols: [...ordered],
+  }
+  if (ingress === 'tcp') {
+    if (mapping.server_speaks_first) {
+      if (crossProtocol || protocols.length) {
+        throw new FormInputError('允许目标先发数据需要 TCP 目标且不筛选业务协议', 'mapping-server-first')
+      }
+      settings.server_speaks_first = true
+    }
+    // 目标可以先发问候语，但访问方仍需在配置时限内发送首字节。
+    const seconds = mapping.first_data_timeout_secs
+    if (seconds == null || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) {
+      throw new FormInputError('首包超时须为 1 至 120 秒的整数', 'mapping-first-data-timeout')
+    }
+    settings.first_data_timeout_secs = seconds
+  }
+  return settings
+}
+
 export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions): MappingDraftInput {
   const label = mapping.label.trim()
   if (!label) throw new FormInputError('请填写名称', 'mapping-label')
+  if (/\p{Cc}/u.test(label)) throw new FormInputError('名称不能包含控制字符', 'mapping-label')
   if (new TextEncoder().encode(label).length > 120) throw new FormInputError('名称太长，请缩短后再保存', 'mapping-label')
   const note = mapping.note?.trim() ?? ''
   if (new TextEncoder().encode(note).length > 360 || /\p{Cc}/u.test(note)) throw new FormInputError('备注最多 360 字节，且不能包含控制字符', 'mapping-note')
@@ -70,7 +113,9 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   }
   if (options.native) {
     payload.port = port
-    if ((direct || mapping.kind === options.protocol) && mapping.proxy_protocol === 'v2') payload.proxy_protocol = 'v2'
+    Object.assign(payload, nativeAdmission(mapping, options, direct))
+    if ((direct || mapping.kind === options.protocol) && mapping.proxy_protocol
+      && (mapping.kind === 'tcp' || mapping.proxy_protocol === 'v2')) payload.proxy_protocol = mapping.proxy_protocol
   }
   if (options.udpPolicy) {
     const { responses, timeout_ms } = options.udpPolicy
@@ -87,7 +132,9 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
 
 export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions) {
   try {
-    return mappingSubmission(mapping, target, options)
+    const draft = mappingSubmission(mapping, target, options)
+    if (options.native) draft.business_protocols = comparableProtocols(draft.business_protocols)
+    return draft
   } catch {
     // 新建或无效草稿也保留有效输入，跳过当前不可提交的隐藏字段。
     const path = mapping.path.trim()
@@ -101,6 +148,9 @@ export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddr
       apply_client_security_group: mapping.apply_client_security_group ?? true,
       targetHost: target.host.trim().replace(/^\[(.+)\]$/, '$1'), targetPort: target.port,
       port: native ? mapping.port ?? undefined : undefined,
+      business_protocols: native ? comparableProtocols(mapping.business_protocols) : undefined,
+      server_speaks_first: native && ingress === 'tcp' ? mapping.server_speaks_first : undefined,
+      first_data_timeout_secs: native && ingress === 'tcp' ? mapping.first_data_timeout_secs : undefined,
       proxy_protocol: native && mapping.kind === protocol ? mapping.proxy_protocol ?? undefined : undefined,
       relay_protocol: mapping.relay_protocol ?? undefined, relay_compression: mapping.relay_compression ?? undefined,
       target_protocol: protocol, udp_policy: options.udpPolicy,

@@ -202,7 +202,7 @@ onUnmounted(() => lifetime.abort())
         <a-alert v-if="formError" type="error" show-icon :message="formError" />
         <div class="ssh-actions">
           <a-button :disabled="busy" @click="close">取消</a-button>
-          <a-button type="primary" html-type="submit" :loading="busy">保存授权</a-button>
+          <a-button type="primary" html-type="submit" :loading="busy">保存</a-button>
         </div>
       </a-form>
     </a-modal>

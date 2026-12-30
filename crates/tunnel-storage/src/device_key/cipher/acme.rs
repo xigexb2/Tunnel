@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 const MAX_ACME_CREDENTIALS: usize = 4_096;
 
 impl DeviceKeyCipher {
-    /// 使用证书资源 ID 作为作用域保护独立证书签发凭据。
+    /// 使用SSL证书 ID 作为作用域保护独立证书签发凭据。
     pub fn seal_public_certificate_issuance_credentials(
         &self,
         owner: &str,
@@ -17,6 +17,17 @@ impl DeviceKeyCipher {
     ) -> Result<String> {
         let aad = format!("public-certificate-issuance\0{owner}\0{certificate_id}");
         self.seal_issue_secrets(aad.as_bytes(), plaintext)
+    }
+
+    /// 使用资源作用域解封 DNS 凭据，仅供签发任务使用。
+    pub fn open_public_certificate_issuance_credentials(
+        &self,
+        owner: &str,
+        certificate_id: &str,
+        sealed: &str,
+    ) -> Result<Zeroizing<String>> {
+        let aad = format!("public-certificate-issuance\0{owner}\0{certificate_id}");
+        self.open_issue_secrets(aad.as_bytes(), sealed)
     }
 
     pub fn seal_domain_acme_credentials(

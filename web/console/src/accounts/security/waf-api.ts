@@ -1,5 +1,4 @@
 import { api, type Client } from '../../api'
-import type { PublicRouteInfo } from '../../ingress/public-api'
 
 export type WafMode = 'Detect' | 'Block'
 export type WafScope =
@@ -44,10 +43,10 @@ export function scopeKey(scope: WafScope) {
   return scope.kind === 'global' || scope.kind === 'management' ? scope.kind : `${scope.kind}:${scope.target}`
 }
 
-export function scopeLabel(scope: WafScope, clients: Client[], routes: PublicRouteInfo[]) {
+export function scopeLabel(scope: WafScope, clients: Client[], routes: WafRouteOption[]) {
   if (scope.kind === 'global') return '全局规则'
   if (scope.kind === 'management') return '系统管理 Web'
   if (scope.kind === 'client') return `客户端：${clients.find(client => client.id === scope.target)?.label ?? scope.target}`
-  const route = routes.find(item => item.route.id === scope.target)?.route
-  return `穿透业务：${route?.config.label ?? scope.target}`
+  const route = routes.find(item => item.id === scope.target)
+  return `穿透业务：${route?.label ?? scope.target}`
 }

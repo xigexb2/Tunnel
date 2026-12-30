@@ -11,10 +11,11 @@ import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
 import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from './operations/server-provider'
 import { FormInputError, mappingDraftValue, mappingSubmission } from './operations/mapping-editor/mapping-submission'
+import { defaultFirstDataTimeout } from './operations/mapping-editor/native-admission'
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
 import { consoleTitles as titles, useConsoleNavigation } from './useConsoleNavigation'
-import { newNativeMappingPath, preserveMappingDraft } from './useConsoleState/helpers'
+import { newNativeMappingPath, preserveMappingDraft, updateMapping } from './useConsoleState/helpers'
 
 export function useConsoleState() {
   const state = useConsole()
@@ -33,16 +34,17 @@ export function useConsoleState() {
   const { panel, visiblePanels, configurationFilters, rotationDevice, selectPanel, navigate, resetLocation } = useConsoleNavigation({
     ready: () => state.phase === 'ready' && state.permissionsReady,
     canOpen: panel => {
-      if (panel === 'ddns') return state.can('page.clients')
+      if (panel === 'ddns' || panel === 'dnsCredentials') return state.can('page.clients')
       if (panel === 'certificates') return state.can('page.public')
-      if (panel === 'systemSettings') return isAdmin.value
+      if (panel === 'systemSettings' || panel === 'roles') return isAdmin.value
       if (panel === 'notificationTemplates') return state.can('page.notifications')
       if (panel === 'activity') return ['traffic', 'mappings', 'public', 'security'].some(page => state.can('page.' + page))
       const adminOnly = panel === 'securityManagement' || panel === 'compatClients'
       return state.can('page.' + panel) && (!adminOnly || isAdmin.value)
     },
   })
-  const mapping = reactive<MappingDraftInput>({ path: '', label: '', note: '', apply_global_security_group: true, apply_client_security_group: true, kind: 'tcp', provider: '', target: '', enabled: true })
+  type MappingForm = MappingDraftInput & { note: string; apply_global_security_group: boolean; apply_client_security_group: boolean }
+  const mapping = reactive<MappingForm>({ path: '', label: '', note: '', apply_global_security_group: true, apply_client_security_group: true, kind: 'tcp', provider: '', target: '', enabled: true })
   const { source, resetSource, ingressProtocol, accessMode } = useVisitorMapping(mapping)
   const mappingTargetAddress = reactive<TargetAddress>({ host: '' })
   const mappingTargetProtocol = ref<TargetProtocol>('tcp')
@@ -107,7 +109,8 @@ export function useConsoleState() {
   }
   const dialogDirty = computed(() => {
     if (dialog.value === 'mapping') return mappingDraft() !== initialMappingDraft.value
-    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.note.trim() || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
+    if (dialog.value === 'device') return Boolean(newDevice.label.trim() || newDevice.note.trim() || !newDevice.apply_global_security_group
+      || newDevice.client_type !== 'native' || newDevice.access.type !== 'direct')
     if (dialog.value === 'account') return Boolean(newAccount.username.trim() || newAccount.password)
     return dialog.value === 'password' && Boolean(change.current || change.password)
   })
@@ -216,19 +219,15 @@ export function useConsoleState() {
       if (dialog.value === 'mapping') {
         const payload = mappingSubmission(mapping, mappingTargetAddress, {
           ...mappingOptions.value, allowedPorts: native.value?.ports,
+          appliedProtocols: originalNativeMapping.value?.business_protocols,
         })
-        if (editingMapping.value && payload.enabled && editingRevision.value !== undefined) {
-          const saved = await api<MappingConfigVersion>('/mapping-changes', 'POST', {
-            expected_revision: editingRevision.value, mapping: payload,
-          }).catch(preserveMappingDraft)
-          mappingDetailPath.value = payload.path
+        if (editingMapping.value) {
+          const saved = await updateMapping(payload, editingRevision.value).catch(preserveMappingDraft)
+          if (payload.enabled) mappingDetailPath.value = payload.path
           if (saved.config_state === 'applied') message.success('映射变更已生效')
           else if (saved.config_state === 'failed') message.error(saved.config_error || '映射变更生效失败')
-          else message.info('已提交映射变更，详情会显示生效进度')
-        } else if (editingMapping.value) {
-          const query = new URLSearchParams({ expected_revision: editingRevision.value ?? '0' })
-          await api('/mappings' + payload.path + '?' + query, 'PUT', payload).catch(preserveMappingDraft)
-          message.success('映射已更新')
+          else if (saved.config_state === 'pending' || saved.config_state === 'committed') message.info('已提交映射变更，详情会显示生效进度')
+          else message.success('映射已更新')
         } else {
           const saved = ingress.value === 'visitor'
             ? await api<MappingConfigVersion>('/visitor-mappings', 'POST', visitorEntry(payload, source.value))
@@ -320,6 +319,9 @@ export function useConsoleState() {
       apply_global_security_group: draft?.apply_global_security_group ?? true,
       apply_client_security_group: draft?.apply_client_security_group ?? true,
       provider: draft?.provider ?? '', port: draft?.port,
+      business_protocols: [...(draft?.business_protocols ?? [])],
+      first_data_timeout_secs: draft?.first_data_timeout_secs ?? defaultFirstDataTimeout,
+      server_speaks_first: draft?.server_speaks_first ?? false,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,
       relay_compression: draft?.relay_compression ?? undefined,

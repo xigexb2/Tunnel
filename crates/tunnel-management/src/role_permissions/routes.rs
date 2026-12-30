@@ -55,9 +55,12 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "openapi.json"
         | "appearance"
         | "appearance/assets/{asset}"
+        | "system/latest-release"
         | "permissions"
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,
+        "roles/{role}/accounts" => Any(&["page.roles"]),
+        "roles/{role}/accounts/{username}" => Any(&["roles.manage"]),
         // 备份接口的请求提取器统一校验系统管理员。
         "system/backup"
         | "system/backup/settings"
@@ -194,15 +197,26 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "proxy-diagnostics/link" => Any(&["diagnostics.run"]),
         "protocol-catalog" => Any(&["page.protocols"]),
         "protocol-catalog/{id}/label" => Any(&["protocols.manage"]),
+        "public-certificates/{id}/verify-domains" if *method == Method::POST => {
+            Any(&["page.public", "page.mappings", "public.manage"])
+        }
         "acme-settings" => Any(&["public.manage"]),
+        "public-certificates/{id}/issuance/credentials"
+        | "public-domains/{host}/renewal/credentials"
+            if read =>
+        {
+            Any(&["public.manage"])
+        }
+        // 签发配置含联系邮箱和凭据状态，仅向有公网管理权限的账号开放。
+        "public-certificates/{id}/issuance" if read || *method == Method::PUT => {
+            Any(&["public.manage"])
+        }
+        "public-certificates/{id}/issuance/run" if *method == Method::POST => {
+            Any(&["public.manage"])
+        }
         "public-domains"
-        | "public-domains/delete"
-        | "public-certificates/delete"
         | "public-domains/{host}"
         | "public-certificates"
-        | "public-certificates/{id}"
-        | "public-certificates/delete"
-        | "public-domains/{host}/certificate-binding"
         | "public-domains/{host}/renewal"
         | "public-domains/{host}/renewal/logs"
         | "public-routes"
@@ -223,6 +237,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "public-domains/{host}/certificate/history"
         | "public-domain-certificates/fullchain"
         | "public-domain-certificates/private-key"
+        | "public-certificates/{id}/material"
+        | "public-certificates/{id}/download"
         | "public-domains/{host}/renewal"
         | "public-domains/{host}/renewal/run"
         | "public-routes"
@@ -251,6 +267,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "security-groups"
         | "security-groups/{id}"
         | "security-groups/{id}/disable"
+        | "security-groups/{id}/enable"
         | "security-groups/{id}/replace" => Any(&["security.manage"]),
         "security-bindings/{*path}" => Any(&["mappings.edit", "security.manage"]),
         "alerts"
@@ -305,6 +322,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         // DDNS 任务属于客户端资源。公网回显端点由客户端探测使用，不要求管理会话。
         "ddns/echo" => Baseline,
         "ddns" | "ddns/credentials" if read => Any(&["page.clients"]),
+        "ddns/{id}/record" if *method == Method::PUT => Any(&["clients.configure"]),
         "ddns"
         | "ddns/{id}"
         | "ddns/{id}/observations"
@@ -319,8 +337,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "waf/policy" => Any(&["security.manage"]),
         "waf/catalog" if read => Any(&["page.security"]),
         "waf/catalog" => Any(&["security.manage"]),
-        "waf/clients" if read => Any(&["page.security"]),
-        "waf/clients" => Any(&["security.manage"]),
+        "waf/clients" | "waf/clients/{id}" if read => Any(&["page.security"]),
+        "waf/clients" | "waf/clients/{id}" => Any(&["security.manage"]),
         "waf/routes" if read => Any(&["page.security"]),
         "waf/routes" => Any(&["security.manage"]),
         "firewall/knock/verify" => Baseline,

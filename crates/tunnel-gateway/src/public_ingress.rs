@@ -218,14 +218,21 @@ impl PublicIngress {
             .db
             .route_access(&route.owner, &route.runtime_path())
             .await?;
-        let (allowed, rule) = policy.as_ref().map_or((true, None), |access| {
-            let (action, rule) = access.decision_for(
+        let decision = policy.as_ref().map(|access| {
+            access.inspect_for(
                 peer.source.ip(),
                 Some(peer.protocol),
                 Some(peer.actual_local_port),
-            );
-            (action == tunnel_storage::AccessAction::Allow, rule)
+            )
         });
+        let (allowed, rule) = crate::private_access::security::record(
+            decision.as_ref(),
+            peer.source,
+            peer.protocol,
+            peer.actual_local_port,
+            &route.config.label,
+            &route.config.provider,
+        );
         if !allowed {
             let kind = match route.config.kind {
                 PublicKind::Http => ActiveLinkKind::PublicHttp,

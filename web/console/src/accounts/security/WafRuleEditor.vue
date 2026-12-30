@@ -30,7 +30,7 @@ const emit = defineEmits<{
   <div class="rule-editor-head">
     <a-input :value="rule.name" aria-label="规则名称" @update:value="emit('update-name', $event)" />
     <a-switch :checked="rule.enabled" checked-children="启用" un-checked-children="停用"
-      @update:checked="emit('update-enabled', $event)" />
+      aria-label="启用规则" @update:checked="emit('update-enabled', $event === true)" />
     <a-button danger @click="emit('remove')">删除规则</a-button>
   </div>
   <div class="rule-editor-mode">

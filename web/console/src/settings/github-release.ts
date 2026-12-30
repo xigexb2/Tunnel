@@ -1,6 +1,6 @@
-export const tunnelRepositoryUrl = 'https://github.com/xigexb2/Tunnel'
+import { api, type ApiError } from '../api'
 
-const latestReleaseUrl = 'https://api.github.com/repos/xigexb2/Tunnel/releases/latest'
+export const tunnelRepositoryUrl = 'https://github.com/xigexb2/Tunnel'
 
 export type LatestRelease = {
   tagName: string
@@ -34,30 +34,28 @@ export function compareVersions(current: string, latest: string): number {
 }
 
 /** 查询 GitHub 最新稳定发布版本。 */
-export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRelease> {
-  const timeout = AbortSignal.timeout(10_000)
-  const active = AbortSignal.any(signal ? [signal, timeout] : [timeout])
-  try {
-    const response = await fetch(latestReleaseUrl, {
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: active,
-    })
-    if (!response.ok) throw new Error(`GitHub 返回状态码 ${response.status}`)
-    const payload = await response.json() as GitHubReleaseResponse
-    if (typeof payload.tag_name !== 'string' || typeof payload.html_url !== 'string') {
-      throw new Error('GitHub 返回的版本信息格式不正确')
-    }
-    const releaseUrl = new URL(payload.html_url)
-    if (releaseUrl.origin !== 'https://github.com'
-      || !releaseUrl.pathname.startsWith('/xigexb2/Tunnel/releases/')) {
-      throw new Error('GitHub 返回的发布链接不受信任')
-    }
-    return {
-      tagName: payload.tag_name,
-      name: typeof payload.name === 'string' && payload.name.trim() ? payload.name : payload.tag_name,
-      url: releaseUrl.toString(),
-    }
-  } finally {
-    active.throwIfAborted()
+export async function fetchLatestRelease(signal?: AbortSignal, force = false): Promise<LatestRelease> {
+  const path = force ? '/system/latest-release?force=true' : '/system/latest-release'
+  const payload = await api<GitHubReleaseResponse>(path, 'GET', undefined, signal, 70_000)
+  if (typeof payload.tag_name !== 'string' || typeof payload.html_url !== 'string') {
+    throw new Error('GitHub 返回的版本信息格式不正确')
   }
+  const releaseUrl = new URL(payload.html_url)
+  if (releaseUrl.origin !== 'https://github.com'
+    || !releaseUrl.pathname.startsWith('/xigexb2/Tunnel/releases/')) {
+    throw new Error('GitHub 返回的发布链接不受信任')
+  }
+  return {
+    tagName: payload.tag_name,
+    name: typeof payload.name === 'string' && payload.name.trim() ? payload.name : payload.tag_name,
+    url: releaseUrl.toString(),
+  }
+}
+
+export function releaseErrorMessage(error: unknown): string {
+  if (error instanceof Error && 'status' in error && (error as ApiError).status === 401) {
+    return '登录状态已失效，请重新登录后重试。'
+  }
+  if (error instanceof TypeError) return '无法连接更新服务，请检查网络或稍后重试。'
+  return error instanceof Error ? error.message : '检查更新失败，请稍后重试。'
 }

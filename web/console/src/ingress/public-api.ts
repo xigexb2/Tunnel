@@ -1,7 +1,7 @@
 import { api, type MappingRelay, type RelayProtocol } from '../api'
 import type { HealthCheck } from './health/check'
 import type { HttpHeaderRule } from '../generated/openapi'
-import type { SecurityGroup } from './api'
+import type { SecurityBindingSpec } from './api'
 
 export const publicRoutePathPrefix = '/_xigexb/public/'
 export type PublicKind = 'http' | 'https' | 'tcpmux'
@@ -99,19 +99,17 @@ export type PublicSnapshot = {
 export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
 export const getPublicRoutePorts = (signal?: AbortSignal) => api<PublicRoutePort[]>('/public-routes/ports', 'GET', undefined, signal)
-export const savePublicDomain = (host: string, owner: string, certificate_id?: string | null) =>
-  api<PublicDomain>('/public-domains', 'POST', { host, owner, certificate_id })
+export const savePublicDomain = (host: string, owner: string, certificate_id?: string | null, signal?: AbortSignal) =>
+  api<PublicDomain>('/public-domains', 'POST', { host, owner, certificate_id }, signal)
 const domainPath = (host: string) => '/public-domains/' + encodeURIComponent(host)
 export const removePublicDomain = (host: string) => api(domainPath(host), 'DELETE')
 export const updatePublicDomain = (
-  previousHost: string, host: string, owner: string, certificate_id?: string | null,
-) => api<PublicDomain>(domainPath(previousHost), 'PUT', { host, owner, certificate_id })
+  previousHost: string, host: string, owner: string, certificate_id?: string | null, signal?: AbortSignal,
+) => api<PublicDomain>(domainPath(previousHost), 'PUT', { host, owner, certificate_id }, signal)
 export const removePublicDomains = (hosts: string[], signal?: AbortSignal) =>
   api<PublicDomainDeleteResult>('/public-domains/delete', 'POST', { hosts }, signal)
-export const saveDomainCertificate = (host: string, certificate_pem: string, private_key_pem: string) =>
-  api<PublicDomainCertificate>(domainPath(host) + '/certificate', 'PUT', { certificate_pem, private_key_pem })
 export const removeDomainCertificate = (host: string) =>
-  api(domainPath(host) + '/certificate', 'DELETE')
+  api<{ deleted: boolean }>(domainPath(host) + '/certificate', 'DELETE')
 
 export function savePublicRoute(config: PublicRouteConfig, password?: string, current?: PublicRoute) {
   const data = { config, password, revision: current?.revision }
@@ -121,6 +119,5 @@ export function savePublicRoute(config: PublicRouteConfig, password?: string, cu
 }
 
 export const removePublicRoute = (id: string) => api('/public-routes/' + id, 'DELETE')
-export const bindPublicGroup = (id: string, group?: SecurityGroup, previousGroup?: SecurityGroup) => (
-  api('/public-routes/' + id + '/security-group', 'PUT', { bindings: group ? [{ group_id: group.id, bind_order: 0 }] : [] })
-)
+export const bindPublicGroups = (id: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) =>
+  api('/public-routes/' + encodeURIComponent(id) + '/security-group', 'PUT', { bindings }, signal)

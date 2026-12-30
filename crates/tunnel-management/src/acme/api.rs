@@ -15,14 +15,20 @@ use tunnel_authorization::Permission;
 use tunnel_pki::now;
 use tunnel_session::State;
 use tunnel_storage::{DomainAcmeFailure, DomainAcmePolicy, PublicDomain, normalize_public_domain};
+mod credential;
 mod save;
 use save::save;
+pub(crate) use save::valid_email;
 
 pub(crate) fn router() -> Router<Arc<State>> {
     Router::new()
         .route(
             "/api/v1/public-domains/{host}/renewal",
             get(read).put(save).delete(remove),
+        )
+        .route(
+            "/api/v1/public-domains/{host}/renewal/credentials",
+            get(credentials),
         )
         .route("/api/v1/public-domains/{host}/renewal/run", post(schedule))
         .route("/api/v1/public-domains/{host}/renewal/logs", get(logs))
@@ -45,6 +51,17 @@ async fn read(
     let domain = readable_domain(&state, &headers, &host).await?;
     let policy = read_policy(&state, &domain).await?;
     response(&state, &domain, is_available(&state, availability), policy)
+}
+
+/// 按域名所属账号列出可用于签发的 DNS 凭据，权限与修改策略一致。
+async fn credentials(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(host): Path<String>,
+) -> Api {
+    auth(&state, &headers, Permission::Accounts).await?;
+    let domain = domain(&state, &host).await?;
+    super::credential_choices(&state, &domain.owner).await
 }
 
 async fn logs(
@@ -200,6 +217,7 @@ fn response(
         };
         json!({
             "provider": policy.provider, "email": policy.email, "enabled": policy.enabled,
+            "credential_id": policy.credential_id,
             "renew_before_days": policy.renew_before_days, "options":policy.options,
             "eab_configured":eab_configured, "custom_key_configured":custom_key_configured,
             "revision": policy.revision, "status": status,

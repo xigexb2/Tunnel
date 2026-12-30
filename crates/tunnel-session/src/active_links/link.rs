@@ -8,6 +8,11 @@ use tokio::sync::watch;
 use tunnel_transport::bandwidth::{DeviceBandwidthLimits, ProviderBandwidth};
 
 impl ActiveLink {
+    /// 与连接活动共用同一标识，供各协议的检查日志关联。
+    pub fn id(&self) -> uuid::Uuid {
+        self.entry.id
+    }
+
     /// 标记后端工作连接已建立，并保证重复调用只产生一次事件。
     pub fn establish(&self) {
         let now = now_ms();
@@ -17,6 +22,7 @@ impl ActiveLink {
             .compare_exchange(-1, now, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            crate::metrics::communication::established();
             self.emit(ActivityPhase::Established, None);
         }
     }
@@ -131,6 +137,7 @@ impl ActiveLink {
 
 impl Drop for ActiveLink {
     fn drop(&mut self) {
+        crate::metrics::communication::finished();
         self.emit(ActivityPhase::Closed, Some("connection_closed".to_owned()));
         let Some(registry) = self.registry.upgrade() else {
             return;

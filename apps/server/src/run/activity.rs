@@ -11,14 +11,17 @@ use tunnel_storage::{
     activity::{ActivityCreate, ActivityFinish},
 };
 
+mod console;
+
 const QUEUE_CAPACITY: usize = 4096;
 
 /// 创建连接活动记录器并启动后台写入任务。
 pub(super) fn database_recorder(db: Arc<Database>) -> Arc<dyn ActivityRecorder> {
     let (sender, mut receiver) = mpsc::channel(QUEUE_CAPACITY);
     tokio::spawn(async move {
+        let mut monitor = console::Monitor::default();
         while let Some(event) = receiver.recv().await {
-            if let Err(error) = persist(&db, event).await {
+            if let Err(error) = persist(&db, event, &mut monitor).await {
                 tracing::warn!(%error, "连接活动日志写入失败");
             }
         }
@@ -38,7 +41,11 @@ impl ActivityRecorder for Recorder {
     }
 }
 
-async fn persist(db: &Database, event: ActivityEvent) -> anyhow::Result<()> {
+async fn persist(
+    db: &Database,
+    event: ActivityEvent,
+    monitor: &mut console::Monitor,
+) -> anyhow::Result<()> {
     let id = event.id.to_string();
     match event.phase {
         ActivityPhase::Opened => {
@@ -46,16 +53,20 @@ async fn persist(db: &Database, event: ActivityEvent) -> anyhow::Result<()> {
                 .activity_security_group(&event.owner, &event.path)
                 .await?;
             let rule = load_rule(db, &event, group.as_ref()).await?;
-            db.insert_activity(&create(
+            let mapping_label = load_mapping_label(db, &event).await?;
+            let mut row = create(
                 &event,
                 "connecting",
                 None,
+                &mapping_label,
                 group.as_ref(),
                 rule.as_ref(),
-            ))
-            .await?;
+            );
+            monitor.open(db, &event, &mut row).await;
+            db.insert_activity(&row).await?;
         }
         ActivityPhase::Established => {
+            monitor.established(&event);
             let _ = db
                 .establish_activity(&id, event.established_at_ms.unwrap_or(event.happened_at_ms))
                 .await?;
@@ -65,14 +76,17 @@ async fn persist(db: &Database, event: ActivityEvent) -> anyhow::Result<()> {
                 .activity_security_group(&event.owner, &event.path)
                 .await?;
             let rule = load_rule(db, &event, group.as_ref()).await?;
-            db.insert_activity(&create(
+            let mapping_label = load_mapping_label(db, &event).await?;
+            let mut row = create(
                 &event,
                 "blocked",
                 None,
+                &mapping_label,
                 group.as_ref(),
                 rule.as_ref(),
-            ))
-            .await?;
+            );
+            monitor.open(db, &event, &mut row).await;
+            db.insert_activity(&row).await?;
             db.finish_activity(
                 &id,
                 ActivityFinish {
@@ -93,6 +107,7 @@ async fn persist(db: &Database, event: ActivityEvent) -> anyhow::Result<()> {
             .await?;
         }
         ActivityPhase::Closed => {
+            monitor.close(&event);
             let _ = db
                 .finish_activity(
                     &id,
@@ -119,6 +134,7 @@ fn create(
     event: &ActivityEvent,
     status: &str,
     established_at: Option<i64>,
+    mapping_label: &str,
     group: Option<&(String, String)>,
     rule: Option<&RuleData>,
 ) -> ActivityCreate {
@@ -155,7 +171,7 @@ fn create(
         id: event.id.to_string(),
         owner: event.owner.clone(),
         mapping_path: event.path.clone(),
-        mapping_label: String::new(),
+        mapping_label: mapping_label.to_owned(),
         mapping_kind: format!("{:?}", event.kind).to_ascii_lowercase(),
         transport: event.transport.map_or_else(String::new, |value| {
             format!("{value:?}").to_ascii_lowercase()
@@ -192,6 +208,24 @@ fn create(
         established_at: established_at.or(event.established_at_ms),
         status: status.to_owned(),
     }
+}
+
+/// 在连接活动创建时读取穿透业务名称，保存为历史快照。
+async fn load_mapping_label(db: &Database, event: &ActivityEvent) -> anyhow::Result<String> {
+    if event.public_route {
+        if let Some(id) = event.path.strip_prefix("/_xigexb/public/") {
+            return Ok(db
+                .public_route(&event.owner, id)
+                .await?
+                .map(|route| route.config.label)
+                .unwrap_or_default());
+        }
+    }
+    Ok(db
+        .mapping(&event.owner, &event.path)
+        .await?
+        .map(|mapping| mapping.label)
+        .unwrap_or_default())
 }
 
 struct RuleData {

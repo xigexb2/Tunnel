@@ -4,6 +4,12 @@
 
 Connection activity logs audit actual connections through tunnel mappings. They record the business connection lifecycle and security-group decisions and complement the runtime **Active Links** snapshot. An active link disappears when it closes, while activity logs retain recent history according to the retention policy.
 
+## Troubleshoot a live connection
+
+Search the server console or System Logs by tunnel name, peer address or connection ID. Security group decisions include the scope, group name, rule priority and result. Public HTTP requests also report the WAF inspection stage, decision and matching rule. The WAF can still reject an individual request after a work connection opens. The client console reports enrollment, connections, configuration acknowledgments and heartbeat statistics.
+
+Management request entries show the method, route template, status and duration. Frequent communication events are aggregated by category. Console details are separate from file logging. Process logs rotate at the UTC date boundary or at 100 MiB. The archive worker retains the latest 30 compressed files and checks the limit hourly when idle. Connection activity records follow the separate retention policy below.
+
 ## Recorded data
 
 | Category | Fields |

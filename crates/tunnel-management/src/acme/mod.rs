@@ -1,4 +1,4 @@
-//! 管理公网域名的 ACME HTTP-01 和 DNS-01 签发及续签。
+//! 管理独立SSL证书与公网域名的 ACME HTTP-01 和 DNS-01 签发及续签。
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,11 +12,17 @@ use tunnel_storage::{
 use zeroize::Zeroizing;
 
 mod api;
+mod certificate;
+pub(crate) mod choices;
+pub(crate) mod credentials_shared;
 mod global;
 mod logs;
+mod order;
 mod secrets;
 mod worker;
 pub(super) use api::router;
+pub(crate) use api::valid_email;
+pub(crate) use choices::credential_choices;
 pub use secrets::AcmeEab;
 pub use worker::run;
 

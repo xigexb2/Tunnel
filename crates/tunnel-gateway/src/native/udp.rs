@@ -2,6 +2,7 @@
 
 use super::Route;
 use crate::{
+    admission,
     direct::Backend,
     relay::{Activity, FlowQuota},
 };
@@ -25,6 +26,7 @@ use tunnel_protocol::{
     proxy_protocol,
 };
 use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
+use tunnel_storage::{AccessAction, SecurityProtocol};
 use tunnel_transport as wire;
 
 mod queries;
@@ -55,6 +57,7 @@ pub(super) async fn run(
 ) {
     let listener = Arc::new(listener);
     let mut peers = HashMap::<Flow, Peer>::new();
+    let mut last_denied: Option<(Flow, std::time::Instant)> = None;
     let mut tasks = JoinSet::new();
     let mut buffer = vec![0; u16::MAX as usize];
     loop {
@@ -87,11 +90,14 @@ pub(super) async fn run(
                 }
                 // 来源判定、取消信号与新会话共享同一代路由
                 let current = route.borrow().clone();
-                let (allowed, rule) = current.access_decision(
-                    peer.ip(),
-                    tunnel_storage::SecurityProtocol::Udp,
-                );
-                if !allowed {
+                let decision = current.decision(peer, SecurityProtocol::Udp);
+                if let Some(hit) = decision.as_ref().filter(|hit| hit.action == AccessAction::Deny) {
+                    // 同一来源连续发送被拒绝的数据报时，每秒只展示一次。
+                    if last_denied.is_none_or(|(old, at)| old != flow || at.elapsed() >= Duration::from_secs(1)) {
+                        current.log_decision(peer, SecurityProtocol::Udp, Some(hit));
+                        last_denied = Some((flow, std::time::Instant::now()));
+                    }
+                    let (_, rule) = hit.result();
                     current.state.active_links.record_blocked(
                         ActiveLinkMetadata {
                             owner: current.owner.to_string(),
@@ -129,11 +135,17 @@ pub(super) async fn run(
                     }
                 }
                 peers.remove(&flow);
+                current.log_decision(peer, SecurityProtocol::Udp, decision.as_ref());
                 if tasks.len() >= PER_PORT_PEERS {
                     continue;
                 }
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
-                let (queue, receiver) = mpsc::channel(PEER_QUEUE);
+                let capacity = if current.mapping.business_protocols.is_empty() {
+                    PEER_QUEUE
+                } else {
+                    admission::MAX_DATAGRAMS
+                };
+                let (queue, receiver) = mpsc::channel(capacity);
                 if queue.try_send(Frame::Datagram(&buffer[..len]).encode()).is_err() {
                     continue;
                 }
@@ -171,6 +183,7 @@ async fn forward(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            let pending = admission::read_udp(&mut queue, &route.mapping.business_protocols).await?;
             route.admit_user(flow.peer.ip()).await?;
             let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
             if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
@@ -179,7 +192,7 @@ async fn forward(
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             match route.mapping.udp_policy {
                 Some(policy) => forward_queries(listener, flow, &route, policy, &mut queue, quota).await,
-                None => forward_session(listener, flow, &route, &mut queue, quota).await,
+                None => forward_session(listener, flow, &route, &mut queue, quota, pending).await,
             }
         } => result,
     }
@@ -191,9 +204,9 @@ async fn forward_session(
     route: &Route,
     queue: &mut mpsc::Receiver<Vec<u8>>,
     quota: FlowQuota<'_>,
+    pending: Vec<Vec<u8>>,
 ) -> Result<()> {
-    let (_, security_rule) =
-        route.access_decision(flow.peer.ip(), tunnel_storage::SecurityProtocol::Udp);
+    let security_rule = route.udp_rule(flow.peer);
     let (bound, member) = open_work(route, flow, None).await?;
     let provider = route.backends.provider(route, member);
     let defaults = route.provider_limits(member).await;
@@ -235,7 +248,16 @@ async fn forward_session(
     };
     let budget = AtomicUsize::new(0);
     let upload = async {
-        while let Some(raw) = queue.recv().await {
+        let mut pending = pending.into_iter();
+        loop {
+            // 按接收顺序回放完整数据报，保持原有流量配额和响应预算。
+            let raw = match pending.next() {
+                Some(raw) => raw,
+                None => match queue.recv().await {
+                    Some(raw) => raw,
+                    None => break,
+                },
+            };
             let len = raw.len() - 1;
             if !bandwidth.ingress.try_acquire(len as u64) {
                 continue;

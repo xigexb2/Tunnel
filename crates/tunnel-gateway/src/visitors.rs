@@ -5,7 +5,7 @@ use super::relay::{FlowMetrics, FlowQuota, Mode, relay};
 use super::work::UdpSessionRequired;
 use super::{P2pIngress, ServerHooks, work::request_work_with_proxy};
 use anyhow::Result;
-use std::{net::IpAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 use tunnel_protocol::{Kind, Response, p2p::BackoffReason};
 use tunnel_session::{
     ActiveLink, ActiveLinkKind, ActiveLinkMetadata, DeviceUse, State, VisitorRoute,
@@ -23,7 +23,7 @@ pub(super) struct VisitOptions<'a> {
     pub(super) certificate: &'a str,
     pub(super) device_use: DeviceUse,
     pub(super) udp_session: bool,
-    pub(super) source: IpAddr,
+    pub(super) source: SocketAddr,
     pub(super) local_port: u16,
     pub(super) fallback: Option<(&'a P2pIngress, Uuid, &'a str)>,
     pub(super) p2p_backoff: Option<BackoffReason>,
@@ -173,12 +173,12 @@ pub(super) async fn visit(
                 _ = admission.changed() => return Ok(()),
                 result = async {
                     if let Some(primary) = &primary_mapping
-                        && let Err(error) = hooks.admit_user(&state, &owner, primary.into(), source, Some(&device.id)).await
+                        && let Err(error) = hooks.admit_user(&state, &owner, primary.into(), source.ip(), Some(&device.id)).await
                     {
                         wire::send(&mut socket, &Response::Error { message: error.to_string() }).await?;
                         return Ok(None);
                     }
-                    if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source, Some(&device.id)).await {
+                    if let Err(error) = hooks.admit_user(&state, &owner, (&mapping).into(), source.ip(), Some(&device.id)).await {
                         wire::send(&mut socket, &Response::Error { message: error.to_string() }).await?;
                         return Ok(None);
                     }

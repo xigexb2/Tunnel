@@ -93,11 +93,15 @@ export function api<T>(path: string, method = 'GET', data?: unknown, signal?: Ab
 }
 
 export function apiAttachment(path: string, method: 'POST', data: unknown, signal: AbortSignal): Promise<Blob> {
-  return request(path, method, data, signal, response => {
-    if (!/^attachment\b/i.test(response.headers.get('Content-Disposition') ?? '')) {
+  return request(path, method, data, signal, async response => {
+    const disposition = response.headers.get('Content-Disposition') ?? ''
+    if (!/^attachment\b/i.test(disposition)) {
       throw new Error('管理服务未返回证书文件，请稍后重试')
     }
-    return response.blob()
+    // 附件名只接受服务端发回的安全文件名；原有自定义命名的调用仍可按 Blob 使用。
+    const name = /;\s*filename="([a-z0-9][a-z0-9._-]*)"(?:\s*;|\s*$)/i.exec(disposition)?.[1]
+    const blob = await response.blob()
+    return name ? new File([blob], name, { type: blob.type }) : blob
   })
 }
 

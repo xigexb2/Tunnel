@@ -1,55 +1,172 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import { message, Switch as ASwitch } from 'ant-design-vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, useId, watch } from 'vue'
+import { message, Switch as ASwitch, TabPane as ATabPane, Tabs as ATabs } from 'ant-design-vue'
 import { ApiError } from '../../api'
+import BusinessDrawer from '../../layout/BusinessDrawer.vue'
+import { useCompactContent } from '../../layout/useCompactContent'
+import IssuanceSummary from './IssuanceSummary.vue'
 import {
-  getCertificateIssuance, saveCertificateIssuance, type CertificateIssuanceConfig, type CertificateIssuanceProvider,
+  getCertificateIssuance, issuanceCredentialsPath, runCertificateIssuance, saveCertificateIssuance,
+  type CertificateIssuanceConfig, type CertificateIssuanceProvider,
 } from './certificate-api'
-import { dnsProviders, type DnsProvider } from '../domains/certificate-renewal-api'
+import type { DnsCredentialRef } from '../domains/certificate-renewal-api'
 import type { PublicCertificate } from './certificate-api'
+import CertificateDomains from './CertificateDomains.vue'
+import CertificateQuery from './CertificateQuery.vue'
+import DnsCredentialSelect from './DnsCredentialSelect.vue'
+import { useIssuanceMonitor } from './useIssuanceMonitor'
 
 const props = defineProps<{ certificate: PublicCertificate; busy?: boolean }>()
-const emit = defineEmits<{ close: []; saved: [] }>()
+const emit = defineEmits<{ close: []; refresh: []; saving: [value: boolean] }>()
 const loading = ref(true)
 const saving = ref(false)
+const submitting = ref(false)
+const confirming = ref(false)
+const saved = ref<CertificateIssuanceConfig>()
+const compact = useCompactContent()
+const tab = ref<'settings' | 'domains' | 'query'>('settings')
+const formId = 'issuance-' + useId()
+const staleDraft = ref(false)
+const statuses: Record<CertificateIssuanceConfig['status'], string> = {
+  idle: '等待首次执行', changed: '配置已修改，需重新执行', scheduled: '已排队', running: '正在签发',
+  failed: '签发失败', succeeded: '签发成功', exhausted: '已用完自动重试次数',
+}
+const waiting = computed(() => !!saved.value?.enabled && ['scheduled', 'running'].includes(saved.value.status))
 const error = ref('')
-const revision = ref<number | undefined>()
+const feedback = ref<HTMLElement>()
+const domainEditor = ref<InstanceType<typeof CertificateDomains>>()
+const pendingDomains = ref('')
+const initial = ref('')
 const draft = reactive<{
+  domains: string[]
   provider: CertificateIssuanceProvider
   enabled: boolean
   email: string
-  dns_provider: DnsProvider
-  credentials: Record<string, string>
-}>({ provider: 'dns01', enabled: true, email: '', dns_provider: 'cloudflare', credentials: {} })
-const dnsOptions = Object.entries(dnsProviders).map(([value, item]) => ({ value, label: item.label }))
+  renewBeforeDays: number | null
+}>({ domains: [], provider: 'dns01', enabled: true, email: '', renewBeforeDays: 10 })
+const credential = ref<DnsCredentialRef>()
+const picker = ref<InstanceType<typeof DnsCredentialSelect>>()
+const legacy = computed(() => saved.value?.provider === 'dns01' && !saved.value.credential_id)
 const modeOptions = [
   { value: 'dns01', label: 'DNS-01' },
   { value: 'http01', label: 'HTTP-01' },
 ]
-const fields = computed(() => dnsProviders[draft.dns_provider].fields)
-const credentialsConfigured = ref(false)
+const loaded = ref(false)
+const writing = computed(() => saving.value || submitting.value)
+const disabled = computed(() => !loaded.value || loading.value || writing.value || !!props.busy)
+const settingsKey = computed(() => JSON.stringify([
+  draft.domains, draft.provider, draft.enabled, draft.email.trim(), draft.renewBeforeDays,
+  draft.provider === 'dns01' ? [credential.value?.credential_id, credential.value?.provider] : null,
+]))
+const dirty = computed(() => loaded.value && (settingsKey.value !== initial.value || !!pendingDomains.value.trim()))
+const paused = computed(() => disabled.value || confirming.value)
+const { statusError, reconciling, recheck, read } = useIssuanceMonitor(props.certificate.id, saved, paused, receive)
+const cooling = computed(() => !!saved.value?.manual_retry_at)
+watch(dirty, value => {
+  if (!value && staleDraft.value) recheck()
+})
+const canRun = computed(() => !disabled.value && !dirty.value && !waiting.value && !cooling.value
+  && !reconciling.value && !staleDraft.value
+  && !!saved.value?.enabled && !!saved.value.domains.length
+  && (saved.value.provider === 'http01' || (legacy.value && saved.value.credentials_configured) || picker.value?.validationError === ''))
+watch(writing, value => emit('saving', value), { flush: 'sync' })
 const scope = new AbortController()
 
+watch([() => draft.provider, credential, () => draft.email, () => draft.renewBeforeDays], () => {
+  error.value = ''
+}, { flush: 'sync' })
+
 function apply(config: CertificateIssuanceConfig | null) {
-  if (!config) return
+  statusError.value = ''
+  staleDraft.value = false
+  saved.value = config ?? undefined
+  if (!config) {
+    Object.assign(draft, { domains: [], provider: 'dns01', enabled: true, email: '', renewBeforeDays: 10 })
+    credential.value = undefined
+    initial.value = settingsKey.value
+    return
+  }
+  draft.domains = config.domains.slice()
   draft.provider = config.provider
   draft.enabled = config.enabled
   draft.email = config.email
-  if (config.dns_provider && config.dns_provider in dnsProviders) draft.dns_provider = config.dns_provider
-  credentialsConfigured.value = Boolean(config.credentials_configured)
-  revision.value = config.revision
+  draft.renewBeforeDays = config.renew_before_days ?? 10
+  credential.value = config.provider === 'dns01' && config.dns_provider && config.credential_id
+    ? { provider: config.dns_provider, credential_id: config.credential_id } : undefined
+  initial.value = settingsKey.value
+}
+
+function receive(config: CertificateIssuanceConfig | null) {
+  const previous = saved.value
+  const changed = previous?.revision !== config?.revision
+  if (changed && dirty.value) {
+    // 保留正在填写的草稿及原修订号，防止覆盖另一窗口已提交的修改。
+    staleDraft.value = true
+  } else if (changed) {
+    const problem = error.value
+    apply(config)
+    error.value = problem
+  } else {
+    saved.value = config ?? undefined
+  }
+  if (changed || reconciling.value || previous?.status !== config?.status
+    || previous?.last_attempt_at !== config?.last_attempt_at || previous?.renewal_at !== config?.renewal_at) emit('refresh')
+}
+
+function uncertain(reason: unknown) {
+  return !(reason instanceof ApiError) || [408, 409].includes(reason.status) || reason.status >= 500
+}
+
+function report(problem: string, field?: string) {
+  if (field) tab.value = 'settings'
+  error.value = problem
+  void nextTick(() => {
+    const target = field ? document.getElementById('certificate-issuance-' + field) : feedback.value
+    const focus = target?.matches(':disabled') ? feedback.value : target ?? feedback.value
+    focus?.focus({ preventScroll: true })
+    focus?.scrollIntoView({ block: 'center' })
+  })
 }
 
 async function load() {
+  if (writing.value) return
+  if (dirty.value) return read()
   loading.value = true
   error.value = ''
   try {
     const result = await getCertificateIssuance(props.certificate.id, scope.signal)
+    if (scope.signal.aborted) return
     apply(result.config)
+    loaded.value = true
+    emit('refresh')
   } catch (reason) {
-    if (!scope.signal.aborted) error.value = reason instanceof Error ? reason.message : '读取签发配置失败'
+    if (!scope.signal.aborted) report(reason instanceof Error ? reason.message : '读取签发配置失败')
   } finally {
     if (!scope.signal.aborted) loading.value = false
+  }
+}
+
+async function run() {
+  const config = saved.value
+  if (!confirming.value || !config || !canRun.value) return
+  submitting.value = true
+  error.value = ''
+  try {
+    const result = await runCertificateIssuance(props.certificate.id, config.revision, scope.signal)
+    if (!result.config || ['idle', 'changed'].includes(result.config.status)) {
+      throw new Error('服务端未确认签发任务，正在重新核对状态。')
+    }
+    apply(result.config)
+    message.info('签发状态：' + statuses[result.config.status])
+    emit('refresh')
+    tab.value = 'settings'
+  } catch (reason) {
+    if (scope.signal.aborted) return
+    report(reason instanceof Error ? reason.message : '提交签发任务失败，请刷新确认')
+    if (uncertain(reason)) recheck()
+  } finally {
+    confirming.value = false
+    submitting.value = false
   }
 }
 
@@ -62,92 +179,152 @@ function validateEmail(email: string) {
 }
 
 async function save() {
+  if (disabled.value || confirming.value || waiting.value || reconciling.value || staleDraft.value || (saved.value && !dirty.value)) return
   error.value = ''
-  const email = normalize(draft.email)
-  if (!email || !validateEmail(email)) {
-    error.value = '请输入有效的 ACME 联系邮箱'
+  const domains = domainEditor.value?.validate()
+  if (!domains) return
+  const days = draft.renewBeforeDays
+  if (days == null || !Number.isInteger(days) || days < 2 || days > 60) {
+    report('提前续签天数须为 2 至 60 的整数', 'days')
     return
   }
-  const credentials = Object.fromEntries(fields.value
-    .map(field => [field.name, normalize(draft.credentials[field.name])])
-    .filter(([, value]) => Boolean(value)))
-  if (draft.provider === 'dns01' && !Object.keys(credentials).length && !credentialsConfigured.value) {
-    error.value = '首次配置 DNS-01 时请填写 DNS 服务商凭据'
+  const email = normalize(draft.email)
+  if (!email || !validateEmail(email)) {
+    report('请输入有效的 ACME 联系邮箱', 'email')
+    return
+  }
+  const selected = draft.provider === 'dns01' ? credential.value : undefined
+  if (draft.provider === 'dns01' && (!selected || picker.value?.validationError !== '')) {
+    report(picker.value?.validationError || '请选择 DNS 凭据。', 'credential')
     return
   }
   saving.value = true
   try {
+    const missing = await domainEditor.value?.checkForSave(domains)
+    if (scope.signal.aborted) return
     const result = await saveCertificateIssuance(props.certificate.id, {
+      domains,
       provider: draft.provider,
       enabled: draft.enabled,
       email,
-      dns_provider: draft.provider === 'dns01' ? draft.dns_provider : undefined,
-      credentials: draft.provider === 'dns01' && Object.keys(credentials).length ? credentials : undefined,
-      revision: revision.value ?? 0,
+      renew_before_days: days,
+      dns_provider: selected?.provider,
+      credential_id: selected?.credential_id,
+      revision: saved.value?.revision ?? 0,
     }, scope.signal)
+    if (!result.config || JSON.stringify(result.config.domains) !== JSON.stringify(domains)) {
+      throw new Error('服务端返回的签发域名与提交内容不一致，请重新打开核对')
+    }
+    if (result.config.renew_before_days !== days) throw new Error('服务端返回的续签天数与提交内容不一致，请重新打开核对')
+    if (result.config.provider !== draft.provider || (result.config.credential_id ?? undefined) !== selected?.credential_id
+      || (result.config.dns_provider ?? undefined) !== selected?.provider) {
+      throw new Error('服务端返回的验证方式或 DNS 凭据与提交内容不一致，请重新打开核对')
+    }
     apply(result.config)
-    draft.credentials = {}
-    message.success('证书签发配置已保存，未执行签发')
-    emit('saved')
+    if (missing && result.config.enabled) {
+      message.warning(`已保存。当前证书未包含 ${missing} 个域名，请重新签发。`)
+    } else message.success(!result.config.enabled ? '签发配置已保存并停用'
+      : result.config.status === 'failed' ? '配置已保存，保留原自动重试计划'
+      : result.config.renewal_at ? '配置已保存，续签时间已更新' : '配置已保存，请手动执行一次签发以开启自动续签')
+    emit('refresh')
   } catch (reason) {
-    error.value = reason instanceof ApiError && reason.status === 409
+    if (scope.signal.aborted) return
+    report(reason instanceof ApiError && reason.status === 409
       ? reason.message || '签发配置已被其他操作更新，请刷新后重试'
-      : reason instanceof Error ? reason.message : '保存签发配置失败'
+      : reason instanceof Error ? reason.message : '保存签发配置失败')
+    if (uncertain(reason)) recheck()
   } finally {
     saving.value = false
   }
 }
 
-onBeforeUnmount(() => scope.abort())
+onBeforeUnmount(() => {
+  scope.abort()
+  emit('saving', false)
+})
 void load()
 </script>
 
 <template>
-  <a-spin :spinning="loading">
-    <a-form layout="vertical" class="issuance-editor" @submit.prevent="save">
-      <a-alert v-if="error" type="error" show-icon :message="error" />
-      <a-form-item label="启用自动签发" extra="保存只更新配置，不会立即执行签发。已有域名的签发执行仍在域名页面单独发起。">
-        <ASwitch v-model:checked="draft.enabled" :disabled="saving || loading" checked-children="启用" un-checked-children="停用" />
-      </a-form-item>
-      <div class="issuance-fields">
-        <a-form-item label="验证方式" html-for="certificate-issuance-provider" required>
-          <a-select id="certificate-issuance-provider" v-model:value="draft.provider" :options="modeOptions" :disabled="saving || loading" />
-        </a-form-item>
-        <a-form-item label="ACME 联系邮箱" html-for="certificate-issuance-email" required>
-          <a-input id="certificate-issuance-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
-            :maxlength="254" :disabled="saving || loading" placeholder="例如 ops@example.net" />
-        </a-form-item>
-      </div>
-      <template v-if="draft.provider === 'dns01'">
-        <a-form-item label="DNS 服务商" html-for="certificate-issuance-dns-provider" required>
-          <a-select id="certificate-issuance-dns-provider" v-model:value="draft.dns_provider" :options="dnsOptions"
-            show-search option-filter-prop="label" :disabled="saving || loading" />
-        </a-form-item>
-        <fieldset class="credentials">
-          <legend>DNS 凭据</legend>
-          <p>首次配置请填写凭据，后续留空会保留已保存的凭据。凭据只用于签发，不会触发签发任务。</p>
-          <a-form-item v-for="field in fields" :key="field.name" :label="field.label" :html-for="'certificate-issuance-' + field.name">
-            <a-input-password :id="'certificate-issuance-' + field.name" v-model:value="draft.credentials[field.name]"
-              :maxlength="256" autocomplete="new-password" :visibility-toggle="false" :disabled="saving || loading" />
-          </a-form-item>
-        </fieldset>
-      </template>
-      <a-alert v-else type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。" />
-      <div class="actions">
-        <a-button :disabled="saving" @click="emit('close')">取消</a-button>
-        <a-button type="primary" html-type="submit" :loading="saving">保存签发配置</a-button>
-      </div>
-    </a-form>
-  </a-spin>
+  <BusinessDrawer title="SSL证书签发配置" :width="640" :busy="writing" :dirty="dirty" @close="emit('close')">
+    <template #summary>
+      <IssuanceSummary :name="certificate.name" :config="saved" :loading="loading" :disabled="disabled"
+        :status="saved ? statuses[saved.status] : undefined" @refresh="load" />
+    </template>
+    <div v-if="error" ref="feedback" tabindex="-1" role="alert"><a-alert type="error" show-icon :message="error" /></div>
+    <a-alert v-if="staleDraft" type="warning" show-icon message="服务端配置已有更新，已保留本地草稿。请核对后重新打开签发配置。" />
+    <a-alert v-if="statusError" type="warning" show-icon :message="statusError" />
+    <p v-else-if="reconciling" role="status">正在核对服务端签发状态…</p>
+    <a-button v-if="!loaded && !loading" @click="load">重新加载签发配置</a-button>
+    <a-spin :spinning="loading">
+      <!-- 设置和域名共用一份草稿，首次保存也要能校验未访问的页签。 -->
+      <a-tabs v-model:active-key="tab" :tab-bar-gutter="compact ? 12 : 28" :animated="false">
+        <a-tab-pane key="settings" tab="签发设置" force-render :disabled="writing && tab !== 'settings'">
+          <a-form :id="formId" layout="vertical" class="issuance-editor" @submit.prevent="save">
+            <div class="issuance-fields">
+              <a-form-item label="启用签发">
+                <ASwitch v-model:checked="draft.enabled" aria-label="启用签发" :disabled="disabled || waiting"
+                  checked-children="启用" un-checked-children="停用" />
+              </a-form-item>
+              <a-form-item label="提前续签天数" html-for="certificate-issuance-days" required extra="到期前 2 至 60 天，默认 10 天。">
+                <a-input-number id="certificate-issuance-days" v-model:value="draft.renewBeforeDays"
+                  :min="2" :max="60" :precision="0" inputmode="numeric" :disabled="disabled || waiting" />
+              </a-form-item>
+              <a-form-item label="验证方式" html-for="certificate-issuance-provider" required>
+                <a-select id="certificate-issuance-provider" v-model:value="draft.provider" :options="modeOptions"
+                  :disabled="disabled || waiting" />
+              </a-form-item>
+              <a-form-item label="ACME 联系邮箱" html-for="certificate-issuance-email" required>
+                <a-input id="certificate-issuance-email" v-model:value="draft.email" inputmode="email" autocomplete="email"
+                  :maxlength="254" :disabled="disabled || waiting" placeholder="例如 ops@example.net" />
+              </a-form-item>
+            </div>
+            <DnsCredentialSelect v-if="loaded && draft.provider === 'dns01'" ref="picker" v-model="credential"
+              field-id="certificate-issuance-credential" :path="issuanceCredentialsPath(certificate.id)" :legacy="legacy"
+              :disabled="disabled || waiting" />
+            <a-alert v-else-if="draft.provider === 'http01'" type="info" show-icon message="HTTP-01 需要公网 80 端口能够访问 ACME 质询路径。"
+              :description="saved?.provider === 'dns01' ? '保存后此证书将不再使用 DNS 凭据。' : undefined" />
+            <p class="hint">首次配置或修改域名、验证方式、凭据、邮箱后，请先保存，再点击「立即签发」。仅调整续签天数时，保存即可。</p>
+          </a-form>
+        </a-tab-pane>
+        <a-tab-pane key="domains" :tab="'签发域名 (' + draft.domains.length + ')'" force-render :disabled="writing && tab !== 'domains'">
+          <CertificateDomains ref="domainEditor" v-model="draft.domains" v-model:pending="pendingDomains"
+            :certificate-id="certificate.id" :fingerprint="certificate.fingerprint" :provider="draft.provider"
+            :disabled="disabled || waiting" @invalid="tab = 'domains'" @refresh="emit('refresh')" />
+        </a-tab-pane>
+        <a-tab-pane key="query" tab="覆盖查询" :disabled="writing && tab !== 'query'">
+          <CertificateQuery v-if="certificate.fingerprint" :certificate-id="certificate.id" :fingerprint="certificate.fingerprint"
+            :expires-at="certificate.expires_at" @refresh="emit('refresh')" />
+          <a-empty v-else description="暂无可查询的证书，首次签发成功后可查询域名覆盖范围。" />
+        </a-tab-pane>
+      </a-tabs>
+    </a-spin>
+    <template #footer="{ requestClose }">
+      <a-button html-type="button" :disabled="writing" @click="requestClose">取消</a-button>
+      <a-button type="primary" html-type="submit" :form="formId" :loading="saving"
+        :disabled="disabled || waiting || reconciling || staleDraft || (!!saved && !dirty)">保存</a-button>
+      <a-button html-type="button" :disabled="!canRun" @click="confirming = true">立即签发</a-button>
+    </template>
+  </BusinessDrawer>
+  <a-modal v-if="saved" v-model:open="confirming" title="确认立即签发？" centered
+    ok-text="确认签发" cancel-text="取消" :confirm-loading="submitting" :closable="!submitting" :keyboard="!submitting"
+    :cancel-button-props="{ disabled: submitting }" @ok="run">
+    <p class="summary">主域名为 <strong>{{ saved.domains[0] }}</strong>，共 {{ saved.domains.length }} 个域名。</p>
+    <p v-if="certificate.fingerprint">签发成功后将替换当前证书，已关联的域名将使用新证书。</p>
+    <p>确认后将使用已保存的 {{ saved.provider === 'http01' ? 'HTTP-01' : 'DNS-01' }} 配置提交签发任务，并开启后续自动续签。</p>
+  </a-modal>
 </template>
 
 <style scoped>
-.issuance-editor { display: grid; gap: 16px; }
+.issuance-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; overflow-wrap: anywhere; }
+.issuance-editor > *, .issuance-fields > * { min-inline-size: 0; }
+.summary { overflow-wrap: anywhere; }
 .issuance-editor :deep(.ant-form-item) { margin: 0; }
-.issuance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.credentials { min-inline-size: 0; margin: 0; padding: 4px 14px 14px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); }
-.credentials legend { inline-size: auto; padding-inline: 5px; color: var(--console-text); font-weight: 600; }
-.credentials p { margin: 0 0 12px; color: var(--console-muted); }
-.actions { display: flex; justify-content: flex-end; gap: 10px; padding-block-start: 16px; border-block-start: 1px solid var(--console-border); }
-@media (max-width: 520px) { .issuance-fields { grid-template-columns: minmax(0, 1fr); } }
+.issuance-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 16px; }
+.hint { margin: 0; color: var(--console-muted); font-size: 13px; }
+@media (max-width: 520px) {
+  .issuance-editor { gap: 14px; }
+  .issuance-fields { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); gap: 14px 12px; }
+  .issuance-fields > :nth-child(n + 3) { grid-column: 1 / -1; }
+}
 </style>

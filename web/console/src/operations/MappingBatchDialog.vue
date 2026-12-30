@@ -99,7 +99,7 @@ async function submit() {
       </business-table>
       <ListPagination :page="review.page.value" :page-size="review.pageSize.value"
         :total="review.total.value" @change="review.setPage" />
-      <a-form v-if="canDrain" layout="vertical" @finish="submit">
+      <a-form v-if="canDrain" layout="vertical" :model="{ mode, seconds }" @finish="submit">
         <a-form-item label="存量连接处理" html-for="batch-mapping-force">
           <Radio.Group v-model:value="mode" :disabled="busy">
             <Radio id="batch-mapping-force" value="force">立即断开</Radio>

@@ -78,6 +78,6 @@ pub(super) async fn finish(
 async fn save(state: &State, job: &DomainAcmeJob, log: &DomainAcmeLog) {
     let persist = state.db.save_domain_acme_log(job, log);
     if !matches!(timeout(Duration::from_secs(2), persist).await, Ok(Ok(()))) {
-        tracing::warn!(domain = %job.host, "ACME 签发日志保存失败");
+        tracing::warn!(runtime_event = "acme.step", domain = %job.host, "ACME 签发日志保存失败");
     }
 }

@@ -5,15 +5,7 @@ use axum::http::StatusCode;
 use tunnel_storage::Mapping;
 
 pub(super) fn validate(row: &Mapping) -> Result<(), ApiError> {
-    if row.label.trim().is_empty() {
-        return Err(invalid("请填写名称"));
-    }
-    if row.label.len() > 120 {
-        return Err(invalid("名称太长，请缩短后再保存"));
-    }
-    if row.note.len() > 360 || row.note.chars().any(char::is_control) {
-        return Err(invalid("备注最多 360 字符，且不能包含控制字符"));
-    }
+    row.validate_details().map_err(invalid)?;
     if tunnel_protocol::validate_path(&row.path).is_err() {
         return Err(invalid(
             "映射标识应以 / 开头，每一段只能用英文字母、数字、短横线或下划线，请检查后再保存",

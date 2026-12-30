@@ -176,7 +176,7 @@ impl GnameProvider {
         let mut digest = Md5::new();
         digest.update(encoded.as_bytes());
         digest.update(self.app_key.as_bytes());
-        let signature = format!("{:X}", digest.finalize());
+        let signature = data_encoding::HEXUPPER.encode(&digest.finalize());
         let body = format!("{encoded}&gntoken={signature}");
         let response = self
             .client

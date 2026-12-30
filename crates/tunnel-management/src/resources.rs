@@ -105,8 +105,11 @@ async fn create_port_group(
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
     let row = state.db.create_port_group(input).await.map_err(failure)?;
+    state
+        .history
+        .operation(&account.username, &row.id, "create", "port_group");
     Ok(Json(json!(row)))
 }
 
@@ -120,7 +123,8 @@ async fn update_port_group(
 ) -> Api {
     write_guard(&headers)?;
     let guard = Arc::clone(&state.mapping_gate).write_owned().await;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let audit_owner = account.username.clone();
     // 请求断开后仍需完成对已失去端口授权的监听和连接的撤销。
     tokio::spawn(async move {
         let _guard = guard;
@@ -132,6 +136,9 @@ async fn update_port_group(
         {
             return Err(not_found("端口组不存在"));
         }
+        state
+            .history
+            .operation(&audit_owner, &id, "update", "port_group");
         native.reconcile_ports(&state).await.map_err(failure)?;
         endpoints.invalidate_socket_ports();
         super::public_ingress::web_ports::revoke_unpermitted(&state, &endpoints, Some(&id), &[])
@@ -151,7 +158,7 @@ async fn delete_port_group(
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.write().await;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
     match state.db.delete_port_group(&id).await.map_err(failure)? {
         PortGroupDeletion::Deleted => {}
         PortGroupDeletion::NotFound => return Err(not_found("端口组不存在")),
@@ -159,6 +166,9 @@ async fn delete_port_group(
             return Err(ApiError(StatusCode::CONFLICT, "请先移走或删除该组内的端口"));
         }
     }
+    state
+        .history
+        .operation(&account.username, &id, "delete", "port_group");
     native.reconcile_ports(&state).await.map_err(failure)?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -196,7 +206,8 @@ async fn add_ports(
         return Err(ApiError(StatusCode::BAD_REQUEST, "端口须为 1–65535"));
     }
     let guard = Arc::clone(&state.mapping_gate).write_owned().await;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let audit_owner = account.username.clone();
     tokio::spawn(async move {
         let _guard = guard;
         // 登记前清除旧记录的探测结果，防止同一端口号沿用上次登记的占用状态。
@@ -206,6 +217,9 @@ async fn add_ports(
             .add_port_pool(&input.group_id, &input.ports)
             .await
             .map_err(failure)?;
+        state
+            .history
+            .operation(&audit_owner, &input.group_id, "add_ports", "port_resource");
         native.reconcile_ports(&state).await.map_err(failure)?;
         Ok(Json(json!({ "count": input.ports.len() })))
     })
@@ -222,7 +236,8 @@ async fn update_ports(
 ) -> Api {
     write_guard(&headers)?;
     let guard = Arc::clone(&state.mapping_gate).write_owned().await;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let audit_owner = account.username.clone();
     tokio::spawn(async move {
         let _guard = guard;
         state
@@ -230,6 +245,9 @@ async fn update_ports(
             .update_port_pool(&input.ports, input.group_id.as_deref(), input.enabled)
             .await
             .map_err(failure)?;
+        state
+            .history
+            .operation(&audit_owner, "port_pool", "update_ports", "port_resource");
         endpoints.invalidate_socket_ports();
         native.reconcile_ports(&state).await.map_err(failure)?;
         super::public_ingress::web_ports::revoke_unpermitted(
@@ -255,7 +273,8 @@ async fn delete_ports(
 ) -> Api {
     write_guard(&headers)?;
     let guard = Arc::clone(&state.mapping_gate).write_owned().await;
-    auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let audit_owner = account.username.clone();
     tokio::spawn(async move {
         let _guard = guard;
         state
@@ -263,6 +282,9 @@ async fn delete_ports(
             .delete_port_pool(&input.ports)
             .await
             .map_err(failure)?;
+        state
+            .history
+            .operation(&audit_owner, "port_pool", "delete_ports", "port_resource");
         endpoints.invalidate_socket_ports();
         native.reconcile_ports(&state).await.map_err(failure)?;
         Ok(Json(json!({ "count": input.ports.len() })))

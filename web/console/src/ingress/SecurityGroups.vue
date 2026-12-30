@@ -19,7 +19,7 @@ const state = useConsole()
 const emit = defineEmits<{ activity: [groupId: string] }>()
 const resources = ref<SecurityResources>()
 const dialog = ref<'edit' | 'preview'>()
-const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace' }>()
+const groupAction = ref<{ group: SecurityGroup; action: 'disable' | 'enable' | 'delete' | 'replace' }>()
 const busy = ref(false)
 const pageError = ref('')
 const formError = ref('')
@@ -30,9 +30,9 @@ const expectedRevision = ref<string>()
 const probe = reactive<SecurityProbe>({ ip: '', protocol: 'tcp', localPort: undefined })
 const protocolOptions = securityProtocols.map(value => ({ value, label: value.toUpperCase() }))
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
-// 预览结果只适用于上次提交的来源、协议和端口。
+// 验证结果只适用于上次提交的来源、协议和端口。
 watch(probe, () => { decision.value = undefined })
-const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, global_order: 0, global_forced: false, default_action: 'deny', rules: [] })
+const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, global_order: 10, global_forced: false, default_action: 'deny', rules: [] })
 const presets = [
   { value: 'deny', label: '白名单 · 默认拒绝' },
   { value: 'allow', label: '黑名单 · 默认允许' },
@@ -52,8 +52,7 @@ const groupsWithBindings = computed(() => new Set([
   ...(resources.value?.client_bindings ?? []).map(row => row.group_id),
 ]))
 const modalAction = computed(() => {
-  if (dialog.value === 'preview') return '查看判定'
-  if (dialog.value === 'edit' && previousEnabled.value === false && draft.enabled) return '保存并启用'
+  if (dialog.value === 'preview') return '验证'
   return '保存'
 })
 
@@ -86,7 +85,7 @@ function openGroup(row?: SecurityGroup) {
   Object.assign(draft, {
     name: row?.name ?? '', description: row?.description ?? '',
     enabled: row?.enabled ?? true, global_enabled: row?.global_enabled ?? false,
-    global_order: row?.global_order ?? 0, global_forced: row?.global_forced ?? false,
+    global_order: row?.global_order ?? 10, global_forced: row?.global_forced ?? false,
     default_action: row?.default_action ?? 'deny',
     rules: row?.rules.map(rule => ({ ...rule })) ?? [],
   })
@@ -154,7 +153,7 @@ function submit() {
   return run(async () => {
     if (dialog.value === 'preview') {
       decision.value = undefined
-      if (!probe.ip.trim()) throw new Error('请输入要预览的来源 IP')
+      if (!probe.ip.trim()) throw new Error('请输入要验证的来源 IP')
       const port = probe.localPort
       if (port != null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
         throw new Error('本地端口须在 1 到 65,535 之间')
@@ -209,8 +208,8 @@ function refreshAfterAction() {
         <vxe-column title="规则数" width="90">
           <template #default="{ row }">{{ row.rules.length }}</template>
         </vxe-column>
-        <vxe-column title="全局顺序" width="100">
-          <template #default="{ row }">{{ row.global_enabled ? row.global_order : '—' }}</template>
+        <vxe-column title="顺序" width="100">
+          <template #default="{ row }">{{ row.global_order }}</template>
         </vxe-column>
         <vxe-column title="状态" width="96">
           <template #default="{ row }">
@@ -236,7 +235,7 @@ function refreshAfterAction() {
       @close="groupAction = undefined" @changed="refreshAfterAction" />
     <a-modal
       :open="dialog === 'preview' || (canConfigure && dialog !== undefined)"
-      :title="dialog === 'preview' ? '预览 ' + groupName : groupId ? '编辑安全组' : '新建安全组'"
+      :title="dialog === 'preview' ? '验证规则 · ' + groupName : groupId ? '编辑安全组' : '新建安全组'"
       :width="dialog === 'edit' ? 820 : 520"
       :confirm-loading="busy"
       :closable="!busy"
@@ -259,7 +258,7 @@ function refreshAfterAction() {
         </a-form-item>
         <Checkbox v-if="previousEnabled !== true" v-model:checked="draft.enabled" :disabled="busy">启用安全组</Checkbox>
         <Checkbox v-model:checked="draft.global_enabled" :disabled="busy">加入全局安全组策略</Checkbox>
-        <a-form-item v-if="draft.global_enabled" label="全局策略顺序" extra="数值越小越先执行。多个全局安全组按此顺序逐个判定。">
+        <a-form-item label="顺序" extra="数值越小越先执行。全局、客户端和穿透业务分别按绑定层面的顺序逐个判定，允许会继续检查后续安全组，任意拒绝都会拦截。">
           <a-input-number v-model:value="draft.global_order" :min="0" :max="2147483647" :precision="0" :disabled="busy" />
         </a-form-item>
         <Checkbox v-if="draft.global_enabled" v-model:checked="draft.global_forced" :disabled="busy">强制应用</Checkbox>
@@ -277,7 +276,7 @@ function refreshAfterAction() {
           <a-select id="security-preview-protocol" v-model:value="probe.protocol" :options="protocolOptions" :disabled="busy" />
         </a-form-item>
         <a-form-item label="网关入口的本地端口" extra="填写网关实际收到连接的端口。留空时，仅按协议和来源判断，不匹配端口限定规则。">
-          <a-input-number v-model:value="probe.localPort" aria-label="要预览的网关入口端口"
+          <a-input-number v-model:value="probe.localPort" aria-label="要验证的网关入口端口"
             :min="1" :max="65535" :precision="0" :disabled="busy" />
         </a-form-item>
         <p v-if="decision" role="status">

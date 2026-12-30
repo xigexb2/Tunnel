@@ -1,46 +1,17 @@
 import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import type { ConfigurationFilters } from './history/configuration/api'
 import { configurationKinds, configurationPhases } from './history/configuration/labels'
-
-const paths = {
-  overview: '/console/overview',
-  monitoring: '/console/monitoring',
-  mappings: '/console/mappings',
-  public: '/console/public',
-  certificates: '/console/certificates',
-  clients: '/console/clients',
-  ddns: '/console/ddns',
-  rotation: '/console/rotation',
-  ports: '/console/ports',
-  targetPresets: '/console/target-presets',
-  security: '/console/security',
-  geox: '/console/geox',
-  mqttRelays: '/console/mqtt-relays',
-  protocols: '/console/protocols',
-  diagnostics: '/console/diagnostics',
-  traffic: '/console/traffic',
-  activity: '/console/activity',
-  audit: '/console/audit',
-  configurationHistory: '/console/configuration-history',
-  jobs: '/console/jobs',
-  notifications: '/console/notifications',
-  notificationTemplates: '/console/notification-templates',
-  accounts: '/console/accounts',
-  securityManagement: '/console/security-management',
-  systemSettings: '/console/settings',
-  downloadProxies: '/console/download-proxies',
-  compatClients: '/console/compat-clients',
-} as const
+import { paths } from './console-paths'
 
 export type ConsolePanel = keyof typeof paths
 /** 管理页面标题，与导航路由逐项对应。 */
 export const consoleTitles: Record<ConsolePanel, string> = {
   overview: '运行概览', monitoring: '运维监控',
-  mappings: '穿透映射', clients: '客户端列表', ddns: '动态 DNS', accounts: '账号与权限',
+  mappings: '穿透映射', clients: '客户端列表', ddns: '动态 DNS', dnsCredentials: 'DNS 凭据', accounts: '账号管理', roles: '角色权限',
   diagnostics: '代理诊断', ports: '端口资源', security: '安全组',
   targetPresets: '常用目标',
   protocols: '协议目录',
-  public: '域名管理', certificates: '证书资源',
+  public: '域名管理', certificates: 'SSL证书',
   traffic: '历史流量', activity: '连接活动', audit: '审计记录', configurationHistory: '配置记录', jobs: '任务调度',
   rotation: '证书轮换',
   notifications: '通知渠道', notificationTemplates: '通知模板',

@@ -14,10 +14,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::{path::Path, sync::Arc, time::Duration};
 
+mod audit;
 mod catalog;
 mod policy;
 mod transaction;
 mod validation;
+pub use audit::RuleSet;
 pub use catalog::{WafBinding, WafCatalog, WafRule, WafScope};
 use policy::{baseline, digest_policy, enforced_settings};
 pub use transaction::Session;
@@ -155,6 +157,7 @@ pub struct Engine {
     policy_digest: String,
     modsecurity: Arc<ModSecurity>,
     rules: Arc<Rules>,
+    sources: Arc<audit::Sources>,
 }
 
 const MAX_POLICY_BYTES: usize = 16 * 1024 * 1024;
@@ -245,6 +248,7 @@ impl Engine {
             policy_digest,
             modsecurity: Arc::new(ModSecurity::new()),
             rules,
+            sources: Arc::default(),
         })
     }
 

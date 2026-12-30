@@ -2,32 +2,31 @@
   "name": "@xigexb/console",
   "private": true,
   "license": "Apache-2.0",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && node scripts/build.mjs",
+    "build": "node scripts/check-forms.mjs && vue-tsc --noEmit && node scripts/build.mjs",
     "generate:api": "node scripts/generate-api.mjs"
   },
   "dependencies": {
-    "@noble/ciphers": "2.4.0",
-    "@noble/curves": "2.4.0",
-    "@noble/hashes": "2.4.0",
-    "@vxe-ui/core": "4.5.11",
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
+    "@vxe-ui/core": "4.5.18",
     "ant-design-vue": "^4.2.6",
-    "markdown-it": "14.3.3",
-    "pinia": "^3.0.3",
-    "vue": "^3.5.17",
-    "vxe-table": "4.24.5",
-    "xe-utils": "4.3.0",
+    "markdown-it": "15.2.2",
+    "pinia": "^4.1.1",
+    "vue": "^3.5.48",
+    "vxe-table": "4.24.17",
+    "xe-utils": "4.4.2",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@types/markdown-it": "14.2.0",
-    "@vitejs/plugin-vue": "^6.0.0",
-    "typescript": "~5.8.3",
-    "vite": "^7.0.0",
-    "vue-tsc": "^3.0.0"
+    "@vitejs/plugin-vue": "^6.1.2",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.6",
+    "vue-tsc": "^3.4.5"
   },
-  "packageManager": "pnpm@12.23.0"
+  "packageManager": "pnpm@12.31.0"
 }

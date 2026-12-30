@@ -1,0 +1,6 @@
+.ddns-page { display: grid; gap: 16px; }
+.ddns-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.ddns-head p { margin: 6px 0 0; color: var(--console-muted); }
+.ddns-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.ddns-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--console-border); }
+@media (max-width: 680px) { .ddns-head { flex-direction: column; } .ddns-actions { justify-content: flex-start; } }

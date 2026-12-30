@@ -16,7 +16,9 @@ use serde::Deserialize;
 use serde_json::json;
 use tunnel_authorization::Permission;
 use tunnel_session::{State, history::now_ms};
-use tunnel_storage::{AccessChange, Account, AccountAccessUpdate, DeviceAccessUpdate};
+use tunnel_storage::{
+    AccessChange, Account, AccountAccessUpdate, AccountDeletion, DeviceAccessUpdate,
+};
 use uuid::Uuid;
 
 use super::{
@@ -35,7 +37,10 @@ const DEVICE_ACCESS_PATH: &str = "/api/v1/clients/{id}/access";
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
-        .route("/api/v1/accounts/{username}", patch(update_account))
+        .route(
+            "/api/v1/accounts/{username}",
+            patch(update_account).delete(delete_account),
+        )
         .route(DEVICE_ACCESS_PATH, get(device_access).patch(update_device))
         .route(device_certificate::PATH, post(device_certificate::download))
         .route(
@@ -124,7 +129,72 @@ async fn update_account(
             .await
             .retain(|_, session| session.username != username);
         state.stop_devices(&devices).await;
+        state
+            .history
+            .operation(&actor.username, &username, "update_account", "account");
         Ok(Json(json!(account)))
+    })
+    .await
+    .map_err(failure)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteAccountInput {
+    password: Option<Password>,
+    code: Option<Password>,
+}
+
+/// 删除没有业务资源的账号，必须经过当前管理员二次验证。
+async fn delete_account(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+    CredentialJson(input): CredentialJson<DeleteAccountInput>,
+) -> Api {
+    write_guard(&headers)?;
+    if !(3..=40).contains(&username.len())
+        || !username.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "账号名称无效"));
+    }
+    tokio::spawn(async move {
+        let _permit = state.login_gate.try_acquire().map_err(rate_limited)?;
+        let actor = auth(&state, &headers, Permission::Accounts).await?;
+        confirm_sensitive(
+            &state,
+            &actor,
+            SensitiveProof {
+                password: input.password,
+                code: input.code,
+            },
+        )
+        .await?;
+        let _guard = state.mapping_gate.write().await;
+        let current = auth(&state, &headers, Permission::Accounts).await?;
+        verify_actor_revision(&actor.username, actor.revision, &current)?;
+        let result = state.db.delete_account(&username).await.map_err(failure)?;
+        match result {
+            AccountDeletion::Deleted => {
+                state
+                    .sessions
+                    .lock()
+                    .await
+                    .retain(|_, session| session.username != username);
+                state
+                    .history
+                    .operation(&actor.username, &username, "delete_account", "account");
+                Ok(Json(json!({"ok": true})))
+            }
+            AccountDeletion::Missing => Err(ApiError(StatusCode::NOT_FOUND, "账号不存在")),
+            AccountDeletion::Protected => Err(ApiError(StatusCode::FORBIDDEN, "管理员账号受保护")),
+            AccountDeletion::Referenced => Err(ApiError(
+                StatusCode::CONFLICT,
+                "账号仍有关联资源，请先移除资源后再删除",
+            )),
+        }
     })
     .await
     .map_err(failure)?
@@ -207,6 +277,9 @@ async fn update_device(
         if !access.enabled {
             state.stop_device(&device).await;
         }
+        state
+            .history
+            .operation(&actor.username, &device, "update_access", "device");
         Ok(Json(json!(access)))
     })
     .await
@@ -272,6 +345,9 @@ pub(super) async fn delete_device(
         {
             DeviceDeletion::Deleted => {
                 state.finalize_device_deletion(&device.to_string()).await;
+                state
+                    .history
+                    .operation(&actor.username, &id, "delete", "device");
                 Ok(Json(json!({"deleted":true})))
             }
             DeviceDeletion::Missing => Err(ApiError(StatusCode::NOT_FOUND, "设备不存在")),

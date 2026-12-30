@@ -13,11 +13,11 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-subtle = "2.6"
+subtle = "2.6.1"
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-zeroize = "1"
+zeroize = "1.9.2"
 tunnel-client-runtime = { path = "../../crates/tunnel-client-runtime" }
 tunnel-config = { path = "../../crates/tunnel-config" }
 tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }

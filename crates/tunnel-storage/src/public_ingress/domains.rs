@@ -1,6 +1,6 @@
 //! 公网域名由管理员授权，路由只能使用本账号登记的域名
 
-use super::DomainCertificate;
+use super::{DomainCertificate, DomainCertificateMaterial};
 use crate::{
     Database,
     repository::{native_read, native_transaction},
@@ -151,7 +151,13 @@ impl Database {
     }
 
     /// 校验并登记公网域名，所有权以数据库唯一约束为准
-    pub async fn create_public_domain(&self, host: &str, owner: &str) -> Result<PublicDomain> {
+    pub async fn create_public_domain(
+        &self,
+        host: &str,
+        owner: &str,
+        certificate_id: Option<&str>,
+        material: Option<&(DomainCertificate, DomainCertificateMaterial)>,
+    ) -> Result<Option<PublicDomain>> {
         let host = normalize_public_domain(host)?;
         let mut tx = self.begin_native_security_write(owner).await?;
         let count_statement = self.native_count_sql("FROM public_domains WHERE owner=?");
@@ -172,14 +178,24 @@ impl Database {
                 .rows_affected()
         });
         ensure!(affected == 1, "目标账号不存在");
+        if let Some(id) = certificate_id
+            && !self
+                .install_certificate_binding(&mut tx, id, &host, owner, None, material)
+                .await?
+        {
+            return Ok(None);
+        }
+        let query = format!("{DOMAIN_SELECT} WHERE d.host=? AND d.owner=?");
+        let statement = self.adapt_sql(&query);
+        let domain = native_transaction!(&mut tx, connection, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(&host)
+                .bind(owner)
+                .fetch_one(connection)
+                .await?
+        });
         tx.commit().await?;
-        Ok(PublicDomain {
-            host,
-            owner: owner.to_owned(),
-            certificate_id: None,
-            certificate_name: None,
-            certificate: None,
-        })
+        Ok(Some(domain))
     }
 
     /// 变更域名或归属前释放关联的路由和证书，防止静默迁移接入权限。
@@ -189,38 +205,25 @@ impl Database {
         host: &str,
         owner: &str,
         certificate_id: Option<&str>,
+        material: Option<&(DomainCertificate, DomainCertificateMaterial)>,
     ) -> Result<bool> {
         let mut tx = self.begin_native_security_write(owner).await?;
         if !self
             .lock_acme_domain(&mut tx, &previous.host, &previous.owner)
             .await?
             || !self
+                .certificate_binding_matches(
+                    &mut tx,
+                    &previous.host,
+                    &previous.owner,
+                    previous.certificate_id.as_deref(),
+                )
+                .await?
+            || !self
                 .clear_acme_for_domain_change(&mut tx, &previous.host, &previous.owner)
                 .await?
         {
             return Ok(false);
-        }
-        if let Some(certificate_id) = certificate_id {
-            let current = self.sql(
-                "SELECT certificate_id FROM public_certificate_domains WHERE host=? AND owner=?",
-            );
-            let existing = native_transaction!(&mut tx, connection, {
-                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(&*current))
-                    .bind(&previous.host)
-                    .bind(&previous.owner)
-                    .fetch_optional(&mut *connection)
-                    .await?
-            });
-            let allowed = if existing.as_deref() == Some(certificate_id) {
-                self.public_certificate_owner_tx(&mut tx, certificate_id, owner)
-                    .await?
-            } else {
-                self.public_certificate_enabled_tx(&mut tx, certificate_id, owner)
-                    .await?
-            };
-            if !allowed {
-                return Ok(false);
-            }
         }
         let clear_certificate =
             self.sql("DELETE FROM public_certificate_domains WHERE host=? AND owner=?");
@@ -262,18 +265,12 @@ impl Database {
             affected == 1
         });
         if changed {
-            if let Some(certificate_id) = certificate_id {
-                let bind = self.sql(
-                    "INSERT INTO public_certificate_domains(certificate_id,host,owner,is_primary) VALUES(?,?,?,0)",
-                );
-                native_transaction!(&mut tx, connection, {
-                    sqlx::query(sqlx::AssertSqlSafe(&*bind))
-                        .bind(certificate_id)
-                        .bind(host)
-                        .bind(owner)
-                        .execute(&mut *connection)
-                        .await?;
-                });
+            if let Some(id) = certificate_id
+                && !self
+                    .install_certificate_binding(&mut tx, id, host, owner, None, material)
+                    .await?
+            {
+                return Ok(false);
             }
             tx.commit().await?;
         }

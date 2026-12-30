@@ -1,6 +1,7 @@
 //! QUIC 和 KCP 承载已有中继协商。每代设备证书管理独立连接。
 
 mod bridge_streams;
+mod carriers;
 pub(super) mod compression;
 mod features;
 mod kcp_socket;
@@ -60,6 +61,9 @@ enum RelayMode {
 }
 
 impl RelayConnector {
+    /// 每种协议和压缩组合的物理复用连接上限，含正在排空的 Yamux 连接
+    pub const MAX_POOL_SIZE: u8 = 8;
+
     /// 使用默认中继能力和拨号参数创建连接器
     pub fn new(endpoint: &str, tls: &ClientConnector) -> Result<Self> {
         Self::with_features(endpoint, tls, RelayFeatures::default())
@@ -80,9 +84,23 @@ impl RelayConnector {
     pub fn with_tuning(
         endpoint: &str,
         tls: &ClientConnector,
-        mut features: RelayFeatures,
+        features: RelayFeatures,
         tuning: RelayClientTuning,
     ) -> Result<Self> {
+        Self::with_pool(endpoint, tls, features, tuning, 0)
+    }
+
+    /// 在同一设备和中继配置内按实际传输压力选择承载，仅新业务可触发扩容
+    ///
+    /// 池大小为 0 或 1 时使用单个复用槽，超出上限时拒绝配置。无复用时仍按流独立拨号
+    pub fn with_pool(
+        endpoint: &str,
+        tls: &ClientConnector,
+        mut features: RelayFeatures,
+        tuning: RelayClientTuning,
+        pool_size: u8,
+    ) -> Result<Self> {
+        ensure!(pool_size <= Self::MAX_POOL_SIZE, "中继连接池超过上限");
         tuning.validate()?;
         tls.dialer.validate_relay(endpoint)?;
         let uri: Uri = endpoint.parse().context("无效中继地址")?;
@@ -95,7 +113,7 @@ impl RelayConnector {
         );
         let mode = match uri.scheme_str() {
             Some("wss") => RelayMode::Wss,
-            Some("quic") => RelayMode::Quic(QuicDialer::new(tls, tuning.transport)?),
+            Some("quic") => RelayMode::Quic(QuicDialer::new(tls, tuning, pool_size)?),
             Some("kcp") => RelayMode::Kcp,
             Some("tls") => RelayMode::TcpTls,
             Some("ws") => RelayMode::WsTls,
@@ -116,8 +134,13 @@ impl RelayConnector {
             tuning,
             multiplex: features
                 .multiplex
-                .then(|| MultiplexClient::new(tuning.yamux_max_streams)),
+                .then(|| MultiplexClient::new(tuning, pool_size)),
         })
+    }
+
+    /// 已复用物理连接的中继无需再预建等待工作票据的空闲子流。
+    pub fn is_multiplexed(&self) -> bool {
+        self.multiplex.is_some() || matches!(self.mode, RelayMode::Quic(_))
     }
 
     /// 在配置的整体拨号期限内建立或复用承载并交付工作流

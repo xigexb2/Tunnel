@@ -7,7 +7,7 @@ use crate::{
     visitors::{VisitOptions, visit},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use tunnel_protocol::{
@@ -96,7 +96,7 @@ pub(super) struct Session<'a> {
     pub(super) expires: i64,
     pub(super) fingerprint: String,
     pub(super) device_use: DeviceUse,
-    pub(super) source: IpAddr,
+    pub(super) source: SocketAddr,
     pub(super) local_port: u16,
     pub(super) p2p: &'a P2pIngress,
     pub(super) hooks: &'a ServerHooks,

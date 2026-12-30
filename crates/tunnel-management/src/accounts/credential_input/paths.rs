@@ -23,6 +23,15 @@ pub(super) fn accepts(path: &str) -> bool {
         ] => uri.query().is_none(),
         ["", "two-factor", "setup" | "enable"] => uri.query().is_none(),
         ["", "public-domain-certificates", "private-key"] => uri.query().is_none(),
+        ["", "public-certificates", id, "download"] => {
+            // 独立证书使用 UUID，从域名登记的证书使用无填充的指纹。
+            (Uuid::parse_str(id).is_ok()
+                || (id.len() == 43
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))))
+                && uri.query().is_none()
+        }
         ["", "accounts", username] => {
             (3..=40).contains(&username.len())
                 && username.bytes().all(|byte| {

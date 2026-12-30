@@ -101,7 +101,7 @@ impl Assignment {
         ensure!(!self.task_id.is_nil(), "DDNS 任务标识无效");
         ensure!(self.revision > 0, "DDNS 配置版本无效");
         ensure!(
-            !self.urls.is_empty() && self.urls.len() <= 8,
+            !self.urls.is_empty() && self.urls.len() <= 9,
             "DDNS 探测源数量无效"
         );
         ensure!(

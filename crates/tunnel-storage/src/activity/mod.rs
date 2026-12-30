@@ -21,6 +21,21 @@ pub const MAX_ACTIVITY_RETENTION_DAYS: u16 = 3650;
 const CIDR_SCAN_BATCH_SIZE: i64 = 256;
 
 impl Database {
+    /// 仅按所属账号与设备编号查询名称，避免读取整份设备目录或认证信息。
+    pub async fn activity_client_name(&self, owner: &str, client: &str) -> Result<Option<String>> {
+        use sqlx::Row;
+        let sql = self.sql("SELECT d.label FROM clients d JOIN client_owners o ON d.id=o.client_id WHERE o.owner=? AND d.id=?");
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(owner)
+                .bind(client)
+                .fetch_optional(pool)
+                .await?
+                .map(|row| row.try_get_unchecked("label"))
+                .transpose()?
+        }))
+    }
+
     pub async fn activity_retention_days(&self) -> Result<u16> {
         let value = self
             .runtime_value_or_initialize(

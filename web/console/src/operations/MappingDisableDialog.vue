@@ -47,7 +47,7 @@ async function submit() {
     @cancel="emit('close')" @ok="submit">
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <p>停用后立即停止新接入。</p>
-    <a-form v-if="canDrain" layout="vertical" @finish="submit">
+    <a-form v-if="canDrain" layout="vertical" :model="{ mode, seconds }" @finish="submit">
       <a-form-item label="存量连接处理" html-for="mapping-disable-force">
         <Radio.Group v-model:value="mode" :disabled="busy">
           <Radio id="mapping-disable-force" value="force">立即断开</Radio>

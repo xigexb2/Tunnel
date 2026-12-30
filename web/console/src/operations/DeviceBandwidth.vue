@@ -76,7 +76,7 @@ onUnmounted(() => lifetime.abort())
           :label="label" :disabled="saving" />
       </div>
       <div class="traffic-settings-actions device-bandwidth-actions">
-        <a-button type="primary" html-type="submit" :loading="saving">保存限速</a-button>
+        <a-button type="primary" html-type="submit" :loading="saving" aria-label="保存限速">保存</a-button>
       </div>
     </a-form>
     <dl v-else class="traffic-settings-grid traffic-settings-values">

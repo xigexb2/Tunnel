@@ -128,7 +128,7 @@ impl FrpKcpListener {
                     if active.is_none()
                         && !global_security_allows(
                             &state,
-                            peer.ip(),
+                            peer,
                             SecurityProtocol::Udp,
                             socket.local_addr()?.port(),
                         )

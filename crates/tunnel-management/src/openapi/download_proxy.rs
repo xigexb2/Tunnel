@@ -14,7 +14,7 @@ pub(super) fn register(document: &mut Value) {
     paths["/download-proxies"] = json!({
         "get": read.operation("listDownloadProxies", "分页查询系统代理", &[
             query("page", json!({"type":"integer","minimum":1,"default":1})),
-            query("page_size", json!({"type":"integer","minimum":1,"maximum":100,"default":20})),
+            super::page_size_parameter(),
             query("keyword", json!({"type":"string","maxLength":256})),
             query("protocol", protocol()),
             query("status", status()),

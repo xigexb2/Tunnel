@@ -1,11 +1,12 @@
 //! 首次签发或验证部署证书，再原子保存本地身份与传输口令。
 
 use super::deployment::check_tunnel_ca;
+use super::enrollment::RefreshRejected;
 use super::{
     ActiveIdentity, Config, DeploymentFiles, IdentitySource, IdentityStore, StoredIdentity,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{borrow::Cow, time::Duration};
+use std::borrow::Cow;
 use tunnel_pki::{self as pki, Identity};
 use tunnel_protocol::device_key::{Request, Response, valid_client_key};
 use tunnel_transport as wire;
@@ -40,23 +41,14 @@ impl Config {
         check_client_key(&self.client_key)?;
         let fingerprint = pki::fingerprint(self.client_key.as_bytes());
         let store = IdentityStore::lock(&self.directory)?;
+        if let IdentitySource::EnrollmentRoot(root) = &self.source {
+            return self.ensure_root_identity(&store, root, &fingerprint).await;
+        }
         if let Some(record) = store.load_current()? {
-            let stored = record.value;
-            verify_key(&stored, &fingerprint)?;
-            if let IdentitySource::EnrollmentRoot(root) = &self.source
-                && stored.identity.expires_at <= pki::now()
-            {
-                // 首次领证可能已落盘，但控制连接在证书到期前始终未能确认。
-                return self
-                    .enroll_with_root(&store, root, fingerprint, Some(&stored.identity.key))
-                    .await;
-            }
-            let active = self.activate(stored)?;
+            verify_key(&record.value, &fingerprint)?;
+            let active = self.activate(record.value)?;
             store.upgrade(record.replacement)?;
             return Ok(active);
-        }
-        if let IdentitySource::EnrollmentRoot(root) = &self.source {
-            return self.enroll_with_root(&store, root, fingerprint, None).await;
         }
         let (identity, tunnel_ca) = self.deployment_files()?.load()?;
         let mut stored = StoredIdentity {
@@ -68,63 +60,6 @@ impl Config {
         };
         self.refresh_stored(&mut stored).await?;
         self.install(&store, stored)
-    }
-
-    async fn enroll_with_root(
-        &self,
-        store: &IdentityStore<'_>,
-        root: &str,
-        fingerprint: String,
-        previous_key: Option<&str>,
-    ) -> Result<ActiveIdentity> {
-        let mut pending = store.pending_enrollment(&fingerprint, previous_key)?;
-        // 单独配置的网关 CA 只用于 HTTP/3，收到的设备证书仍按部署根验证。
-        let gateway_root = self.web_ca.as_deref().unwrap_or(root);
-        let mut replaced = false;
-        let (response, key) = loop {
-            let request = Request {
-                device_key: self.client_key.clone(),
-                csr: pending.csr,
-                refresh_only: false,
-                include_tunnel_ca: false,
-            };
-            let response = wire::device_key::issue(
-                &self.web_endpoint,
-                Some(gateway_root),
-                &self.dial,
-                &request,
-            )
-            .await?;
-            if replaced || !matches!(response, Response::InitialCandidateExpired) {
-                break (response, pending.key);
-            }
-            // 仅按已认证服务端确认的过期状态换钥，连接故障继续复用当前候选。
-            pending = store.new_pending_enrollment(&fingerprint)?;
-            replaced = true;
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        };
-        let Response::Issued {
-            chain,
-            expires_at,
-            transport_token,
-            ..
-        } = response
-        else {
-            bail!("服务端拒绝首次签发设备证书")
-        };
-        // 根锚模式验证收到的完整证书链，后续续签继续以本地根 CA 为信任锚。
-        let stored = StoredIdentity {
-            identity: Identity {
-                chain,
-                key,
-                expires_at,
-            },
-            device_key_fingerprint: fingerprint,
-            transport_token,
-            tunnel_ca: None,
-            identity_ca: None,
-        };
-        self.install(store, stored)
     }
 
     /// MQTT 接入使用已经下载的客户端证书，本地校验无需连接签发入口。
@@ -188,14 +123,76 @@ impl Config {
         &self,
         active: &ActiveIdentity,
     ) -> Result<Option<ActiveIdentity>> {
+        self.refresh_or_reenroll(active, false).await
+    }
+
+    /// 仅在受信任的签发端明确拒绝本机证书时允许重新登记，连接故障仍走原退避路径。
+    pub async fn refresh_or_reenroll(
+        &self,
+        active: &ActiveIdentity,
+        allow_reenrollment: bool,
+    ) -> Result<Option<ActiveIdentity>> {
         check_client_key(&self.client_key)?;
         let store = IdentityStore::lock(&self.directory)?;
-        let mut stored = IdentityStore::current(&self.directory)?.context("设备身份文件已丢失")?;
-        verify_key(&stored, &pki::fingerprint(self.client_key.as_bytes()))?;
-        if stored.identity.chain != active.identity.chain {
-            return self.activate(stored).map(Some);
+        let fingerprint = pki::fingerprint(self.client_key.as_bytes());
+        let online = matches!(self.source, IdentitySource::EnrollmentRoot(_));
+        let saved = if online {
+            store.root_current()?.map(|record| record.value)
+        } else {
+            IdentityStore::current(&self.directory)?
+        };
+        let mut stored = if let Some(saved) = saved {
+            verify_key(&saved, &fingerprint)?;
+            if saved.identity.chain != active.identity.chain {
+                match self.activate(saved) {
+                    Err(_) if online => None,
+                    result => return result.map(Some),
+                }
+            } else if !online
+                || (saved.identity.key == active.identity.key
+                    && saved.identity.expires_at == active.identity.expires_at
+                    && saved.tunnel_ca.is_none()
+                    && saved.identity_ca.is_none())
+            {
+                Some(saved)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if online && stored.is_none() {
+            // 文件丢失或被损坏时，先用内存中已验证的私钥向网关确认，避免网络故障换证。
+            stored = Some(StoredIdentity {
+                identity: Identity {
+                    chain: active.identity.chain.clone(),
+                    key: active.identity.key.clone(),
+                    expires_at: active.identity.expires_at,
+                },
+                device_key_fingerprint: fingerprint,
+                transport_token: String::new(),
+                tunnel_ca: None,
+                identity_ca: None,
+            });
         }
-        let updated = self.refresh_stored(&mut stored).await?;
+        let mut stored = stored.context("设备身份文件已丢失")?;
+        let updated = match self.refresh_stored(&mut stored).await {
+            Err(error) if allow_reenrollment && error.is::<RefreshRejected>() => {
+                let IdentitySource::EnrollmentRoot(root) = &self.source else {
+                    return Err(error);
+                };
+                return self
+                    .enroll_with_root(
+                        &store,
+                        root,
+                        &stored.device_key_fingerprint,
+                        Some(&stored.identity.key),
+                    )
+                    .await
+                    .map(Some);
+            }
+            result => result?,
+        };
         if updated {
             self.connector(&stored)?;
             store.replace_current(&stored)?;
@@ -258,7 +255,7 @@ impl Config {
             tunnel_ca,
         } = response
         else {
-            bail!("服务器拒绝更新设备传输口令")
+            return Err(anyhow::Error::new(RefreshRejected));
         };
         ensure!(
             expires_at == stored.identity.expires_at,
@@ -289,7 +286,7 @@ impl Config {
 fn verify_key(stored: &StoredIdentity, fingerprint: &str) -> Result<()> {
     ensure!(
         stored.device_key_fingerprint == fingerprint,
-        "客户端 key 与已保存身份不匹配，请为新的客户端 key 指定独立身份目录"
+        "客户端密钥与已保存身份不匹配，请使用新密钥和 root.pem 重启客户端重新登记，或使用对应的部署包和独立身份目录"
     );
     Ok(())
 }

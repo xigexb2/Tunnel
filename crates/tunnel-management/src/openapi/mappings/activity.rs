@@ -16,12 +16,7 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"integer","minimum":1,"default":1}),
         ),
-        parameter(
-            "page_size",
-            "query",
-            false,
-            json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
-        ),
+        crate::openapi::page_size_parameter(),
         parameter(
             "keyword",
             "query",

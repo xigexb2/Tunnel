@@ -1,21 +1,20 @@
-//! 按设备控制会话预热认证连接，工作票据仍按连接单次绑定
+//! 按控制会话和工作中继配置隔离连接，按真实业务需求调度预热。
 
 use anyhow::{Context, Result, ensure};
-use futures_util::{FutureExt, StreamExt};
+mod reserve;
+
+use reserve::Reserve;
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, PoisonError},
+    collections::HashMap,
+    sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{
-    sync::Notify,
-    task::JoinSet,
-    time::{Instant, MissedTickBehavior, interval, timeout},
-};
+use tokio::{sync::watch, task::JoinSet, time::timeout};
 use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
 use tunnel_transport::{ClientConnector, RelayClientTuning, RelayConnector, RelayFeatures, Socket};
 
-pub const MAX_RELAY_POOL_SIZE: u8 = 8;
+/// 非复用预热连接数与物理复用承载数共用配置上限
+pub const MAX_RELAY_POOL_SIZE: u8 = RelayConnector::MAX_POOL_SIZE;
 const AUTO_RELAY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +22,7 @@ pub struct RelayOptions {
     pub endpoint: String,
     pub additional_endpoints: Vec<String>,
     pub automatic_fallback: Option<String>,
+    /// 默认非复用组合的预热上限，各复用组合按传输负载调度承载
     pub pool_size: u8,
     pub features: RelayFeatures,
     pub tuning: RelayClientTuning,
@@ -37,17 +37,15 @@ impl RelayOptions {
             return Ok((self.connect(tls)?, false));
         };
         let primary = RelayConnector::with_tuning(&self.endpoint, tls, self.features, self.tuning)?;
+        // 两路各保留两秒握手预算，仅在主路失败后尝试备用连接。
+        if probe_relay(&primary).await {
+            return Ok((self.connect(tls)?, false));
+        }
         let fallback =
             RelayConnector::with_tuning(fallback_endpoint, tls, self.features, self.tuning)?;
-        let primary_ready = probe_relay(&primary);
-        let fallback_ready = probe_relay(&fallback);
-        tokio::pin!(primary_ready, fallback_ready);
-        let (primary_ready, fallback_ready) = tokio::select! {
-            ready = &mut primary_ready => (ready, !ready && fallback_ready.await),
-            ready = &mut fallback_ready => (primary_ready.await, ready),
-        };
-        if primary_ready || !fallback_ready {
-            return Ok((self.connect(tls)?, !primary_ready && !fallback_ready));
+        if !probe_relay(&fallback).await {
+            // 新证书可能要先通过控制认证才能拨号，保留认证后复探机会。
+            return Ok((self.connect(tls)?, true));
         }
 
         // 中继能力在控制握手前确定，工作票据始终使用网关选定的载体。
@@ -83,11 +81,12 @@ impl RelayOptions {
                 };
                 connectors.insert(
                     (protocol, compression),
-                    Arc::new(RelayConnector::with_tuning(
+                    Arc::new(RelayConnector::with_pool(
                         endpoint,
                         tls,
                         features,
                         self.tuning,
+                        self.pool_size,
                     )?),
                 );
             }
@@ -106,7 +105,7 @@ impl RelayOptions {
 }
 
 async fn probe_relay(connector: &RelayConnector) -> bool {
-    // 探测同时持有两路握手，将传输状态放入堆中以限制启动任务的栈占用。
+    // 将握手状态放到堆中，限制启动任务的栈占用。
     let connection = Box::pin(connector.connect());
     match timeout(AUTO_RELAY_PROBE_TIMEOUT, connection).await {
         Ok(Ok(_)) => true,
@@ -172,115 +171,69 @@ impl RelayPools {
     }
 }
 
-pub(super) struct RelayPool {
+/// 连接池随控制会话销毁。已交付的工作流继续执行，未完成的拨号和后台补充取消。
+struct RelayPool {
     access: Arc<RelayAccess>,
+    _shutdown: watch::Sender<()>,
     _worker: JoinSet<()>,
 }
 
 impl RelayPool {
     fn start(connector: Arc<RelayConnector>, capacity: u8, timing: PoolTiming) -> Self {
-        let (mut worker, access) = (
-            JoinSet::new(),
-            Arc::new(RelayAccess {
-                connector,
-                idle: Mutex::new(Some(VecDeque::with_capacity(usize::from(capacity)))),
-                refill: Notify::new(),
-            }),
-        );
-        if capacity != 0 {
-            worker.spawn(access.clone().fill(usize::from(capacity), timing));
-        }
+        let (shutdown, stopped) = watch::channel(());
+        let mut worker = JoinSet::new();
+        // QUIC 和 Yamux 在传输层复用物理连接，预建未绑定的子流会干扰负载判断。
+        let reserve = if capacity != 0 && !connector.is_multiplexed() {
+            let reserve = Arc::new(Reserve::new(usize::from(capacity), timing));
+            let handle = Arc::downgrade(&reserve);
+            worker.spawn(reserve.run(connector.clone()));
+            Some(handle)
+        } else {
+            None
+        };
         Self {
-            access,
+            access: Arc::new(RelayAccess {
+                connector,
+                stopped,
+                reserve,
+            }),
+            _shutdown: shutdown,
             _worker: worker,
         }
     }
 
-    pub(super) fn access(&self) -> Arc<RelayAccess> {
+    fn access(&self) -> Arc<RelayAccess> {
         self.access.clone()
-    }
-}
-
-impl Drop for RelayPool {
-    fn drop(&mut self) {
-        // 存量业务持有访问句柄。控制会话退出后，旧凭据不得再借出闲置连接
-        self.access
-            .idle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
     }
 }
 
 pub(super) struct RelayAccess {
     connector: Arc<RelayConnector>,
-    idle: Mutex<Option<VecDeque<Idle>>>,
-    refill: Notify,
+    stopped: watch::Receiver<()>,
+    // 工作任务不延长整个备用队列的生命周期。
+    reserve: Option<Weak<Reserve>>,
 }
 
 impl RelayAccess {
+    /// 仅在控制会话有效时交付连接，工作票据由调用方单次提交。
     pub(super) async fn take(&self) -> Result<Socket> {
-        {
-            let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-            let idle = guard.as_mut().context("工作连接对应的控制会话已结束")?;
-            while let Some(mut entry) = idle.pop_front() {
-                self.refill.notify_one();
-                if entry.expires > Instant::now() && entry.socket.next().now_or_never().is_none() {
-                    tracing::debug!("工作连接池命中");
-                    return Ok(entry.socket);
-                }
-            }
-        }
-        tracing::debug!("工作连接使用即时拨号");
-        self.connector.connect().await
-    }
-
-    async fn fill(self: Arc<Self>, capacity: usize, timing: PoolTiming) {
-        let mut tick = interval(timing.refill);
-        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut dialing = JoinSet::new();
-        let mut retry_after = Instant::now();
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                _ = self.refill.notified() => {}
-                Some(result) = dialing.join_next() => match result {
-                    Ok(Ok(socket)) => {
-                        let expires = Instant::now() + timing.idle;
-                        let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-                        let Some(idle) = guard.as_mut() else { return };
-                        idle.push_back(Idle { socket, expires });
-                        tracing::debug!("工作连接池补充完成");
+        let mut stopped = self.stopped.clone();
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => anyhow::bail!("工作连接对应的控制会话已结束"),
+            result = async {
+                match &self.reserve {
+                    Some(handle) => {
+                        let reserve = handle.upgrade().context("工作连接池已关闭")?;
+                        reserve.take(&self.connector).await
                     }
-                    Ok(Err(error)) => {
-                        tracing::debug!(%error, "工作连接池预热失败");
-                        retry_after = Instant::now() + timing.refill;
-                    }
-                    Err(error) => {
-                        tracing::debug!(%error, "工作连接池任务已结束");
-                        retry_after = Instant::now() + timing.refill;
-                    }
+                    None => self.connector.connect().await,
                 }
-            }
-            let missing = {
-                let mut guard = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(idle) = guard.as_mut() else { return };
-                let now = Instant::now();
-                idle.retain(|entry| entry.expires > now);
-                if now < retry_after {
-                    continue;
-                }
-                capacity.saturating_sub(idle.len() + dialing.len())
-            };
-            for _ in 0..missing {
-                let connector = self.connector.clone();
-                dialing.spawn(async move { connector.connect().await });
-            }
+            } => {
+                // 拨号完成与控制会话退出可能发生在同一次轮询中，交付前再确认一次。
+                stopped.has_changed().context("工作连接对应的控制会话已结束")?;
+                result
+            },
         }
     }
-}
-
-struct Idle {
-    socket: Socket,
-    expires: Instant,
 }

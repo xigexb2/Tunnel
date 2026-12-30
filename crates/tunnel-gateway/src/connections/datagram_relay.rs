@@ -211,7 +211,7 @@ async fn run_quic(
                 }
                 let source = incoming.remote_address();
                 let local_port = endpoint.local_addr()?.port();
-                if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                if !global_security_allows(&state, source, SecurityProtocol::Udp, local_port).await? {
                     tracing::debug!(source = %source, local_port, "全局安全组拒绝 QUIC 中继入口连接");
                     incoming.refuse();
                     continue;
@@ -314,7 +314,7 @@ async fn run_kcp(
             accepted = listener.accept() => {
                 let (stream, source) = accepted.context("KCP 中继接入失败")?;
                 let local_port = listener.local_port();
-                if !global_security_allows(&state, source.ip(), SecurityProtocol::Udp, local_port).await? {
+                if !global_security_allows(&state, source, SecurityProtocol::Udp, local_port).await? {
                     tracing::debug!(source = %source, local_port, "全局安全组拒绝 KCP 中继入口连接");
                     continue;
                 }

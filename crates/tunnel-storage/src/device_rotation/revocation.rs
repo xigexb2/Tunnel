@@ -12,24 +12,10 @@ pub struct DeviceRevocation {
 }
 
 impl Database {
-    /// 在 TLS 已验证证书的前提下定位设备，用于登记在途字节流。
+    /// 登记在途字节流前复核当前凭据，拒绝已被换密钥操作淘汰的历史证书。
     pub async fn certificate_device(&self, fingerprint: &str) -> Result<String> {
-        let query = format!(
-            "SELECT d.id FROM certificates c JOIN clients d ON d.id=c.device {}
-             WHERE (t.state_value IS NULL OR t.state_value=?) AND c.fingerprint=? AND c.expires>?",
-            self.client_type_join()
-        );
-        let statement = self.adapt_sql(&query);
-        Ok(native_read!(self, pool, {
-            sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(crate::device_key::client_type::NAMESPACE.as_bytes())
-                .bind(crate::ClientType::Native.bytes())
-                .bind(fingerprint)
-                .bind(pki::now())
-                .fetch_one(pool)
-                .await?
-                .try_get_unchecked(0)?
-        }))
+        let (client, _) = crate::authorize_control(self, fingerprint).await?;
+        Ok(client.id)
     }
 
     /// 以持久状态判定设备是否已被永久吊销。

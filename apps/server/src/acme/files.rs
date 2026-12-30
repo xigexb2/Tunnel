@@ -27,6 +27,10 @@ impl DnsCleanup {
         self.leases.push(lease);
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.leases.is_empty()
+    }
+
     pub(super) async fn cleanup(&mut self) -> Result<()> {
         self.leases.cleanup(self.provider.as_ref()).await
     }
@@ -34,17 +38,24 @@ impl DnsCleanup {
 
 impl Drop for DnsCleanup {
     fn drop(&mut self) {
-        let leases = self.leases.take();
+        let mut leases = std::mem::take(&mut self.leases);
         if leases.is_empty() {
             return;
         }
         let provider = self.provider.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            tracing::warn!(target: "tunnel_console::server",
+                runtime_event = "acme.step",
+                "签发任务中断，正在补偿清理 DNS 验证记录"
+            );
             handle.spawn(async move {
-                for lease in leases {
-                    let _ = provider.remove_txt(&lease).await;
-                }
+                let _ = leases.cleanup(provider.as_ref()).await;
             });
+        } else {
+            tracing::warn!(target: "tunnel_console::server",
+                runtime_event = "acme.step",
+                "签发任务中断，无法清理 DNS 验证记录，请人工核对"
+            );
         }
     }
 }

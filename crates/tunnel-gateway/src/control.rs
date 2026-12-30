@@ -7,6 +7,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::interval};
 use tunnel_pki as pki;
 use tunnel_protocol::{CONTROL_WS_PROTOCOL, Request, Response};
+use tunnel_session::metrics::communication;
 use tunnel_session::{Control, DevicePresence, DeviceUse, SnapshotExchange, State};
 use tunnel_storage::Client;
 use tunnel_transport::{self as wire, Socket};
@@ -31,7 +32,7 @@ pub(super) async fn control(
     (capabilities, device_use): (ControlCapabilities, DeviceUse),
     (source, hooks): (SocketAddr, &ServerHooks),
 ) -> Result<()> {
-    validate_profile(&state, &capabilities)?;
+    capabilities.validate_profile(&state)?;
     let owner = state
         .db
         .device_owner(&device.id)
@@ -48,6 +49,7 @@ pub(super) async fn control(
         hooks.confirm(Event::Login, &mut socket, &subject).await?,
         Admission::Allowed
     ) {
+        communication::admission_failed();
         return Ok(());
     }
     ensure!(pki::now() < expires, "控制证书已过期");
@@ -132,22 +134,32 @@ pub(super) async fn control(
         capabilities.ddns,
     ));
     let liveness = liveness::Liveness::new(heartbeat_state);
-    let result = async {
+    let session = async {
         wire::send(&mut socket, &Response::Ready).await?;
         if let Some(activity) = &capabilities.mqtt_activity {
             activity.advance(tunnel_session::mqtt_runtime::MqttStage::Connected);
         }
-        state.record_client_protocol(&device.id, generation, capabilities.peer_generation).await;
+        state
+            .record_client_protocol(&device.id, generation, capabilities.peer_generation)
+            .await;
         let _mapping_sync = mapping_updates.map(|updates| {
-            mapping_assignments::Task::start(state.clone(), owner.clone(), device.id.clone(), generation, updates)
+            mapping_assignments::Task::start(
+                state.clone(),
+                owner.clone(),
+                device.id.clone(),
+                generation,
+                updates,
+            )
         });
         if was_online {
+            communication::reconnected();
             tracing::debug!(
                 device = %device.id,
                 peer_generation = capabilities.peer_generation,
                 "设备控制连接已重建并确认协议代次"
             );
         } else {
+            communication::online();
             tracing::info!(
                 device = %device.id,
                 peer_generation = capabilities.peer_generation,
@@ -227,12 +239,17 @@ pub(super) async fn control(
                         _ => Response::Heartbeat { rotate: requested.is_some() },
                     };
                     wire::send(&mut socket, &next).await?;
+                    if matches!(next, Response::Heartbeat { .. }) { communication::heartbeat_sent(); }
                 }
             }
         }
         Ok(())
-    }
-    .await;
+    };
+    let result = tokio::select! {
+        biased;
+        _ = device_use.cancelled() => Ok(()),
+        result = session => result,
+    };
     audit.reason(if device_use.is_revoked() {
         "certificate_revoked"
     } else if pki::now() >= expires {
@@ -357,22 +374,4 @@ async fn heartbeat(
             }
         }
     }
-}
-
-fn validate_profile(state: &State, capabilities: &ControlCapabilities) -> Result<()> {
-    use std::sync::atomic::Ordering;
-    use tunnel_protocol::device_profile::FeatureGate;
-    let Some(profile) = &capabilities.profile else {
-        return Ok(());
-    };
-    for (gate, expected) in &profile.feature_gates {
-        let enabled = match gate {
-            FeatureGate::ConfigSnapshot => capabilities.config_snapshot,
-            FeatureGate::P2p => capabilities.p2p && state.p2p_enabled.load(Ordering::Relaxed),
-            FeatureGate::ProxyProtocol => capabilities.proxy_protocol,
-            FeatureGate::UdpSession => capabilities.udp_session,
-        };
-        ensure!(enabled == *expected, "网关无法协商设备功能 {gate:?}");
-    }
-    Ok(())
 }

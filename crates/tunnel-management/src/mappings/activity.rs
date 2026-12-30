@@ -72,7 +72,7 @@ fn page_json(
     include_public: bool,
 ) -> Result<serde_json::Value, ApiError> {
     let page = filters.page.unwrap_or(1);
-    let page_size = filters.page_size.unwrap_or(10);
+    let page_size = crate::list_page_size(filters.page_size);
     if page == 0
         || !(1..=100).contains(&page_size)
         || filters.keyword.len() > 256

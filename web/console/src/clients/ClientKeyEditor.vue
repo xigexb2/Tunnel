@@ -11,7 +11,7 @@ import { credentialApi } from '../accounts/credential-api'
 import IdentityConfirmationDialog from '../accounts/IdentityConfirmationDialog.vue'
 import type { Verification } from '../accounts/verification'
 
-const props = defineProps<{ client: Pick<Client, 'id' | 'label'> }>()
+const props = defineProps<{ client: Pick<Client, 'id' | 'label' | 'client_type'> }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 const lifetime = new AbortController()
 const clientKey = ref('')
@@ -59,8 +59,9 @@ async function save(verification: Verification) {
   saving.value = true
   confirmError.value = ''
   try {
-    await credentialApi<{ updated: boolean }>(path, 'PUT', { client_key: normalized.value, ...verification }, signal)
+    const result = await credentialApi<{ updated: boolean }>(path, 'PUT', { client_key: normalized.value, ...verification }, signal, 30_000)
     signal.throwIfAborted()
+    if (result.updated !== true) throw new Error('服务端未确认密钥已更新，请核对当前密钥后重试')
     clientKey.value = ''
     emit('saved')
   } catch (reason) {
@@ -85,9 +86,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <IdentityConfirmationDialog v-if="confirming" title="确认修改客户端密钥" confirm-text="验证并保存"
+  <IdentityConfirmationDialog v-if="confirming" title="确认修改客户端密钥" confirm-text="保存"
     :busy="saving" :error="confirmError" @confirm="save" @cancel="back">
-    <p>保存后，客户端「{{ client.label }}」的旧密钥将失效。请重新导出并部署该实例的配置。</p>
+    <p>保存后，客户端「{{ client.label }}」的旧密钥将失效。该客户端的现有连接将全部断开，请同步更新客户端配置。</p>
+    <p v-if="client.client_type === 'native'">旧设备证书会失效。直连客户端可用新密钥和根证书重新领证，使用证书包的客户端请重新下载并部署。</p>
   </IdentityConfirmationDialog>
   <a-modal v-else :open="true" centered title="编辑客户端密钥" ok-text="下一步" cancel-text="取消"
     :ok-button-props="{ disabled: !valid }" @ok="next" @cancel="close">

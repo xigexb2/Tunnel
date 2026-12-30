@@ -35,11 +35,15 @@ Run `server` on a reachable host. For targets the gateway can reach directly, se
 | `9653/TCP+UDP` | Visitor channel for authorized mappings. |
 | `9654/UDP` | KCP work relay, bound to `0.0.0.0:9654` by default. |
 
-Device control, work relays, and visitor sessions use mutual ML-DSA-87 certificate authentication, TLS 1.3, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Initial enrollment uses PQC HTTP/3, a device registration key, and proof of possession in the CSR. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
+Device control, work relays, and visitor sessions use mutual ML-DSA-87 certificate authentication, TLS 1.3, `MLKEM1024` key exchange, and the `TLS_AES_256_GCM_SHA384` cipher suite. Direct native clients enroll with a registration key, public `root.pem`, and proof of possession in a CSR over PQC HTTP/3. They automatically enroll again if their certificate expires or their identity becomes unusable. Use a separate registration key for each instance. [Configuration reference](docs/en/reference.md) · [Certificate rotation](docs/en/operations.md#certificate-rotation)
 
 ## Quick start
 
-**Existing official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, or `v0.0.8` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v008).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
+**Existing official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, `v0.0.8`, or `v0.0.9` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v009).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
+
+For native deployments, use the [release contents](docs/en/release.md#release-contents) to select `server` and `client` for Linux, Windows, or macOS. Future official releases cover both `amd64` and `arm64`. For older versions, check the assets on the release page.
+
+For macOS client and server builds, use builder images with [macOS SDK 27.3](docs/en/build.md#macos-sdk-and-target-architectures) built in. The host needs no separate SDK installation. Images support anonymous pulls. SDK use and distribution are subject to the applicable license.
 
 The server defaults to SQLite and creates `data/state.db` on first startup. [PostgreSQL and MySQL](deploy/README.en.md#optional-databases) are also available. Use matching server and client builds.
 

@@ -1,0 +1,15 @@
+# 由构建脚本指定同架构的客户端镜像，继承内置 SDK、Rust 标准库、Clang 与 LLD。
+ARG BASE_IMAGE=scratch
+FROM scratch AS libxml2-download
+FROM ${BASE_IMAGE}
+ARG TARGET_CPU
+ARG LIBXML2_VERSION=2.15.4
+ARG LIBXML2_SHA256=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+ARG LIBXML2_BUILD_JOBS=8
+ENV TUNNEL_LIBXML2_LIB_DIR=/opt/libxml2/lib
+# 仅在编译阶段引入 libxml2 源码，服务端不再读取外部 SDK。
+RUN --mount=type=bind,from=libxml2-download,target=/cache \
+    --mount=type=bind,source=macos-libxml2.sh,target=/tmp/macos-libxml2.sh \
+    sh /tmp/macos-libxml2.sh
+RUN --network=none /opt/tunnel/bin/check-macos-sdk --probe && test -s "$TUNNEL_LIBXML2_LIB_DIR/libxml2.a"
+LABEL org.xigexb.builder.role="server" org.xigexb.builder.libxml2="${LIBXML2_VERSION}"

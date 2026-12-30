@@ -36,7 +36,7 @@ pub(super) async fn list(
 ) -> Api {
     authorize(&state, &headers, false).await?;
     let page = query.page.unwrap_or(1);
-    let size = query.page_size.unwrap_or(20);
+    let size = crate::list_page_size(query.page_size);
     if page == 0 || !(1..=100).contains(&size) {
         return Err(bad("代理分页参数无效"));
     }

@@ -8,7 +8,7 @@ use h2::{
     RecvStream,
     server::{Connection, SendResponse},
 };
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::{
     Bytes,
@@ -46,7 +46,7 @@ struct Paired {
 pub(super) struct SessionOrigin<'a> {
     pub(super) fingerprint: String,
     pub(super) device_use: DeviceUse,
-    pub(super) source: IpAddr,
+    pub(super) source: SocketAddr,
     pub(super) local_port: u16,
     pub(super) server_expires: i64,
     pub(super) token: &'a wire::TransportTokenGate,

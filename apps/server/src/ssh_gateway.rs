@@ -80,25 +80,24 @@ pub(crate) async fn serve(args: SshGatewayArgs) -> Result<()> {
     ensure!(args.listen.port() != 0, "SSH 认证入口须使用固定端口");
     let (key, users, source) = managed::open_policy(&args).await?;
     let host_fingerprint = key.fingerprint(HashAlg::Sha256);
-    let config = Arc::new(server::Config {
-        methods: MethodSet::from(&[MethodKind::PublicKey][..]),
-        keys: vec![key],
-        preferred: Preferred {
-            kex: Cow::Borrowed(&[
-                kex::MLKEM768X25519_SHA256,
-                kex::EXTENSION_SUPPORT_AS_SERVER,
-                kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
-            ]),
-            ..Preferred::default()
-        },
-        max_auth_attempts: 6,
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 3,
-        inactivity_timeout: Some(Duration::from_secs(90)),
-        channel_buffer_size: 16,
-        event_buffer_size: 32,
-        ..server::Config::default()
-    });
+    let mut config = server::Config::default();
+    config.methods = MethodSet::from(&[MethodKind::PublicKey][..]);
+    config.keys = vec![key];
+    config.preferred = Preferred {
+        kex: Cow::Borrowed(&[
+            kex::MLKEM768X25519_SHA256,
+            kex::EXTENSION_SUPPORT_AS_SERVER,
+            kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+        ]),
+        ..Preferred::default()
+    };
+    config.max_auth_attempts = 6;
+    config.keepalive_interval = Some(Duration::from_secs(15));
+    config.keepalive_max = 3;
+    config.inactivity_timeout = Some(Duration::from_secs(90));
+    config.channel_buffer_size = 16;
+    config.event_buffer_size = 32;
+    let config = Arc::new(config);
     let listener = TcpListener::bind(args.listen)
         .await
         .context("绑定 SSH 网关入口")?;

@@ -36,12 +36,7 @@ pub(super) fn register(document: &mut Value) {
                 false,
                 json!({"type":"string","maxLength":384}),
             ),
-            parameter(
-                "page_size",
-                "query",
-                false,
-                json!({"type":"integer","minimum":1,"maximum":100,"default":10}),
-            ),
+            crate::openapi::page_size_parameter(),
         ],
         None,
         object(
@@ -63,14 +58,14 @@ pub(super) fn register(document: &mut Value) {
             parameter("keyword","query",false,json!({"type":"string","maxLength":384})),
             parameter("keyword_codes","query",false,json!({"type":"string","maxLength":4096,"description":"与检索词匹配的界面标签编码，以逗号分隔"})),
             parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":10000,"default":1})),
-            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10}))
+            crate::openapi::page_size_parameter()
         ],None,reference("ConfigurationHistoryPage"))
     });
     paths["/clients/{client}/logs"] = json!({
         "get":Access::Read.operation("listDeviceLogs","分页查询授权客户端的保留日志",&[
             device,
             parameter("page","query",false,json!({"type":"integer","minimum":1,"maximum":2000,"default":1})),
-            parameter("page_size","query",false,json!({"type":"integer","minimum":1,"maximum":100,"default":10})),
+            crate::openapi::page_size_parameter(),
             parameter("keyword","query",false,json!({"type":"string","maxLength":384,"description":"事件编码、中文事件名称或级别，UTF-8 字节数最多 384"})),
             parameter("level","query",false,json!({"type":"string","enum":["info","warn","error"]})),
             parameter("after","query",false,json!({"type":"integer","format":"int64","minimum":0,"description":"向新记录续读，与 before 互斥"})),
@@ -125,7 +120,8 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "operation_id":uuid_schema(),"owner":{"type":"string"},"kind":reference("ConfigurationResource"),"resource":{"type":"string"},
-            "device":{"type":"string"},"action":{"type":"string"},"revision":integer,"phase":reference("ConfigurationPhase"),
+            "resource_name":{"type":["string","null"]},"device":{"type":"string"},"device_name":{"type":["string","null"]},
+            "action":{"type":"string"},"revision":integer,"phase":reference("ConfigurationPhase"),
             "session":{"type":"string"},"result":{"type":"string"},"at":integer
         }),
     );

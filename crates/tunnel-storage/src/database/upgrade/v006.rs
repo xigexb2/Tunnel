@@ -1,4 +1,4 @@
-//! v0.0.6 到当前版本的独立证书资源迁移。
+//! v0.0.6 到当前版本的独立SSL证书迁移。
 
 use super::{
     Backend, MaintenanceConnection, MaintenanceSession, MigrationStep, server, source, sqlite,
@@ -16,11 +16,7 @@ pub(super) async fn run(
     source::validate(session, backend, ready == 0, MigrationStep::V006ToCurrent)
         .await
         .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
-    tracing::info!(
-        resume = ready == 0,
-        source,
-        "开始单向升级数据库证书资源结构"
-    );
+    tracing::info!(resume = ready == 0, source, "开始单向升级数据库SSL证书结构");
     match backend {
         Backend::Sqlite => {
             sqlite::run(connection, source_signature, MigrationStep::V006ToCurrent).await?
@@ -53,7 +49,7 @@ pub(super) async fn migrate_certificate_resources(
             &[],
         )
         .await
-        .context("回填旧域名证书资源失败")?;
+        .context("回填旧域名SSL证书失败")?;
     session
         .execute(
             "INSERT INTO public_certificate_domains(certificate_id,host,owner,is_primary)

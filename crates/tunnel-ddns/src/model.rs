@@ -6,6 +6,49 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::IpAddr};
 use uuid::Uuid;
 
+const MAX_CREDENTIAL_ID_CHARS: usize = 96;
+const MAX_CREDENTIAL_ID_BYTES: usize = 384;
+
+/// 判断会改变日志、路径、终端或双向文本边界的 Unicode 格式字符。
+fn is_unsafe_unicode_character(character: char) -> bool {
+    let code = character as u32;
+    character.is_control()
+        || character.is_whitespace()
+        || matches!(
+            code,
+            0x00AD
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x206F
+                | 0xFEFF
+                | 0xE0001
+                | 0xE0020..=0xE007F
+                | 0xE000..=0xF8FF
+                | 0xF0000..=0xFFFFD
+                | 0x100000..=0x10FFFD
+        )
+}
+
+/// 校验凭据编号，允许中文及其他 Unicode 字符，同时拒绝控制符、空白和
+/// 会改变路径、日志或命令边界的分隔符。长度同时受字符数和 UTF-8 字节数限制。
+pub fn valid_credential_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_CREDENTIAL_ID_CHARS
+        && value.len() <= MAX_CREDENTIAL_ID_BYTES
+        && value.chars().all(|character| {
+            !is_unsafe_unicode_character(character)
+                && !matches!(
+                    character,
+                    '/' | '\\' | '\0' | '\'' | '"' | '`' | ';' | '$' | '|' | '&' | '<' | '>'
+                )
+        })
+}
+
 /// DDNS 的执行归属。
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +85,9 @@ pub struct DdnsTask {
     pub owner: String,
     pub client_id: Uuid,
     pub name: String,
+    /// 管理台展示的任务备注。
+    #[serde(default)]
+    pub remark: String,
     pub mode: DdnsMode,
     pub provider: String,
     /// 服务端凭据编号，明文凭据只存在独立加密表中。
@@ -61,8 +107,8 @@ pub struct DdnsTask {
     /// 服务端下发给客户端的 HTTPS 探测地址，首项通常是 Tunnel 自身回显端点。
     #[serde(default)]
     pub probe_urls: Vec<String>,
-    /// 失败时是否允许客户端直连 DNS 服务商，默认关闭避免双写。
-    #[serde(default)]
+    /// 兼容旧配置字段。当前 DDNS 统一由服务端更新，该字段必须为 false。
+    #[serde(default, skip_serializing)]
     pub client_fallback: bool,
     #[serde(default = "default_ttl")]
     pub ttl: u32,
@@ -75,7 +121,8 @@ struct DdnsTaskWire {
     owner: String,
     client_id: Uuid,
     name: String,
-    mode: DdnsMode,
+    #[serde(default)]
+    remark: String,
     provider: String,
     #[serde(default)]
     credential_id: Option<String>,
@@ -91,8 +138,6 @@ struct DdnsTaskWire {
     revision: i64,
     #[serde(default)]
     probe_urls: Vec<String>,
-    #[serde(default)]
-    client_fallback: bool,
     #[serde(default = "default_ttl")]
     ttl: u32,
 }
@@ -111,7 +156,9 @@ impl<'de> Deserialize<'de> for DdnsTask {
             owner: task.owner,
             client_id: task.client_id,
             name: task.name,
-            mode: task.mode,
+            remark: task.remark,
+            // 兼容旧数据库中的客户端或混合配置，读取后统一归一为服务端托管。
+            mode: DdnsMode::ServerManaged,
             provider: task.provider,
             credential_id: task.credential_id,
             zone: task.zone,
@@ -124,7 +171,7 @@ impl<'de> Deserialize<'de> for DdnsTask {
             confirm_samples: task.confirm_samples,
             revision: task.revision,
             probe_urls: task.probe_urls,
-            client_fallback: task.client_fallback,
+            client_fallback: false,
             ttl: task.ttl,
         })
     }
@@ -142,22 +189,16 @@ impl DdnsTask {
             "DDNS 归属无效"
         );
         ensure!(
-            !self.name.is_empty() && self.name.len() <= 120,
+            !self.name.trim().is_empty() && self.name.chars().count() <= 120,
             "DDNS 名称无效"
         );
+        ensure!(self.remark.chars().count() <= 500, "DDNS 备注过长");
         ensure!(
             !self.provider.is_empty() && self.provider.len() <= 64,
             "DNS 服务商无效"
         );
         if let Some(credential_id) = &self.credential_id {
-            ensure!(
-                !credential_id.is_empty()
-                    && credential_id.len() <= 96
-                    && credential_id
-                        .bytes()
-                        .all(|byte| { byte.is_ascii_alphanumeric() || b"-_".contains(&byte) }),
-                "DNS 服务商凭据编号无效"
-            );
+            ensure!(valid_credential_id(credential_id), "DNS 服务商凭据编号无效");
         }
         ensure!(
             !self.zone.is_empty() && self.zone.len() <= 253,
@@ -182,7 +223,7 @@ impl DdnsTask {
         ensure!(self.revision >= 0, "DDNS 版本无效");
         if self.record_kind.is_address_record() {
             ensure!(
-                !self.probe_urls.is_empty() && self.probe_urls.len() <= 8,
+                !self.probe_urls.is_empty() && self.probe_urls.len() <= 9,
                 "DDNS 探测地址无效"
             );
             for url in &self.probe_urls {
@@ -191,9 +232,9 @@ impl DdnsTask {
         } else {
             ensure!(
                 self.mode == DdnsMode::ServerManaged,
-                "文本记录只支持服务端托管"
+                "DDNS 仅支持服务端托管"
             );
-            ensure!(!self.client_fallback, "文本记录不能启用客户端灾备");
+            ensure!(!self.client_fallback, "DDNS 仅支持服务端更新");
             ensure!(self.probe_urls.is_empty(), "文本记录不需要公网探测地址");
         }
         ensure!((30..=86_400).contains(&self.ttl), "DDNS TTL 无效");
@@ -209,12 +250,11 @@ impl DdnsTask {
                 "AAAA 记录必须使用 IPv6"
             );
         }
-        if self.mode == DdnsMode::ServerManaged {
-            ensure!(!self.client_fallback, "服务端托管模式不能开启客户端灾备");
-        }
-        if self.mode == DdnsMode::Hybrid {
-            ensure!(self.client_fallback, "混合托管模式必须开启客户端灾备");
-        }
+        ensure!(
+            self.mode == DdnsMode::ServerManaged,
+            "DDNS 仅支持服务端托管"
+        );
+        ensure!(!self.client_fallback, "DDNS 仅支持服务端更新");
         Ok(())
     }
 }

@@ -46,8 +46,7 @@ pub(super) async fn forward_queries(
         let attribution = route.relay_traffic(member, bound.generation()).await;
         let bandwidth = &mut bandwidths[member];
         let provider = route.backends.provider(route, member);
-        let (_, security_rule) =
-            route.access_decision(flow.peer.ip(), tunnel_storage::SecurityProtocol::Udp);
+        let security_rule = route.udp_rule(flow.peer);
         let link = route.state.active_links.register(ActiveLinkMetadata {
             owner: route.owner.to_string(),
             path: route.mapping.path.clone(),

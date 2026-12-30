@@ -18,12 +18,16 @@ pub(super) async fn recover(
 ) {
     if !mqtt && matches!(config.source, IdentitySource::EnrollmentRoot(_)) {
         phase.send_replace(ConnectionPhase::RecoveringIdentity);
+        tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
+            code = "recovering", "设备证书已过期，正在向网关重新领证");
         let mut backoff = RetryBackoff::default();
         loop {
             match config.ensure_identity().await {
                 Ok(active) => {
                     identity.send_replace(Arc::new(active));
                     phase.send_replace(ConnectionPhase::Reconnecting);
+                    tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
+                        code = "recovered", "已重新领取设备证书，准备连接网关");
                     return;
                 }
                 Err(error) if is_retryable_enrollment_error(&error) => {
@@ -43,6 +47,10 @@ pub(super) async fn recover(
         }
     }
     phase.send_replace(ConnectionPhase::IdentityExpired);
-    tracing::warn!("设备证书已过期，请配置管理员授权的同一设备的新证书并执行重载");
+    if matches!(config.source, IdentitySource::EnrollmentRoot(_)) {
+        tracing::warn!("设备重新领证失败，请核对客户端密钥、根证书和设备启用状态后重启");
+    } else {
+        tracing::warn!("设备证书已过期，请配置管理员授权的同一设备的新证书并执行重载");
+    }
     pending().await
 }

@@ -6,9 +6,63 @@ These settings apply to public HTTPS, WSS, and HTTP/3 business certificates. The
 
 The server now uses a pure-Rust ACME core in the same process for HTTP-01 and DNS-01. DNS-01 is wired for Cloudflare, AliDNS, DNSPod, DigitalOcean, Linode, Vultr, Route 53, Huawei Cloud, Baidu Cloud, DNS.LA, Gname, GoDaddy, Porkbun, Vercel, Netlify, and Gandi.
 
+## SSL certificates and ordered domain names
+
+Under **Resources → SSL Certificates**, select **New SSL certificate**, enter a display name and choose the account. Select **Manual upload** or **Automatic issuance (ACME)**. The type is fixed at creation. For manual certificates, see [Upload and download](examples.md#upload-and-download).
+
+Saving a new ACME certificate opens **Issuance Settings**. You can reopen it from the certificate list. The drawer has three tabs.
+
+- **Issuance settings** lets you configure automatic issuance, renewal lead time, validation method, and ACME contact email.
+- On **Issuance domains**, enter 1 to 100 unique DNS names in order. The first is the primary name. All names go on a single certificate as subject alternative names. Different registered domains may share an order if you can validate them all. Wildcards require DNS-01. Names must be unique after lowercasing and removing a trailing dot.
+- **Coverage query** checks [names on the current certificate](#verify-certificate-domains) without changing the request.
+
+For DNS-01, search **DNS credentials** by name or provider. Selecting a credential sets the provider automatically. If no suitable credential is available, open **Resources → DNS credentials** and add one for the certificate owner with access to all validation records. Return to issuance settings, select **Refresh list**, and choose the credential. HTTP-01 needs no DNS credential.
+
+Dynamic DNS, SSL certificate issuance, and domain renewal share [DNS credentials](management-api.md#dynamic-dns-and-dns-credentials). To rotate a key, edit the credential once. The next issuance reads the new value. Existing configurations with separately encrypted secrets can still run. Select a shared credential the next time you edit and save a DNS-01 configuration.
+
+Enable issuance and set the renewal lead time (2–60 days, default 10). On first setup, select **Save** to store the settings. Check the domains and validation method, then select **Issue now**. A successful order starts automatic renewal. When a renewal is already scheduled, changing only the lead time recalculates the schedule without placing a new order. Run issuance again after changing the domains, contact email, validation method, or credential selection. Disabling issuance cancels future scheduling.
+
+Issuance leaves domain registrations and associations unchanged. In **Domain Management**, you can add a domain without a certificate. If you select or replace a certificate, the server checks whether the current, valid certificate belongs to the same account and covers the domain. The certificate label and pending issuance list do not establish coverage. For example, `*.example.com` covers `www.example.com` but excludes `example.com` and `a.b.example.com`. A wildcard domain requires the exact wildcard entry on the certificate. If issuance is pending, leave the selection empty and edit the domain after issuance succeeds.
+
+The server checks every associated host before deploying the new certificate. Review existing per-domain renewal policies to avoid duplicate orders.
+
+## Delete an SSL certificate
+
+Under Resources → SSL Certificates, choose Delete or Batch delete. The dialog lists the domains using each certificate. For live HTTPS traffic, choose Replace certificate and select a valid certificate from the same account that covers the domain. Unbinding requires confirmation and may interrupt HTTPS by retiring the deployed copy. Both changes take effect immediately and persist if you close the dialog.
+
+After checking that all bindings are gone, confirm deletion. This removes the certificate material and its issuance schedule. Domains, routes and independent domain renewal policies remain in place. Queued or running orders and historical references block deletion. Refresh and review the selection if another administrator changes a certificate or binding.
+
+## Certificate status and renewal time
+
+Queued means the server accepted the request. Issuing means a worker claimed the job. Success requires validation and publication of the new certificate. Repeating a request for the same queued or running revision returns the existing job. The editor shows the last attempt, next automatic retry and time when another manual attempt is allowed. The five-minute cooldown starts when the worker claims the job. Saving unchanged settings preserves the outcome and retry plan. Changing order details requires another manual run. The current certificate remains available until replacement or expiration.
+
+Under **Resources → SSL Certificates**, the expiration and renewal times use Beijing time (UTC+8). The first shows when the current certificate expires. The second shows the next automatic renewal scheduled after successful issuance. A dash (`—`) indicates no scheduled renewal, disabled issuance, a queued or running job, or a failed attempt. Open **Issuance Settings** to inspect errors and the next retry time.
+
+| List status | Meaning |
+| --- | --- |
+| Awaiting upload / Unconfigured / Configured, awaiting issuance | No certificate material is available yet. Upload the manual certificate or configure ACME. Once the domain list is saved, select **Issue now**. |
+| Queued / Issuing / Issuance failed | Job progress and failures take priority in the list. After a failed renewal, the previous certificate may still be valid. Check its expiration time. |
+| Valid / Expiring / Expired | The certificate has more than 14 days left, has up to 14 days left, or has expired. The renewal lead time is a separate setting. |
+
+## Verify certificate domains
+
+Removing a domain covered directly or by a wildcard requires confirmation. Removal only changes the next order. Before saving, the console rechecks the entire list. You can save uncovered names and issue a new certificate to include them.
+
+Use **Coverage query** in the certificate list or the **Coverage query** tab in **Issuance Settings** for an ACME certificate. Enter a name and select **Query**. This leaves the issuance list unchanged. The **Issuance domains** tab automatically checks the entire list. Select **Verify certificate domains** to repeat the check. Each request accepts 1–100 domains. Both actions check the current certificate’s subject alternative names (SANs) without querying DNS, saving settings, or placing an order.
+
+For example, a certificate with only `*.example.com` in its SAN produces these results.
+
+| Query | Result | Reason |
+| --- | --- | --- |
+| `*.example.com` | Explicitly listed | The SAN explicitly lists the same wildcard. |
+| `app.example.com` | Covered by wildcard | The wildcard covers one subdomain level. |
+| `example.com`, `a.b.example.com` | Not covered | The wildcard excludes the apex and deeper subdomains. |
+
+After confirming name coverage, check certificate validity and client trust separately.
+
 ## Issuers
 
-Administrators select the default issuer under **Resources → Domains and Certificates → Global Issuance Settings**. For a specific domain, open **Manage Certificate → Automatic Issuance and Renewal → Configure Issuance** or **Edit Renewal Configuration**. Under **Issuer**, choose **Inherit global settings** or **Configure separately**. An inherited policy uses the global issuer and external account binding (EAB) in effect when the request runs. An override uses the domain’s own issuer and EAB.
+Administrators select the default issuer under **Resources → SSL Certificates → Global Issuance Settings**. To manage an existing domain policy, open **SSL Certificates → Domain renewal and history**, select the domain, and open **Automatic Issuance and Renewal**. Select **Edit Renewal Configuration**. For a new order, create an SSL certificate with automatic issuance. Under **Issuer**, choose **Inherit global settings** or **Configure separately**. An inherited policy uses the global issuer and external account binding (EAB) in effect when the request runs. An override uses the domain’s own issuer and EAB.
 
 | `issuer` | Default ACME v2 directory | EAB |
 | --- | --- | --- |
@@ -68,7 +122,7 @@ Issuers may ignore or reject unsupported validity or profile requests. Leave the
 
 ### DNS-01 only
 
-Omit these settings with HTTP-01. See [deployment instructions](../../deploy/README.en.md#automatic-business-certificates) for public validation. Wildcards require DNS-01. [17 DNS providers and credentials](reference.md#acme-validation-and-credentials)
+Omit these settings with HTTP-01. See [deployment instructions](../../deploy/README.en.md#automatic-business-certificates) for public validation. Wildcards require DNS-01. [16 DNS providers and credentials](reference.md#acme-validation-and-credentials)
 
 | Console field | Field in `options` and behavior |
 | --- | --- |
@@ -90,7 +144,7 @@ After the last allowed failure, the policy status becomes `exhausted` and `next_
 
 ## Issuance logs and TXT cleanup
 
-Open **Resources → Domains and Certificates → Manage Certificate** (or **View Certificate**) **→ Issuance Logs**. Filter by result, show only TXT cleanup problems, or expand a record. Refresh manually or wait for the 5-second refresh while a job runs. The last 50 attempts per primary domain appear newest first. Other active members of the same account’s certificate group can view the primary domain’s logs. Deleting the primary domain removes its logs.
+Under **Resources → SSL Certificates → Domain renewal and history**, choose a domain and open **Issuance Logs**. Filter by result, show only TXT cleanup problems, or expand a record. Refresh manually or wait for the 5-second refresh while a job runs. The last 50 attempts per primary domain appear newest first. Other active members of the same account’s certificate group can view the primary domain’s logs. Deleting the primary domain removes its logs.
 
 Check issuance and TXT cleanup separately. An issued certificate (`issued`) remains usable even if cleanup shows a warning. Other results include `running`, `failed`, `superseded` by another task or configuration, and `interrupted`. An unfinished attempt older than 10 minutes appears interrupted. Review the stage, reason, actual issuer, and next attempt time before retrying.
 

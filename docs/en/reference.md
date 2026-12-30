@@ -19,7 +19,7 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `native_bind` | Local IP address for native TCP/UDP mappings and dynamic route listeners. Defaults to `0.0.0.0`. Each mapping or route selects its port from the pool. |
 | `advertised_control_port`, `advertised_web_port` | External control and HTTP/3 enrollment ports for client configuration exports. For NAT or Docker port mappings, use the public port numbers. The hostname comes from `host`. |
 | `advertised_relay_port`, `advertised_quic_port`, `advertised_kcp_port` | Public TLS, QUIC, and KCP ports in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
-| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
+| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. When Nginx proxies the TCP endpoint, Tunnel directly uses `X-Real-IP`, then the first value in `X-Forwarded-For`. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
@@ -79,7 +79,7 @@ To create a visitor tunnel, select source client A and its listen address and po
 
 On macOS, new TCP listeners for visitors, FRP and Neutrino reject ports held by an overlapping wildcard or specific address. If the operating system still holds the port in `TIME_WAIT`, retry after it is released.
 
-Nginx terminates public HTTPS and proxies HTTP to the server's `9650/TCP` listener. Tunnel uses the actual TCP peer as the source and applies the TCP management session policy. No Unix socket or runtime-directory mount is required. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
+Nginx terminates public HTTPS and proxies HTTP to the server's `9650/TCP` listener. Tunnel directly uses `X-Real-IP`, then the first value in `X-Forwarded-For`, and falls back to the actual TCP peer when neither header is present. No Unix socket or runtime-directory mount is required. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Compatibility clients
 
@@ -87,7 +87,7 @@ Enable FRP or Neutrino under **System → Compatibility Clients** and configure 
 
 | Type | Instance authentication | Deployment files |
 | --- | --- | --- |
-| Native | `client_key` enrollment and PQC device certificate issued by the native Tunnel CA | `client.yml` and `cert/root.pem` for first enrollment |
+| Native | `client_key` enrollment and PQC device certificate issued by the native Tunnel CA | `client.yml` and `cert/root.pem` for initial enrollment and automatic recovery |
 | FRP | The instance's `clientID`, `auth.token` and matching client certificate | `frpc.toml`, `frp-ca.pem`, `frpc-cert.pem`, `frpc-key.pem` |
 | Neutrino | New instances use the Tunnel ID as `client-id` and client key as `license-key` | `app.yml`, plus the protocol-wide `neutrino-trust.jks` for TLS |
 
@@ -132,7 +132,7 @@ On a given port, HTTPS passthrough and TLS termination for HTTPS or WSS must use
 
 HTTP and HTTPS reverse proxies can serve the same host and path. An HTTPS route with forced redirects also handles plaintext requests, so it conflicts with an HTTP route with the same matching criteria.
 
-During the [one-way upgrade from official v0.0.1-v0.0.8](setup.md#upgrade-from-official-v001-v008), HTTP and TCPMUX retain `listen_port`, WS/WSS retain `port`, and HTTPS passthrough uses the port from the old `--https-proxy` address. The gateway rebuilds matching keys for TLS Web and passthrough routes while preserving route IDs, authentication, targets, and security groups. Port grants follow existing ownership. Shared listeners retain access for the original accounts only. TCP and UDP are checked independently. Overlapping domains for TLS termination and passthrough on the same port block the upgrade.
+During the [one-way upgrade from official v0.0.1-v0.0.9](setup.md#upgrade-from-official-v001-v009), HTTP and TCPMUX retain `listen_port`, WS/WSS retain `port`, and HTTPS passthrough uses the port from the old `--https-proxy` address. The gateway rebuilds matching keys for TLS Web and passthrough routes while preserving route IDs, authentication, targets, and security groups. Port grants follow existing ownership. Shared listeners retain access for the original accounts only. TCP and UDP are checked independently. Overlapping domains for TLS termination and passthrough on the same port block the upgrade.
 
 Existing deployments may initially retain `--http-proxy`, `--https-proxy`, `--https-terminate`, `--public-listen-always`, and their YAML or environment equivalents. After upgrade, `native_bind` and enabled routes control dynamic listeners. Existing installations keep the original identities and administrator. The old `--managed-pki-seed`, `TUNNEL_MANAGED_PKI_SEED`, `--admin-password-file`, `TUNNEL_ADMIN_PASSWORD_FILE`, and YAML `admin_password` and `admin_password_file` settings do not reinitialize identities or read old password files. Remove old options and initial passwords after verification. Retain database settings, certificates, and volumes.
 
@@ -144,26 +144,30 @@ Public HTTPS, WSS, and HTTP/3 terminated by Tunnel accept conventional ECDSA P-2
 
 Control connections and traffic forwarding between the managed server and native clients always require PQC, including mutual ML-DSA-87 certificate authentication and `MLKEM1024` key exchange. Changing the public certificate leaves both requirements intact.
 
-Use `provider: "http01"` and `credentials: {}` for HTTP-01. The challenge path must be reachable on public `80/TCP` for the domain. DNS-01 uses the providers and credentials in the following table to write TXT records and supports wildcard issuance.
+For HTTP-01, send `provider: "http01"` and omit DNS provider and credential fields. The challenge path must be reachable on public `80/TCP`. DNS-01 validates domains through TXT records and supports wildcard issuance.
 
-| Provider | `provider` | Required credential fields |
+The table lists providers that support DNS-01. Maintain authentication fields under **Resources → DNS credentials**. Select a credential when configuring issuance or renewal. API requests use `credential_id` and the [corresponding ACME provider name](management-api.md#business-certificates-and-renewal).
+
+| Provider | Credential provider ID | Credential fields for DNS-01 |
 | --- | --- | --- |
 | Cloudflare | `cloudflare` | `api_token` |
-| Alibaba Cloud DNS | `alidns` | `access_key_id`, `access_key_secret` |
+| Alibaba Cloud DNS | `ali_dns` | `access_key_id`, `access_key_secret` |
 | Tencent Cloud DNSPod | `tencentcloud` | `secret_id`, `secret_key` |
-| Amazon Route 53 | `route53` | `access_key_id`, `access_key_secret` |
+| Amazon Route 53 | `route53` | `access_key_id`, `secret_access_key` |
 | Huawei Cloud DNS | `huaweicloud` | `access_key_id`, `access_key_secret`, `region` |
 | Baidu Cloud DNS | `baiducloud` | `access_key_id`, `access_key_secret` |
 | DNS.LA | `dnsla` | `access_key_id`, `access_key_secret` |
 | Gname | `gname` | `access_key_id`, `access_key_secret` |
 | DigitalOcean | `digitalocean` | `api_token` |
-| GoDaddy v3 | `godaddyv3` | `api_token` |
+| GoDaddy v3 | `godaddyv3` | `access_key_id`, `access_key_secret` |
 | Porkbun | `porkbun` | `access_key_id`, `access_key_secret` |
 | Linode | `linode` | `api_token` |
 | Vultr | `vultr` | `api_token` |
 | Vercel | `vercel` | `api_token` |
 | Netlify | `netlify` | `api_token` |
 | Gandi LiveDNS | `gandiv5` | `api_token` |
+
+Alibaba Cloud uses `ali_dns` for credential storage and `alidns` for issuance and renewal. Route 53 dynamic DNS tasks also need `hosted_zone_id`. DNS-01 finds the zone automatically. For Tencent Cloud DNSPod validation, use a Tencent Cloud SecretId and SecretKey (`tencentcloud`). Traditional DNSPod tokens (`dnspod`) and custom webhooks work only with dynamic DNS. The `tencentcloud`, `dnsla`, and `gname` credentials are for DNS-01 only.
 
 Each credential must contain 1–256 visible ASCII characters without spaces. Huawei Cloud’s `region` uses 1–64 lowercase letters, digits, or hyphens, beginning and ending with a letter or digit, for example `cn-north-4`. Send only fields required by the selected provider. Limit permissions to the DNS zones and actions needed for validation. [Issue and download](examples.md#deploy-business-certificates) · [Management API](management-api.md#business-certificates-and-renewal)
 
@@ -268,7 +272,7 @@ Native client files, environment variables, and CLI options use the same port ru
 | `certificate` | Client certificate chain extracted from the ZIP downloaded in the console. The template uses `cert/client.pem`. |
 | `certificate_key` | Client PEM private key. The template uses `cert/client.key`. |
 | `tunnel_ca` | Tunnel CA certificate. The template uses `cert/tunnel-ca.pem`. |
-| `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. MQTT connections use the PEM files from the deployment bundle. |
+| `root` | Public ML-DSA-87 root certificate PEM file. Also available as `--root` and `TUNNEL_CLIENT_ROOT`. This setting selects root-based enrollment for native connections. The client submits its registration key and generates its private key locally. If the certificate expires or the identity becomes unusable, the client [automatically enrolls again](operations.md#certificate-rotation) with the current registration key and public root. MQTT connections use the PEM files from the deployment bundle. |
 | `data_path`, `log_path` | The data directory holds the client's local state and identity. See [Data and log directories](#data-and-log-directories). |
 | `client_key` | Client key from the console. Set it directly in YAML or use the `TUNNEL_CLIENT_KEY` environment variable. Newly issued keys use 64 lowercase hexadecimal characters. |
 | `tunnel_server_web_endpoint` | Gateway HTTPS origin for direct HTTP/3, such as `https://api.tunnel.example.com`. You can set it with `--web-endpoint` or `TUNNEL_SERVER_WEB_ENDPOINT`. When omitted, the client derives `9650/UDP` from the primary endpoint. The old `web_endpoint` key and environment variable remain compatible. |
@@ -285,11 +289,11 @@ Native client files, environment variables, and CLI options use the same port ru
 | `upstream_proxy` | — | HTTP CONNECT or SOCKS5 proxy URL without credentials. Mutually exclusive with `upstream_proxy_file`. |
 | `upstream_proxy_file` | — | Regular UTF-8 file containing the proxy URL, up to 2,050 bytes. Use this field for credentials. |
 | `use_environment_proxy` | `false` | Allow the dialer to consult proxy environment variables when no explicit proxy is configured. |
-| `relay_pool_size` | `0` | Prebuilt work connections, 0–8. A nonzero value requires a default relay. |
+| `relay_pool_size` | `0` | On-demand pool limit, 0–8. Zero disables spare connections. Values 0 and 1 use one multiplexing slot. Values 2–8 allow QUIC or Yamux to scale with load. A nonzero value requires a default relay. |
 | `relay_multiplex` / `relay_compression` | `false` / `false` | Enable multiplexing or compression. Both require a default relay. |
 | `relay_dial_timeout_ms` | `10000` | Overall dial budget for an authenticated work relay, 100–30,000 ms. |
-| `relay_pool_idle_ms` | `3000` | Retention for idle pooled connections, 1,000–30,000 ms. |
-| `relay_pool_refill_ms` | `500` | Refill interval and retry delay, 100–10,000 ms and below the pool idle time. |
+| `relay_pool_idle_ms` | `3000` | Retention for multiplexed connections without live streams and unused spares, 1,000–30,000 ms. |
+| `relay_pool_refill_ms` | `500` | Multiplexing cooldown, demand sampling window and initial retry delay, 100–10,000 ms and below the idle time. |
 | `relay_yamux_max_streams` | `32` | Total streams opened per Yamux carrier, 1–32. |
 
 The client also accepts these environment variables. Docker Compose uses them to pass connection addresses and credentials.
@@ -297,7 +301,7 @@ The client also accepts these environment variables. Docker Compose uses them to
 | Environment variable | Purpose |
 | --- | --- |
 | `TUNNEL_SERVER_ENDPOINT` | Server control address, corresponding to `tunnel_server_endpoint`. A bare host defaults to `tls://HOST:9651`. |
-| `TUNNEL_CLIENT_ROOT` | Published root CA PEM path for native enrollment, corresponding to `root`. |
+| `TUNNEL_CLIENT_ROOT` | Published root CA PEM path for initial native enrollment and automatic re-enrollment, corresponding to `root`. |
 | `TUNNEL_CLIENT_KEY` | Console-issued client key. |
 | `TUNNEL_CLIENT_CERTIFICATE` | Path to the client PEM certificate chain, corresponding to `certificate`. Use a container path when running in Docker. |
 | `TUNNEL_CLIENT_CERTIFICATE_KEY` | Path to the client PEM private key, corresponding to `certificate_key`. |

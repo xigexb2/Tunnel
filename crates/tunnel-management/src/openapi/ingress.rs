@@ -6,6 +6,12 @@ use serde_json::{Value, json};
 mod downloads;
 mod health;
 
+fn issuance_domains() -> Value {
+    json!({"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,
+        "description":"按填写顺序签发，第一项为主域名。通配域名须使用 DNS-01。",
+        "items":{"type":"string","maxLength":253}})
+}
+
 pub(super) fn register(document: &mut Value) {
     downloads::register(document);
     let host = [parameter(
@@ -55,10 +61,14 @@ pub(super) fn register(document: &mut Value) {
     delete_route["responses"]["503"] = error("路由已删除，公网入口端口释放待确认");
 
     let paths = &mut document["paths"];
+    let optional_certificate = json!({
+        "type":["string","null"],
+        "description":"选填。选择时必须为同一账号下的可用SSL证书，且实际证书须覆盖该域名。传 null 表示不关联或解除关联。"
+    });
     paths["/public-domains"] = json!({
         "get":Access::Read.operation("listPublicDomains","读取授权的公网域名",&[],None,array("PublicDomain")),
         "post":Access::AdminWrite.operation("createPublicDomain","为指定账号注册公网域名",&[],Some(object(
-            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"},"certificate_id":{"type":["string","null"]}})
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"],"description":"省略时使用当前管理员账号"},"certificate_id":optional_certificate})
         )),reference("PublicDomain"))
     });
     paths["/public-domains/delete"] = json!({
@@ -68,7 +78,7 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-domains/{host}"] = json!({
         "put":Access::AdminWrite.operation("updatePublicDomain","修改未关联证书或路由的公网域名",&host,Some(object(
-            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]},"certificate_id":{"type":["string","null"]}})
+            &["host"],json!({"host":{"type":"string"},"owner":{"type":["string","null"]},"certificate_id":optional_certificate})
         )),reference("PublicDomain")),
         "delete":Access::AdminWrite.operation("deletePublicDomain","删除域名登记",&host,None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
@@ -86,14 +96,14 @@ pub(super) fn register(document: &mut Value) {
         ))
     });
     paths["/public-certificates"] = json!({
-        "get":Access::Read.operation("listPublicCertificates","读取独立公网证书资源",&[],None,object(&["items"],json!({"items":array("PublicCertificateResource")}))),
-        "post":Access::AdminWrite.operation("createPublicCertificate","新建独立公网证书资源",&[],Some(object(
-            &["name","owner","source"],json!({"name":{"type":"string"},"owner":{"type":"string"},"source":{"enum":["manual","acme"]},"enabled":{"type":"boolean","default":true}})
+        "get":Access::Read.operation("listPublicCertificates","读取独立SSL证书",&[],None,object(&["items"],json!({"items":array("PublicCertificateResource")}))),
+        "post":Access::AdminWrite.operation("createPublicCertificate","新建独立SSL证书",&[],Some(object(
+            &["name","owner","source"],json!({"name":{"type":"string"},"owner":{"type":"string"},"source":{"enum":["manual","acme"],"description":"创建时选择，编辑时须提交原类型"},"enabled":{"type":"boolean","default":true}})
         )),reference("PublicCertificateResource"))
     });
     paths["/public-certificates/{id}"] = json!({
-        "put":Access::AdminWrite.operation("updatePublicCertificate","更新独立公网证书资源",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
-            &["name","source","revision"],json!({"name":{"type":"string"},"source":{"enum":["manual","acme"]},"enabled":{"type":"boolean","default":true},"revision":{"type":"integer","format":"int64"}})
+        "put":Access::AdminWrite.operation("updatePublicCertificate","更新独立SSL证书",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
+            &["name","source","revision"],json!({"name":{"type":"string"},"source":{"enum":["manual","acme"],"description":"创建时选择，编辑时须提交原类型"},"enabled":{"type":"boolean","default":true},"revision":{"type":"integer","format":"int64"}})
         )),reference("PublicCertificateResource")),
         "delete":Access::AdminWrite.operation("deletePublicCertificate","删除未被引用的独立公网证书",&[parameter("id","path",true,json!({"type":"string"}))],None,object(
             &["deleted"],json!({"deleted":{"type":"boolean"}})
@@ -101,18 +111,36 @@ pub(super) fn register(document: &mut Value) {
     });
     paths["/public-certificates/delete"] = json!({
         "post":Access::AdminWrite.operation("deletePublicCertificates","批量删除独立公网证书",&[],Some(object(
-            &["ids"],json!({"ids":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string"}}})
+            &["ids"],json!({"ids":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":100,"items":{"type":"string"}},"revisions":{"type":"object","additionalProperties":{"type":"integer","minimum":1}}})
         )),object(&["deleted","blocked"],json!({"deleted":{"type":"integer"},"blocked":{"type":"array","items":{"type":"object"}}})))
     });
+    paths["/public-certificates/{id}/verify-domains"] = json!({
+        "post":Access::SessionWrite.operation("verifyPublicCertificateDomains","核对当前叶证书覆盖的域名，不查询 DNS",&[parameter("id","path",true,json!({"type":"string"}))],
+        Some(object(&["domains"],json!({"domains":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","maxLength":253}}}))),
+        object(&["fingerprint","items"],json!({"fingerprint":{"type":"string"},"items":{"type":"array","items":object(&["domain","matched","exact"],json!({"domain":{"type":"string"},"matched":{"type":"boolean"},"exact":{"type":"boolean","description":"证书 SAN 是否显式列出该域名"}}))}})))
+    });
     paths["/public-certificates/{id}/issuance"] = json!({
-        "get":Access::Read.operation("readPublicCertificateIssuance","读取证书独立签发配置",&[parameter("id","path",true,json!({"type":"string"}))],None,object(&["config"],json!({"config":{"anyOf":[reference("PublicCertificateIssuance"),{"type":"null"}]}}))),
-        "put":Access::AdminWrite.operation("savePublicCertificateIssuance","保存证书独立签发配置，不执行签发",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
-            &["provider","enabled","email","revision"],json!({"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credentials":{"type":["object","null"],"additionalProperties":{"type":"string","writeOnly":true}},"revision":{"type":"integer","format":"int64"}})
+        "get":Access::AdminRead.operation("readPublicCertificateIssuance","读取证书独立签发配置",&[parameter("id","path",true,json!({"type":"string"}))],None,object(&["config"],json!({"config":{"anyOf":[reference("PublicCertificateIssuance"),{"type":"null"}]}}))),
+        "put":Access::AdminWrite.operation("savePublicCertificateIssuance","保存证书独立签发配置，不执行签发",&[parameter("id","path",true,json!({"type":"string"}))],Some(json!({
+            "type":"object","additionalProperties":false,"required":["domains","provider","enabled","email","revision"],
+            "properties":{"domains":issuance_domains(),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},
+                "email":{"type":"string"},"revision":{"type":"integer","format":"int64"},
+                "renew_before_days":{"type":"integer","minimum":2,"maximum":60,"default":10},
+                "dns_provider":{"anyOf":[reference("AcmeDnsProvider"),{"type":"null"}]},
+                "credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]}},
+            "if":{"properties":{"provider":{"const":"dns01"}}},
+            "then":{"required":["dns_provider","credential_id"],"properties":{"dns_provider":{"type":"string"},"credential_id":{"type":"string"}}},
+            "else":{"properties":{"dns_provider":{"type":"null"},"credential_id":{"type":"null"}}}
+        })),object(&["config"],json!({"config":reference("PublicCertificateIssuance")})))
+    });
+    paths["/public-certificates/{id}/issuance/run"] = json!({
+        "post":Access::AdminWrite.operation("runPublicCertificateIssuance","按已保存的版本提交签发任务并启动续签",&[parameter("id","path",true,json!({"type":"string"}))],Some(object(
+            &["revision"],json!({"revision":{"type":"integer","format":"int64","minimum":1}})
         )),object(&["config"],json!({"config":reference("PublicCertificateIssuance")})))
     });
     paths["/public-domains/{host}/certificate-binding"] = json!({
         "put":Access::AdminWrite.operation("bindPublicDomainCertificate","关联或解除域名证书",&host,Some(object(
-            &[],json!({"certificate_id":{"type":["string","null"]}})
+            &[],json!({"certificate_id":optional_certificate,"expected_certificate_id":{"type":"string","description":"仅当原证书仍与域名关联时才允许换证或解绑"}})
         )),object(
             &["host","certificate_id"],json!({"host":{"type":"string"},"certificate_id":{"type":["string","null"]},"changed":{"type":"boolean"}})
         ))
@@ -205,6 +233,8 @@ fn public_schemas(schemas: &mut Value) {
             "uploaded_at",
             "algorithm",
             "status",
+            "downloadable",
+            "renewal_at",
             "domain_count",
             "domain_hosts",
             "revision",
@@ -213,7 +243,9 @@ fn public_schemas(schemas: &mut Value) {
             "id":{"type":"string"},"owner":{"type":"string"},"name":{"type":"string"},
             "source":{"type":"string"},"enabled":{"type":"boolean"},"fingerprint":{"type":["string","null"]},
             "expires_at":{"type":["integer","null"],"format":"int64"},"uploaded_at":{"type":["integer","null"],"format":"int64"},
-            "algorithm":{"type":["string","null"]},"status":{"type":"string"},"domain_count":{"type":"integer","format":"int64"},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}
+            "algorithm":{"type":["string","null"]},"downloadable":{"type":"boolean"},"renewal_at":nullable("integer"),
+            "status":{"enum":["missing","configured","queued","running","valid","expiring","expired","failed"]},
+            "domain_count":{"type":"integer","format":"int64"},"domain_hosts":{"type":"array","items":{"type":"string"}},"revision":{"type":"integer","format":"int64"}
         }),
     );
     schemas["PublicCertificateIssuance"] = object(
@@ -221,10 +253,15 @@ fn public_schemas(schemas: &mut Value) {
             "provider",
             "enabled",
             "email",
+            "domains",
+            "status",
+            "credential_id",
             "credentials_configured",
+            "renew_before_days",
+            "renewal_at",
             "revision",
         ],
-        json!({"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credentials_configured":{"type":"boolean"},"revision":{"type":"integer","format":"int64"}}),
+        json!({"renew_before_days":{"type":"integer","minimum":2,"maximum":60,"default":10},"renewal_at":nullable("integer"),"domains":issuance_domains(),"status":{"type":"string"},"last_error":nullable("string"),"last_attempt_at":nullable("integer"),"manual_retry_at":nullable("integer"),"next_attempt_at":nullable("integer"),"provider":{"enum":["dns01","http01"]},"enabled":{"type":"boolean"},"email":{"type":"string"},"dns_provider":{"type":["string","null"]},"credential_id":{"anyOf":[reference("AcmeDnsCredentialId"),{"type":"null"}]},"credentials_configured":{"type":"boolean"},"revision":{"type":"integer","format":"int64"}}),
     );
     schemas["PublicDomainCertificate"] = object(
         &["resource_id", "fingerprint", "expires_at", "uploaded_at"],

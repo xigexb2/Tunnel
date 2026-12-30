@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { paths } from './console-paths'
 import { SERVER_PROVIDER } from './operations/server-provider'
 import SignInForm from './accounts/SignInForm.vue'
 import VerificationField from './accounts/VerificationField.vue'
@@ -14,6 +15,7 @@ import ConsoleIcon from './layout/ConsoleIcon.vue'
 import ConsoleShell from './layout/ConsoleShell.vue'
 import ClientList from './clients/ClientList.vue'
 import ClientKeyDialog from './clients/ClientKeyDialog.vue'
+import DnsCredentials from './clients/DnsCredentials.vue'
 import DdnsManagement from './clients/DdnsManagement.vue'
 import TunnelMetrics from './TunnelMetrics.vue'
 import ProxyDiagnostics from './operations/ProxyDiagnostics.vue'
@@ -23,8 +25,10 @@ import MappingRelayField from './operations/MappingRelayField.vue'
 import ClientAccessFields from './clients/mqtt/AccessFields.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
 import NativePortField from './ingress/NativePortField.vue'
-import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
+import SecurityScopeFields from './ingress/SecurityScopeFields.vue'
 import MappingTargetAddress from './operations/mapping-editor/MappingTargetAddress.vue'
+import MappingIngressFields from './operations/mapping-editor/MappingIngressFields.vue'
+import NativeAdmissionFields from './operations/mapping-editor/NativeAdmissionFields.vue'
 import MappingTypePicker from './operations/mapping-editor/MappingTypePicker.vue'
 import NativeTargetFields from './operations/mapping-editor/NativeTargetFields.vue'
 import VisitorSourceFields from './operations/mapping-editor/VisitorSourceFields.vue'
@@ -37,6 +41,7 @@ const TargetPresets = defineAsyncComponent(() => import('./target-presets/Target
 const SecurityGroups = defineAsyncComponent(() => import('./ingress/SecurityGroups.vue'))
 const ProtocolCatalog = defineAsyncComponent(() => import('./operations/ProtocolCatalog.vue'))
 const PublicIngress = defineAsyncComponent(() => import('./ingress/PublicIngress.vue'))
+const PublicCertificates = defineAsyncComponent(() => import('./ingress/certificates/PublicCertificates.vue'))
 const PublicDomains = defineAsyncComponent(() => import('./ingress/domains/PublicDomains.vue'))
 const RouteIngressList = defineAsyncComponent(() => import('./ingress/route/RouteIngressList.vue'))
 const TrafficHistory = defineAsyncComponent(() => import('./history/TrafficHistory.vue'))
@@ -74,8 +79,7 @@ const {
   source, ingressProtocol, accessMode,
   ingress, udpMode, udpPolicy, mappingDetail, mappingDetailTab, detailMetrics, native,
   portHint, publicPort, editingMapping, originalNativeMapping,
-  currentNativePort,
-  clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
+  currentNativePort, clientOptions, nativeClients, typeOptions, label, refresh, selectPanel, configurationFilters, showConfigurationHistory, perform, login, logout, submit,
   openDevice, openMapping, retryMapping, toggle,
   mappingVersionsPath, versionMapping, disablingMappingPath, disablingMapping,
 } = useConsoleState()
@@ -96,7 +100,7 @@ function showMappingHealth(row: import('./api').Mapping) {
 
 function openSecurityActivity(groupId: string) {
   const query = new URLSearchParams({ security_group_id: groupId })
-  window.history.pushState(null, '', '/console/activity?' + query)
+  window.history.pushState(null, '', paths.activity + '?' + query)
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
@@ -225,17 +229,17 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <a-button type="primary" @click="openDevice">添加客户端</a-button>
             </template>
           </ClientList>
+          <DnsCredentials v-else-if="panel === 'dnsCredentials'" :can-configure="state.can('clients.configure')" />
           <DdnsManagement v-else-if="panel === 'ddns'" :devices="state.devices" :can-configure="state.can('clients.configure')" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="nativeClients" :can-configure="state.can('diagnostics.run')" />
           <PortResources v-else-if="panel === 'ports'" :accounts="state.accounts" :native-enabled="Boolean(native)" />
-          <TargetPresets v-else-if="panel === 'targetPresets'"
-            :can-manage="state.can('targetPresets.manage')" />
+          <TargetPresets v-else-if="panel === 'targetPresets'" :can-manage="state.can('targetPresets.manage')" />
           <SecurityGroups v-else-if="panel === 'security'" :can-configure="state.can('security.manage')" @activity="openSecurityActivity" />
           <ProtocolCatalog v-else-if="panel === 'protocols'" :can-maintain="state.can('protocols.manage')" />
           <PublicDomains v-else-if="panel === 'public' && state.account" :account="state.account"
             :accounts="state.accounts" :can-configure="state.can('public.manage')" />
-          <PublicDomains v-else-if="panel === 'certificates' && state.account" :account="state.account"
-            :accounts="state.accounts" :can-configure="state.can('public.manage')" view="certificates" />
+          <PublicCertificates v-else-if="panel === 'certificates' && state.account" :account="state.account"
+            :accounts="state.accounts" :can-configure="state.can('public.manage')" />
           <TrafficHistory v-else-if="panel === 'traffic' && state.account" :account="state.account" :accounts="state.accounts" :devices="state.devices" />
           <ActivityLog v-else-if="panel === 'activity'" />
           <AuditHistory v-else-if="panel === 'audit'" />
@@ -253,8 +257,8 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
                 @refresh="perform(() => refresh())" @changed="perform(() => refresh(true))" />
               <SshGatewayAccess :accounts="state.accounts" />
             </section>
-            <RolePermissions />
           </div>
+          <RolePermissions v-else-if="panel === 'roles'" />
           <LoginSecurity v-else-if="panel === 'securityManagement'" />
           <GeoXSettings v-else-if="panel === 'geox'" />
           <DownloadProxies v-else-if="panel === 'downloadProxies'" />
@@ -287,36 +291,17 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
       <a-alert v-if="error" :message="error" type="error" show-icon />
       <a-form v-if="dialog === 'mapping'" :model="mapping" layout="vertical" @finish="submit">
         <a-form-item label="名称" name="label" html-for="mapping-label" required><a-input id="mapping-label" v-model:value="mapping.label" :maxlength="120" /></a-form-item>
-        <a-form-item label="备注" html-for="mapping-note"><a-textarea id="mapping-note" v-model:value="mapping.note" :maxlength="360" :rows="3" /></a-form-item>
-        <a-form-item label="应用全局安全组" extra="关闭后业务不应用普通全局安全组，强制全局安全组仍会生效。">
-          <a-switch v-model:checked="mapping.apply_global_security_group" checked-children="应用" un-checked-children="忽略" />
-        </a-form-item>
-        <a-form-item label="应用所属客户端安全组" extra="关闭后业务不应用所属客户端安全组规则。">
-          <a-switch v-model:checked="mapping.apply_client_security_group" checked-children="应用" un-checked-children="忽略" />
-        </a-form-item>
-
+        <a-form-item label="备注" html-for="mapping-note"><a-input id="mapping-note" v-model:value="mapping.note" :maxlength="360" /></a-form-item>
+        <SecurityScopeFields mapping v-model:apply-global="mapping.apply_global_security_group"
+          v-model:apply-client="mapping.apply_client_security_group" :disabled="busy" />
         <a-form-item v-if="ingress === 'visitor'" label="映射路径" name="path" html-for="mapping-path" required
           extra="每一段可用英文字母、数字、短横线和下划线。">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="例如 dell740-pg" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item v-if="ingress === 'native'" label="入口协议" html-for="mapping-kind" required>
-          <a-select id="mapping-kind" aria-label="入口协议" v-model:value="mapping.kind"
-            :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
-        </a-form-item>
-        <template v-else>
-          <a-form-item label="入口协议" html-for="visitor-ingress-protocol" required>
-            <a-select id="visitor-ingress-protocol" v-model:value="ingressProtocol" :disabled="editingMapping"
-              :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
-          </a-form-item>
-          <a-form-item label="访问方式" html-for="visitor-access-mode" required>
-            <a-select id="visitor-access-mode" v-model:value="accessMode" :disabled="editingMapping" :options="[
-              { value: 'relay', label: '网关中继' },
-              { value: 'private', label: ingressProtocol === 'tcp' ? '私有中继（STCP）' : '私有中继（SUDP）' },
-              { value: 'direct', label: '优先直连（XTCP）', disabled: ingressProtocol !== 'tcp' },
-            ]" />
-          </a-form-item>
-          <VisitorSourceFields v-if="!editingMapping" v-model="source" :devices="nativeClients" :provider="mapping.provider" />
-        </template>
+        <MappingIngressFields :native="ingress === 'native'" :editing="editingMapping" :busy="busy"
+          v-model:protocol="ingressProtocol" v-model:access-mode="accessMode" v-model:protocols="mapping.business_protocols" />
+        <VisitorSourceFields v-if="ingress === 'visitor' && !editingMapping" v-model="source"
+          :devices="nativeClients" :provider="mapping.provider" />
         <a-form-item :label="providerTitle" html-for="mapping-provider" required
           :extra="serverDirect ? '网关通过入口协议直接连接目标，无需客户端。' : undefined">
           <a-select id="mapping-provider" :aria-label="providerTitle" :placeholder="ingress === 'native' ? '选择服务器直连或目标客户端' : '请选择目标客户端'" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
@@ -331,22 +316,11 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         </a-form-item>
         <NativeTargetFields v-else-if="!serverDirect" :ingress="ingressProtocol" :source-address="true"
           v-model:target="mappingTargetProtocol" v-model:idle-ms="mappingTargetIdleMs" v-model:adapter="mappingTargetAdapter" />
-        <NativeProxyProtocolField v-if="ingress === 'native' && mapping.kind === mappingTargetProtocol"
-          v-model="mapping.proxy_protocol" :kind="mapping.kind"
-          :original="originalNativeMapping" :disabled="busy" />
-        <template v-if="ingress === 'native' && mapping.kind === 'udp' && mappingTargetProtocol === 'udp'">
-          <a-form-item label="UDP 转发策略">
-            <a-select aria-label="UDP 转发策略" v-model:value="udpMode" :options="[{ label: '按来源复用会话', value: 'session' }, { label: '按请求限制响应', value: 'request' }]" />
-          </a-form-item>
-          <div v-if="udpMode === 'request'" class="udp-budget">
-            <a-form-item label="最多响应次数" html-for="mapping-udp-responses" extra="填 0 只转发请求" required>
-              <a-input-number id="mapping-udp-responses" aria-label="最多响应次数" v-model:value="udpPolicy.responses" :min="0" :max="1024" :precision="0" />
-            </a-form-item>
-            <a-form-item label="响应超时（毫秒）" html-for="mapping-udp-timeout" extra="填 0 只转发请求" required>
-              <a-input-number id="mapping-udp-timeout" aria-label="响应超时（毫秒）" v-model:value="udpPolicy.timeout_ms" :min="0" :max="60000" :precision="0" />
-            </a-form-item>
-          </div>
-        </template>
+        <NativeAdmissionFields v-if="ingress === 'native'" :ingress="ingressProtocol" :target="mappingTargetProtocol"
+          :original="originalNativeMapping" :busy="busy" v-model:proxy="mapping.proxy_protocol"
+          v-model:protocols="mapping.business_protocols" v-model:timeout-secs="mapping.first_data_timeout_secs"
+          v-model:server-first="mapping.server_speaks_first"
+          v-model:mode="udpMode" v-model:responses="udpPolicy.responses" v-model:timeout-ms="udpPolicy.timeout_ms" />
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" :disabled="busy" layout="vertical" @finish="submit">
         <a-form-item v-if="typeOptions.length > 1" label="客户端类型" html-for="new-client-type" required>
@@ -355,15 +329,13 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         <a-form-item label="客户端名称" html-for="new-client-label" required>
           <a-input id="new-client-label" v-model:value="newDevice.label" :maxlength="120" />
         </a-form-item>
-        <a-form-item label="客户端备注" html-for="new-client-note"><a-textarea id="new-client-note" v-model:value="newDevice.note" :maxlength="360" :rows="3" /></a-form-item>
-        <a-form-item label="应用全局安全组" extra="关闭后客户端不应用普通全局安全组，强制全局安全组仍会生效。">
-          <a-switch v-model:checked="newDevice.apply_global_security_group" checked-children="应用" un-checked-children="忽略" />
-        </a-form-item>
+        <a-form-item label="客户端备注" html-for="new-client-note"><a-input id="new-client-note" v-model:value="newDevice.note" :maxlength="360" /></a-form-item>
+        <SecurityScopeFields v-model:apply-global="newDevice.apply_global_security_group" :disabled="busy" />
         <ClientAccessFields v-if="newDevice.client_type === 'native'" v-model="newDevice.access" :disabled="busy" />
       </a-form>
       <a-form v-else-if="dialog === 'account'" :model="newAccount" layout="vertical" @finish="submit">
         <a-form-item label="账号" html-for="new-account-name" required><a-input id="new-account-name" v-model:value="newAccount.username" placeholder="3 至 40 位小写字母、数字、短横线或下划线" /></a-form-item>
-        <a-form-item label="临时密码" html-for="new-account-password" extra="用户角色启用后，用户首次登录须修改临时密码。" required>
+        <a-form-item label="临时密码" html-for="new-account-password" extra="用户首次登录须修改临时密码。" required>
           <a-input-password id="new-account-password" v-model:value="newAccount.password" autocomplete="new-password" />
         </a-form-item>
       </a-form>

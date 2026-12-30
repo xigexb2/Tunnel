@@ -58,7 +58,7 @@ pub(super) fn create(
     let manifest = serde_json::to_vec(&Manifest {
         version: FORMAT_VERSION,
         engine: engine.into(),
-        sha256: format!("{:x}", digest.finalize()),
+        sha256: data_encoding::HEXLOWER.encode(&digest.finalize()),
     })?;
     tar.append_data(
         &mut header(manifest.len() as u64),
@@ -67,13 +67,22 @@ pub(super) fn create(
     )?;
     tar.into_inner()?.finish()?.into_inner()?.sync_all()?;
     crate::secret_storage::sync_directory(output.parent().context("缺少备份目录")?)?;
-    let mut compressed = CancelRead {
+    hash_stream(CancelRead {
         inner: open_input(output)?,
         stop,
-    };
+    })
+}
+
+/// 通过同一读取适配器计算归档摘要和实际字节数，避免将整个归档载入内存。
+fn hash_stream(inner: impl Read) -> Result<(u64, String)> {
     let mut hash = Sha256::new();
-    let size = io::copy(&mut compressed, &mut hash)?;
-    Ok((size, format!("{:x}", hash.finalize())))
+    let mut input = HashRead {
+        inner,
+        digest: &mut hash,
+        count: 0,
+    };
+    let size = io::copy(&mut input, &mut io::sink())?;
+    Ok((size, data_encoding::HEXLOWER.encode(&hash.finalize())))
 }
 
 /// 校验归档长度、摘要和数据库驱动，仅解出固定名称的普通 SQL 文件
@@ -108,12 +117,8 @@ fn extract_inner(
     let mut file = open_input(input)?.into_std();
     ensure!(file.metadata()?.len() == size, "备份归档长度不符");
     let limit = size.checked_add(1).context("备份归档大小无效")?;
-    let mut first = Sha256::new();
-    ensure!(
-        io::copy(&mut (&mut file).take(limit), &mut first)? == size,
-        "备份归档读取长度不符"
-    );
-    let actual_digest = format!("{:x}", first.finalize());
+    let (read, actual_digest) = hash_stream((&mut file).take(limit))?;
+    ensure!(read == size, "备份归档读取长度不符");
     ensure!(
         digest.is_none_or(|expected| expected == actual_digest),
         "备份归档与已登记摘要不一致"
@@ -129,7 +134,7 @@ fn extract_inner(
     };
     extract_members(GzDecoder::new(BufReader::new(compressed)), &stage, engine)?;
     ensure!(
-        format!("{:x}", decoded_digest.finalize()) == actual_digest,
+        data_encoding::HEXLOWER.encode(&decoded_digest.finalize()) == actual_digest,
         "备份归档在校验后发生变化"
     );
     Ok(actual_digest)
@@ -168,7 +173,7 @@ fn extract_members<R: Read>(
             "备份格式或数据库类型与当前部署不匹配"
         );
         ensure!(
-            manifest.sha256 == format!("{:x}", sql_hash.finalize()),
+            manifest.sha256 == data_encoding::HEXLOWER.encode(&sql_hash.finalize()),
             "备份内容完整性校验失败"
         );
         ensure!(members.next().is_none(), "备份含有额外成员");

@@ -85,5 +85,8 @@ pub(super) async fn manual_record(
         .update_ddns_state(&account.username, id, &next, tunnel_pki::now())
         .await
         .map_err(api_failure)?;
+    state
+        .history
+        .operation(&account.username, &id.to_string(), "update", "ddns_record");
     Ok(Json(json!({"accepted": true, "state": next})))
 }
