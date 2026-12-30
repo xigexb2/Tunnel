@@ -121,7 +121,7 @@ async fn create(
     let audit_owner = owner.clone();
     let id = Uuid::new_v4().to_string();
     let created = profiles
-        .save(state, id.clone(), owner, Some(form), gate)
+        .save(state.clone(), id.clone(), owner, Some(form), gate)
         .await
         .map_err(save_error)?
         .ok_or_else(missing)?;
@@ -152,7 +152,7 @@ async fn update(
         ));
     }
     let updated = profiles
-        .save(state, id.clone(), owner, Some(form), gate)
+        .save(state.clone(), id.clone(), owner, Some(form), gate)
         .await
         .map_err(save_error)?
         .ok_or_else(missing)?;
@@ -180,7 +180,7 @@ async fn remove(
         ));
     }
     profiles
-        .save(state, id, owner, None, gate)
+        .save(state, id.clone(), owner, None, gate)
         .await
         .map_err(save_error)?;
     state

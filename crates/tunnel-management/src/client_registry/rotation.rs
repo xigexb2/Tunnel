@@ -158,9 +158,12 @@ pub(crate) async fn policy(
         )
         .await
         .map_err(error)?;
-    state
-        .history
-        .operation(&account.username, &id, "update_rotation_policy", "device");
+    state.history.operation(
+        &account.username,
+        &id.to_string(),
+        "update_rotation_policy",
+        "device",
+    );
     Ok(Json(json!(policy)))
 }
 
@@ -205,7 +208,7 @@ pub(crate) async fn action(
         .map_err(error)?;
     state
         .history
-        .operation(&account.username, &id, audit_action, "device");
+        .operation(&account.username, &id.to_string(), audit_action, "device");
     Ok(Json(
         json!({"pending":operation.pending(), "operation":operation}),
     ))
