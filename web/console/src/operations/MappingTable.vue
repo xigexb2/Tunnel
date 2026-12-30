@@ -16,6 +16,7 @@ import MappingRowStatus from './mapping-list/MappingRowStatus.vue'
 import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from './server-provider'
 import { mappingRelayText } from './mapping-fields'
 import { mappingProtocol } from './mapping-editor/mapping-target'
+import { businessProtocolText } from './mapping-editor/native-admission'
 import { mappingBatchLimit } from './mapping-lifecycle-api'
 import { useCompactContent } from '../layout/useCompactContent'
 
@@ -69,7 +70,7 @@ const matching = computed(() => props.mappings.filter(row =>
   && (!providerTypeFilter.value || mappingProviderType(row) === providerTypeFilter.value)
   && (!providerFilter.value || row.provider === providerFilter.value)
   && matchesKeyword(keyword.value, row.label, row.path, row.target, row.kind, mappingProtocol(row), row.port?.toString(), row.port == null ? '访问者穿透' : '原生穿透', row.port == null ? undefined : props.publicPort(row.port),
-    mappingStatuses[mappingStatus(row, props.observedAt)].label,
+    mappingStatuses[mappingStatus(row, props.observedAt)].label, row.port == null ? undefined : businessProtocolText(row),
     props.deviceLabel(row.provider), providerTypeLabel(mappingProviderType(row)), row.provider === SERVER_PROVIDER ? undefined : mappingRelayText(row))))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => matching.value,
   () => [keyword.value, kind.value, status.value, providerTypeFilter.value, providerFilter.value, consoleState.account?.username])
@@ -153,6 +154,7 @@ function activating(row: Mapping) {
           <div v-if="compact" class="mapping-compact">
             <code>{{ row.port == null ? row.path : publicPort(row.port) }}</code>
             <span>{{ mappingProtocol(row) }}</span>
+            <span v-if="row.business_protocols?.length">{{ businessProtocolText(row) }}</span>
             <a-tag v-if="row.provider === SERVER_PROVIDER" color="blue">{{ SERVER_PROVIDER_LABEL }}</a-tag>
             <MappingRowStatus :mapping="row" :observed-at="observedAt" />
             <MappingApplyStatus :config="row" />
@@ -171,7 +173,10 @@ function activating(row: Mapping) {
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" field="kind" title="协议" min-width="116">
-        <template #default="{ row }">{{ mappingProtocol(row) }}</template>
+        <template #default="{ row }">
+          <div>{{ mappingProtocol(row) }}</div>
+          <div v-if="row.business_protocols?.length">{{ businessProtocolText(row) }}</div>
+        </template>
       </vxe-column>
       <vxe-column v-if="!compact" field="target" title="目标地址" min-width="150" class-name="wrap-table-cell" />
       <vxe-column v-if="!compact" title="提供端" min-width="150" class-name="wrap-table-cell">

@@ -9,6 +9,7 @@ import { useConsole } from '../../store'
 import MappingApplyStatus from '../MappingApplyStatus.vue'
 import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../server-provider'
 import { mappingCompressionText, mappingRelayText } from '../mapping-fields'
+import { businessProtocolText, firstDataText } from '../mapping-editor/native-admission'
 
 const MappingBandwidth = defineAsyncComponent(() => import('../MappingBandwidth.vue'))
 const MappingQuota = defineAsyncComponent(() => import('../MappingQuota.vue'))
@@ -71,6 +72,8 @@ const traffic = computed(() => {
           <a-descriptions-item v-if="mapping.port != null" label="映射标识">{{ mapping.path }}</a-descriptions-item>
           <a-descriptions-item label="提供端">{{ providerLabel }}</a-descriptions-item>
           <a-descriptions-item label="目标地址">{{ mapping.target }}</a-descriptions-item>
+          <a-descriptions-item v-if="mapping.port != null" label="业务协议">{{ businessProtocolText(mapping) }}</a-descriptions-item>
+          <a-descriptions-item v-if="mapping.port != null && mapping.kind === 'tcp'" label="首包超时">{{ firstDataText(mapping) }}</a-descriptions-item>
           <a-descriptions-item v-if="!serverDirect" label="工作中继">{{ mappingRelayText(mapping) }}</a-descriptions-item>
           <a-descriptions-item v-if="!serverDirect" label="中继压缩">{{ mappingCompressionText(mapping) }}</a-descriptions-item>
           <a-descriptions-item label="配置生效">

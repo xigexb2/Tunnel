@@ -6,6 +6,7 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingChanges } from './mapping-fields'
+import { businessProtocolText, firstDataText } from './mapping-editor/native-admission'
 import { mappingVersions, rollbackMapping, type MappingRevision, type MappingVersions } from './mapping-lifecycle-api'
 
 const props = defineProps<{ mapping: Mapping; canConfigure: boolean }>()
@@ -106,6 +107,8 @@ function dateLabel(seconds: number) {
       <a-descriptions-item label="名称 / 协议">{{ selected.mapping.label }} · {{ selected.mapping.kind.toUpperCase() }}</a-descriptions-item>
       <a-descriptions-item label="外部入口">{{ selected.mapping.port ?? selected.mapping.path }}</a-descriptions-item>
       <a-descriptions-item label="内网目标">{{ selected.mapping.target }}</a-descriptions-item>
+      <a-descriptions-item v-if="selected.mapping.port != null" label="业务协议">{{ businessProtocolText(selected.mapping) }}</a-descriptions-item>
+      <a-descriptions-item v-if="selected.mapping.port != null && selected.mapping.kind === 'tcp'" label="首包超时">{{ firstDataText(selected.mapping) }}</a-descriptions-item>
       <a-descriptions-item label="变更项目">{{ changes.join('、') || '与当前映射相同' }}</a-descriptions-item>
       <a-descriptions-item v-if="selected.operation_id" label="操作 ID"><code>{{ selected.operation_id }}</code></a-descriptions-item>
     </a-descriptions>

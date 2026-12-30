@@ -6,7 +6,7 @@ import { FormInputError } from './mapping-submission'
 
 export type VisitorSource = { device?: string; host: string; port?: number; gateway: string }
 type MappingKind = MappingInput['kind']
-type VisitorMode = 'relay' | 'private' | 'direct'
+export type VisitorMode = 'relay' | 'private' | 'direct'
 type Transport = 'tcp' | 'udp'
 
 function visitorSource(): VisitorSource {

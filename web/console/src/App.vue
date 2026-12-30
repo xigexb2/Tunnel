@@ -25,9 +25,10 @@ import MappingRelayField from './operations/MappingRelayField.vue'
 import ClientAccessFields from './clients/mqtt/AccessFields.vue'
 import MappingCompressionField from './operations/MappingCompressionField.vue'
 import NativePortField from './ingress/NativePortField.vue'
-import NativeProxyProtocolField from './ingress/NativeProxyProtocolField.vue'
 import SecurityScopeFields from './ingress/SecurityScopeFields.vue'
 import MappingTargetAddress from './operations/mapping-editor/MappingTargetAddress.vue'
+import MappingIngressFields from './operations/mapping-editor/MappingIngressFields.vue'
+import NativeAdmissionFields from './operations/mapping-editor/NativeAdmissionFields.vue'
 import MappingTypePicker from './operations/mapping-editor/MappingTypePicker.vue'
 import NativeTargetFields from './operations/mapping-editor/NativeTargetFields.vue'
 import VisitorSourceFields from './operations/mapping-editor/VisitorSourceFields.vue'
@@ -297,24 +298,10 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
           extra="每一段可用英文字母、数字、短横线和下划线。">
           <a-input id="mapping-path" v-model:value="mapping.path" placeholder="例如 dell740-pg" :readonly="editingMapping" />
         </a-form-item>
-        <a-form-item v-if="ingress === 'native'" label="入口协议" html-for="mapping-kind" required>
-          <a-select id="mapping-kind" aria-label="入口协议" v-model:value="mapping.kind"
-            :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
-        </a-form-item>
-        <template v-else>
-          <a-form-item label="入口协议" html-for="visitor-ingress-protocol" required>
-            <a-select id="visitor-ingress-protocol" v-model:value="ingressProtocol" :disabled="editingMapping"
-              :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
-          </a-form-item>
-          <a-form-item label="访问方式" html-for="visitor-access-mode" required>
-            <a-select id="visitor-access-mode" v-model:value="accessMode" :disabled="editingMapping" :options="[
-              { value: 'relay', label: '网关中继' },
-              { value: 'private', label: ingressProtocol === 'tcp' ? '私有中继（STCP）' : '私有中继（SUDP）' },
-              { value: 'direct', label: '优先直连（XTCP）', disabled: ingressProtocol !== 'tcp' },
-            ]" />
-          </a-form-item>
-          <VisitorSourceFields v-if="!editingMapping" v-model="source" :devices="nativeClients" :provider="mapping.provider" />
-        </template>
+        <MappingIngressFields :native="ingress === 'native'" :editing="editingMapping" :busy="busy"
+          v-model:protocol="ingressProtocol" v-model:access-mode="accessMode" v-model:protocols="mapping.business_protocols" />
+        <VisitorSourceFields v-if="ingress === 'visitor' && !editingMapping" v-model="source"
+          :devices="nativeClients" :provider="mapping.provider" />
         <a-form-item :label="providerTitle" html-for="mapping-provider" required
           :extra="serverDirect ? '网关通过入口协议直接连接目标，无需客户端。' : undefined">
           <a-select id="mapping-provider" :aria-label="providerTitle" :placeholder="ingress === 'native' ? '选择服务器直连或目标客户端' : '请选择目标客户端'" v-model:value="mapping.provider" :options="clientOptions" show-search option-filter-prop="label" />
@@ -329,22 +316,11 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
         </a-form-item>
         <NativeTargetFields v-else-if="!serverDirect" :ingress="ingressProtocol" :source-address="true"
           v-model:target="mappingTargetProtocol" v-model:idle-ms="mappingTargetIdleMs" v-model:adapter="mappingTargetAdapter" />
-        <NativeProxyProtocolField v-if="ingress === 'native' && mapping.kind === mappingTargetProtocol"
-          v-model="mapping.proxy_protocol" :kind="mapping.kind"
-          :original="originalNativeMapping" :disabled="busy" />
-        <template v-if="ingress === 'native' && mapping.kind === 'udp' && mappingTargetProtocol === 'udp'">
-          <a-form-item label="UDP 转发策略">
-            <a-select aria-label="UDP 转发策略" v-model:value="udpMode" :options="[{ label: '按来源复用会话', value: 'session' }, { label: '按请求限制响应', value: 'request' }]" />
-          </a-form-item>
-          <div v-if="udpMode === 'request'" class="udp-budget">
-            <a-form-item label="最多响应次数" html-for="mapping-udp-responses" extra="填 0 只转发请求" required>
-              <a-input-number id="mapping-udp-responses" aria-label="最多响应次数" v-model:value="udpPolicy.responses" :min="0" :max="1024" :precision="0" />
-            </a-form-item>
-            <a-form-item label="响应超时（毫秒）" html-for="mapping-udp-timeout" extra="填 0 只转发请求" required>
-              <a-input-number id="mapping-udp-timeout" aria-label="响应超时（毫秒）" v-model:value="udpPolicy.timeout_ms" :min="0" :max="60000" :precision="0" />
-            </a-form-item>
-          </div>
-        </template>
+        <NativeAdmissionFields v-if="ingress === 'native'" :ingress="ingressProtocol" :target="mappingTargetProtocol"
+          :original="originalNativeMapping" :busy="busy" v-model:proxy="mapping.proxy_protocol"
+          v-model:protocols="mapping.business_protocols" v-model:timeout-secs="mapping.first_data_timeout_secs"
+          v-model:server-first="mapping.server_speaks_first"
+          v-model:mode="udpMode" v-model:responses="udpPolicy.responses" v-model:timeout-ms="udpPolicy.timeout_ms" />
       </a-form>
       <a-form v-else-if="dialog === 'device'" :model="newDevice" :disabled="busy" layout="vertical" @finish="submit">
         <a-form-item v-if="typeOptions.length > 1" label="客户端类型" html-for="new-client-type" required>

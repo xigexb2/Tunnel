@@ -11,6 +11,7 @@ import type { ConfigurationFilters } from './history/configuration/api'
 import { defaultAdapter, splitTarget, type MappingDraftInput, type TargetAddress, type TargetProtocol } from './operations/mapping-editor/mapping-target'
 import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from './operations/server-provider'
 import { FormInputError, mappingDraftValue, mappingSubmission } from './operations/mapping-editor/mapping-submission'
+import { defaultFirstDataTimeout } from './operations/mapping-editor/native-admission'
 import { mappingIngress, useVisitorMapping, visitorEntry } from './operations/mapping-editor/visitor-source'
 import { useConsole } from './store'
 import { consoleTitles as titles, useConsoleNavigation } from './useConsoleNavigation'
@@ -317,6 +318,9 @@ export function useConsoleState() {
       apply_global_security_group: draft?.apply_global_security_group ?? true,
       apply_client_security_group: draft?.apply_client_security_group ?? true,
       provider: draft?.provider ?? '', port: draft?.port,
+      business_protocols: [...(draft?.business_protocols ?? [])],
+      first_data_timeout_secs: draft?.first_data_timeout_secs ?? defaultFirstDataTimeout,
+      server_speaks_first: draft?.server_speaks_first ?? false,
       proxy_protocol: draft?.proxy_protocol ?? null,
       relay_protocol: draft?.relay_protocol ?? undefined,
       relay_compression: draft?.relay_compression ?? undefined,

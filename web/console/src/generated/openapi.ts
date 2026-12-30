@@ -241,14 +241,15 @@ export type MappingConfigVersion = {
 
 export type MappingInput = {
   apply_client_security_group?: boolean;   apply_global_security_group?: boolean
-  enabled: boolean;   kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
+  business_protocols?: Array<("http" | "mqtt" | "quic" | "http3")>;   enabled: boolean
+  first_data_timeout_secs?: number;   kind: ("tcp" | "udp" | "stcp" | "sudp" | "xtcp")
   label: string;   note?: string
   path: string;   port?: number
   provider: MappingProvider;   proxy_protocol?: ("v1" | "v2" | null)
   relay_compression?: (boolean | null);   relay_protocol?: ((RelayProtocol) | (null))
-  target: string;   target_adapter?: TargetAdapter
-  target_idle_ms?: number;   target_protocol?: TargetProtocol
-  udp_policy?: {
+  server_speaks_first?: boolean;   target: string
+  target_adapter?: TargetAdapter;   target_idle_ms?: number
+  target_protocol?: TargetProtocol;   udp_policy?: {
     responses: number;     timeout_ms: number
   }
 }

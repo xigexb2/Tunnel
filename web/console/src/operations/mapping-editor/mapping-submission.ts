@@ -1,4 +1,5 @@
 import { SERVER_PROVIDER } from '../server-provider'
+import { businessOptions, protocolRestriction } from './native-admission'
 import { targetAuthority, targetHost, targetSettings, validPort, webProtocol, websocketProtocol, type MappingDraftInput, type TargetAdapter,
   type TargetAddress, type TargetProtocol } from './mapping-target'
 
@@ -32,6 +33,39 @@ type MappingOptions = {
   idleMs?: number
   adapter: TargetAdapter
   udpPolicy?: UdpPolicy
+}
+
+/** 校验当前入口的协议白名单，隐藏字段不得改变其他入口的转发行为 */
+function nativeAdmission(mapping: MappingDraftInput, options: MappingOptions, direct: boolean) {
+  const { ingress } = options
+  const protocols = mapping.business_protocols ?? []
+  const crossProtocol = !direct && ingress !== options.protocol
+  const restriction = protocolRestriction(crossProtocol, Boolean(options.udpPolicy))
+  if (restriction && protocols.length) {
+    throw new FormInputError(restriction + '，请调整配置或取消勾选', 'mapping-business-protocols')
+  }
+  const supported = businessOptions[ingress]
+  if (protocols.some(name => !supported.some(option => option.value === name))) {
+    throw new FormInputError('业务协议与入口不匹配，请重新选择', 'mapping-business-protocols')
+  }
+  const settings: Pick<MappingDraftInput, 'business_protocols' | 'first_data_timeout_secs' | 'server_speaks_first'> = {
+    business_protocols: [...protocols],
+  }
+  if (ingress === 'tcp') {
+    if (mapping.server_speaks_first) {
+      if (crossProtocol || protocols.length) {
+        throw new FormInputError('允许目标先发数据需要 TCP 目标且不筛选业务协议', 'mapping-server-first')
+      }
+      settings.server_speaks_first = true
+    } else {
+      const seconds = mapping.first_data_timeout_secs
+      if (seconds == null || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) {
+        throw new FormInputError('首包超时须为 1 至 120 秒的整数', 'mapping-first-data-timeout')
+      }
+      settings.first_data_timeout_secs = seconds
+    }
+  }
+  return settings
 }
 
 export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddress, options: MappingOptions): MappingDraftInput {
@@ -71,7 +105,9 @@ export function mappingSubmission(mapping: MappingDraftInput, target: TargetAddr
   }
   if (options.native) {
     payload.port = port
-    if ((direct || mapping.kind === options.protocol) && mapping.proxy_protocol === 'v2') payload.proxy_protocol = 'v2'
+    Object.assign(payload, nativeAdmission(mapping, options, direct))
+    if ((direct || mapping.kind === options.protocol) && mapping.proxy_protocol
+      && (mapping.kind === 'tcp' || mapping.proxy_protocol === 'v2')) payload.proxy_protocol = mapping.proxy_protocol
   }
   if (options.udpPolicy) {
     const { responses, timeout_ms } = options.udpPolicy
@@ -102,6 +138,9 @@ export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddr
       apply_client_security_group: mapping.apply_client_security_group ?? true,
       targetHost: target.host.trim().replace(/^\[(.+)\]$/, '$1'), targetPort: target.port,
       port: native ? mapping.port ?? undefined : undefined,
+      business_protocols: native ? mapping.business_protocols : undefined,
+      server_speaks_first: native && ingress === 'tcp' ? mapping.server_speaks_first : undefined,
+      first_data_timeout_secs: native && ingress === 'tcp' && !mapping.server_speaks_first ? mapping.first_data_timeout_secs : undefined,
       proxy_protocol: native && mapping.kind === protocol ? mapping.proxy_protocol ?? undefined : undefined,
       relay_protocol: mapping.relay_protocol ?? undefined, relay_compression: mapping.relay_compression ?? undefined,
       target_protocol: protocol, udp_policy: options.udpPolicy,
