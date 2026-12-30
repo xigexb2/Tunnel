@@ -147,6 +147,13 @@ pub fn openapi_document() -> Value {
             "/login":{"post":login},
             "/logout":{"post":logout},
             "/me":{"get":profile},
+            "/system/latest-release":{"get":operation("latestRelease", "查询最新稳定发布", &[], None, object(
+                &["tag_name", "html_url"], json!({
+                    "tag_name":{"type":"string"},
+                    "name":{"type":["string","null"]},
+                    "html_url":{"type":"string","format":"uri"}
+                })
+            ))},
             "/status":{"get":operation("gatewayStatus", "读取网关状态", &[], None, reference("Status"))},
             "/clients":{
                 "get":operation("listClients", "分页查询当前账号可见的客户端", &[&parameter("keyword", "query", false, json!({"type":"string","maxLength":128})),

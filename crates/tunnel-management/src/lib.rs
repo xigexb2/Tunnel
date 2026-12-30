@@ -79,6 +79,7 @@ pub use role_permissions::RolePermissions;
 mod ddns;
 mod security_policy;
 mod system_logs;
+mod system_release;
 mod waf;
 mod waf_middleware;
 pub use waf::restore_waf_policy;
@@ -201,6 +202,7 @@ pub fn router(
         .merge(availability::router())
         .merge(ssh_grants::router())
         .merge(system_logs::router())
+        .merge(system_release::router())
         .merge(ddns::router());
     let router = router.merge(firewall::router());
     let router = router.merge(webterminal::router());
@@ -213,8 +215,11 @@ pub fn router(
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::if_not_present(header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
-        .layer(middleware::from_fn(audit_write_request))
+            HeaderValue::from_static("default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            audit_write_request,
+        ))
         .layer(Extension(login_captcha::LoginCaptcha::default()))
         .layer(Extension(native))
         .layer(Extension(credentials))

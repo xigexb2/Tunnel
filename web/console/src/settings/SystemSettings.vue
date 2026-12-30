@@ -6,7 +6,7 @@ import type { ConsoleAppearance } from '../appearance/types'
 import { useConsoleAppearance } from '../brand/useConsoleAppearance'
 import { defaultBrand } from '../brand/useConsoleBrand'
 import ActivityRetentionSettings from './ActivityRetentionSettings.vue'
-import { compareVersions, fetchLatestRelease, tunnelRepositoryUrl, type LatestRelease } from './github-release'
+import { compareVersions, fetchLatestRelease, releaseErrorMessage, tunnelRepositoryUrl, type LatestRelease } from './github-release'
 
 const props = defineProps<{ appearance?: ConsoleAppearance; loading: boolean; serverVersion?: string }>()
 const emit = defineEmits<{ updated: [value: ConsoleAppearance]; reload: [] }>()
@@ -34,7 +34,7 @@ async function checkForRelease(force = false) {
     if (compareVersions(props.serverVersion, latest.tagName) < 0) release.value = latest
   } catch (error: unknown) {
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
-      releaseError.value = error instanceof Error ? error.message : '检查 GitHub 更新失败，请稍后重试'
+      releaseError.value = releaseErrorMessage(error)
     }
   } finally {
     checkingRelease.value = false
