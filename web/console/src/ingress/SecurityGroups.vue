@@ -208,7 +208,7 @@ function refreshAfterAction() {
         <vxe-column title="规则数" width="90">
           <template #default="{ row }">{{ row.rules.length }}</template>
         </vxe-column>
-        <vxe-column title="全局顺序" width="100">
+        <vxe-column title="顺序" width="100">
           <template #default="{ row }">{{ row.global_enabled ? row.global_order : '—' }}</template>
         </vxe-column>
         <vxe-column title="状态" width="96">
@@ -258,7 +258,7 @@ function refreshAfterAction() {
         </a-form-item>
         <Checkbox v-if="previousEnabled !== true" v-model:checked="draft.enabled" :disabled="busy">启用安全组</Checkbox>
         <Checkbox v-model:checked="draft.global_enabled" :disabled="busy">加入全局安全组策略</Checkbox>
-        <a-form-item v-if="draft.global_enabled" label="全局策略顺序" extra="数值越小越先执行。多个全局安全组按此顺序逐个判定。">
+        <a-form-item v-if="draft.global_enabled" label="顺序" extra="数值越小越先执行。安全组在全局层按此顺序逐个判定，允许会继续检查后续安全组，任意拒绝都会拦截。">
           <a-input-number v-model:value="draft.global_order" :min="0" :max="2147483647" :precision="0" :disabled="busy" />
         </a-form-item>
         <Checkbox v-if="draft.global_enabled" v-model:checked="draft.global_forced" :disabled="busy">强制应用</Checkbox>

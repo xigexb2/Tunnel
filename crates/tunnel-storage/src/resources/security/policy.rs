@@ -17,9 +17,8 @@ pub struct AccessPolicy {
 
 /// 按顺序组合多个全局安全组的运行态策略。
 ///
-/// 每个策略先尝试匹配自身规则。首个命中的规则立即决定动作。所有规则都未命中时，
-/// 使用最后一个安全组的默认动作。这样可以把全局安全组拆成有序的规则片段，避免前面
-/// 安全组的默认动作遮蔽后续安全组中的更高优先级来源规则。
+/// 每个策略按顺序判定。显式或默认拒绝立即终止整个策略链，允许则继续评估后续安全组
+/// 和层级。所有已配置的策略都允许时才最终放行，保证任一层的拒绝都不能被后续放行覆盖。
 #[derive(Clone, Default)]
 pub struct AccessPolicySet {
     layers: Vec<Vec<AccessPolicy>>,
@@ -71,7 +70,8 @@ impl AccessPolicySet {
         self.inspect_for(ip, protocol, local_port).result()
     }
 
-    /// 首次命中显式规则立即结束。没有命中时，保留最后一个组的默认动作和来源。
+    /// 依次评估全局、客户端和穿透业务策略，任一显式或默认拒绝立即结束。
+    /// 放行只表示当前策略通过，必须继续检查后续安全组和层级。
     pub fn inspect_for(
         &self,
         ip: IpAddr,
@@ -79,12 +79,7 @@ impl AccessPolicySet {
         local_port: Option<u16>,
     ) -> AccessDecision<'_> {
         let source = SourceLookup::new(ip);
-        let mut fallback = AccessDecision {
-            action: AccessAction::Deny,
-            group: "",
-            scope: "",
-            rule: None,
-        };
+        let mut last_allow = None;
         for (layer, policies) in self.layers.iter().enumerate() {
             for policy in policies {
                 let mut decision = policy.inspect(&source, ip, protocol, local_port);
@@ -93,13 +88,18 @@ impl AccessPolicySet {
                     1 => "客户端",
                     _ => "穿透业务",
                 };
-                if decision.rule.is_some() {
+                if decision.action == AccessAction::Deny {
                     return decision;
                 }
-                fallback = decision;
+                last_allow = Some(decision);
             }
         }
-        fallback
+        last_allow.unwrap_or(AccessDecision {
+            action: AccessAction::Deny,
+            group: "",
+            scope: "",
+            rule: None,
+        })
     }
 
     /// 按策略集合判断来源是否放行。

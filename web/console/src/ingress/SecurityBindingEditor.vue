@@ -180,11 +180,11 @@ onBeforeUnmount(() => request.abort())
         <span v-else-if="!canConfigure">当前账号无权修改应用范围</span>
       </a-form>
       <a-form layout="vertical" :model="{ selectedIds }" @finish="save">
-        <a-form-item label="安全组" :html-for="selectId" extra="可绑定多个安全组并调整执行顺序。已停用的安全组暂不生效。">
+        <a-form-item label="安全组" :html-for="selectId" extra="可绑定多个安全组并调整顺序。按当前层的顺序逐个检查，任意安全组拒绝都会拦截。已停用的安全组暂不生效。">
           <a-select :id="selectId" v-model:value="selectedIds" mode="multiple" :options="options" option-filter-prop="label"
             :disabled="bindingLocked" placeholder="可多选安全组" />
         </a-form-item>
-        <ol v-if="selectedIds.length" class="binding-order" aria-label="安全组执行顺序">
+        <ol v-if="selectedIds.length" class="binding-order" aria-label="安全组顺序">
           <li v-for="(group, index) in selectedIds" :key="group">
             <span>{{ index + 1 }}. {{ names.get(group) ?? '安全组已不存在' }}</span>
             <a-button size="small" type="link" :disabled="index === 0 || bindingLocked" @click="move(index, -1)">上移</a-button>
