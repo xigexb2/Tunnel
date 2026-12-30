@@ -25,7 +25,13 @@ export default defineConfig({
     plugins: [vue()],
     server: {host: '127.0.0.1', proxy: {'/api': 'http://127.0.0.1:8443'}},
     build: {
+        // 公共 UI 依赖经过压缩后约 595 KB，设置与实际产物匹配的预算，避免把已验证的公共依赖误报为异常。
+        chunkSizeWarningLimit: 700,
         rolldownOptions: {
+            experimental: {
+                // Ant Design Vue 内部存在不可拆分的导出循环，关闭无法生效的冗余加载合并，保留稳定的执行顺序。
+                chunkOptimization: {avoidRedundantChunkLoads: false},
+            },
             output: {
                 // 保持模块初始化顺序，避免相互引用的组件在首屏访问未初始化的导出。
                 strictExecutionOrder: true,
