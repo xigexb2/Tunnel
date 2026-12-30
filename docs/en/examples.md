@@ -27,22 +27,62 @@ To publish a UDP service, register its external port, create a UDP mapping, and 
 
 Edit a native mapping with matching TCP or UDP ingress and target transports. Select any combination of the supported application protocols. A match on any selection admits the connection. An empty list disables protocol filtering. The gateway waits for admission before it requests a client work stream or dials a direct target. Cross-protocol adapters and per-request UDP response budgets do not support filtering.
 
-- TCP supports plaintext HTTP and MQTT. The gateway checks a complete HTTP/1.0 or 1.1 request head (up to 128 fields), an HTTP/2 cleartext connection preface, or a complete MQTT 3.1, 3.1.1 or 5.0 CONNECT. It handles fragmented and coalesced messages with a 64 KiB inspection limit. These plaintext options exclude HTTPS and MQTT over TLS.
-- The TCP deadline starts at accept and defaults to 10 seconds. Choose an integer from 1 to 120. An unfiltered connection must send at least one application byte. A filtered connection must complete identification before the same deadline. Fragments do not reset the timer. For MySQL, SMTP or other server-first services, clear the protocol list and enable server-first mode. This allows even silent connections to reach the target.
-- Use per-source sessions for UDP. QUIC admits v1 and v2 Initial handshakes. Select HTTP/3 alone to require an offer of `h3` in ClientHello ALPN. Selecting QUIC as well admits other QUIC applications. Reassembly handles out-of-order fragments per source and local address, with limits of 3 seconds, 16 datagrams, 32 KiB total and 16 KiB per ClientHello.
+The native TCP deadline runs from accept. It defaults to 10 seconds and accepts integers from 1 to 120. With no protocols selected, the gateway waits for one application byte from the caller. With filters enabled, it must identify a protocol within the same deadline. Fragments never reset the timer. The gateway buffers up to 64 KiB and forwards all bytes in order, including any subsequent messages already received.
 
-The management API uses `business_protocols` (`http` and `mqtt` for TCP, `quic` and `http3` for UDP), `first_data_timeout_secs` and `server_speaks_first`. Changing admission settings closes existing sessions. Initial protocol recognition cannot hide an open port or authenticate callers. Keep security groups and application authentication in place.
+For plaintext services that greet the caller first, such as MySQL, SMTP, FTP, POP3, IMAP and VNC, clear the protocol list and enable server-first mode. This opens the target early and can expose the greeting to silent callers. Callers must still send a byte before the deadline.
 
-## Add data connections for a busy client
+### Protocol options and API values
 
-Set these options in the client configuration and restart the client to prewarm three work streams on the default relay.
+The management API uses the `business_protocols` array, `first_data_timeout_secs` and `server_speaks_first`. Changing admission settings closes existing sessions. Use per-source sessions for UDP.
+
+| Transport | Category | Accepted values |
+| --- | --- | --- |
+| TCP | Web and encryption | `http` `http2` `websocket` `tls` `https` `mqtts` `dot` |
+| TCP | Databases and caches | `redis` `postgresql` `mongodb` `mssql` `memcached` `cassandra` |
+| TCP | Messaging and coordination | `mqtt` `amqp` `kafka` `zookeeper` `stomp` `xmpp` |
+| TCP | Remote access and proxies | `ssh` `rdp` `smb` `socks4` `socks5` |
+| TCP | Industrial | `modbus_tcp` `s7` `iec104` `opcua` `dnp3` |
+| TCP | Networking and media | `bgp` `ldap` `rtmp` `rtsp` |
+| TCP | HTTP applications | `webdav` `ipp` `http_connect` `doh` `grpc_web` `soap` `upnp` |
+| TCP | Development and gateways | `git` `irc` `rsync` `ajp` `fastcgi` `java_rmi` `jdwp` |
+| TCP | Databases and middleware | `clickhouse` `oracle_tns` `bolt` `dubbo` `thrift` `hazelcast` `pulsar` `rocketmq` `drda` `nsq` |
+| TCP | Peers, private networks and storage | `bittorrent` `bitcoin` `monero` `openvpn_tcp` `pptp` `iscsi` `nfs` |
+| TCP | Devices and messaging | `adb` `ethernet_ip` `fins_tcp` `mc_protocol` `smpp` |
+| TCP / UDP | Network services and signaling | `dns` `sip` `stun` `turn` `syslog` |
+| UDP | Web, security and authentication | `quic` `http3` `wireguard` `dtls` `ikev2` `radius` |
+| UDP | Discovery and infrastructure | `ntp` `dhcp` `tftp` `ssdp` `mdns` `llmnr` |
+| UDP | Monitoring | `snmp` `ipfix` `netflow` |
+| UDP | QUIC applications | `doq` `smb_quic` `mqtt_quic` `libp2p_quic` `moq` `rtp_quic` |
+| UDP | Tunnels and mobile networks | `openvpn_udp` `l2tp` `vxlan` `geneve` `gtpu` `gtpc` `pfcp` |
+| UDP | Addressing, routing and monitoring | `dhcpv6` `nbns` `nat_pmp` `pcp` `sflow` `rip` `bfd` `hsrp` `ptp` |
+| UDP | Industrial and automation | `mqtt_sn` `knx_ip` `fins_udp` `artnet` `sacn` `osc` |
+| UDP | Streaming, peers and games | `srt` `udt` `rtp_midi` `bittorrent_dht` `utp` `source_query` `bedrock` |
+| UDP | Media and IoT | `rtp` `rtcp` `coap` `bacnet` |
+
+- HTTP accepts HTTP/1.0 and 1.1 request heads and the HTTP/2 cleartext preface. HTTP/2 alone accepts only the cleartext preface. WebSocket checks an HTTP/1.1 upgrade request. MQTT accepts plaintext 3.1, 3.1.1 and 5.0 CONNECT packets.
+- HTTPS, MQTTS and DoT require the corresponding ALPN offer in a TLS ClientHello. Some clients omit ALPN. Selecting TLS also admits other valid TLS handshakes. Encrypted application data remains opaque.
+- QUIC accepts v1/v2 Initial packets. HTTP/3 alone requires an offer of `h3`. Selecting QUIC as well admits other QUIC applications. Reassembly handles out-of-order handshake fragments per source and local address, with limits of 3 seconds, 16 datagrams, 32 KiB total and 16 KiB per ClientHello. Other UDP filters inspect the first datagram.
+- The QUIC application filters match ClientHello ALPN offers. DNS, SMB, MQTT, libp2p and RTP over QUIC use `doq`, `smb`, `mqtt`, `libp2p` and `roq` respectively. MoQ recognizes `moqt`, `moqt-XX` (two digits) and `moq-00` through `moq-02`. Applications carried inside HTTP/3 are only identifiable as HTTP/3.
+- WebDAV, DoH, gRPC-Web and SOAP require visible HTTP/1 request heads. Terminate TLS upstream to distinguish these applications on HTTPS. Selecting HTTP permits other HTTP requests too. SRT and UDT handshakes can overlap. A NAT-PMP address query has just two zero bytes. Select only the protocols you need.
+- Database, middleware and device filters cover common initial messages such as PostgreSQL startup, Kafka ApiVersions and ADB CNXN. Extensions, encrypted traffic and nonstandard first messages may be rejected. Restrict source addresses for management and debugging services.
+- Filters cover common initial handshakes and requests. SSH requires the caller to send its identification line proactively. RTMP and RTP use structural hints. DNS variants can overlap. Filtering cannot hide open ports or authenticate callers. Keep security groups and application authentication in place.
+
+## Scale and reclaim relay connections
+
+This client configuration allows up to three assignable multiplexed connections per relay protocol and compression profile. Restart the client after saving it.
 
 ```yaml
 relay_pool_size: 3
 relay_multiplex: true
+relay_pool_idle_ms: 3000
+relay_pool_refill_ms: 500
 ```
 
-QUIC multiplexes natively. Other supported relays use Yamux when `relay_multiplex` is enabled. With a pool size of 2–8, new streams rotate among independent connections. Each stream stays on its original connection. Each protocol and compression combination has its own pool, with non-default combinations opened on demand. Plain TCP relays without multiplexing already dial per stream. These settings do not apply to MQTT bridging.
+QUIC multiplexes natively. Other supported relays use Yamux when enabled. The first work stream opens a connection. A new stream can trigger one additional connection if all available connections are busy and the cooldown has elapsed. Busy means at least 64 KiB of combined reads and writes in each of four consecutive 125 ms windows and at least 512 KiB in total, or a blocked write or QUIC stream opening for at least 150 ms. Each stream stays on one connection. If expansion fails, the client tries to reuse an existing connection.
+
+An unused connection is reclaimed after three idle seconds. Quiet streams retain their connections. A Yamux connection that reaches its cumulative stream limit stops accepting new streams. While it drains, the total physical connection count per profile is capped at eight.
+
+Unmultiplexed relays dial per stream. The default relay estimates spare capacity only after two consecutive sampling windows with at least two successful acquisitions each. It uses the lower request rate and smoothed dial time, with one background dial at a time. Expiry alone never triggers a refill. Automatic relay selection may still probe endpoints briefly. These settings do not apply to MQTT bridging.
 
 ## Use a KCP work relay
 

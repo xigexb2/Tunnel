@@ -27,22 +27,62 @@
 
 在「穿透映射」新建或编辑原生映射。入口与目标同为 TCP 或同为 UDP 时，可在「业务协议」勾选多个选项。任一匹配即可放行，留空不筛选。服务端在确认首包后才为该访问请求连接目标或申请客户端工作连接。跨协议转换和按请求限制响应的 UDP 映射不支持筛选。
 
-- TCP 可选明文 HTTP 和 MQTT。HTTP 检查完整的 HTTP/1.0 或 1.1 请求头（最多 128 个字段），或 HTTP/2 明文连接前言。MQTT 检查完整的 3.1、3.1.1 或 5.0 CONNECT。支持拆包和粘包，识别上限为 64 KiB。HTTPS、MQTT over TLS 的外层是 TLS，不能用这些明文选项放行。
-- 原生 TCP 从服务端接入时开始计时，默认 10 秒，可填 1 至 120 的整数。未筛选时需收到至少一个业务字节，筛选时需在同一时限内完成识别。收到片段不重置计时。MySQL、SMTP 等依赖目标先发问候语的服务，须清空协议并开启「允许目标先发数据」。开启后即使访问方不发数据，也会连接目标。
-- UDP 选择「按来源复用会话」。QUIC 接受 v1/v2 的 Initial 握手。只希望放行声明支持 HTTP/3 的客户端时，单选 HTTP/3，要求 ClientHello 的 ALPN 包含 `h3`。同时选 QUIC 会放行其他 QUIC 应用。按同一来源和本地地址重组乱序握手片段，最多等待 3 秒、16 个数据报、32 KiB，ClientHello 上限为 16 KiB。
+原生 TCP 首包超时从服务端接受连接起算，默认 10 秒，允许 1 至 120 秒的整数。留空时只等待访问方的第一个业务字节。选了协议时，必须在同一时限内完成识别，收到片段不会重新计时。TCP 最多暂存 64 KiB，放行后按原顺序转发，包括同批到达的后续消息。
 
-管理 API 使用 `business_protocols`（TCP 可填 `http`、`mqtt`，UDP 可填 `quic`、`http3`）、`first_data_timeout_secs` 和 `server_speaks_first`。更改准入条件会断开原有会话。协议筛选只检查首次握手或请求，无法隐藏开放端口或验证访问者身份。仍应配置安全组和业务认证。
+MySQL、SMTP、FTP、POP3、IMAP、VNC 等依赖服务端先发问候语的明文服务，请清空协议并开启「允许目标先发数据」。该模式会提前连接目标，静默访问也可能收到问候语，但访问方仍须在首包超时前发送数据。
 
-## 为繁忙的客户端增加数据连接
+### 协议选项与 API 值
 
-在客户端配置文件中设置以下参数并重启客户端。示例为默认中继预热 3 条工作流。
+管理 API 使用 `business_protocols` 数组、`first_data_timeout_secs` 和 `server_speaks_first`。改变准入条件会断开原有会话。UDP 请选择「按来源复用会话」。
+
+| 入口 | 分类 | 可填写的值 |
+| --- | --- | --- |
+| TCP | Web 与加密 | `http` `http2` `websocket` `tls` `https` `mqtts` `dot` |
+| TCP | 数据库与缓存 | `redis` `postgresql` `mongodb` `mssql` `memcached` `cassandra` |
+| TCP | 消息与协调 | `mqtt` `amqp` `kafka` `zookeeper` `stomp` `xmpp` |
+| TCP | 远程访问与代理 | `ssh` `rdp` `smb` `socks4` `socks5` |
+| TCP | 工业控制 | `modbus_tcp` `s7` `iec104` `opcua` `dnp3` |
+| TCP | 网络与音视频 | `bgp` `ldap` `rtmp` `rtsp` |
+| TCP | HTTP 应用 | `webdav` `ipp` `http_connect` `doh` `grpc_web` `soap` `upnp` |
+| TCP | 开发与网关 | `git` `irc` `rsync` `ajp` `fastcgi` `java_rmi` `jdwp` |
+| TCP | 数据库和中间件 | `clickhouse` `oracle_tns` `bolt` `dubbo` `thrift` `hazelcast` `pulsar` `rocketmq` `drda` `nsq` |
+| TCP | 对等连接、专网和存储 | `bittorrent` `bitcoin` `monero` `openvpn_tcp` `pptp` `iscsi` `nfs` |
+| TCP | 设备与通信 | `adb` `ethernet_ip` `fins_tcp` `mc_protocol` `smpp` |
+| TCP / UDP | 网络与通信 | `dns` `sip` `stun` `turn` `syslog` |
+| UDP | Web、安全与认证 | `quic` `http3` `wireguard` `dtls` `ikev2` `radius` |
+| UDP | 网络服务与发现 | `ntp` `dhcp` `tftp` `ssdp` `mdns` `llmnr` |
+| UDP | 运维与监控 | `snmp` `ipfix` `netflow` |
+| UDP | QUIC 应用 | `doq` `smb_quic` `mqtt_quic` `libp2p_quic` `moq` `rtp_quic` |
+| UDP | 隧道与移动网络 | `openvpn_udp` `l2tp` `vxlan` `geneve` `gtpu` `gtpc` `pfcp` |
+| UDP | 地址、路由与监控 | `dhcpv6` `nbns` `nat_pmp` `pcp` `sflow` `rip` `bfd` `hsrp` `ptp` |
+| UDP | 工业与智能控制 | `mqtt_sn` `knx_ip` `fins_udp` `artnet` `sacn` `osc` |
+| UDP | 流媒体、对等网络与游戏 | `srt` `udt` `rtp_midi` `bittorrent_dht` `utp` `source_query` `bedrock` |
+| UDP | 音视频和物联网 | `rtp` `rtcp` `coap` `bacnet` |
+
+- HTTP 支持 HTTP/1.0、1.1 请求头及 HTTP/2 明文前言。只选 HTTP/2 时仅接受明文前言。WebSocket 检查 HTTP/1.1 升级请求。MQTT 支持明文 3.1、3.1.1、5.0 CONNECT。
+- HTTPS、MQTTS 和 DoT 要求 TLS ClientHello 的 ALPN 声明对应协议。部分客户端不会声明 ALPN。选择 TLS 会放行其他合法 TLS 握手，无法判断加密后的应用内容。
+- QUIC 接受 v1/v2 Initial。仅选择 HTTP/3 时须声明 `h3`，同时选择 QUIC 会允许其他 QUIC 应用。按来源和本地地址重组乱序握手片段，上限为 3 秒、16 个数据报、32 KiB，ClientHello 上限为 16 KiB。其他 UDP 协议按单个首报文检查。
+- QUIC 应用按 ClientHello 中的 ALPN 匹配。DNS、SMB、MQTT、libp2p 和 RTP over QUIC 分别使用 `doq`、`smb`、`mqtt`、`libp2p` 和 `roq`。MoQ 支持 `moqt`、`moqt-XX`（两位数字）及 `moq-00` 至 `moq-02`。使用 HTTP/3 承载的应用只能按 HTTP/3 识别。
+- WebDAV、DoH、gRPC-Web、SOAP 等按可见的 HTTP/1 请求头判断。使用 HTTPS 时须先卸载 TLS 才能区分。通用 HTTP 会放行其他 HTTP 请求。SRT 和 UDT 的部分握手相同，NAT-PMP 的地址查询仅两个零字节。仅勾选实际需要的协议。
+- 数据库、中间件和设备协议覆盖常用初始消息，例如 PostgreSQL 启动请求、Kafka ApiVersions、ADB CNXN。部分扩展、加密或非标准首帧可能被拒绝。请限制管理与调试服务的来源地址。
+- 首包筛选仅覆盖常见握手或请求。SSH 要求访问方主动发版本行，RTMP、RTP 等依据结构判断，DNS 家族的报文可能重合。协议匹配无法隐藏端口或验证身份，仍需配置安全组和业务认证。
+
+## 按负载增加并回收数据连接
+
+以下客户端配置允许每个中继协议与压缩组合按需使用最多 3 条可分配的复用连接。保存后重启客户端。
 
 ```yaml
 relay_pool_size: 3
 relay_multiplex: true
+relay_pool_idle_ms: 3000
+relay_pool_refill_ms: 500
 ```
 
-QUIC 使用原生多路复用。其他支持复用的中继开启 `relay_multiplex` 后使用 Yamux。池大小为 2 至 8 时，新工作流轮流使用多条物理连接，单个业务流始终使用同一条连接。各中继协议与压缩配置独立分配，非默认组合按需连接。关闭复用的普通 TCP 中继仍按业务独立拨号。此配置不适用于 MQTT 桥接。
+QUIC 原生复用，其他支持复用的中继启用 Yamux。首个业务到来才建立数据连接。只有新业务到来、当前可用连接全部繁忙且冷却结束时，才尝试增加一条连接。繁忙指连续四个 125 毫秒窗口内双向传输各至少 64 KiB 且合计至少 512 KiB，或持续写阻塞、QUIC 开流等待达到 150 毫秒。单流不拆分或迁移。扩容失败会尝试复用已有连接。
+
+最后一条业务流释放后，连接连续空闲 3 秒即回收。仍有业务流的连接不会因暂时无流量而被池回收。Yamux 达到累计流数上限后停止分配，旧连接等待已交付的流结束，排空期间每个组合的物理连接总数最多 8 条。
+
+未复用的默认中继按业务独立建立连接。只有连续两个采样窗口各至少两次成功取用时，才根据较低请求速率与平滑拨号时间估算备用数量。后台同时最多拨一条，空闲过期后不会自动补满。自动选路仍可能短暂探测中继。此配置不适用于 MQTT 桥接。
 
 ## 使用 KCP 工作中继
 
