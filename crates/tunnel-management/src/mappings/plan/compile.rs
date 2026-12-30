@@ -4,7 +4,10 @@ use super::{
     ApiError, MAX_MAPPINGS, Mapping, NativeIngress, Plan, State, StatusCode, failure, port_error,
     validation,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 /// 预览按绑定顺序校验每个组的版本，避免只追踪首个安全组。
 #[derive(Default)]
@@ -45,6 +48,15 @@ async fn security_snapshots(
         }
     }
     Ok(snapshots)
+}
+
+/// 仅为预览基线规范化白名单顺序，避免同一组协议的不同勾选顺序使批量提交失效。
+fn baseline_mapping(mapping: &Mapping) -> Cow<'_, Mapping> {
+    let mut value = Cow::Borrowed(mapping);
+    if !mapping.business_protocols.is_sorted() {
+        value.to_mut().business_protocols.sort_unstable();
+    }
+    value
 }
 
 pub(super) async fn compile(
@@ -92,7 +104,13 @@ pub(super) async fn compile(
         .map(|error| port_error(error).1);
     let revisions: Vec<_> = entries
         .iter()
-        .map(|entry| (&entry.desired, &entry.previous, &entry.dependencies))
+        .map(|entry| {
+            (
+                baseline_mapping(&entry.desired),
+                entry.previous.as_ref().map(baseline_mapping),
+                &entry.dependencies,
+            )
+        })
         .collect();
     let encoded = serde_json::to_vec(&(owner, revisions)).map_err(failure)?;
     Ok(Plan {

@@ -67,6 +67,13 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// 准入白名单按任意命中放行，勾选顺序不影响策略。超时与目标先发仍须分别比较。
+    pub fn same_admission(&self, other: &Self) -> bool {
+        self.first_data_timeout_secs == other.first_data_timeout_secs
+            && self.server_speaks_first == other.server_speaks_first
+            && same_protocols(&self.business_protocols, &other.business_protocols)
+    }
+
     /// 带独立端口的 TCP/UDP 映射可按实际目标的传输协议执行健康检查。
     pub fn supports_native_health(&self) -> bool {
         self.port.is_some() && matches!(self.kind.as_str(), "tcp" | "udp")
@@ -90,6 +97,21 @@ impl Mapping {
     }
 }
 
+/// 相同顺序直接比较。仅在顺序不同时排序借用的引用，保留原始顺序和重复项以供校验。
+fn same_protocols(left: &[String], right: &[String]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    if left == right {
+        return true;
+    }
+    let mut left = left.iter().collect::<Vec<_>>();
+    let mut right = right.iter().collect::<Vec<_>>();
+    left.sort_unstable();
+    right.sort_unstable();
+    left == right
+}
+
 impl PartialEq for Mapping {
     /// 判断两个配置是否相同，忽略仅在运行时生效的代次。
     fn eq(&self, other: &Self) -> bool {
@@ -103,9 +125,9 @@ impl PartialEq for Mapping {
             kind,
             provider,
             port,
-            business_protocols,
-            first_data_timeout_secs,
-            server_speaks_first,
+            business_protocols: _,
+            first_data_timeout_secs: _,
+            server_speaks_first: _,
             udp_policy,
             target_protocol,
             target_idle_ms,
@@ -125,9 +147,7 @@ impl PartialEq for Mapping {
             && self.kind == *kind
             && self.provider == *provider
             && self.port == *port
-            && self.business_protocols == *business_protocols
-            && self.first_data_timeout_secs == *first_data_timeout_secs
-            && self.server_speaks_first == *server_speaks_first
+            && self.same_admission(other)
             && self.udp_policy == *udp_policy
             && self.target_protocol == *target_protocol
             && self.target_idle_ms == *target_idle_ms
