@@ -15,8 +15,9 @@ const emit = defineEmits<{ changed: []; refresh: [] }>()
 const state = useConsole()
 const keyword = ref('')
 const loginFilter = ref<string>()
-const loginStatuses = ['已启用', '待首次改密', '已停用']
-const loginStatus = (account: Account) => account.enabled === false ? '已停用' : account.must_change ? '待首次改密' : '已启用'
+const loginStatuses = ['已启用', '待首次改密', '已停用', '未关联角色']
+const loginStatus = (account: Account) => account.role === '' ? '未关联角色'
+  : account.enabled === false ? '已停用' : account.must_change ? '待首次改密' : '已启用'
 const { page, pageSize, total, visibleRows, setPage } = useListPage(
   () => props.accounts.filter(account =>
     (!loginFilter.value || loginStatus(account) === loginFilter.value)
@@ -25,7 +26,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(
 )
 const editing = ref<Account>()
 const form = reactive({ replacement: '' })
-type Confirmation = { kind: 'password' } | { kind: 'login'; enabled: boolean }
+type Confirmation = { kind: 'password' } | { kind: 'login'; enabled: boolean } | { kind: 'delete' }
 const confirmation = ref<Confirmation>()
 const busy = ref(false)
 const error = ref('')
@@ -35,7 +36,7 @@ const changed = computed(() => form.replacement.length > 0)
 const canChange = computed(() => state.can('accounts.manage') && !!editing.value && !busy.value && !conflict.value)
 const confirmText = computed(() => confirmation.value?.kind === 'login'
   ? (confirmation.value.enabled ? '启用账号' : '停用账号')
-  : '重置密码')
+  : confirmation.value?.kind === 'delete' ? '删除账号' : '重置密码')
 
 function open(account: Account) {
   if (!state.can('accounts.manage') || account.role === 'admin' || account.revision === undefined) return
@@ -63,7 +64,7 @@ function requestConfirmation(action: Confirmation) {
       error.value = '新临时密码须为 12 至 256 个 UTF-8 字节，并符合登录安全策略。'
       return
     }
-  } else if (action.enabled === (editing.value?.enabled !== false)) return
+  } else if (action.kind === 'login' && action.enabled === (editing.value?.enabled !== false)) return
   error.value = ''
   confirmationError.value = ''
   confirmation.value = action
@@ -80,24 +81,34 @@ async function save(verification: Verification) {
   const account = editing.value
   const action = confirmation.value
   if (!account || !action || !canChange.value) return
-  const change = action.kind === 'password' ? { reset_password: form.replacement } : { enabled: action.enabled }
-  const patch = {
-    expected_revision: account.revision,
-    ...verification,
-    ...change,
-  }
+  const patch = action.kind === 'delete'
+    ? { ...verification }
+    : {
+        expected_revision: account.revision,
+        ...verification,
+        ...(action.kind === 'password' ? { reset_password: form.replacement } : { enabled: action.enabled }),
+      }
   confirmationError.value = ''
   busy.value = true
   try {
-    const updated = await credentialApi<Account>('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
+    if (action.kind === 'delete') {
+      await credentialApi<{ ok: boolean }>('/accounts/' + encodeURIComponent(account.username), 'DELETE', patch)
+    } else {
+      const updated = await credentialApi<Account>('/accounts/' + encodeURIComponent(account.username), 'PATCH', patch)
+      editing.value = updated
+      if (action.kind === 'password') {
+        message.success('账号密码已重置')
+        close()
+      } else {
+        message.success(updated.enabled ? '账号已启用' : '账号已停用')
+      }
+    }
     busy.value = false
     dismissConfirmation()
-    if (action.kind === 'password') {
-      message.success('账号密码已重置')
+    if (action.kind === 'delete') {
+      message.success('账号已删除')
       close()
-    } else {
-      editing.value = updated
-      message.success(updated.enabled ? '账号已启用' : '账号已停用')
+      emit('changed')
     }
     emit('changed')
   } catch (reason) {
@@ -123,11 +134,15 @@ async function save(verification: Verification) {
   <business-table :data="visibleRows" :loading="refreshing" empty-text="暂无匹配的账号" :row-config="{ keyField: 'username' }" :first-row="(page - 1) * pageSize">
     <vxe-column field="username" title="账号" min-width="140" />
     <vxe-column title="账号状态" width="150"><template #default="{ row }">
-      <a-tag v-if="row.enabled === false" color="red">已停用</a-tag>
-      <a-tag v-else :color="row.must_change ? 'orange' : 'green'">{{ row.must_change ? '待首次改密' : '已启用' }}</a-tag>
+      <a-tag :color="loginStatus(row) === '已停用' ? 'red' : loginStatus(row) === '未关联角色' ? 'blue' : row.must_change ? 'orange' : 'green'">
+        {{ loginStatus(row) }}
+      </a-tag>
     </template></vxe-column>
-    <vxe-column v-if="state.can('accounts.manage')" title="操作" width="105"><template #default="{ row }">
-      <a-button v-if="row.role !== 'admin' && row.revision !== undefined" type="link" @click="open(row)">管理</a-button>
+    <vxe-column v-if="state.can('accounts.manage')" title="操作" width="170"><template #default="{ row }">
+      <a-space v-if="row.role !== 'admin' && row.revision !== undefined">
+        <a-button type="link" @click="open(row)">管理</a-button>
+        <a-button type="link" danger @click="open(row); requestConfirmation({ kind: 'delete' })">删除</a-button>
+      </a-space>
     </template></vxe-column>
   </business-table>
   <ListPagination :page="page" :page-size="pageSize" :total="total" :disabled="refreshing" @change="setPage" />
@@ -159,6 +174,7 @@ async function save(verification: Verification) {
     <template #footer="{ requestClose }">
       <a-space wrap>
         <a-button :disabled="busy" @click="requestClose">取消</a-button>
+        <a-button v-if="editing.role !== 'admin'" danger :disabled="busy" @click="requestConfirmation({ kind: 'delete' })">删除账号</a-button>
         <a-button type="primary" :loading="busy && confirmation?.kind === 'password'" :disabled="!canChange || !changed"
           @click="requestConfirmation({ kind: 'password' })">重置密码</a-button>
       </a-space>
@@ -166,8 +182,9 @@ async function save(verification: Verification) {
   </BusinessDrawer>
   <IdentityConfirmationDialog v-if="editing && confirmation" :title="`确认${confirmText}`" :confirm-text="confirmText"
     password-label="当前管理员密码" :busy="busy" :error="confirmationError"
-    :danger="confirmation.kind === 'login' && !confirmation.enabled" @confirm="save" @cancel="dismissConfirmation">
+    :danger="confirmation.kind === 'delete' || confirmation.kind === 'login' && !confirmation.enabled" @confirm="save" @cancel="dismissConfirmation">
     <p v-if="confirmation.kind === 'password'">重置「{{ editing.username }}」的密码后，该账号的现有登录会话将失效。</p>
+    <p v-else-if="confirmation.kind === 'delete'">删除「{{ editing.username }}」后无法恢复。存在客户端、映射或其他业务资源时，服务端会拒绝删除。</p>
     <p v-else-if="confirmation.enabled">启用后，「{{ editing.username }}」可以登录。</p>
     <p v-else>停用后，「{{ editing.username }}」将无法登录，现有登录会话将失效。</p>
   </IdentityConfirmationDialog>

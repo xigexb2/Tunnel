@@ -6,7 +6,7 @@ export type Account = {
   username: string
 }
 
-export type AccountRole = ("admin" | "user")
+export type AccountRole = ("admin" | "user" | "")
 
 export type Client = {
   access: ClientAccess;   apply_global_security_group: boolean

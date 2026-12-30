@@ -45,6 +45,7 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         ("/two-factor", "delete"),
         ("/accounts", "post"),
         ("/accounts/{username}", "patch"),
+        ("/accounts/{username}", "delete"),
         ("/clients/{id}/access", "patch"),
         ("/clients/{id}/key", "put"),
         ("/clients/{id}/certificate", "post"),

@@ -43,6 +43,12 @@ const memberPageSize = ref(10)
 const memberTotal = ref(0)
 const membersOpen = ref(false)
 const memberLoading = ref(false)
+const assignOpen = ref(false)
+const assignRole = ref<'admin' | 'user'>()
+const assignOptions = shallowRef<Account[]>([])
+const assignSelection = ref<string[]>([])
+const assignLoading = ref(false)
+const assignError = ref('')
 const lifecycle = new AbortController()
 
 const userRole = computed(() => policy.value?.roles.find(entry => entry.role === 'user'))
@@ -201,6 +207,57 @@ function closeMembers() {
   memberTotal.value = 0
 }
 
+/** 读取未关联角色的账号，等待管理员明确选择后绑定。 */
+async function openAssign() {
+  if (!memberRole.value || memberLoading.value || assignLoading.value) return
+  assignRole.value = memberRole.value
+  assignSelection.value = []
+  assignError.value = ''
+  assignOpen.value = true
+  assignLoading.value = true
+  try {
+    const accounts = await api<Account[]>('/accounts', 'GET', undefined, lifecycle.signal)
+    assignOptions.value = accounts.filter(account => account.role === '')
+  } catch (reason) {
+    if (!lifecycle.signal.aborted) assignError.value = reason instanceof Error ? reason.message : '读取未关联账号失败'
+  } finally {
+    assignLoading.value = false
+  }
+}
+
+function closeAssign() {
+  if (assignLoading.value) return
+  assignOpen.value = false
+  assignRole.value = undefined
+  assignOptions.value = []
+  assignSelection.value = []
+  assignError.value = ''
+}
+
+/** 顺序提交选中的账号，服务端按账号修订进行并发校验。 */
+async function assignAccounts() {
+  if (!assignRole.value || !assignSelection.value.length || assignLoading.value) return
+  assignLoading.value = true
+  assignError.value = ''
+  try {
+    for (const username of assignSelection.value) {
+      const account = assignOptions.value.find(item => item.username === username)
+      if (!account || account.revision === undefined) continue
+      await api<Account>(`/roles/${assignRole.value}/accounts/${encodeURIComponent(username)}`, 'PUT', {
+        expected_revision: String(account.revision),
+      }, lifecycle.signal)
+    }
+    assignLoading.value = false
+    closeAssign()
+    notice.value = '用户已关联到角色'
+    await loadMembers()
+  } catch (reason) {
+    if (!lifecycle.signal.aborted) assignError.value = reason instanceof Error ? reason.message : '关联用户失败'
+  } finally {
+    assignLoading.value = false
+  }
+}
+
 function memberRoleLabel() {
   return memberRole.value === 'admin' ? platformRoleLabels.admin : platformRoleLabels.user
 }
@@ -329,11 +386,14 @@ onUnmounted(() => lifecycle.abort())
           <a-descriptions-item label="账号数量">{{ memberTotal }}</a-descriptions-item>
         </a-descriptions>
       </template>
+      <a-alert v-if="notice" :message="notice" type="success" show-icon />
+      <a-alert v-if="error" :message="error" type="error" show-icon />
       <div class="tools">
         <a-input-search v-model:value="memberKeyword" allow-clear aria-label="搜索关联账号" placeholder="搜索账号" @search="memberPage = 1; void loadMembers()" />
         <a-select v-model:value="memberEnabled" allow-clear aria-label="账号状态" placeholder="全部状态"
           :options="[{ value: true, label: '已启用' }, { value: false, label: '已停用' }]" @change="memberPage = 1; void loadMembers()" />
         <a-button :loading="memberLoading" @click="void loadMembers()">刷新</a-button>
+        <a-button type="primary" :disabled="memberLoading" @click="void openAssign()">添加用户</a-button>
       </div>
       <business-table :data="memberRows" :loading="memberLoading" empty-text="暂无关联账号" :row-config="{ keyField: 'username' }">
         <vxe-column field="username" title="账号" min-width="180" />
@@ -348,6 +408,22 @@ onUnmounted(() => lifecycle.abort())
         <a-button :disabled="memberLoading" @click="closeMembers">关闭</a-button>
       </template>
     </BusinessDrawer>
+
+    <a-modal v-model:open="assignOpen" title="添加用户" :confirm-loading="assignLoading"
+      :ok-button-props="{ disabled: !assignSelection.length || assignLoading }" ok-text="关联" cancel-text="取消"
+      @ok="void assignAccounts()" @cancel="closeAssign">
+      <a-alert v-if="assignError" :message="assignError" type="error" show-icon />
+      <a-spin :spinning="assignLoading && !assignOptions.length">
+        <a-form layout="vertical">
+          <a-form-item label="选择账号" extra="新建账号默认未关联角色，必须在这里手动关联。">
+            <a-select v-model:value="assignSelection" mode="multiple" show-search option-filter-prop="label"
+              :options="assignOptions.map(account => ({ value: account.username, label: account.username }))"
+              :loading="assignLoading" :placeholder="assignOptions.length ? '请选择账号' : '暂无未关联角色的账号'"
+              :disabled="assignLoading || !assignOptions.length" />
+          </a-form-item>
+        </a-form>
+      </a-spin>
+    </a-modal>
   </section>
 </template>
 
