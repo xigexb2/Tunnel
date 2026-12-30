@@ -34,6 +34,10 @@ pub(super) const V007_SOURCES: &[(&str, &str)] = &[("v0.0.7", V007_SIGNATURE)];
 pub(super) const V008_SOURCE_LABEL: &str = "v0.0.8";
 pub(super) const V008_SIGNATURE: &str = "3qkZ3bxIDJd1n0csG91xWt0eEe3VA9tNfuxOJVborzc";
 pub(super) const V008_SOURCES: &[(&str, &str)] = &[("v0.0.8", V008_SIGNATURE)];
+// v0.0.9 的发布结构缺少安全组顺序索引。v0.0.10 升级时补建该索引并切换格式签名。
+pub(super) const V009_SOURCE_LABEL: &str = "v0.0.9";
+pub(super) const V009_SIGNATURE: &str = "njwNr7nFgusQE-h0avl1bDpzwbHkPVYaD_LhLydxs-w";
+pub(super) const V009_SOURCES: &[(&str, &str)] = &[("v0.0.9", V009_SIGNATURE)];
 
 // 每次改变持久化结构时新增一个计划和对应的执行分支，保留已发布计划以支持跨版本直升。
 pub(super) const MIGRATIONS: &[MigrationPlan] = &[
@@ -66,6 +70,11 @@ pub(super) const MIGRATIONS: &[MigrationPlan] = &[
         label: V008_SOURCE_LABEL,
         sources: V008_SOURCES,
         step: MigrationStep::V008ToCurrent,
+    },
+    MigrationPlan {
+        label: V009_SOURCE_LABEL,
+        sources: V009_SOURCES,
+        step: MigrationStep::V009ToCurrent,
     },
 ];
 /// 当前版本相对于已发布历史版本新增的全部表。安装时按 IF NOT EXISTS 重入创建。

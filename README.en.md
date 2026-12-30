@@ -39,7 +39,7 @@ Device control, work relays, and visitor sessions use mutual ML-DSA-87 certifica
 
 ## Quick start
 
-**Existing official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, or `v0.0.8` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v008).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
+**Existing official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, `v0.0.8`, or `v0.0.9` deployments should follow the [one-way upgrade procedure](docs/en/setup.md#upgrade-from-official-v001-v009).** Preserve the database, volumes, certificates, and device identities. Replace and start the server first, then update clients one at a time. Skip first-time initialization. Downgrades are prohibited. Never attach older programs to upgraded databases or volumes.
 
 For native deployments, use the [release contents](docs/en/release.md#release-contents) to select `server` and `client` for Linux, Windows, or macOS. Future official releases cover both `amd64` and `arm64`. For older versions, check the assets on the release page.
 

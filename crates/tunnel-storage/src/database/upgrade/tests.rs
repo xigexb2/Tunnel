@@ -1,8 +1,8 @@
 use super::{
     Backend, LEGACY_SOURCE_LABEL, LEGACY_SOURCES, V001_SIGNATURE, V004_SIGNATURE,
     V004_SOURCE_LABEL, V005_SIGNATURE, V005_SOURCE_LABEL, V008_SIGNATURE, V008_SOURCE_LABEL,
-    format, legacy_source, migration_for, migration_for_state, mysql_pending_signature,
-    pending_migration, pending_source_signature, supported, v007,
+    V009_SIGNATURE, V009_SOURCE_LABEL, format, legacy_source, migration_for, migration_for_state,
+    mysql_pending_signature, pending_migration, pending_source_signature, supported, v007,
 };
 
 #[test]
@@ -100,4 +100,15 @@ fn v008_source_uses_transactional_signature_migration() {
     assert!(supported(Backend::Postgres, V008_SIGNATURE, 1));
     assert!(supported(Backend::Mysql, V008_SIGNATURE, 1));
     assert_ne!(format::cold_signature(), V008_SIGNATURE);
+}
+
+#[test]
+fn v009_source_installs_security_order_index_before_signature_rotation() {
+    assert_eq!(legacy_source(V009_SIGNATURE), Some(V009_SOURCE_LABEL));
+    let plan = migration_for(V009_SIGNATURE).expect("v0.0.9 必须登记迁移计划");
+    assert!(matches!(plan.step, super::MigrationStep::V009ToCurrent));
+    assert!(supported(Backend::Sqlite, V009_SIGNATURE, 1));
+    assert!(supported(Backend::Postgres, V009_SIGNATURE, 1));
+    assert!(supported(Backend::Mysql, V009_SIGNATURE, 1));
+    assert_ne!(format::cold_signature(), V009_SIGNATURE);
 }

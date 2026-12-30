@@ -791,7 +791,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "client"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "axum",
@@ -5018,7 +5018,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -6194,11 +6194,11 @@ dependencies = [
 
 [[package]]
 name = "tunnel-authorization"
-version = "0.0.9"
+version = "0.0.10"
 
 [[package]]
 name = "tunnel-availability"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "serde",
  "uuid",
@@ -6206,7 +6206,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-client-runtime"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -6254,7 +6254,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-config"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -6265,7 +6265,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-ddns"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6284,7 +6284,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-device-identity"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "libc",
@@ -6299,7 +6299,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-firewall"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6312,7 +6312,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-frp"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -6330,7 +6330,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-gateway"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "argon2",
@@ -6378,7 +6378,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-geox"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "maxminddb 0.34.1",
@@ -6393,7 +6393,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-logging"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "clap",
  "flate2",
@@ -6406,7 +6406,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-management"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "argon2",
@@ -6460,7 +6460,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-mqtt"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6479,7 +6479,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-notifications"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6510,7 +6510,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-pki"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -6530,7 +6530,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-protocol"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -6542,7 +6542,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-session"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "serde",
@@ -6558,7 +6558,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-storage"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6583,7 +6583,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-storage-mysql"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "tunnel-storage",
@@ -6591,7 +6591,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-storage-postgres"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "tunnel-storage",
@@ -6599,7 +6599,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-storage-sqlite"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "percent-encoding",
@@ -6609,7 +6609,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-transport"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6650,7 +6650,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-waf"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "modsecurity",
@@ -6662,7 +6662,7 @@ dependencies = [
 
 [[package]]
 name = "tunnel-webterminal"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

@@ -22,7 +22,7 @@ strip = "symbols"
 inherits = "release"
 
 [workspace.package]
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 rust-version = "1.101.0"
 license = "Apache-2.0"

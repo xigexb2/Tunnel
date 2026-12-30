@@ -29,6 +29,7 @@ enum MigrationStep {
     V006ToCurrent,
     V007ToCurrent,
     V008ToCurrent,
+    V009ToCurrent,
 }
 
 struct MigrationPlan {
@@ -190,6 +191,29 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
                 .await
                 .context("提交 v0.0.8 到 v0.0.9 升级失败")?;
         }
+        MigrationStep::V009ToCurrent => {
+            source::validate(
+                &mut connection.session(),
+                backend,
+                ready == 0,
+                MigrationStep::V009ToCurrent,
+            )
+            .await
+            .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
+            tracing::info!(source, "开始单向升级数据库格式与安全组索引");
+            let mut transaction = connection.begin(false).await?;
+            finish(
+                &mut transaction.session(),
+                backend,
+                source_signature,
+                MigrationStep::V009ToCurrent,
+            )
+            .await?;
+            transaction
+                .commit()
+                .await
+                .context("提交 v0.0.9 到 v0.0.10 升级失败")?;
+        }
     }
     ensure!(
         format::inspect(connection, backend).await? == Some(true),
@@ -270,13 +294,15 @@ async fn finish(
     // v0.0.7 及之后版本已经包含当前结构，较早历史版本必须经过结构扩展。
     if !matches!(
         step,
-        MigrationStep::V007ToCurrent | MigrationStep::V008ToCurrent
+        MigrationStep::V007ToCurrent | MigrationStep::V008ToCurrent | MigrationStep::V009ToCurrent
     ) {
         v007::migrate(session, backend).await?;
     }
-    // 结构版本早于 v0.0.7 时需要补建表和索引。v0.0.8 与当前结构相同，
-    // 必须跳过 DDL，保证 MySQL 的签名切换仍在同一事务内完成。
-    if !matches!(step, MigrationStep::V008ToCurrent) {
+    // 结构版本早于 v0.0.7 时需要补建表和索引。v0.0.8 及 v0.0.9 的表结构已经完整，
+    // v0.0.9 只需补建新增的安全组顺序索引，再在同一事务内切换格式签名。
+    if !matches!(step, MigrationStep::V008ToCurrent)
+        && !(matches!(backend, Backend::Mysql) && matches!(step, MigrationStep::V009ToCurrent))
+    {
         install_new(session, backend).await?;
     }
     let catalog = Catalog::read(session, backend).await?;

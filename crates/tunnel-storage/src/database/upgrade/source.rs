@@ -81,7 +81,9 @@ pub(super) async fn validate(
             .and_then(|(_, index)| index.split_once('('))
             .context("内置索引缺少目标表")?
             .0;
-        if !target_new_tables(step).contains(&table) {
+        if !target_new_tables(step).contains(&table)
+            && !target_new_indexes(step).contains(&statement)
+        {
             indexes::validate(session, backend, statement).await?;
         }
     }
@@ -115,7 +117,16 @@ fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
         MigrationStep::V004ToCurrent => V004_NEW_TABLES.as_slice(),
         MigrationStep::V005ToCurrent => V005_NEW_TABLES.as_slice(),
         MigrationStep::V006ToCurrent => V006_NEW_TABLES.as_slice(),
-        MigrationStep::V007ToCurrent | MigrationStep::V008ToCurrent => &[],
+        MigrationStep::V007ToCurrent
+        | MigrationStep::V008ToCurrent
+        | MigrationStep::V009ToCurrent => &[],
+    }
+}
+
+fn target_new_indexes(step: MigrationStep) -> &'static [&'static str] {
+    match step {
+        MigrationStep::V009ToCurrent => &[super::indexes::SECURITY],
+        _ => &[],
     }
 }
 
