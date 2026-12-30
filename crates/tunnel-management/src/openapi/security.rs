@@ -30,7 +30,7 @@ pub(super) fn register(document: &mut Value) {
         "delete":with_conflict(Access::Write.operation("deleteSecurityGroup", "删除无绑定的安全组", std::slice::from_ref(&id), None, flag("deleted")))
     });
     paths["/security-groups/{id}/preview"] = json!({
-        "get":Access::Read.operation("previewSecurityGroup", "预览来源和业务端口命中的安全组规则", &[
+        "get":Access::Read.operation("previewSecurityGroup", "验证来源和业务端口命中的安全组规则", &[
             id.clone(), parameter("ip","query",true,json!({"type":"string","description":"IPv4 或 IPv6 地址"})),
             parameter("protocol","query",false,reference("SecurityProtocol")), parameter("local_port","query",false,port.clone())
         ], None, object(&["action","rule_index","matched_rule","group_enabled"], json!({"action":reference("SecurityAction"),

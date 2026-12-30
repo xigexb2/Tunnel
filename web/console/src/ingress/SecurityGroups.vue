@@ -30,7 +30,7 @@ const expectedRevision = ref<string>()
 const probe = reactive<SecurityProbe>({ ip: '', protocol: 'tcp', localPort: undefined })
 const protocolOptions = securityProtocols.map(value => ({ value, label: value.toUpperCase() }))
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
-// 预览结果只适用于上次提交的来源、协议和端口。
+// 验证结果只适用于上次提交的来源、协议和端口。
 watch(probe, () => { decision.value = undefined })
 const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, global_order: 0, global_forced: false, default_action: 'deny', rules: [] })
 const presets = [
@@ -52,7 +52,7 @@ const groupsWithBindings = computed(() => new Set([
   ...(resources.value?.client_bindings ?? []).map(row => row.group_id),
 ]))
 const modalAction = computed(() => {
-  if (dialog.value === 'preview') return '查看判定'
+  if (dialog.value === 'preview') return '验证'
   return '保存'
 })
 
@@ -153,7 +153,7 @@ function submit() {
   return run(async () => {
     if (dialog.value === 'preview') {
       decision.value = undefined
-      if (!probe.ip.trim()) throw new Error('请输入要预览的来源 IP')
+      if (!probe.ip.trim()) throw new Error('请输入要验证的来源 IP')
       const port = probe.localPort
       if (port != null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
         throw new Error('本地端口须在 1 到 65,535 之间')
@@ -235,7 +235,7 @@ function refreshAfterAction() {
       @close="groupAction = undefined" @changed="refreshAfterAction" />
     <a-modal
       :open="dialog === 'preview' || (canConfigure && dialog !== undefined)"
-      :title="dialog === 'preview' ? '预览 ' + groupName : groupId ? '编辑安全组' : '新建安全组'"
+      :title="dialog === 'preview' ? '验证规则 · ' + groupName : groupId ? '编辑安全组' : '新建安全组'"
       :width="dialog === 'edit' ? 820 : 520"
       :confirm-loading="busy"
       :closable="!busy"
@@ -276,7 +276,7 @@ function refreshAfterAction() {
           <a-select id="security-preview-protocol" v-model:value="probe.protocol" :options="protocolOptions" :disabled="busy" />
         </a-form-item>
         <a-form-item label="网关入口的本地端口" extra="填写网关实际收到连接的端口。留空时，仅按协议和来源判断，不匹配端口限定规则。">
-          <a-input-number v-model:value="probe.localPort" aria-label="要预览的网关入口端口"
+          <a-input-number v-model:value="probe.localPort" aria-label="要验证的网关入口端口"
             :min="1" :max="65535" :precision="0" :disabled="busy" />
         </a-form-item>
         <p v-if="decision" role="status">
