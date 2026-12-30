@@ -34,8 +34,9 @@ export function compareVersions(current: string, latest: string): number {
 }
 
 /** 查询 GitHub 最新稳定发布版本。 */
-export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRelease> {
-  const payload = await api<GitHubReleaseResponse>('/system/latest-release', 'GET', undefined, signal, 15_000)
+export async function fetchLatestRelease(signal?: AbortSignal, force = false): Promise<LatestRelease> {
+  const path = force ? '/system/latest-release?force=true' : '/system/latest-release'
+  const payload = await api<GitHubReleaseResponse>(path, 'GET', undefined, signal, 15_000)
     if (typeof payload.tag_name !== 'string' || typeof payload.html_url !== 'string') {
       throw new Error('GitHub 返回的版本信息格式不正确')
     }

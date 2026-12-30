@@ -2,21 +2,42 @@
 
 use crate::{Api, ApiError, DownloadProxies, accounts};
 use axum::http::StatusCode;
-use axum::{Extension, Json, Router, extract::State as AppState};
+use axum::{
+    Extension, Json, Router,
+    extract::{Query, State as AppState},
+};
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 use tunnel_geox::Fetcher;
 use tunnel_session::State;
 
 const RELEASE_URL: &str = "https://api.github.com/repos/xigexb2/Tunnel/releases/latest";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const CACHE_TTL: Duration = Duration::from_secs(300);
 
-#[derive(Deserialize)]
+static RELEASE_CACHE: LazyLock<Mutex<Option<CachedRelease>>> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     name: Option<String>,
     html_url: String,
+}
+
+#[derive(Clone)]
+struct CachedRelease {
+    value: GithubRelease,
+    fetched_at: Instant,
+}
+
+#[derive(Deserialize)]
+struct ReleaseQuery {
+    force: Option<bool>,
 }
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -30,8 +51,17 @@ async fn latest_release(
     AppState(state): AppState<Arc<State>>,
     Extension(proxies): Extension<DownloadProxies>,
     headers: axum::http::HeaderMap,
+    Query(query): Query<ReleaseQuery>,
 ) -> Api {
     accounts::session_account(&state, &headers).await?;
+    let force = query.force.unwrap_or(false);
+    let mut cache = RELEASE_CACHE.lock().await;
+    if !force
+        && let Some(entry) = cache.as_ref()
+        && entry.fetched_at.elapsed() < CACHE_TTL
+    {
+        return Ok(Json(release_json(&entry.value)));
+    }
     let bytes = proxies
         .fetch(RELEASE_URL, None, MAX_RESPONSE_BYTES, validate_json)
         .await
@@ -53,11 +83,19 @@ async fn latest_release(
             "更新服务返回的版本信息无效",
         ));
     }
-    Ok(Json(json!({
+    *cache = Some(CachedRelease {
+        value: release.clone(),
+        fetched_at: Instant::now(),
+    });
+    Ok(Json(release_json(&release)))
+}
+
+fn release_json(release: &GithubRelease) -> serde_json::Value {
+    json!({
         "tag_name": release.tag_name,
-        "name": release.name.filter(|value| !value.trim().is_empty()),
+        "name": release.name.as_deref().filter(|value| !value.trim().is_empty()),
         "html_url": release.html_url,
-    })))
+    })
 }
 
 fn validate_json(bytes: &[u8]) -> anyhow::Result<()> {

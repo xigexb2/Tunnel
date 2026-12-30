@@ -30,7 +30,7 @@ async function checkForRelease(force = false) {
   release.value = undefined
   releaseError.value = ''
   try {
-    const latest = await fetchLatestRelease(releaseController.signal)
+    const latest = await fetchLatestRelease(releaseController.signal, force)
     if (compareVersions(props.serverVersion, latest.tagName) < 0) release.value = latest
   } catch (error: unknown) {
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
