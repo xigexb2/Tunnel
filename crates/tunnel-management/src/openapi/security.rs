@@ -47,6 +47,13 @@ pub(super) fn register(document: &mut Value) {
             "disabled":{"type":"boolean"},"paths":{"type":"array","items":{"type":"string"}},"revocation_requested":{"type":"boolean"}
         }))))
     });
+    paths["/security-groups/{id}/enable"] = json!({
+        "post":with_conflict(Access::Write.operation("enableSecurityGroup", "按影响版本启用安全组并刷新入口", std::slice::from_ref(&id), Some(object(
+            &["revision"], json!({"revision":{"type":"string"}})
+        )), object(&["enabled","paths"], json!({
+            "enabled":{"type":"boolean"},"paths":{"type":"array","items":{"type":"string"}}
+        }))))
+    });
     paths["/security-groups/{id}/replace"] = json!({
         "post":with_conflict(Access::Write.operation("replaceSecurityGroupBindings", "按确认版本一次更换安全组的全部入口", std::slice::from_ref(&id), Some(object(
             &["source_revision","target_id","target_revision"], json!({

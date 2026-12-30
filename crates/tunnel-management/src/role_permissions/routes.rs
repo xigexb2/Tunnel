@@ -264,6 +264,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "security-groups"
         | "security-groups/{id}"
         | "security-groups/{id}/disable"
+        | "security-groups/{id}/enable"
         | "security-groups/{id}/replace" => Any(&["security.manage"]),
         "security-bindings/{*path}" => Any(&["mappings.edit", "security.manage"]),
         "alerts"

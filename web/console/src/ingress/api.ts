@@ -82,6 +82,8 @@ export const getSecurityImpact = (id: string, signal: AbortSignal) =>
 
 export const disableSecurityGroup = (id: string, revision: string) =>
   api<{ disabled: true; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/disable`, 'POST', { revision })
+export const enableSecurityGroup = (id: string, revision: string) =>
+  api<{ enabled: true; paths: string[] }>(`${securityGroupPath(id)}/enable`, 'POST', { revision })
 
 export const replaceSecurityGroup = (id: string, sourceRevision: string, target: SecurityGroup) =>
   api<{ group_id: string; paths: string[]; revocation_requested: true }>(`${securityGroupPath(id)}/replace`, 'POST', {

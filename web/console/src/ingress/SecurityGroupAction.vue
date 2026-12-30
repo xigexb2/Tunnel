@@ -3,12 +3,12 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { ApiError, type Client, type Mapping } from '../api'
 import {
-  deleteSecurityGroup, disableSecurityGroup, getSecurity, getSecurityImpact, replaceSecurityGroup,
+  deleteSecurityGroup, disableSecurityGroup, enableSecurityGroup, getSecurity, getSecurityImpact, replaceSecurityGroup,
   type SecurityGroup, type SecurityImpact,
 } from './api'
 import { getPublicRoutes, publicRoutePathPrefix } from './public-api'
 
-const props = defineProps<{ group: SecurityGroup; action: 'disable' | 'delete' | 'replace'; mappings?: Mapping[]; clients?: Client[] }>()
+const props = defineProps<{ group: SecurityGroup; action: 'disable' | 'enable' | 'delete' | 'replace'; mappings?: Mapping[]; clients?: Client[] }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const impact = ref<SecurityImpact>()
 const loading = ref(false)
@@ -19,8 +19,9 @@ const targetGroups = ref<SecurityGroup[]>([])
 const targetId = ref<string>()
 const request = new AbortController()
 const deleting = computed(() => props.action === 'delete')
+const enabling = computed(() => props.action === 'enable')
 const replacing = computed(() => props.action === 'replace')
-const actionLabel = computed(() => ({ delete: '删除', disable: '停用', replace: '更换' })[props.action])
+const actionLabel = computed(() => ({ delete: '删除', disable: '停用', enable: '启用', replace: '更换' })[props.action])
 const impactCount = computed(() => (impact.value?.paths.length ?? 0) + (impact.value?.clients?.length ?? 0))
 const target = computed(() => targetGroups.value.find(group => group.id === targetId.value))
 const targetOptions = computed(() => targetGroups.value.map(group => ({ label: group.name, value: group.id })))
@@ -83,6 +84,10 @@ async function submit() {
       const result = await replaceSecurityGroup(props.group.id, current.revision, replacement)
       if (request.signal.aborted) return
       message.success(`已更换 ${result.paths.length} 个入口的安全组，网关已发出存量连接撤销通知`)
+    } else if (enabling.value) {
+      const result = await enableSecurityGroup(props.group.id, current.revision)
+      if (request.signal.aborted) return
+      message.success(result.paths.length ? '安全组已启用，关联入口已恢复' : '安全组已启用')
     } else {
       const result = await disableSecurityGroup(props.group.id, current.revision)
       if (request.signal.aborted) return
@@ -129,10 +134,13 @@ onUnmounted(() => request.abort())
       <a-alert v-else-if="deleting && impactCount" type="warning" show-icon
         :message="`仍有 ${impactCount} 个入口绑定此安全组`"
         description="请先为这些入口更换安全组或单独解除绑定。" />
+      <a-alert v-else-if="enabling && impactCount" type="info" show-icon
+        :message="`启用后，${impactCount} 个关联入口将恢复按规则接入`"
+        description="原有绑定会保留，网关会刷新这些入口的安全组策略。" />
       <a-alert v-else-if="impactCount" type="warning" show-icon
         :message="`停用后，${impactCount} 个关联入口将拒绝新连接`"
         description="原绑定保留，网关会撤销存量连接。直连可能持续至当前授权租约到期。" />
-      <p v-else>{{ deleting ? '此组没有关联入口，删除后规则无法恢复。' : '此组没有关联入口，停用后不可用于新绑定。' }}</p>
+      <p v-else>{{ deleting ? '此组没有关联入口，删除后规则无法恢复。' : enabling ? '此组没有关联入口，启用后可用于新绑定。' : '此组没有关联入口，停用后不可用于新绑定。' }}</p>
       <ul v-if="impactCount" class="impact-list" aria-label="受影响资源" tabindex="0">
         <li v-for="row in impactRows" :key="row.path">
           <strong>{{ row.kind }}<template v-if="row.label"> · {{ row.label }}</template></strong>

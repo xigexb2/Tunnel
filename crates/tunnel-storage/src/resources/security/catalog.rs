@@ -315,6 +315,46 @@ impl Database {
         Ok(SecurityChange::Applied(refresh_paths))
     }
 
+    /// 按当前版本启用安全组并返回需要立即刷新运行态的入口。
+    /// 版本同时覆盖规则、启用状态和绑定集合，避免旧页面覆盖并发修改。
+    pub async fn enable_security_group(
+        &self,
+        owner: &str,
+        id: &str,
+        revision: &str,
+    ) -> Result<SecurityChange> {
+        let mut tx = self.begin_native_security_write(owner).await?;
+        let Some(group) = self.read_security_group(&mut tx, owner, id).await? else {
+            return Ok(SecurityChange::Missing);
+        };
+        let paths = self.security_group_paths(&mut tx, owner, id).await?;
+        let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        let mut refresh_paths = paths.clone();
+        refresh_paths.extend(self.security_group_client_paths(&mut tx, owner, id).await?);
+        if group.config.global_enabled {
+            refresh_paths.extend(self.all_mapping_paths(&mut tx, owner).await?);
+        }
+        refresh_paths.sort_unstable();
+        refresh_paths.dedup();
+        let current = impact(&group, paths, clients)?;
+        if current.revision != revision {
+            return Ok(SecurityChange::Conflict(current));
+        }
+        if !group.config.enabled {
+            let statement = self.sql("UPDATE ingress_security_groups SET enabled=1 WHERE id=?");
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                    .bind(id)
+                    .execute(connection)
+                    .await?;
+            });
+            self.audit_security(&mut tx, owner, id, "security_group_start", "enabled")
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(SecurityChange::Applied(refresh_paths))
+    }
+
     /// 删除账号对应的安全组，按绑定约束决定是否允许
     pub async fn delete_security_group(&self, owner: &str, id: &str) -> Result<SecurityChange> {
         let mut tx = self.begin_native_security_write(owner).await?;
