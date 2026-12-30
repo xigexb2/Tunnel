@@ -9,10 +9,10 @@ pub(super) struct ClientTuningArgs {
     /// 认证工作中继的总拨号预算（毫秒）
     #[arg(long, default_value_t = 10000)]
     pub(super) relay_dial_timeout_ms: u32,
-    /// 连接池空闲工作流的保留时间（毫秒）
+    /// 无活跃流的复用连接和备用连接保留时间（毫秒）
     #[arg(long, default_value_t = 3000)]
     pub(super) relay_pool_idle_ms: u16,
-    /// 连接池定时检查与补充失败后的退避间隔（毫秒）
+    /// 扩容冷却时间、备用连接需求采样窗口与初始退避间隔（毫秒）
     #[arg(long, default_value_t = 500)]
     pub(super) relay_pool_refill_ms: u16,
     /// 提供端每条 Yamux 承载最多累计打开的工作流数
