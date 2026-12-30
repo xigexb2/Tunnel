@@ -15,7 +15,8 @@ use tokio::{
 use tunnel_protocol::relay_protocol::{RelayProtocol, RelayProtocols};
 use tunnel_transport::{ClientConnector, RelayClientTuning, RelayConnector, RelayFeatures, Socket};
 
-pub const MAX_RELAY_POOL_SIZE: u8 = 8;
+/// 预热工作流数量与并行承载数量共用同一上限
+pub const MAX_RELAY_POOL_SIZE: u8 = RelayConnector::MAX_POOL_SIZE;
 const AUTO_RELAY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub struct RelayOptions {
     pub endpoint: String,
     pub additional_endpoints: Vec<String>,
     pub automatic_fallback: Option<String>,
+    /// 默认组合按此数量预热，各组合单独按此规模分配复用承载
     pub pool_size: u8,
     pub features: RelayFeatures,
     pub tuning: RelayClientTuning,
@@ -83,11 +85,12 @@ impl RelayOptions {
                 };
                 connectors.insert(
                     (protocol, compression),
-                    Arc::new(RelayConnector::with_tuning(
+                    Arc::new(RelayConnector::with_pool(
                         endpoint,
                         tls,
                         features,
                         self.tuning,
+                        self.pool_size,
                     )?),
                 );
             }

@@ -1,20 +1,20 @@
 //! QUIC 工作中继的连接复用和传输设置。
 
-use super::{ClientConnector, QuicStream, RelayTransportTuning};
+use super::{ClientConnector, QuicStream, RelayTransportTuning, carriers::Carriers};
 use anyhow::{Context, Result, ensure};
 use quinn::{
     Connection, Endpoint, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::Mutex, time::timeout};
+use tokio::time::timeout;
 
 const QUIC_ALPN: &[u8] = b"xigexb-relay/quic-msgpack/1";
 const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
 pub(super) struct QuicDialer {
     config: quinn::ClientConfig,
-    peer: Mutex<Option<QuicPeer>>,
+    peers: Carriers<QuicPeer>,
 }
 
 struct QuicPeer {
@@ -23,7 +23,12 @@ struct QuicPeer {
 }
 
 impl QuicDialer {
-    pub(super) fn new(tls: &ClientConnector, tuning: RelayTransportTuning) -> Result<Self> {
+    /// 仅初始化独立连接槽，各槽共用当前证书代次的传输参数
+    pub(super) fn new(
+        tls: &ClientConnector,
+        tuning: RelayTransportTuning,
+        pool_size: u8,
+    ) -> Result<Self> {
         let mut crypto = (**tls.tls.config()).clone();
         crypto.alpn_protocols = vec![QUIC_ALPN.to_vec()];
         let crypto =
@@ -32,7 +37,7 @@ impl QuicDialer {
         config.transport_config(quic_transport(tuning, None));
         Ok(Self {
             config,
-            peer: Mutex::new(None),
+            peers: Carriers::new(pool_size),
         })
     }
 
@@ -58,13 +63,20 @@ impl QuicDialer {
         Ok(QuicStream::new(send, recv))
     }
 
+    /// 在轮询选中的槽内复用有效连接，失效时串行重建该槽
     async fn connection(
         &self,
         tls: &ClientConnector,
         hostname: &str,
         port: u16,
     ) -> Result<Connection> {
-        let mut current = self.peer.lock().await;
+        // 单条双向流始终使用同一连接，轮询仅在创建新流时发生。
+        let slot = self
+            .peers
+            .candidates()
+            .next()
+            .context("QUIC 中继连接池为空")?;
+        let mut current = slot.lock().await;
         if let Some(peer) = current
             .as_ref()
             .filter(|peer| peer.connection.close_reason().is_none())

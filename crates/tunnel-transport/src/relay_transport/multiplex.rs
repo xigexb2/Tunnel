@@ -1,7 +1,8 @@
 //! 在已认证的工作中继承载上复用独立工作流。
 
+use super::{RelayConnector, carriers::Carriers};
 use crate::{Io, Socket};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use std::{
     future::{Future, poll_fn},
     io,
@@ -20,7 +21,6 @@ use tunnel_protocol::binary::envelope::Protocol;
 use yamux::{Config, Connection, ConnectionError, Mode, Stream};
 
 pub(super) const MAX_STREAMS: u8 = 32;
-const MAX_CARRIERS: usize = 8;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 pub(super) type Carrier = Connection<Compat<Box<dyn Io>>>;
 pub(super) type Open = oneshot::Sender<yamux::Result<Stream>>;
@@ -34,7 +34,7 @@ pub(super) fn carrier(io: Box<dyn Io>, mode: Mode, max_streams: usize) -> Carrie
 }
 
 pub(super) struct MultiplexClient {
-    peer: Mutex<Option<Peer>>,
+    peers: Carriers<Peer>,
     carriers: Arc<Semaphore>,
     max_streams: usize,
 }
@@ -44,21 +44,25 @@ struct Peer {
     remaining: usize,
 }
 
+type PeerSlot = Mutex<Option<Peer>>;
+
 impl MultiplexClient {
-    pub(super) fn new(max_streams: u8) -> Self {
+    /// 同一配置的所有复用槽共用承载上限，旧承载排空前继续占用名额
+    pub(super) fn new(max_streams: u8, pool_size: u8) -> Self {
         Self {
-            peer: Mutex::new(None),
-            carriers: Arc::new(Semaphore::new(MAX_CARRIERS)),
+            peers: Carriers::new(pool_size),
+            carriers: Arc::new(Semaphore::new(usize::from(RelayConnector::MAX_POOL_SIZE))),
             max_streams: usize::from(max_streams),
         }
     }
 
+    /// 分配子流并持有对应驱动，交付前如遇承载结束允许重新选择一次
     pub(super) async fn open<F>(&self, dial: impl Fn() -> F, compress: bool) -> Result<Socket>
     where
         F: Future<Output = Result<Socket>> + Send,
     {
         for _ in 0..2 {
-            let requests = self.requests(&dial).await?;
+            let (slot, requests) = self.requests(&dial).await?;
             let (send, receive) = oneshot::channel();
             match requests.try_send(send) {
                 Ok(()) => match receive.await {
@@ -77,7 +81,7 @@ impl MultiplexClient {
                 Err(mpsc::error::TrySendError::Full(_)) => bail!("工作中继复用队列已满"),
             }
             // 子流交给调用者之前可以重建承载，此时未提交工作票据。
-            let mut current = self.peer.lock().await;
+            let mut current = slot.lock().await;
             if current
                 .as_ref()
                 .is_some_and(|peer| peer.requests.same_channel(&requests))
@@ -88,42 +92,49 @@ impl MultiplexClient {
         bail!("工作中继复用连接已结束")
     }
 
-    async fn requests<F>(&self, dial: &impl Fn() -> F) -> Result<mpsc::Sender<Open>>
+    /// 首选槽已排空且物理连接达到上限时，继续查找仍有子流额度的承载
+    async fn requests<F>(&self, dial: &impl Fn() -> F) -> Result<(&PeerSlot, mpsc::Sender<Open>)>
     where
         F: Future<Output = Result<Socket>> + Send,
     {
-        let mut current = self.peer.lock().await;
-        if let Some(peer) = current.as_mut()
-            && peer.remaining > 0
-            && !peer.requests.is_closed()
-        {
-            peer.remaining -= 1;
-            return Ok(peer.requests.clone());
-        }
-        // 累计接入达到上限时建立新承载，旧子流保留原承载直至结束。
-        *current = None;
-        let permit = self
-            .carriers
-            .clone()
-            .try_acquire_owned()
-            .context("工作中继复用承载已满")?;
-        let connection = carrier(
-            dial().await?.into_relay_carrier()?,
-            Mode::Client,
-            self.max_streams,
-        );
-        let (requests, pending) = mpsc::channel(self.max_streams);
-        tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = run_client(connection, pending).await {
-                tracing::debug!(%error, "复用工作中继承载已结束");
+        for slot in self.peers.candidates() {
+            let mut current = slot.lock().await;
+            if let Some(peer) = current.as_mut()
+                && !peer.requests.is_closed()
+            {
+                let requests = peer.requests.clone();
+                peer.remaining -= 1;
+                // 最后一次分配即移交驱动生命周期，存量子流释放后自动排空。
+                if peer.remaining == 0 {
+                    *current = None;
+                }
+                return Ok((slot, requests));
             }
-        });
-        *current = Some(Peer {
-            requests: requests.clone(),
-            remaining: self.max_streams - 1,
-        });
-        Ok(requests)
+            *current = None;
+            let Ok(permit) = self.carriers.clone().try_acquire_owned() else {
+                continue;
+            };
+            let connection = carrier(
+                dial().await?.into_relay_carrier()?,
+                Mode::Client,
+                self.max_streams,
+            );
+            let (requests, pending) = mpsc::channel(self.max_streams);
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let Err(error) = run_client(connection, pending).await {
+                    tracing::debug!(%error, "复用工作中继承载已结束");
+                }
+            });
+            if self.max_streams > 1 {
+                *current = Some(Peer {
+                    requests: requests.clone(),
+                    remaining: self.max_streams - 1,
+                });
+            }
+            return Ok((slot, requests));
+        }
+        bail!("工作中继复用承载已满")
     }
 }
 
