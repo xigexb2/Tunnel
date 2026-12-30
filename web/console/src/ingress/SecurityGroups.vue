@@ -32,7 +32,7 @@ const protocolOptions = securityProtocols.map(value => ({ value, label: value.to
 const decision = ref<Awaited<ReturnType<typeof getDecision>>>()
 // 验证结果只适用于上次提交的来源、协议和端口。
 watch(probe, () => { decision.value = undefined })
-const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, global_order: 0, global_forced: false, default_action: 'deny', rules: [] })
+const draft = reactive<SecurityDraft>({ name: '', description: '', enabled: true, global_enabled: false, global_order: 10, global_forced: false, default_action: 'deny', rules: [] })
 const presets = [
   { value: 'deny', label: '白名单 · 默认拒绝' },
   { value: 'allow', label: '黑名单 · 默认允许' },
@@ -85,7 +85,7 @@ function openGroup(row?: SecurityGroup) {
   Object.assign(draft, {
     name: row?.name ?? '', description: row?.description ?? '',
     enabled: row?.enabled ?? true, global_enabled: row?.global_enabled ?? false,
-    global_order: row?.global_order ?? 0, global_forced: row?.global_forced ?? false,
+    global_order: row?.global_order ?? 10, global_forced: row?.global_forced ?? false,
     default_action: row?.default_action ?? 'deny',
     rules: row?.rules.map(rule => ({ ...rule })) ?? [],
   })
@@ -209,7 +209,7 @@ function refreshAfterAction() {
           <template #default="{ row }">{{ row.rules.length }}</template>
         </vxe-column>
         <vxe-column title="顺序" width="100">
-          <template #default="{ row }">{{ row.global_enabled ? row.global_order : '—' }}</template>
+          <template #default="{ row }">{{ row.global_order }}</template>
         </vxe-column>
         <vxe-column title="状态" width="96">
           <template #default="{ row }">
@@ -258,7 +258,7 @@ function refreshAfterAction() {
         </a-form-item>
         <Checkbox v-if="previousEnabled !== true" v-model:checked="draft.enabled" :disabled="busy">启用安全组</Checkbox>
         <Checkbox v-model:checked="draft.global_enabled" :disabled="busy">加入全局安全组策略</Checkbox>
-        <a-form-item v-if="draft.global_enabled" label="顺序" extra="数值越小越先执行。安全组在全局层按此顺序逐个判定，允许会继续检查后续安全组，任意拒绝都会拦截。">
+        <a-form-item label="顺序" extra="数值越小越先执行。全局、客户端和穿透业务分别按绑定层面的顺序逐个判定，允许会继续检查后续安全组，任意拒绝都会拦截。">
           <a-input-number v-model:value="draft.global_order" :min="0" :max="2147483647" :precision="0" :disabled="busy" />
         </a-form-item>
         <Checkbox v-if="draft.global_enabled" v-model:checked="draft.global_forced" :disabled="busy">强制应用</Checkbox>

@@ -17,6 +17,7 @@ use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use tunnel_protocol::{Kind, PrivateKind};
 
 const MAX_SECURITY_GROUPS: i64 = 256;
+const DEFAULT_SECURITY_GROUP_ORDER: i64 = 10;
 const MAX_RULES: usize = 128;
 const MAX_REMARK_BYTES: usize = 120;
 const MAX_RULES_JSON_BYTES: usize = 65_535;
@@ -109,7 +110,7 @@ pub struct SecurityRule {
     pub remark: Option<String>,
 }
 
-/// 安全组写入使用的默认动作、规则顺序和启用状态
+/// 安全组写入使用的默认动作、顺序和启用状态
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityGroupInput {
@@ -120,8 +121,8 @@ pub struct SecurityGroupInput {
     /// 是否将该安全组应用到所有系统入口、客户端和穿透业务。
     #[serde(default)]
     pub global_enabled: bool,
-    /// 全局策略执行顺序，数值越小越先匹配。
-    #[serde(default)]
+    /// 安全组执行顺序，数值越小越先匹配，所有新建安全组默认为 10。
+    #[serde(default = "default_security_group_order")]
     pub global_order: i64,
     /// 强制应用到所有客户端、穿透业务和系统入口。
     #[serde(default)]
@@ -169,7 +170,9 @@ macro_rules! security_group_row {
                         description: row.$text("description")?,
                         enabled: row.try_get::<i64, _>("enabled")? != 0,
                         global_enabled: row.try_get::<i64, _>("global_enabled")? != 0,
-                        global_order: row.try_get::<i64, _>("global_order").unwrap_or_default(),
+                        global_order: row
+                            .try_get::<i64, _>("global_order")
+                            .unwrap_or(DEFAULT_SECURITY_GROUP_ORDER),
                         global_forced: row.try_get::<i64, _>("global_forced").unwrap_or_default()
                             != 0,
                         default_action: AccessAction::read(
@@ -258,10 +261,18 @@ impl CompiledRule {
 
 fn validate_and_encode(config: &SecurityGroupInput) -> Result<String> {
     AccessPolicy::compile(config)?;
+    ensure!(
+        (0..=i64::from(i32::MAX)).contains(&config.global_order),
+        "安全组顺序必须在 0 至 2147483647 之间"
+    );
     let encoded = serde_json::to_string(&config.rules)?;
     ensure!(
         encoded.len() <= MAX_RULES_JSON_BYTES,
         "安全组规则超过存储上限"
     );
     Ok(encoded)
+}
+
+fn default_security_group_order() -> i64 {
+    DEFAULT_SECURITY_GROUP_ORDER
 }

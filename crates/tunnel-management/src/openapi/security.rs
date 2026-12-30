@@ -83,7 +83,7 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "name":{"type":"string"},"description":{"type":"string"},"enabled":{"type":"boolean"},
             "global_enabled":{"type":"boolean","description":"是否参加全局安全组策略链"},
-            "global_order":{"type":"integer","minimum":0,"maximum":2147483647,"description":"安全组顺序，数值越小越先执行。每个层面按各自顺序检查，任意拒绝都会拦截"},
+            "global_order":{"type":"integer","minimum":0,"maximum":2147483647,"default":10,"description":"安全组顺序，数值越小越先执行。每个层面按各自顺序检查，任意拒绝都会拦截"},
             "global_forced":{"type":"boolean","description":"强制应用到所有系统入口、客户端和穿透业务"},
             "default_action":reference("SecurityAction"),"rules":{"type":"array","maxItems":128,"items":reference("SecurityRule")}
         }),

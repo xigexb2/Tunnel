@@ -34,6 +34,7 @@ const ENABLE: &str = "/api/v1/security-groups/{id}/enable";
 const REPLACE: &str = "/api/v1/security-groups/{id}/replace";
 const BINDING: &str = "/api/v1/security-bindings/{*path}";
 const CLIENT_BINDING: &str = "/api/v1/clients/{id}/security-group";
+const DEFAULT_SECURITY_GROUP_ORDER: i64 = 10;
 
 pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
@@ -132,7 +133,7 @@ struct GroupUpdate {
     enabled: bool,
     #[serde(default)]
     global_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_security_group_order")]
     global_order: i64,
     #[serde(default)]
     global_forced: bool,
@@ -141,6 +142,10 @@ struct GroupUpdate {
     default_action: AccessAction,
     #[serde(default)]
     rules: Vec<SecurityRule>,
+}
+
+fn default_security_group_order() -> i64 {
+    DEFAULT_SECURITY_GROUP_ORDER
 }
 
 async fn update(
