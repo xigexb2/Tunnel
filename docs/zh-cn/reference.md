@@ -19,7 +19,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 | `native_bind` | 原生 TCP/UDP 映射与路由穿透动态监听共用的本地绑定 IP，默认为 `0.0.0.0`。端口由各业务从端口池选择。 |
 | `advertised_control_port`、`advertised_web_port` | 配置导出使用的对外控制端口和 HTTP/3 领证端口。网关外有 NAT 或 Docker 端口转发时填外部端口，域名使用 `host`。 |
 | `advertised_relay_port`、`advertised_quic_port`、`advertised_kcp_port` | 客户端导出配置使用的 TLS、QUIC 和 KCP 公网端口。FRP QUIC 需先启用独立监听，可在导出表单覆盖公网端口。 |
-| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。 |
+| `admin` | 默认监听 `0.0.0.0:9650`。TCP 提供明文 HTTP 管理台和管理 API，UDP 在同一地址和端口上提供使用网关证书的 PQC HTTP/3 领证入口。经 Nginx 反代时直接采用 `X-Real-IP`，没有该头时读取 `X-Forwarded-For` 第一段。 |
 | `gateway` | 访问者网关默认监听 `0.0.0.0:9653`。TCP 承载 WSS 和 TCP/TLS，UDP 承载 QUIC 和 XTCP 探测。 |
 | `control` | 设备控制默认监听 `0.0.0.0:9651`。使用 TCP 双向 TLS，并校验设备通信口令。 |
 | `relay` | 工作中继默认监听 `0.0.0.0:9652`。TCP 承载 TCP/TLS、WS 内层 TLS 和 WSS，UDP 承载 QUIC。 |
@@ -79,7 +79,7 @@ Tunnel 原生设备的 TLS 入口仅协商 TLS 1.3、ML-DSA-87 证书认证、`M
 
 在 macOS 上，新建访问者 TCP 监听、FRP 或中微子 TCP 业务监听时，现有的通配地址或具体地址监听都可能占用该端口。如果系统仍将端口保留在 `TIME_WAIT`，待端口释放后可重新申请。
 
-前置 Nginx 负责终止公网 HTTPS，再通过 HTTP 回源到服务端的 `9650/TCP` 管理入口。Tunnel 使用实际 TCP 对端作为来源并采用 TCP 管理会话策略。无需 Unix 套接字或运行目录挂载。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
+前置 Nginx 负责终止公网 HTTPS，再通过 HTTP 回源到服务端的 `9650/TCP` 管理入口。Tunnel 直接采用 Nginx 写入的 `X-Real-IP`，没有该头时读取 `X-Forwarded-For` 第一段，两个来源头都不存在时回退到实际 TCP 对端。无需 Unix 套接字或运行目录挂载。设备领证直连默认的 `9650/UDP` PQC HTTP/3 入口。修改 `admin` 地址或端口会同时改变 TCP 管理和 UDP 领证监听。 [Nginx 示例](../../deploy/nginx-console.conf) · [部署配置](../../deploy/README.md#https-管理入口)
 
 ### 兼容客户端
 

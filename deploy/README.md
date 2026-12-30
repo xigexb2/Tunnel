@@ -74,7 +74,7 @@ FRP 和中微子 Proxy 默认关闭。管理员在「系统 → 兼容客户端�
 
 在同一台 Linux 主机上运行 Tunnel 和 Nginx。配置管理台域名和站点证书，监听 `443/TCP`，需要 HTTP/3 时再启用 `443/UDP`。Tunnel 通过 `9650/TCP` 提供管理台和管理 API，Nginx 使用示例中的 `tunnel_admin` 上游以 HTTP 回源。上游 `Host` 使用站点域名。通过此 HTTPS 入口登录时，公网 TLS 由 Nginx 终止，会话仍按 Tunnel 的 TCP 管理入口处理。 [Nginx 配置](nginx-console.conf)
 
-Tunnel 以实际 TCP 对端作为管理请求来源，使用 TCP 管理会话策略。
+Tunnel 通过 Nginx 转发时直接采用 `X-Real-IP`，没有该头时读取 `X-Forwarded-For` 的第一段，两个来源头都不存在时回退到实际 TCP 对端。
 
 WAF 已融合在 Tunnel 服务端主进程中。策略在服务端内存中编译、原子替换并直接检查请求和响应，同时保存到数据库运行状态并在重启时恢复。策略损坏或重新编译失败会阻止服务启动，不会静默关闭 WAF。不需要 Unix Socket、Named Pipe 或独立 worker。管理 API 的 `PUT /api/v1/waf/policy` 可提交完整 SecLang 规则、模式、预算和入口开关，两个入口开关默认关闭。`PUT /api/v1/waf/catalog` 可管理独立规则库并把规则关联到全局、客户端、单个穿透业务或管理 Web。客户端开关默认关闭，单个业务的 `waf_enabled` 省略时继承客户端开关。规则库写入只允许管理员。管理 WAF 只覆盖管理 TCP Web，设备初始领证 HTTP/3 不进入管理 WAF。HTTPS 透传、TCPMUX、WS/WSS、原生 TCP/UDP 不会进入 HTTP WAF。使用持久集合时，服务端会自动在数据目录下创建受控的 `waf/` 子目录，不需要单独部署 WAF 进程。使用容器桥接网络时，将 `9650/TCP` 发布到宿主机，并让 Nginx 回源到宿主机地址。使用 `network_mode: host` 时，Nginx 可回源到 `127.0.0.1:9650`。 [服务端模板](server/docker-compose.yml) · [配置参考](../docs/zh-cn/reference.md#服务端配置)
 

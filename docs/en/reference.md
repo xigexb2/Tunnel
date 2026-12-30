@@ -19,7 +19,7 @@ Native Tunnel device TLS listeners negotiate TLS 1.3 with ML-DSA-87 certificate 
 | `native_bind` | Local IP address for native TCP/UDP mappings and dynamic route listeners. Defaults to `0.0.0.0`. Each mapping or route selects its port from the pool. |
 | `advertised_control_port`, `advertised_web_port` | External control and HTTP/3 enrollment ports for client configuration exports. For NAT or Docker port mappings, use the public port numbers. The hostname comes from `host`. |
 | `advertised_relay_port`, `advertised_quic_port`, `advertised_kcp_port` | Public TLS, QUIC, and KCP ports in exported client configurations. FRP QUIC requires an enabled dedicated listener. The export form can override the public port. |
-| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. |
+| `admin` | Defaults to `0.0.0.0:9650`. TCP serves the console and management API over cleartext HTTP. UDP serves device enrollment at the same address and port over PQC HTTP/3 with the gateway certificate. When Nginx proxies the TCP endpoint, Tunnel directly uses `X-Real-IP`, then the first value in `X-Forwarded-For`. |
 | `gateway` | Visitor ingress at `0.0.0.0:9653`. TCP carries WSS or TCP/TLS. UDP carries QUIC and XTCP probes. |
 | `control` | Device control at `0.0.0.0:9651`. Uses mutual TLS over TCP and verifies the device transport token. |
 | `relay` | Work relay at `0.0.0.0:9652`. TCP carries TCP/TLS, WS with inner TLS, or WSS. UDP carries QUIC. |
@@ -79,7 +79,7 @@ To create a visitor tunnel, select source client A and its listen address and po
 
 On macOS, new TCP listeners for visitors, FRP and Neutrino reject ports held by an overlapping wildcard or specific address. If the operating system still holds the port in `TIME_WAIT`, retry after it is released.
 
-Nginx terminates public HTTPS and proxies HTTP to the server's `9650/TCP` listener. Tunnel uses the actual TCP peer as the source and applies the TCP management session policy. No Unix socket or runtime-directory mount is required. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
+Nginx terminates public HTTPS and proxies HTTP to the server's `9650/TCP` listener. Tunnel directly uses `X-Real-IP`, then the first value in `X-Forwarded-For`, and falls back to the actual TCP peer when neither header is present. No Unix socket or runtime-directory mount is required. Device enrollment connects directly to the PQC HTTP/3 listener, which defaults to `9650/UDP`. Changing `admin` changes the address and port for both TCP management and UDP enrollment. [Nginx example](../../deploy/nginx-console.conf) · [Deployment configuration](../../deploy/README.en.md#https-management-access)
 
 ### Compatibility clients
 
