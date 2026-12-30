@@ -147,10 +147,17 @@ pub(super) async fn save_credential(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    let credential_id = input.credential_id.trim();
+    if !tunnel_ddns::valid_credential_id(credential_id) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "凭据编号限 1 至 96 个字符且最多 384 个 UTF-8 字节，不能包含控制字符、空白、路径分隔符或命令边界字符",
+        ));
+    }
     let provider = input.provider.to_ascii_lowercase();
     let (credentials, missing_zone) = validate(&provider, input.credentials)?;
     let sealed = cipher
-        .seal_ddns_credentials(&account.username, &input.credential_id, &credentials)
+        .seal_ddns_credentials(&account.username, credential_id, &credentials)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "DNS 凭据格式无效"))?;
     drop(credentials);
     let revision = if input.revision.is_empty() {
@@ -167,9 +174,9 @@ pub(super) async fn save_credential(
     // 更新和删除均以原样编号匹配，避免数据库排序规则忽略大小写而混用密文关联数据。
     let _guard = if revision > 0 {
         let guard = gate.0.write().await;
-        ensure_exact_id(&state, &account.username, &input.credential_id).await?;
+        ensure_exact_id(&state, &account.username, credential_id).await?;
         // Route 53 签发可自动发现区域，已被动态 DNS 引用时不能去掉托管区域。
-        if missing_zone && referenced(&state, &account.username, &input.credential_id).await? {
+        if missing_zone && referenced(&state, &account.username, credential_id).await? {
             return Err(MISSING_ZONE);
         }
         Some(guard)
@@ -180,7 +187,7 @@ pub(super) async fn save_credential(
         .db
         .save_ddns_credential(
             &account.username,
-            &input.credential_id,
+            credential_id,
             &provider,
             &sealed,
             revision,
@@ -196,6 +203,9 @@ pub(super) async fn save_credential(
 }
 
 async fn ensure_exact_id(state: &State, owner: &str, id: &str) -> Result<(), ApiError> {
+    if !tunnel_ddns::valid_credential_id(id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "DNS 凭据编号无效"));
+    }
     let row = state.db.ddns_credential(owner, id).await.map_err(failure)?;
     if row.is_none_or(|row| row.credential_id != id) {
         return Err(ApiError(StatusCode::NOT_FOUND, "DNS 凭据不存在"));

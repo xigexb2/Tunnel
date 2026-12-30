@@ -16,11 +16,7 @@ impl DeviceKeyCipher {
     ) -> Result<String> {
         ensure!(!owner.is_empty() && owner.len() <= 40, "DDNS 凭据账号无效");
         ensure!(
-            !credential_id.is_empty()
-                && credential_id.len() <= 96
-                && credential_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)),
+            tunnel_ddns::valid_credential_id(credential_id),
             "DDNS 凭据编号无效"
         );
         ensure!(

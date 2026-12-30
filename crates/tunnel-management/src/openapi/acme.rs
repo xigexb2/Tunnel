@@ -75,8 +75,8 @@ pub(super) fn register(document: &mut Value) {
         "description":"http01 使用 HTTP-01 验证，需要公网 80 端口可访问。其余服务商使用 DNS-01，支持通配域名。"
     });
     schemas["AcmeDnsCredentialId"] = json!({
-        "type":"string","pattern":"^[A-Za-z0-9_-]+$","minLength":1,"maxLength":96,
-        "description":"资源所属账号的 DNS 凭据编号，服务商必须匹配。仅在资源菜单维护认证信息。"
+        "type":"string","minLength":1,"maxLength":96,
+        "description":"资源所属账号的 DNS 凭据编号，支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。控制字符、空白、路径分隔符和命令边界字符会被拒绝。仅在资源菜单维护认证信息。"
     });
     schemas["AcmeDnsProvider"] = json!({
         "allOf":[reference("DomainRenewalProvider"),{"not":{"const":"http01"}}]

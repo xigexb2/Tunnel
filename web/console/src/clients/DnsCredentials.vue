@@ -58,11 +58,27 @@ function closeCredential() {
   editing.value = undefined
 }
 
+/** 判断凭据编号中的字符是否会改变日志、路径、终端或双向文本边界。 */
+function isUnsafeCredentialCharacter(char: string) {
+  const code = char.codePointAt(0) ?? 0
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f)
+    || (code >= 0xe000 && code <= 0xf8ff)
+    || (code >= 0xf0000 && code <= 0xffffd)
+    || (code >= 0x100000 && code <= 0x10fffd)
+    || code === 0x00ad || code === 0x061c || code === 0x06dd || code === 0x070f
+    || code === 0x08e2 || code === 0x180e || (code >= 0x200b && code <= 0x200f)
+    || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f)
+    || code === 0xfeff || code === 0xe0001 || (code >= 0xe0020 && code <= 0xe007f)
+    || /\s/u.test(char) || /[\\/\0'"`;$|&<>]/u.test(char)
+}
+
 async function saveCredentialForm() {
   if (saving.value || !props.canConfigure) return
   const id = credentialId.value.trim()
-  if (!/^[A-Za-z0-9_-]{1,96}$/.test(id)) {
-    credentialError.value = '凭据编号限 1 至 96 位，只能包含英文字母、数字、短横线和下划线'
+  const idBytes = new TextEncoder().encode(id).length
+  const unsafeId = [...id].some(isUnsafeCredentialCharacter)
+  if (!id || [...id].length > 96 || idBytes > 384 || unsafeId) {
+    credentialError.value = '凭据编号限 1 至 96 个字符，支持中文、字母、数字和常用符号，不能包含空白、控制字符或路径命令分隔符'
     return
   }
   if (!editing.value && credentials.value.some(row => row.credential_id === id)) {
@@ -140,7 +156,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => creden
     <BusinessDrawer v-if="canConfigure && credentialDrawer" :title="editing ? '编辑 DNS 凭据' : '新建 DNS 凭据'" :width="560" :busy="saving" :dirty="false" @close="closeCredential">
       <a-form layout="vertical" :model="credentialValues" @finish="saveCredentialForm">
         <a-alert v-if="credentialError" type="error" show-icon :message="credentialError" />
-        <a-form-item label="凭据编号" required extra="可使用英文字母、数字、短横线和下划线，最多 96 位。"><a-input v-model:value="credentialId" :disabled="saving || !!editing" maxlength="96" placeholder="例如 cloudflare-home" /></a-form-item>
+        <a-form-item label="凭据编号" required extra="支持中文、英文字母、数字和常用符号，最多 96 个字符。不能输入空白、控制字符或路径命令分隔符。"><a-input v-model:value="credentialId" :disabled="saving || !!editing" maxlength="96" placeholder="例如 阿里云dns-xigexb" /></a-form-item>
         <a-form-item label="DNS 服务商" required :extra="'可用于' + credentialUsage(credentialProvider)">
           <a-select v-model:value="credentialProvider" :disabled="saving || !!editing" :options="credentialProviders" show-search option-filter-prop="label" />
         </a-form-item>

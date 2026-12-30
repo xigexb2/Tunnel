@@ -48,11 +48,7 @@ impl Credentials {
         provider: DomainAcmeProvider,
         id: &str,
     ) -> Result<Self, IssueError> {
-        if !(1..=96).contains(&id.len())
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        {
+        if !tunnel_ddns::valid_credential_id(id) {
             return Err(IssueError::Credential);
         }
         let row = state

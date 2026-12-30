@@ -39,7 +39,8 @@ pub(super) fn schemas(schemas: &mut Value) {
             "remark":{"type":"string","maxLength":500},
             "mode":reference("DdnsMode"),
             "provider":{"type":"string"},
-            "credential_id":{"type":"string","maxLength":96},
+            "credential_id":{"type":"string","maxLength":96,
+                "description":"凭据编号支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。不能包含空白、控制字符、路径分隔符或命令边界字符。"},
             "zone":{"type":"string"},
             "record_name":{"type":"string"},
             "record_kind":reference("DdnsRecordType"),
@@ -82,7 +83,8 @@ pub(super) fn schemas(schemas: &mut Value) {
             "remark":{"type":"string","maxLength":500},
             "mode":reference("DdnsMode"),
             "provider":{"type":"string"},
-            "credential_id":{"type":["string","null"],"maxLength":96},
+            "credential_id":{"type":["string","null"],"maxLength":96,
+                "description":"凭据编号支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。不能包含空白、控制字符、路径分隔符或命令边界字符。"},
             "zone":{"type":"string"},
             "record_name":{"type":"string"},
             "record_kind":reference("DdnsRecordType"),
@@ -119,7 +121,8 @@ pub(super) fn schemas(schemas: &mut Value) {
     schemas["DdnsCredentialInput"] = object(
         &["credential_id", "provider", "credentials"],
         json!({
-            "credential_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,96}$"},
+            "credential_id":{"type":"string","minLength":1,"maxLength":96,
+                "description":"支持中文及其他 Unicode 字符，最多 96 个字符且最多 384 个 UTF-8 字节。不能包含空白、控制字符、路径分隔符或命令边界字符。"},
             "provider":{"type":"string","enum":["cloudflare","ali_dns","dnspod","route53","digitalocean","linode","vultr","godaddyv3","huaweicloud","baiducloud","porkbun","vercel","netlify","gandiv5","custom_webhook","tencentcloud","dnsla","gname"]},
             "credentials":{"type":"object","writeOnly":true,"minProperties":1,"additionalProperties":{"type":"string"}},
             "revision":reference("Decimal")

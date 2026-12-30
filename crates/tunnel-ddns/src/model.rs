@@ -6,6 +6,49 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::IpAddr};
 use uuid::Uuid;
 
+const MAX_CREDENTIAL_ID_CHARS: usize = 96;
+const MAX_CREDENTIAL_ID_BYTES: usize = 384;
+
+/// 判断会改变日志、路径、终端或双向文本边界的 Unicode 格式字符。
+fn is_unsafe_unicode_character(character: char) -> bool {
+    let code = character as u32;
+    character.is_control()
+        || character.is_whitespace()
+        || matches!(
+            code,
+            0x00AD
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x206F
+                | 0xFEFF
+                | 0xE0001
+                | 0xE0020..=0xE007F
+                | 0xE000..=0xF8FF
+                | 0xF0000..=0xFFFFD
+                | 0x100000..=0x10FFFD
+        )
+}
+
+/// 校验凭据编号，允许中文及其他 Unicode 字符，同时拒绝控制符、空白和
+/// 会改变路径、日志或命令边界的分隔符。长度同时受字符数和 UTF-8 字节数限制。
+pub fn valid_credential_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_CREDENTIAL_ID_CHARS
+        && value.len() <= MAX_CREDENTIAL_ID_BYTES
+        && value.chars().all(|character| {
+            !is_unsafe_unicode_character(character)
+                && !matches!(
+                    character,
+                    '/' | '\\' | '\0' | '\'' | '"' | '`' | ';' | '$' | '|' | '&' | '<' | '>'
+                )
+        })
+}
+
 /// DDNS 的执行归属。
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,14 +198,7 @@ impl DdnsTask {
             "DNS 服务商无效"
         );
         if let Some(credential_id) = &self.credential_id {
-            ensure!(
-                !credential_id.is_empty()
-                    && credential_id.len() <= 96
-                    && credential_id
-                        .bytes()
-                        .all(|byte| { byte.is_ascii_alphanumeric() || b"-_".contains(&byte) }),
-                "DNS 服务商凭据编号无效"
-            );
+            ensure!(valid_credential_id(credential_id), "DNS 服务商凭据编号无效");
         }
         ensure!(
             !self.zone.is_empty() && self.zone.len() <= 253,

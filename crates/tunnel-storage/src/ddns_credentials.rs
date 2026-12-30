@@ -11,12 +11,9 @@ const REFERENCE: &str = "dns-ref:";
 
 /// 从签发配置中提取共享凭据编号，不暴露旧密文。
 pub fn acme_credential_id(value: &str) -> Option<&str> {
-    value.strip_prefix(REFERENCE).filter(|id| {
-        (1..=96).contains(&id.len())
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    })
+    value
+        .strip_prefix(REFERENCE)
+        .filter(|id| tunnel_ddns::valid_credential_id(id))
 }
 
 pub(super) const SCHEMA: &str = r#"
