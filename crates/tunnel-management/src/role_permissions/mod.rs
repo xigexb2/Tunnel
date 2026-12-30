@@ -24,7 +24,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tunnel_session::State;
-use tunnel_storage::Account;
+use tunnel_storage::{Account, RoleChange};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +68,7 @@ impl RolePermissions {
     /// 登录签发持有映射读锁时检查用户角色启停
     pub(crate) async fn sign_in_allowed(&self, account: &Account) -> bool {
         match account.role.as_str() {
-            "admin" => account.username == "admin",
+            "admin" => true,
             USER_ROLE if account.username != "admin" => self
                 .0
                 .policy
@@ -170,7 +170,7 @@ fn denied() -> ApiError {
 
 pub(super) async fn admin_session(state: &State, headers: &HeaderMap) -> Result<Account, ApiError> {
     let account = session_account(state, headers).await?;
-    if account.username != "admin" || account.role != "admin" || account.must_change {
+    if account.role != "admin" || account.must_change {
         return Err(denied());
     }
     Ok(account)
@@ -181,7 +181,7 @@ pub(super) async fn effective(permissions: &RolePermissions, account: &Account) 
         return Arc::clone(&EMPTY_GRANTS);
     }
     match account.role.as_str() {
-        "admin" if account.username == "admin" => Arc::clone(grant_ceiling("admin")),
+        "admin" => Arc::clone(grant_ceiling("admin")),
         USER_ROLE if account.username != "admin" => permissions
             .0
             .policy
@@ -326,6 +326,54 @@ async fn role_accounts(
     })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleAccountInput {
+    expected_revision: String,
+}
+
+/// 将一个未关联账号显式绑定到角色，并立即撤销旧会话。
+async fn bind_role_account(
+    AppState(state): AppState<Arc<State>>,
+    RoutePath((role, username)): RoutePath<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<RoleAccountInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let actor = admin_session(&state, &headers).await?;
+    // 角色变更与登录共用写锁，避免变更窗口内签发新的旧角色会话。
+    let _guard = state.mapping_gate.write().await;
+    if !matches!(role.as_str(), "admin" | USER_ROLE) || username == "admin" {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "角色或账号无效"));
+    }
+    let revision = input
+        .expected_revision
+        .parse::<i64>()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "账号版本无效"))?;
+    let changed = state
+        .db
+        .set_account_role(&username, &role, revision)
+        .await
+        .map_err(failure)?;
+    let account = match changed {
+        RoleChange::Applied(account) => account,
+        RoleChange::Missing => return Err(ApiError(StatusCode::NOT_FOUND, "账号不存在")),
+        RoleChange::Conflict => {
+            return Err(ApiError(StatusCode::CONFLICT, "账号已变化，请刷新后重试"));
+        }
+        RoleChange::Protected => return Err(ApiError(StatusCode::FORBIDDEN, "内置管理员受保护")),
+    };
+    state
+        .sessions
+        .lock()
+        .await
+        .retain(|_, session| session.username != username);
+    state
+        .history
+        .operation(&actor.username, &username, "bind_role", "success");
+    Ok(Json(json!(account)))
+}
+
 async fn update(
     AppState(state): AppState<Arc<State>>,
     Extension(permissions): Extension<RolePermissions>,
@@ -350,11 +398,20 @@ async fn update(
         let enabled = input.enabled;
         let row = permissions.commit(input).await?;
         if !enabled {
+            let admins = state
+                .db
+                .accounts()
+                .await
+                .map_err(failure)?
+                .into_iter()
+                .filter(|account| account.role == "admin")
+                .map(|account| account.username)
+                .collect::<std::collections::HashSet<_>>();
             state
                 .sessions
                 .lock()
                 .await
-                .retain(|_, session| session.username == "admin");
+                .retain(|_, session| admins.contains(&session.username));
         }
         state
             .history
@@ -371,6 +428,10 @@ pub(super) fn attach(router: Router<Arc<State>>, state: Arc<State>) -> Router<Ar
         .route("/api/v1/permissions", get(current))
         .route("/api/v1/role-permissions", get(list))
         .route("/api/v1/roles/{role}/accounts", get(role_accounts))
+        .route(
+            "/api/v1/roles/{role}/accounts/{username}",
+            axum::routing::put(bind_role_account),
+        )
         .route(
             "/api/v1/role-permissions/{role}",
             axum::routing::put(update),

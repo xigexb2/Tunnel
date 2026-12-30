@@ -108,11 +108,29 @@ pub(super) fn register(document: &mut Value, write: &Value) {
         None,
         reference("RoleAccountsPage"),
     );
+    let binding_role = parameter(
+        "role",
+        "path",
+        true,
+        json!({"type":"string","enum":["admin","user"]}),
+    );
+    let binding_username = parameter("username", "path", true, json!({"type":"string"}));
+    paths["/roles/{role}/accounts/{username}"]["put"] = operation(
+        "bindRoleAccount",
+        "将未关联账号绑定到角色",
+        &[&binding_role, &binding_username],
+        Some(object(
+            &["expected_revision"],
+            json!({"expected_revision":{"type":"string"}}),
+        )),
+        reference("Account"),
+    );
     for (path, method) in [
         ("/permissions", "get"),
         ("/role-permissions", "get"),
         ("/role-permissions/{role}", "put"),
         ("/roles/{role}/accounts", "get"),
+        ("/roles/{role}/accounts/{username}", "put"),
     ] {
         paths[path][method]["security"] = json!([{"sessionCookie":[]}]);
     }

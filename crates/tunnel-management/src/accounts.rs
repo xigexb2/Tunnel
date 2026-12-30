@@ -357,6 +357,6 @@ pub(super) async fn create_account(
         .history
         .operation(&actor.username, &input.username, "create", "account");
     Ok(Json(
-        json!({"username": input.username,"role":"user","must_change":true,"enabled":true,"revision":"0"}),
+        json!({"username": input.username,"role":"","must_change":true,"enabled":true,"revision":"0"}),
     ))
 }

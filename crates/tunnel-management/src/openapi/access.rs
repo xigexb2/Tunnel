@@ -56,7 +56,8 @@ pub(super) fn register(document: &mut Value) {
     paths["/password"]["post"]["description"] =
         json!("需要登录会话。首次登录待改密的账号也可调用。");
     paths["/accounts/{username}"] = json!({
-        "patch":Access::AdminWrite.operation("setAccountAccess", "按版本启停普通用户或重置其密码", &[username], Some(update_account), reference("Account"))
+        "patch":Access::AdminWrite.operation("setAccountAccess", "按版本启停普通用户或重置其密码", &[username.clone()], Some(update_account), reference("Account")),
+        "delete":Access::AdminWrite.operation("deleteAccount", "删除没有业务资源的账号", &[username], Some(verification(object(&[], json!({})), "password")), reference("Ok"))
     });
     let mut deletion = Access::Write.operation(
         "deleteClient",

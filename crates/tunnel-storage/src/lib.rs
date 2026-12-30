@@ -44,7 +44,8 @@ mod write_queue;
 pub use accounts::target_presets;
 pub use accounts::totp::AccountTotp;
 pub use accounts::{
-    AccessChange, Account, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
+    AccessChange, Account, AccountAccessUpdate, AccountDeletion, DeviceAccess, DeviceAccessUpdate,
+    DeviceDeletion, RoleChange,
 };
 pub use database::enable_gateway_upgrade;
 pub use database::gateway_owner::GatewayDatabaseGuard;

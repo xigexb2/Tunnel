@@ -1,11 +1,15 @@
 //! 登录账号、管理员初始化和账号列表。
 
 pub(crate) mod access;
+pub(crate) mod deletion;
+pub(crate) mod roles;
 pub mod target_presets;
 pub(crate) mod totp;
 pub use access::{
     AccessChange, AccountAccessUpdate, DeviceAccess, DeviceAccessUpdate, DeviceDeletion,
 };
+pub use deletion::AccountDeletion;
+pub use roles::RoleChange;
 
 use crate::{
     Database,
@@ -21,11 +25,11 @@ pub(crate) const ACCESS_AUDIT: &str = "INSERT INTO operation_audit( \
 pub(crate) const ACCOUNT_LAYOUT: &str = "SELECT COUNT(*),
     COUNT(CASE WHEN username='admin' AND role='admin' THEN 1 END),
     COUNT(CASE WHEN (username='admin' AND role<>'admin')
-        OR (username<>'admin' AND role<>'user') THEN 1 END)
+        OR (username<>'admin' AND role NOT IN ('','admin','user')) THEN 1 END)
     FROM accounts";
 
 pub(crate) fn accounts_need_admin(total: i64, admins: i64, invalid: i64) -> Result<bool> {
-    ensure!(invalid == 0, "账号数据不符合内置管理员和用户的角色约束");
+    ensure!(invalid == 0, "账号数据包含未支持的角色值");
     ensure!(
         total == 0 || admins == 1,
         "账号表非空且缺少内置管理员 admin"
@@ -64,13 +68,13 @@ impl Database {
         self.repository.accounts().await
     }
 
-    /// 新增普通用户并要求首次登录改密，账号名称已使用时返回 `false`
+    /// 新增未关联角色的账号并要求首次登录改密，账号名称已使用时返回 `false`
     pub async fn create_account(&self, username: &str, password: &str) -> Result<bool> {
         ensure!(username != "admin", "admin 为内置保留账号");
         let result = self
             .insert_account(
                 "INSERT INTO accounts(username,role,password,must_change)
-                 SELECT ?,'user',?,1
+                 SELECT ?,'',?,1
                  WHERE EXISTS(SELECT 1 FROM accounts WHERE username='admin' AND role='admin')",
                 username,
                 password,

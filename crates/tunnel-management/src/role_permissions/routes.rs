@@ -60,6 +60,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         | "role-permissions"
         | "role-permissions/{role}" => Baseline,
         "roles/{role}/accounts" => Any(&["page.roles"]),
+        "roles/{role}/accounts/{username}" => Any(&["roles.manage"]),
         // 备份接口的请求提取器统一校验系统管理员。
         "system/backup"
         | "system/backup/settings"
