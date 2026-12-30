@@ -2,6 +2,7 @@
 
 use super::Route;
 use crate::{
+    admission,
     direct::{Backend, direct_bridge},
     relay::{FlowQuota, lifetime},
 };
@@ -11,7 +12,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, oneshot, watch},
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata};
 use tunnel_storage::SecurityProtocol;
@@ -37,12 +38,13 @@ pub(super) async fn run(
             accepted = wire::accept_tcp(&listener) => match accepted {
                 Ok((tcp, peer)) => {
                     let current = route.borrow().clone();
+                    let deadline = Instant::now() + Duration::from_secs(current.mapping.first_data_timeout_secs.into());
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
                     let trusted = trusted_proxies.clone();
                     let stopped = stopped.clone();
                     tasks.spawn(async move {
                         let _permit = permit;
-                        if let Err(error) = forward(tcp, current, peer, &trusted, stopped).await {
+                        if let Err(error) = forward(tcp, current, peer, &trusted, stopped, deadline).await {
                             tracing::debug!(%error, "原生 TCP 转发已结束");
                         }
                     });
@@ -79,6 +81,7 @@ async fn forward(
     peer: SocketAddr,
     trusted: &crate::TrustedProxyPeers,
     mut stopped: watch::Receiver<()>,
+    deadline: Instant,
 ) -> Result<()> {
     let mut revoked = route.revoked.clone();
     let mut admission = route.admission.clone();
@@ -87,11 +90,11 @@ async fn forward(
         _ = stopped.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         _ = revoked.changed() => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
         result = async {
-            let (bound, member, quota, source, security_rule, connection_lease) = tokio::select! {
+            let (bound, member, quota, source, security_rule, connection_lease, prefix) = tokio::select! {
                 biased;
                 _ = admission.changed() => return Ok(()),
                 result = async {
-                    let (source, destination) = trusted.connection_addresses(&mut tcp, peer).await?;
+                    let (source, destination) = timeout_at(deadline, trusted.connection_addresses(&mut tcp, peer)).await??;
                     let decision = route.decision(source, SecurityProtocol::Tcp);
                     let (allowed, rule) = route.log_decision(source, SecurityProtocol::Tcp, decision.as_ref());
                     if !allowed {
@@ -113,11 +116,12 @@ async fn forward(
                         );
                         return Ok(None);
                     }
-                    route.admit_user(source.ip()).await?;
                     let connection_lease = route
                         .connection_quota
                         .try_acquire(source.ip())
                         .ok_or_else(|| anyhow::anyhow!("映射连接或来源配额已满"))?;
+                    let prefix = timeout_at(deadline, admission::read_tcp(&mut tcp, &route.mapping)).await??;
+                    route.admit_user(source.ip()).await?;
                     let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
                     if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
                         bail!(reason);
@@ -126,7 +130,7 @@ async fn forward(
                     let addresses = Some((source, destination));
                     let (bound, member) = route.backends.dial::<TcpStream>(&route, addresses, None).await
                         .inspect_err(|_| route.traffic.record_failed_attempt())?;
-                    Ok(Some((bound, member, quota, source, rule, connection_lease)))
+                    Ok(Some((bound, member, quota, source, rule, connection_lease, prefix)))
                 } => match result? { Some(accepted) => accepted, None => return Ok(()) },
             };
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
@@ -159,9 +163,11 @@ async fn forward(
                 _ = ActiveLink::wait_closed(link.as_ref()) => wire::reset_tcp_on_drop(&tcp).map_err(Into::into),
                 result = async {
                     match bound {
-                        Backend::Direct(socket) => direct_bridge(
-                            &mut tcp, socket, metrics, bandwidth, Some((quota, route.mapping.target_idle_ms)),
-                        ).await,
+                        Backend::Direct(socket) => {
+                            let local = admission::replay(&mut tcp, prefix);
+                            direct_bridge(local, socket, metrics, bandwidth,
+                                Some((quota, route.mapping.target_idle_ms))).await
+                        }
                         Backend::Relay(bound) => {
                             let bound = *bound;
                             tokio::select! {
@@ -169,7 +175,7 @@ async fn forward(
                             _ = bound.device_use.cancelled() => Ok(()),
                             result = timeout(
                                 lifetime(bound.expires),
-                                wire::tcp_bridge_limited(bound.socket, &mut tcp, bandwidth,
+                                wire::tcp_bridge_limited(bound.socket, &mut tcp, prefix, bandwidth,
                                     |len| metrics.record(len, false, true),
                                     |len| metrics.record(len, false, false),
                                     |len, upload| quota.take(len, upload),

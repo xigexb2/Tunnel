@@ -76,6 +76,7 @@ pub async fn stream_bridge_limited(
 pub async fn tcp_bridge_limited<F>(
     socket: Socket,
     tcp: &mut TcpStream,
+    prefix: Vec<u8>,
     bandwidth: bandwidth::ConnectionBandwidth<'_>,
     uploaded: impl Fn(usize) + Send + Sync,
     downloaded: impl Fn(usize) + Send + Sync,
@@ -85,6 +86,8 @@ where
     F: Future<Output = Result<()>> + Send,
 {
     let (rd, wr) = tcp.split();
+    // 预读内容和后续字节共用限速、配额、计量与半关闭处理。
+    let rd = io::Cursor::new(prefix).chain(rd);
     stream_bridge(
         socket,
         rd,

@@ -17,11 +17,11 @@ impl Database {
         desired: &Mapping,
         action: &str,
     ) -> Result<Option<MappingChange>> {
+        // 直接激活、重试与版本回滚也必须先验证入口策略，避免写入无效期望配置。
+        crate::validate_mapping(desired)?;
         if desired.provider != crate::SERVER_PROVIDER {
             self.ensure_native_provider_in(tx, &desired.provider)
                 .await?;
-        } else {
-            crate::validate_mapping(desired)?;
         }
         if desired.port.is_none() {
             self.lock_visitor_mapping(tx, owner, &desired.path).await?;

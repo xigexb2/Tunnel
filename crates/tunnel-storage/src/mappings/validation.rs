@@ -1,9 +1,9 @@
-use crate::{Mapping, mappings::provider};
+use crate::{DEFAULT_FIRST_DATA_TIMEOUT_SECS, Mapping, mappings::provider};
 use anyhow::{Result, ensure};
 use tunnel_protocol as protocol;
 
 impl Mapping {
-    /// 单条提交与清单应用共用名称、备注的 UTF-8 字节边界和控制字符约束。
+    /// 单条提交与清单应用共用名称、备注和入口策略的校验提示。
     pub fn validate_details(&self) -> Result<(), &'static str> {
         if self.label.trim().is_empty() {
             return Err("请填写名称");
@@ -13,6 +13,43 @@ impl Mapping {
         }
         if self.note.len() > 360 || self.note.chars().any(char::is_control) {
             return Err("备注最多 360 字节，且不能包含控制字符");
+        }
+        self.validate_business_protocols()
+    }
+
+    /// 首包白名单和目标先发仅适用于同协议原生入口。
+    pub fn validate_business_protocols(&self) -> Result<(), &'static str> {
+        if !(1..=120).contains(&self.first_data_timeout_secs) {
+            return Err("首包超时必须为 1 至 120 秒的整数");
+        }
+        if self.first_data_timeout_secs != DEFAULT_FIRST_DATA_TIMEOUT_SECS
+            && (self.port.is_none() || self.kind != "tcp")
+        {
+            return Err("仅原生 TCP 入口可设置首包超时");
+        }
+        if self.business_protocols.is_empty() && !self.server_speaks_first {
+            return Ok(());
+        }
+        if self.port.is_none() || self.udp_policy.is_some() {
+            return Err("业务协议和目标先发仅适用于未设置 UDP 响应预算的原生入口");
+        }
+        use protocol::target::TargetProtocol;
+        let allowed = match (self.kind.as_str(), self.target_protocol) {
+            ("tcp", None | Some(TargetProtocol::Tcp)) => &["http", "mqtt"][..],
+            ("udp", None | Some(TargetProtocol::Udp)) => &["quic", "http3"][..],
+            _ => return Err("业务协议和目标先发要求入口与目标均为 TCP 或均为 UDP"),
+        };
+        if self.server_speaks_first && (self.kind != "tcp" || !self.business_protocols.is_empty()) {
+            return Err("目标先发仅适用于未选择业务协议的原生 TCP 入口");
+        }
+        for (index, protocol) in self.business_protocols.iter().enumerate() {
+            if !allowed.contains(&protocol.as_str()) {
+                return Err("业务协议无效或与入口协议不匹配");
+            }
+            // 白名单的元素来自上方固定集合，首次重复即返回，无须额外分配。
+            if self.business_protocols[..index].contains(protocol) {
+                return Err("业务协议不能重复");
+            }
         }
         Ok(())
     }

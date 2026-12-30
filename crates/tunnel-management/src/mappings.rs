@@ -224,10 +224,18 @@ fn validate_transition(previous: &Mapping, desired: &Mapping) -> Result<(), ApiE
     Ok(())
 }
 
+/// 清单预览与运行时撤销共用入口准入变更判定。
+fn admission_changed(previous: &Mapping, row: &Mapping) -> bool {
+    row.business_protocols != previous.business_protocols
+        || row.first_data_timeout_secs != previous.first_data_timeout_secs
+        || row.server_speaks_first != previous.server_speaks_first
+}
+
 fn revokes_sessions(previous: &Mapping, row: &Mapping, grouped: bool) -> bool {
     !row.enabled
         || row.provider != previous.provider
         || row.kind != previous.kind
+        || admission_changed(previous, row)
         || row.proxy_protocol != previous.proxy_protocol
         || row.target_settings() != previous.target_settings()
         || (grouped && row.target != previous.target)

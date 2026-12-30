@@ -2,6 +2,7 @@
 
 use super::Route;
 use crate::{
+    admission,
     direct::Backend,
     relay::{Activity, FlowQuota},
 };
@@ -139,7 +140,12 @@ pub(super) async fn run(
                     continue;
                 }
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
-                let (queue, receiver) = mpsc::channel(PEER_QUEUE);
+                let capacity = if current.mapping.business_protocols.is_empty() {
+                    PEER_QUEUE
+                } else {
+                    admission::MAX_DATAGRAMS
+                };
+                let (queue, receiver) = mpsc::channel(capacity);
                 if queue.try_send(Frame::Datagram(&buffer[..len]).encode()).is_err() {
                     continue;
                 }
@@ -177,6 +183,7 @@ async fn forward(
         biased;
         _ = revoked.changed() => Ok(()),
         result = async {
+            let pending = admission::read_udp(&mut queue, &route.mapping.business_protocols).await?;
             route.admit_user(flow.peer.ip()).await?;
             let quota = route.state.route_quota(&route.owner, &route.mapping.path).await;
             if let Some(reason) = quota.as_ref().and_then(|quota| quota.new_rejection()) {
@@ -185,7 +192,7 @@ async fn forward(
             let quota = FlowQuota::new(quota.as_deref(), &route.state.db);
             match route.mapping.udp_policy {
                 Some(policy) => forward_queries(listener, flow, &route, policy, &mut queue, quota).await,
-                None => forward_session(listener, flow, &route, &mut queue, quota).await,
+                None => forward_session(listener, flow, &route, &mut queue, quota, pending).await,
             }
         } => result,
     }
@@ -197,6 +204,7 @@ async fn forward_session(
     route: &Route,
     queue: &mut mpsc::Receiver<Vec<u8>>,
     quota: FlowQuota<'_>,
+    pending: Vec<Vec<u8>>,
 ) -> Result<()> {
     let security_rule = route.udp_rule(flow.peer);
     let (bound, member) = open_work(route, flow, None).await?;
@@ -240,7 +248,16 @@ async fn forward_session(
     };
     let budget = AtomicUsize::new(0);
     let upload = async {
-        while let Some(raw) = queue.recv().await {
+        let mut pending = pending.into_iter();
+        loop {
+            // 按接收顺序回放完整数据报，保持原有流量配额和响应预算。
+            let raw = match pending.next() {
+                Some(raw) => raw,
+                None => match queue.recv().await {
+                    Some(raw) => raw,
+                    None => break,
+                },
+            };
             let len = raw.len() - 1;
             if !bandwidth.ingress.try_acquire(len as u64) {
                 continue;

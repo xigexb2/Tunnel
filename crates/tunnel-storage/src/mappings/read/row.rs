@@ -39,9 +39,12 @@ macro_rules! mapping_fields {
             provider: $text($row, "provider")?,
             port: $port,
             udp_policy: $udp,
-            target_protocol: $settings.target_protocol,
-            target_idle_ms: $settings.target_idle_ms,
-            target_adapter: $settings.target_adapter,
+            business_protocols: $settings.business_protocols,
+            first_data_timeout_secs: $settings.first_data_timeout_secs,
+            server_speaks_first: $settings.server_speaks_first,
+            target_protocol: $settings.target.target_protocol,
+            target_idle_ms: $settings.target.target_idle_ms,
+            target_adapter: $settings.target.target_adapter,
             proxy_protocol: $proxy,
             relay_protocol: relay_protocol::decode(&$text($row, "relay_protocol")?)?,
             relay_compression: relay_compression::decode($row.try_get("relay_compression")?)?,
@@ -56,8 +59,9 @@ macro_rules! account_mapping_row {
     ($driver_row:ty, $text:expr) => {
         impl FromRow<'_, $driver_row> for Mapping {
             fn from_row(row: &$driver_row) -> sqlx::Result<Self> {
-                let settings = target::decode(&$text(row, "target_settings")?)?;
-                Ok(mapping_fields!(row, $text, settings, None, None, None))
+                let settings = target::decode_route(&$text(row, "target_settings")?)?;
+                let mapping = mapping_fields!(row, $text, settings, None, None, None);
+                checked_mapping(mapping)
             }
         }
     };
@@ -121,11 +125,10 @@ macro_rules! native_mapping_rows {
                         ));
                     }
                 };
-                let settings = target::decode(&$text(row, "target_settings")?)?;
-                Ok(Self(
-                    mapping_fields!(row, $text, settings, Some(port), udp_policy, proxy_protocol),
-                    $text(row, "owner")?,
-                ))
+                let settings = target::decode_route(&$text(row, "target_settings")?)?;
+                let mapping =
+                    mapping_fields!(row, $text, settings, Some(port), udp_policy, proxy_protocol);
+                Ok(Self(checked_mapping(mapping)?, $text(row, "owner")?))
             }
         }
 
@@ -145,6 +148,14 @@ macro_rules! native_mapping_rows {
             }
         }
     };
+}
+
+/// 读取时再次校验入口与目标的组合，避免损坏的配置静默放行。
+fn checked_mapping(mapping: Mapping) -> sqlx::Result<Mapping> {
+    mapping
+        .validate_business_protocols()
+        .map_err(|reason| sqlx::Error::Protocol(reason.into()))?;
+    Ok(mapping)
 }
 
 native_mapping_rows!(SqliteRow, SqliteRow::try_get::<String, _>);

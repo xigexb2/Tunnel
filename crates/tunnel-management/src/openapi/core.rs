@@ -179,6 +179,13 @@ fn mapping_schemas(schemas: &mut Value) {
             "provider":reference("MappingProvider"),"target":{"type":"string"},"enabled":{"type":"boolean"},"note":{"type":"string","maxLength":360},
             "apply_global_security_group":{"type":"boolean","description":"是否应用全局安全组，默认开启"},
             "apply_client_security_group":{"type":"boolean","description":"是否应用所属客户端安全组，默认开启"},"port":port(),
+            "business_protocols":{"type":"array","uniqueItems":true,"maxItems":2,"default":[],
+                "items":{"type":"string","enum":["http","mqtt","quic","http3"]},
+                "description":"原生同协议入口首包白名单。TCP 可选明文 HTTP、MQTT，UDP 会话可选 QUIC、HTTP/3。留空不筛选。"},
+            "first_data_timeout_secs":{"type":"integer","minimum":1,"maximum":120,"default":10,
+                "description":"原生 TCP 从接入到收到首字节或完成协议识别的总时限，单位为秒。"},
+            "server_speaks_first":{"type":"boolean","default":false,
+                "description":"同协议原生 TCP 允许目标先发问候语，跳过等待首包，与业务协议白名单互斥。"},
             "udp_policy":object(&["responses","timeout_ms"], json!({
                 "responses":{"type":"integer","minimum":0,"maximum":1024},
                 "timeout_ms":{"type":"integer","minimum":0,"maximum":60000}

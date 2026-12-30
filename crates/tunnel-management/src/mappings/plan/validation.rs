@@ -3,7 +3,9 @@
 use super::{Entry, compile::BindingSnapshot};
 use crate::{
     ApiError, failure,
-    mappings::{relay, revokes_sessions, validate_port_choice, validate_transition},
+    mappings::{
+        admission_changed, relay, revokes_sessions, validate_port_choice, validate_transition,
+    },
 };
 use axum::http::StatusCode;
 use tunnel_gateway::NativeIngress;
@@ -125,6 +127,7 @@ pub(super) async fn entry(
             !row.enabled
                 || row.port != desired.port
                 || row.kind != desired.kind
+                || admission_changed(row, &desired)
                 || row.provider != desired.provider
                 || row.apply_global_security_group != desired.apply_global_security_group
                 || row.apply_client_security_group != desired.apply_client_security_group
