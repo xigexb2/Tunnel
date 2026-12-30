@@ -45,8 +45,11 @@ function nativeAdmission(mapping: MappingDraftInput, options: MappingOptions, di
     throw new FormInputError(restriction + '，请调整配置或取消勾选', 'mapping-business-protocols')
   }
   const supported = businessOptions[ingress]
-  if (protocols.some(name => !supported.some(option => option.value === name))) {
+  if (protocols.some(name => !supported.has(name))) {
     throw new FormInputError('业务协议与入口不匹配，请重新选择', 'mapping-business-protocols')
+  }
+  if (new Set(protocols).size !== protocols.length) {
+    throw new FormInputError('业务协议不能重复，请重新选择', 'mapping-business-protocols')
   }
   const settings: Pick<MappingDraftInput, 'business_protocols' | 'first_data_timeout_secs' | 'server_speaks_first'> = {
     business_protocols: [...protocols],
@@ -57,13 +60,13 @@ function nativeAdmission(mapping: MappingDraftInput, options: MappingOptions, di
         throw new FormInputError('允许目标先发数据需要 TCP 目标且不筛选业务协议', 'mapping-server-first')
       }
       settings.server_speaks_first = true
-    } else {
-      const seconds = mapping.first_data_timeout_secs
-      if (seconds == null || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) {
-        throw new FormInputError('首包超时须为 1 至 120 秒的整数', 'mapping-first-data-timeout')
-      }
-      settings.first_data_timeout_secs = seconds
     }
+    // 目标可以先发问候语，但访问方仍需在配置时限内发送首字节。
+    const seconds = mapping.first_data_timeout_secs
+    if (seconds == null || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) {
+      throw new FormInputError('首包超时须为 1 至 120 秒的整数', 'mapping-first-data-timeout')
+    }
+    settings.first_data_timeout_secs = seconds
   }
   return settings
 }
@@ -140,7 +143,7 @@ export function mappingDraftValue(mapping: MappingDraftInput, target: TargetAddr
       port: native ? mapping.port ?? undefined : undefined,
       business_protocols: native ? mapping.business_protocols : undefined,
       server_speaks_first: native && ingress === 'tcp' ? mapping.server_speaks_first : undefined,
-      first_data_timeout_secs: native && ingress === 'tcp' && !mapping.server_speaks_first ? mapping.first_data_timeout_secs : undefined,
+      first_data_timeout_secs: native && ingress === 'tcp' ? mapping.first_data_timeout_secs : undefined,
       proxy_protocol: native && mapping.kind === protocol ? mapping.proxy_protocol ?? undefined : undefined,
       relay_protocol: mapping.relay_protocol ?? undefined, relay_compression: mapping.relay_compression ?? undefined,
       target_protocol: protocol, udp_policy: options.udpPolicy,

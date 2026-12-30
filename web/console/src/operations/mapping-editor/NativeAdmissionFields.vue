@@ -10,7 +10,7 @@ import { computed } from 'vue'
 import type { Mapping } from '../../api'
 import NativeProxyProtocolField from '../../ingress/NativeProxyProtocolField.vue'
 import type { TargetProtocol } from './mapping-target'
-import { businessOptions, protocolRestriction, type BusinessProtocols, type Ingress } from './native-admission'
+import { businessGroups, protocolRestriction, type BusinessProtocols, type Ingress } from './native-admission'
 
 const props = defineProps<{ ingress: Ingress; target: TargetProtocol; original?: Mapping; busy: boolean }>()
 const protocols = defineModel<BusinessProtocols>('protocols')
@@ -25,16 +25,52 @@ const tcp = computed(() => props.ingress === 'tcp')
 const targetFirst = computed(() => tcp.value && serverFirst.value)
 const filtering = computed(() => Boolean(protocols.value?.length))
 const restriction = computed(() => protocolRestriction(props.ingress !== props.target, !tcp.value && mode.value === 'request'))
+/** 控制下拉框已选标签的占用高度，更多选项可在下方展开核对 */
+const visibleTagCount = 3
+const selected = computed(() => new Set(protocols.value))
+const selectedGroups = computed(() => businessGroups[props.ingress].map(group => ({
+  label: group.label,
+  options: group.options.filter(option => selected.value.has(option.value)),
+})).filter(group => group.options.length))
+
+/** 从已选清单移除单项，保留其他协议的选择顺序 */
+function removeProtocol(value: BusinessProtocols[number]) {
+  if (!props.busy) protocols.value = protocols.value?.filter(name => name !== value)
+}
+
 /** 切换到不支持筛选的方式时，只允许取消已选项，避免无提示地放开限制 */
-const choices = computed(() => businessOptions[props.ingress].map(option => ({
-  ...option,
-  disabled: props.busy || Boolean(restriction.value && !protocols.value?.includes(option.value)),
+const choices = computed(() => businessGroups[props.ingress].map(group => ({
+  ...group,
+  options: group.options.map(option => ({
+    ...option,
+    disabled: Boolean(restriction.value && !selected.value.has(option.value)),
+  })),
 })))
 
-/** 限制勾选值为入口支持的协议，并统一保存顺序 */
-function selectProtocols(values: unknown[]) {
-  protocols.value = choices.value.filter(option => values.includes(option.value)).map(option => option.value)
-}
+/** 根据协议覆盖关系提示放行范围，避免把通用 TLS 当成特定应用 */
+const protocolHint = computed(() => {
+  if (restriction.value) return restriction.value + (filtering.value ? '，请调整配置或清空已选协议。' : '。')
+  const active = selected.value
+  if (!tcp.value) {
+    const specific = ['http3', 'doq', 'smb_quic', 'mqtt_quic', 'libp2p_quic', 'moq', 'rtp_quic'] as const
+    if (active.has('quic')) return 'QUIC 放行所有可识别的 QUIC 连接。只允许特定应用时请取消 QUIC，单独选择 HTTP/3 等应用协议。'
+    if (specific.some(name => active.has(name))) return 'HTTP/3 等 QUIC 应用需要访问方在握手中声明对应的 ALPN。'
+    return ''
+  }
+  const hints = []
+  if (active.has('tls')) hints.push('TLS 放行通用 TLS 握手，不限制具体应用。')
+  if (active.has('https') || active.has('mqtts') || active.has('dot')) {
+    hints.push('HTTPS、MQTTS 和 DoT 需要访问方在 TLS 握手中声明对应的 ALPN。')
+  }
+  if (active.has('http') || active.has('http2') || active.has('websocket')) {
+    hints.push('HTTP 包括明文 HTTP/1 和 HTTP/2。HTTP/2 与 WebSocket 选项也只识别明文。')
+  }
+  if (active.has('doh')) hints.push('DoH 仅识别上游已卸载 TLS 后的明文 HTTP/1 请求。')
+  if (active.has('grpc_web') || active.has('webdav') || active.has('ipp') || active.has('http_connect')
+    || active.has('soap') || active.has('upnp')) hints.push('gRPC-Web、WebDAV 等应用仅识别明文 HTTP/1 请求。')
+  if (active.has('mqtt')) hints.push('MQTT 只识别明文，加密连接请选择 MQTTS。')
+  return hints.join('')
+})
 </script>
 
 <template>
@@ -55,25 +91,35 @@ function selectProtocols(values: unknown[]) {
     </div>
   </template>
   <a-form-item v-if="tcp && (target === 'tcp' || serverFirst)" label="允许目标先发数据" html-for="mapping-server-first"
-    :extra="filtering ? '取消所有业务协议后可开启。' : '仅用于 MySQL、SMTP 等需要目标先发问候语的服务。'">
+    :extra="filtering ? '清空已选业务协议后可开启。' : 'MySQL、SMTP 等服务会先向访问方发送问候语，需开启此项。'">
     <a-switch id="mapping-server-first" aria-label="允许目标先发数据" v-model:checked="serverFirst"
       :disabled="busy || filtering" />
     <a-alert v-if="serverFirst" class="admission-warning" type="warning" show-icon
-      :message="target !== 'tcp' ? '请关闭此选项或选择 TCP 目标。' : '将跳过首包等待和协议筛选。即使访问方不发数据，探测连接也会到达目标。'" />
+      :message="target !== 'tcp' ? '请关闭此选项或选择 TCP 目标。' : '网关会立即连接目标，探测连接也可能收到问候语。访问方仍须在首包超时前发送数据。'" />
   </a-form-item>
-  <a-form-item v-if="!targetFirst" label="业务协议（可多选）">
-    <a-checkbox-group id="mapping-business-protocols" role="group" aria-label="业务协议" tabindex="-1"
-      :value="protocols" :options="choices" @update:value="selectProtocols" />
+  <a-form-item v-if="!targetFirst" label="业务协议（多选）" html-for="mapping-business-protocols">
+    <a-select id="mapping-business-protocols" :key="ingress" aria-label="业务协议" mode="multiple" show-search
+      option-filter-prop="search" v-model:value="protocols" :options="choices" :max-tag-count="visibleTagCount" allow-clear
+      :disabled="busy || Boolean(restriction && !filtering)" placeholder="不筛选，可搜索协议名称或分类" />
     <template #extra>
-      <span v-if="restriction">{{ restriction }}。{{ filtering ? '请调整配置或取消勾选。' : '' }}</span>
-      <template v-else>
-        不选则不筛选，勾选后仅放行匹配任一选项的流量。
-        {{ tcp ? '仅识别明文协议，不适用于 HTTPS 或 MQTT over TLS。' : 'QUIC 包含 HTTP/3。如只允许 HTTP/3，请单独勾选 HTTP/3。' }}
-      </template>
+      <details v-if="selected.size > visibleTagCount" :key="ingress" class="selected-protocols">
+        <summary>查看已选协议（{{ selected.size }} 项）</summary>
+        <div class="protocol-groups">
+          <div v-for="group in selectedGroups" :key="group.label" class="protocol-group">
+            <div>{{ group.label }}</div>
+            <a-button v-for="item in group.options" :key="item.value" size="small" :disabled="busy"
+              :aria-label="'移除 ' + item.label" @click="removeProtocol(item.value)">
+              {{ item.label }} <span aria-hidden="true">×</span>
+            </a-button>
+          </div>
+        </div>
+      </details>
+      <div v-if="!restriction">留空跳过协议识别。选择后，首包匹配任一所选协议才会转发。</div>
+      <div v-if="protocolHint" aria-live="polite">{{ protocolHint }}</div>
     </template>
   </a-form-item>
-  <a-form-item v-if="tcp && !serverFirst" label="首包超时（秒）" html-for="mapping-first-data-timeout" required
-    :extra="filtering ? '1–120 秒。从建立连接起计时，超时仍无法识别协议则断开。' : '1–120 秒。从建立连接起计时，超时未收到数据则断开。'">
+  <a-form-item v-if="tcp" label="首包超时（秒）" html-for="mapping-first-data-timeout" required
+    :extra="filtering ? '1–120 秒。从建立连接起计时，超时仍无法识别协议则断开。' : '1–120 秒。从建立连接起计时，超时未收到访问方的首字节则断开。'">
     <a-input-number id="mapping-first-data-timeout" aria-label="首包超时（秒）" v-model:value="timeoutSecs"
       :min="1" :max="120" :precision="0" :disabled="busy" />
   </a-form-item>
@@ -82,4 +128,9 @@ function selectProtocols(values: unknown[]) {
 
 <style scoped>
 .admission-warning { margin-block-start: 8px; }
+.selected-protocols { margin-block: 4px; }
+.selected-protocols summary { cursor: pointer; min-height: 24px; color: var(--console-muted); }
+.protocol-groups { max-height: 14rem; overflow: auto; }
+.protocol-group { margin-block: 6px; }
+.protocol-group .ant-btn { margin-block: 4px; margin-inline-end: 6px; }
 </style>

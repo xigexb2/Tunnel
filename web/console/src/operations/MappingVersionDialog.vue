@@ -6,7 +6,7 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingChanges } from './mapping-fields'
-import { businessProtocolText, firstDataText } from './mapping-editor/native-admission'
+import { businessProtocolSearch, businessProtocolText, firstDataText } from './mapping-editor/native-admission'
 import { mappingVersions, rollbackMapping, type MappingRevision, type MappingVersions } from './mapping-lifecycle-api'
 
 const props = defineProps<{ mapping: Mapping; canConfigure: boolean }>()
@@ -27,7 +27,8 @@ const action = ref<string>()
 const actions = Object.entries(labels).map(([value, label]) => ({ value, label }))
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => (versions.value?.items ?? []).filter(row =>
   (!action.value || row.action === action.value) && matchesKeyword(keyword.value, String(row.revision),
-    versionAction(row.action), row.operation_id, row.mapping.label, row.mapping.path, row.mapping.target, row.mapping.kind)),
+    versionAction(row.action), row.operation_id, row.mapping.label, row.mapping.path, row.mapping.target, row.mapping.kind,
+    keyword.value && businessProtocolSearch(row.mapping))),
   () => [keyword.value, action.value])
 const canRollback = computed(() => props.canConfigure && props.mapping.enabled && !loading.value && !submitting.value
   && props.mapping.config_state !== 'pending' && props.mapping.config_state !== 'committed')
@@ -86,7 +87,7 @@ function dateLabel(seconds: number) {
     </template>
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <div class="tools">
-      <a-input-search v-model:value="keyword" aria-label="搜索历史版本" placeholder="搜索版本、映射或目标" allow-clear />
+      <a-input-search v-model:value="keyword" aria-label="搜索历史版本" placeholder="搜索版本、映射、协议或目标" allow-clear />
       <a-select v-model:value="action" aria-label="筛选版本来源" placeholder="全部来源" :options="actions" allow-clear />
       <a-button :loading="loading" :disabled="submitting" @click="load">刷新</a-button>
     </div>
