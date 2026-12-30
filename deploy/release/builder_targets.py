@@ -168,7 +168,7 @@ class Builder:
         return f"{self.reference()}@{expected}"
 
     def local_reference(self, libxml2_version: str = DEFAULT_LIBXML2_VERSION, suffix: str = "") -> str:
-        """本地验证使用独立仓库名，避免影响私服版本的缓存标签"""
+        """本地验证使用独立仓库名，避免影响正式版本的缓存标签"""
         return f"local/xigexb-tunnel-build-{self.name}:{self.tag(libxml2_version)}{suffix}"
 
     def check_cross_config(self, config: dict, libxml2_version: str = DEFAULT_LIBXML2_VERSION) -> None:
