@@ -207,7 +207,7 @@ async fn update(
             ))?;
         state
             .history
-            .operation(&owner, &id.to_string(), "update", "route_ingress");
+            .operation(owner, &id.to_string(), "update", "route_ingress");
         if let Some(reservation) = reservation {
             reservation.activate();
         }
