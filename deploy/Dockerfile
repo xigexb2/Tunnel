@@ -19,7 +19,9 @@ COPY web/console/ ./
 RUN pnpm build
 
 # 用完整镜像引用隔离工具链版本。对同一目标的编译和复制加锁，避免并行构建串用产物。
-FROM --platform=$BUILDPLATFORM ${SERVER_BUILDER_IMAGE} AS server-build
+# 服务端编译器和 libxml2 必须与目标架构一致。使用目标平台的预制镜像，
+# 确保 ARM64 同时具备 aarch64-unknown-linux-musl 标准库和 ARM64 动态库。
+FROM --platform=$TARGETPLATFORM ${SERVER_BUILDER_IMAGE} AS server-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG SERVER_BUILDER_IMAGE
@@ -34,7 +36,9 @@ COPY --from=web /build/dist-embed/console.json ./web/console/dist-embed/console.
 RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=tunnel-server-cargo-git-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=tunnel-server-target-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/build/target,sharing=locked \
+    test -s /opt/libxml2-shared/lib/libxml2.so && \
     if [ "$TARGETARCH" = "arm64" ]; then \
+        rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' && \
         cargo build --profile container --locked --package server --target aarch64-unknown-linux-musl && \
         install -Dm0755 target/aarch64-unknown-linux-musl/container/server /out/server; \
     else \
@@ -42,7 +46,8 @@ RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVE
         install -Dm0755 target/container/server /out/server; \
     fi
 
-FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-build
+# 客户端同样使用目标平台的预制工具链，避免 ARM64 目标缺少 Rust 标准库。
+FROM --platform=$TARGETPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG CLIENT_BUILDER_IMAGE
@@ -57,6 +62,7 @@ RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM}-${CLIEN
     --mount=type=cache,id=tunnel-client-cargo-git-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=tunnel-client-target-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/build/target,sharing=locked \
     if [ "$TARGETARCH" = "arm64" ]; then \
+        rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' && \
         cargo build --profile container --locked --package client --target aarch64-unknown-linux-musl && \
         install -Dm0755 target/aarch64-unknown-linux-musl/container/client /out/client; \
     else \

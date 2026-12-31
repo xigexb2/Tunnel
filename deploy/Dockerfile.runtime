@@ -2,7 +2,8 @@ ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-buil
 ARG ALPINE_IMAGE=mirrors.sweetsbyte.com/docker/library/alpine:3.25.1
 ARG BUSYBOX_IMAGE=mirrors.sweetsbyte.com/docker/library/busybox:1.37.0
 
-FROM ${SERVER_BUILDER_IMAGE} AS server-builder
+# 运行镜像使用目标平台的服务端预制镜像，保证复制的动态库与二进制架构一致。
+FROM --platform=$TARGETPLATFORM ${SERVER_BUILDER_IMAGE} AS server-builder
 
 FROM --platform=$BUILDPLATFORM ${BUSYBOX_IMAGE} AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
