@@ -298,15 +298,11 @@ impl Database {
                             WHERE host=? AND owner=?)
              AND NOT EXISTS(SELECT 1 FROM public_domain_certificates
                             WHERE host=? AND owner=?)
-             AND NOT EXISTS(SELECT 1 FROM public_domain_certificate_history
-                            WHERE host=? AND owner=?)
              AND NOT EXISTS(SELECT 1 FROM public_routes WHERE host=? AND owner=?)
              AND NOT EXISTS(SELECT 1 FROM route_ingresses WHERE host=? AND owner=?)",
         );
         let deleted = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(&domain.host)
-                .bind(&domain.owner)
                 .bind(&domain.host)
                 .bind(&domain.owner)
                 .bind(&domain.host)

@@ -64,10 +64,6 @@ impl Database {
                 "SELECT 1 FROM public_domain_certificates WHERE host=? AND owner=?",
             ),
             (
-                "certificate_history",
-                "SELECT 1 FROM public_domain_certificate_history WHERE host=? AND owner=?",
-            ),
-            (
                 "acme_policy",
                 "SELECT 1 FROM public_domain_acme_policies WHERE host=? AND owner=?",
             ),
