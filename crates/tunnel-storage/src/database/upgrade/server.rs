@@ -47,7 +47,14 @@ pub(super) async fn run(
                 mysql_providers(session).await?;
                 mysql_policies(session).await?;
             }
-            super::install_new(session, backend).await?;
+            let install_security_index = !matches!(
+                step,
+                MigrationStep::LegacyToCurrent
+                    | MigrationStep::V004ToCurrent
+                    | MigrationStep::V005ToCurrent
+                    | MigrationStep::V006ToCurrent
+            );
+            super::install_new(session, backend, install_security_index).await?;
             super::proxy_protocol::run(session, backend).await?;
             // MySQL 的 DDL 会隐式提交，结构扩展必须在业务事务开启前完成。
             super::v007::migrate(session, backend).await?;
@@ -61,7 +68,14 @@ pub(super) async fn run(
         postgres(session).await?;
     }
     if matches!(backend, Backend::Postgres) {
-        super::install_new(session, backend).await?;
+        let install_security_index = !matches!(
+            step,
+            MigrationStep::LegacyToCurrent
+                | MigrationStep::V004ToCurrent
+                | MigrationStep::V005ToCurrent
+                | MigrationStep::V006ToCurrent
+        );
+        super::install_new(session, backend, install_security_index).await?;
     }
     if matches!(backend, Backend::Postgres) {
         super::proxy_protocol::run(session, backend).await?;

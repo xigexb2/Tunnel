@@ -34,10 +34,15 @@ pub(super) const V007_SOURCES: &[(&str, &str)] = &[("v0.0.7", V007_SIGNATURE)];
 pub(super) const V008_SOURCE_LABEL: &str = "v0.0.8";
 pub(super) const V008_SIGNATURE: &str = "3qkZ3bxIDJd1n0csG91xWt0eEe3VA9tNfuxOJVborzc";
 pub(super) const V008_SOURCES: &[(&str, &str)] = &[("v0.0.8", V008_SIGNATURE)];
-// v0.0.9 的发布结构缺少安全组顺序索引。v0.0.10 升级时补建该索引并切换格式签名。
+// 正式 v0.0.9 镜像实际登记的格式签名。v0.0.10 升级时补建安全组顺序索引并切换当前签名。
 pub(super) const V009_SOURCE_LABEL: &str = "v0.0.9";
-pub(super) const V009_SIGNATURE: &str = "njwNr7nFgusQE-h0avl1bDpzwbHkPVYaD_LhLydxs-w";
-pub(super) const V009_SOURCES: &[(&str, &str)] = &[("v0.0.9", V009_SIGNATURE)];
+pub(super) const V009_SIGNATURE: &str = "R0o7dbMIiFyP9gHe9Z2GP0M2NH-XSxYYNVQQuwsi-iY";
+// 早期 v0.0.9 预发布构建曾使用另一份等价结构签名，保留兼容入口并继续执行完整目录校验。
+pub(super) const V009_COMPAT_SIGNATURE: &str = "njwNr7nFgusQE-h0avl1bDpzwbHkPVYaD_LhLydxs-w";
+pub(super) const V009_SOURCES: &[(&str, &str)] = &[
+    ("v0.0.9", V009_SIGNATURE),
+    ("v0.0.9", V009_COMPAT_SIGNATURE),
+];
 
 // 每次改变持久化结构时新增一个计划和对应的执行分支，保留已发布计划以支持跨版本直升。
 pub(super) const MIGRATIONS: &[MigrationPlan] = &[

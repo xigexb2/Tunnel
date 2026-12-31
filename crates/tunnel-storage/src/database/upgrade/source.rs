@@ -20,9 +20,13 @@ pub(super) async fn validate(
 ) -> Result<()> {
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;
-    if matches!(step, MigrationStep::V008ToCurrent) {
-        // v0.0.8 与 v0.0.9 的表和索引定义一致，只核对完整目录并跳过旧版列定义校验。
-        format::validate_catalog(session, backend, &catalog, true).await?;
+    if matches!(
+        step,
+        MigrationStep::V008ToCurrent | MigrationStep::V009ToCurrent
+    ) {
+        // v0.0.8 与 v0.0.9 的表结构已经完成历史迁移，只核对表目录和已有索引。
+        // v0.0.9 缺少的安全组顺序索引由当前升级步骤创建，不能在升级前校验它。
+        validate_current_catalog(session, backend, &catalog, step).await?;
         return Ok(());
     }
     let mut expected = BTreeSet::from(["tunnel_schema"]);
@@ -51,7 +55,12 @@ pub(super) async fn validate(
     }
 
     let mut can_resume = if matches!(step, MigrationStep::LegacyToCurrent) {
-        validate_changed(&catalog, &changed, resume)?
+        validate_changed(
+            &catalog,
+            &changed,
+            resume,
+            matches!(step, MigrationStep::LegacyToCurrent),
+        )?
     } else {
         // v0.0.4 已完成旧路由和 ACME 结构迁移，不允许再次执行历史变更。
         ensure!(
@@ -81,9 +90,33 @@ pub(super) async fn validate(
             .and_then(|(_, index)| index.split_once('('))
             .context("内置索引缺少目标表")?
             .0;
-        if !target_new_tables(step).contains(&table)
-            && !target_new_indexes(step).contains(&statement)
-        {
+        if !target_new_tables(step).contains(&table) && !skip_source_index(step, statement) {
+            indexes::validate(session, backend, statement).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn validate_current_catalog(
+    session: &mut MaintenanceSession<'_>,
+    backend: Backend,
+    catalog: &Catalog,
+    step: MigrationStep,
+) -> Result<()> {
+    let expected = format::tables()
+        .map(|ddl| table_definition(ddl).map(|(name, _)| name))
+        .collect::<Result<BTreeSet<_>>>()?;
+    for name in catalog.tables() {
+        ensure!(
+            name == "tunnel_schema" || expected.contains(name),
+            "升级源库存在未知表 {name}"
+        );
+    }
+    for ddl in format::tables() {
+        catalog.validate(&runtime_state::table_ddl(backend, ddl), true)?;
+    }
+    for statement in format::index_statements() {
+        if !skip_source_index(step, statement) {
             indexes::validate(session, backend, statement).await?;
         }
     }
@@ -123,11 +156,26 @@ fn target_new_tables(step: MigrationStep) -> &'static [&'static str] {
     }
 }
 
-fn target_new_indexes(step: MigrationStep) -> &'static [&'static str] {
-    match step {
-        MigrationStep::V009ToCurrent => &[super::indexes::SECURITY],
-        _ => &[],
+fn target_new_indexes(_step: MigrationStep) -> &'static [&'static str] {
+    &[super::indexes::SECURITY]
+}
+
+fn skip_source_index(step: MigrationStep, statement: &str) -> bool {
+    if target_new_indexes(step)
+        .iter()
+        .any(|target| target.trim_end_matches(';') == statement)
+    {
+        return true;
     }
+    matches!(
+        step,
+        MigrationStep::LegacyToCurrent
+            | MigrationStep::V004ToCurrent
+            | MigrationStep::V005ToCurrent
+            | MigrationStep::V006ToCurrent
+            | MigrationStep::V007ToCurrent
+    ) && (statement.contains("configuration_events_pending")
+        || statement.contains("configuration_events_operation_phase"))
 }
 
 /// MySQL 依次放宽三张路由表，再追加 ACME 列、补齐数据和收紧约束。
@@ -136,9 +184,13 @@ fn validate_changed(
     catalog: &Catalog,
     changed: &BTreeMap<&str, &str>,
     mut resume: bool,
+    legacy_source: bool,
 ) -> Result<bool> {
     for name in ROUTES {
         let ddl = changed.get(name).context("缺少路由表定义")?;
+        if legacy_source {
+            continue;
+        }
         if resume && catalog.validate(ddl, true).is_ok() {
             continue;
         }
