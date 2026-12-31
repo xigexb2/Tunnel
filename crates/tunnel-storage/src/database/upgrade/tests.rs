@@ -113,5 +113,10 @@ fn v009_source_installs_security_order_index_before_signature_rotation() {
         assert!(supported(Backend::Postgres, signature, 1));
         assert!(supported(Backend::Mysql, signature, 1));
         assert_ne!(format::cold_signature(), signature);
+        let pending = mysql_pending_signature(signature);
+        assert_eq!(pending_source_signature(&pending), Some(signature));
+        let resumed =
+            migration_for_state(Backend::Mysql, &pending, 0).expect("v0.0.9 MySQL 断点必须可恢复");
+        assert!(matches!(resumed.step, super::MigrationStep::V009ToCurrent));
     }
 }
