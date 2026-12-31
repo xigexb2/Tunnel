@@ -19,8 +19,9 @@ COPY web/console/ ./
 RUN pnpm build
 
 # 用完整镜像引用隔离工具链版本。对同一目标的编译和复制加锁，避免并行构建串用产物。
-FROM ${SERVER_BUILDER_IMAGE} AS server-build
+FROM --platform=$BUILDPLATFORM ${SERVER_BUILDER_IMAGE} AS server-build
 ARG TARGETPLATFORM
+ARG TARGETARCH
 ARG SERVER_BUILDER_IMAGE
 WORKDIR /build
 COPY rust-toolchain.toml ./
@@ -33,11 +34,17 @@ COPY --from=web /build/dist-embed/console.json ./web/console/dist-embed/console.
 RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=tunnel-server-cargo-git-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=tunnel-server-target-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/build/target,sharing=locked \
-    cargo build --profile container --locked --package server && \
-    install -Dm0755 target/container/server /out/server
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        cargo build --profile container --locked --package server --target aarch64-unknown-linux-musl && \
+        install -Dm0755 target/aarch64-unknown-linux-musl/container/server /out/server; \
+    else \
+        cargo build --profile container --locked --package server && \
+        install -Dm0755 target/container/server /out/server; \
+    fi
 
-FROM ${CLIENT_BUILDER_IMAGE} AS client-build
+FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-build
 ARG TARGETPLATFORM
+ARG TARGETARCH
 ARG CLIENT_BUILDER_IMAGE
 WORKDIR /build
 COPY rust-toolchain.toml ./
@@ -49,8 +56,13 @@ COPY third_party/modsecurity-rs/ third_party/modsecurity-rs/
 RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=tunnel-client-cargo-git-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=tunnel-client-target-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/build/target,sharing=locked \
-    cargo build --profile container --locked --package client && \
-    install -Dm0755 target/container/client /out/client
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        cargo build --profile container --locked --package client --target aarch64-unknown-linux-musl && \
+        install -Dm0755 target/aarch64-unknown-linux-musl/container/client /out/client; \
+    else \
+        cargo build --profile container --locked --package client && \
+        install -Dm0755 target/container/client /out/client; \
+    fi
 
 FROM --platform=$BUILDPLATFORM ${BUSYBOX_IMAGE} AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
