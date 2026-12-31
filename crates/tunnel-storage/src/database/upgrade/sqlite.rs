@@ -73,7 +73,14 @@ async fn upgrade(
         rebuild_policies(session).await?;
     }
     super::proxy_protocol::run(session, Backend::Sqlite).await?;
-    super::install_new(session, Backend::Sqlite).await?;
+    let install_security_index = !matches!(
+        step,
+        MigrationStep::LegacyToCurrent
+            | MigrationStep::V004ToCurrent
+            | MigrationStep::V005ToCurrent
+            | MigrationStep::V006ToCurrent
+    );
+    super::install_new(session, Backend::Sqlite, install_security_index).await?;
     super::finish(session, Backend::Sqlite, source_signature, step).await?;
 
     // 数据、约束、索引和签名都在同一事务中验证。任何异常均退回原始结构。

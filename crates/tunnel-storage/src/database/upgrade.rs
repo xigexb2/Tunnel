@@ -244,7 +244,11 @@ async fn mark_mysql(session: &mut MaintenanceSession<'_>, source_signature: &str
 }
 
 /// 仅创建目标新增表。旧表缺失必须在升级前报错，不能补一个空表掩盖数据缺失。
-async fn install_new(session: &mut MaintenanceSession<'_>, backend: Backend) -> Result<()> {
+async fn install_new(
+    session: &mut MaintenanceSession<'_>,
+    backend: Backend,
+    install_security_index: bool,
+) -> Result<()> {
     for statement in format::tables() {
         let (table, _) = table_definition(statement)?;
         if TARGET_NEW_TABLES.contains(&table) {
@@ -254,7 +258,21 @@ async fn install_new(session: &mut MaintenanceSession<'_>, backend: Backend) -> 
                 .with_context(|| format!("升级创建表 {table} 失败"))?;
         }
     }
+    install_indexes(session, backend, install_security_index).await?;
+    Ok(())
+}
+
+async fn install_indexes(
+    session: &mut MaintenanceSession<'_>,
+    backend: Backend,
+    install_security_index: bool,
+) -> Result<()> {
     for statement in format::index_statements() {
+        if !install_security_index
+            && statement.trim_end_matches(';') == indexes::SECURITY.trim_end_matches(';')
+        {
+            continue;
+        }
         indexes::install(session, backend, statement).await?;
     }
     Ok(())
@@ -303,7 +321,13 @@ async fn finish(
     if !matches!(step, MigrationStep::V008ToCurrent)
         && !(matches!(backend, Backend::Mysql) && matches!(step, MigrationStep::V009ToCurrent))
     {
-        install_new(session, backend).await?;
+        install_new(session, backend, true).await?;
+    } else if matches!(step, MigrationStep::V008ToCurrent) {
+        // v0.0.8 的历史镜像可能缺少 v0.0.10 新增的安全组顺序索引，
+        // 只补建索引，避免重复执行完整表安装流程。
+        install_indexes(session, backend, true).await?;
+    } else if matches!(step, MigrationStep::V009ToCurrent) {
+        install_indexes(session, backend, true).await?;
     }
     let catalog = Catalog::read(session, backend).await?;
     catalog.validate(format::DDL, true)?;

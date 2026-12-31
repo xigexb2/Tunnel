@@ -2,8 +2,8 @@ use super::{
     Backend, LEGACY_SOURCE_LABEL, LEGACY_SOURCES, V001_SIGNATURE, V004_SIGNATURE,
     V004_SOURCE_LABEL, V005_SIGNATURE, V005_SOURCE_LABEL, V008_SIGNATURE, V008_SOURCE_LABEL,
     V009_COMPAT_SIGNATURE, V009_SIGNATURE, V009_SOURCE_LABEL, format, legacy_source, migration_for,
-    migration_for_state,
-    mysql_pending_signature, pending_migration, pending_source_signature, supported, v007,
+    migration_for_state, mysql_pending_signature, pending_migration, pending_source_signature,
+    supported, v007,
 };
 
 #[test]
