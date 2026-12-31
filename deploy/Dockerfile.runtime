@@ -11,6 +11,20 @@ FROM --platform=$BUILDPLATFORM ${BUSYBOX_IMAGE} AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
     install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/logs
 
+# 在构建平台下载目标架构的运行依赖，不执行目标架构程序，避免 QEMU。
+FROM --platform=$BUILDPLATFORM ${ALPINE_IMAGE} AS runtime-packages
+ARG TARGETARCH
+RUN set -eu; case "$TARGETARCH" in \
+        amd64) apk_arch=x86_64 ;; \
+        arm64) apk_arch=aarch64 ;; \
+        *) echo "不支持的 Linux 架构: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /runtime-root && \
+    apk --arch "$apk_arch" --root /runtime-root --repositories-file /etc/apk/repositories \
+        --keys-dir /etc/apk/keys --initdb --no-cache --allow-untrusted --no-scripts \
+        add sqlite postgresql18-client mariadb-client mariadb-connector-c && \
+    install -d -m 0700 -o 10001 -g 10001 /runtime-root/app/backups
+
 FROM scratch AS runtime
 COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
@@ -18,13 +32,9 @@ USER 10001:10001
 
 FROM ${ALPINE_IMAGE} AS server
 ARG LIBXML2_SHARED_DIR
-RUN apk add --no-cache sqlite postgresql18-client mariadb-client mariadb-connector-c && \
-    install -d -m 0700 -o 10001 -g 10001 /app/backups
+COPY --from=runtime-packages /runtime-root/ /
 # 预置服务端 WAF 使用的固定版本动态库，兼容外部构建的动态二进制。
 COPY --from=server-builder ${LIBXML2_SHARED_DIR}/lib/libxml2.so* /usr/lib/
-# 按最终镜像的动态库环境检查备份与恢复工具。
-RUN test -s /usr/lib/libxml2.so && sqlite3 --version && pg_dump --version && psql --version && \
-    mariadb-dump --no-defaults --version && mariadb --no-defaults --version
 COPY --from=runtime-dirs /runtime/ /app/
 WORKDIR /app
 USER 10001:10001
