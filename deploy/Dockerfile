@@ -1,6 +1,7 @@
 ARG CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0-net1@sha256:a04fa7d97d3f5d3081cc70ed997813ed7936e36752146a11ffc96c9a97f44319
 ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1-net1@sha256:476cb836e7c87cc6f047e8c0f7de1680f14fae4b90f43231b7c1a32fe354b67f
 ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4-net1@sha256:0b33e66a225d478eda7544c7ba8b6d8632320cd1fd0717477039c26abd70b139
+ARG LIBXML2_SHARED_DIR=/opt/libxml2-shared
 ARG ALPINE_IMAGE=mirrors.sweetsbyte.com/docker/library/alpine:3.25.1
 ARG BUSYBOX_IMAGE=mirrors.sweetsbyte.com/docker/library/busybox:1.37.0
 
@@ -19,12 +20,12 @@ COPY web/console/ ./
 RUN pnpm build
 
 # 用完整镜像引用隔离工具链版本。对同一目标的编译和复制加锁，避免并行构建串用产物。
-# 服务端编译器和 libxml2 必须与目标架构一致。使用目标平台的预制镜像，
-# 确保 ARM64 同时具备 aarch64-unknown-linux-musl 标准库和 ARM64 动态库。
-FROM --platform=$TARGETPLATFORM ${SERVER_BUILDER_IMAGE} AS server-build
+# 固定在构建平台运行交叉工具链，禁止在单架构构建节点上通过 QEMU 执行编译器。
+FROM --platform=$BUILDPLATFORM ${SERVER_BUILDER_IMAGE} AS server-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG SERVER_BUILDER_IMAGE
+ARG LIBXML2_SHARED_DIR
 WORKDIR /build
 COPY rust-toolchain.toml ./
 COPY Cargo.toml Cargo.lock ./
@@ -36,7 +37,7 @@ COPY --from=web /build/dist-embed/console.json ./web/console/dist-embed/console.
 RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=tunnel-server-cargo-git-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=tunnel-server-target-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/build/target,sharing=locked \
-    test -s /opt/libxml2-shared/lib/libxml2.so && \
+    test -s "${LIBXML2_SHARED_DIR}/lib/libxml2.so" && \
     if [ "$TARGETARCH" = "arm64" ]; then \
         rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' && \
         cargo build --profile container --locked --package server --target aarch64-unknown-linux-musl && \
@@ -46,8 +47,8 @@ RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVE
         install -Dm0755 target/container/server /out/server; \
     fi
 
-# 客户端同样使用目标平台的预制工具链，避免 ARM64 目标缺少 Rust 标准库。
-FROM --platform=$TARGETPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-build
+# 客户端使用构建平台运行的交叉工具链，避免 ARM64 目标触发 QEMU。
+FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG CLIENT_BUILDER_IMAGE
@@ -80,10 +81,11 @@ WORKDIR /app
 USER 10001:10001
 
 FROM ${ALPINE_IMAGE} AS server
+ARG LIBXML2_SHARED_DIR
 RUN apk add --no-cache sqlite postgresql18-client mariadb-client mariadb-connector-c && \
     install -d -m 0700 -o 10001 -g 10001 /app/backups
 # 预置服务端 WAF 使用的固定版本动态库，兼容外部构建的动态二进制。
-COPY --from=server-build /opt/libxml2-shared/lib/libxml2.so* /usr/lib/
+COPY --from=server-build ${LIBXML2_SHARED_DIR}/lib/libxml2.so* /usr/lib/
 # 按最终镜像的动态库环境检查备份与恢复工具。
 RUN test -s /usr/lib/libxml2.so && sqlite3 --version && pg_dump --version && psql --version && \
     mariadb-dump --no-defaults --version && mariadb --no-defaults --version
