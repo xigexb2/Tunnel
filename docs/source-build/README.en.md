@@ -1,420 +1,173 @@
-# Tunnel source build runbook
+# Tunnel source build documentation
 
-## 0. Recommended unified source-builder container
+## 1. Scope
 
-Regular users do not need Rust, rustup, Zig, Python, Node.js, npm, pnpm, Vim, GCC, G++, Clang, LLVM, LLD, CMake, Ninja, pkg-config, Perl, xz, curl, or wget on the host. The private source-builder image contains these tools and the Rust cross-compilation entry points for all six targets.
+This directory documents the unified source-builder image. Regular users need Docker and an output directory only. The host does not need Rust, rustup, Zig, Python, Node.js, npm, pnpm, Vim, GCC, G++, Clang, LLVM, LLD, CMake, Ninja, pkg-config, Perl, xz, curl, wget, the Windows SDK, or the macOS SDK.
 
-The unified image uses a `linux/amd64` build container. Linux ARM64, both Windows architectures, and both macOS architectures are cross-compiled with Rust, Zig, Clang, LLD, and cargo-xwin. QEMU is forbidden for target compilation. Windows SDK, macOS SDK 27.3, the MSVC CRT, and target-specific static libxml2 must be verified and embedded while preparing the image. Users do not configure these tools at run time.
+The image contains the complete toolchain, the Windows SDK, the MSVC cross-compilation cache, macOS SDK 27.3, and static libxml2 for all six targets. It runs in a `linux/amd64` container. Rust, Zig, Clang, and LLD perform every target build. QEMU is forbidden.
 
-When the host is ARM-based, configure Buildx with a real `linux/amd64` builder node. Docker Desktop and BuildKit must not emulate the entire build container through QEMU.
+The image is published only to the private registry. The examples use `mirrors.sweetsbyte.com/docker-public-local`. Do not replace this address with Docker Hub.
 
-Source-builder images are published only to the private registry. They must never be pushed to Docker Hub. An image maintainer runs the following command from the repository root. Both SDK contexts must be independent directories outside the repository.
+## 2. Build the current directory with one command
 
-```sh
-python deploy/release/build_source_builder.py --windows-sdk /path/to/windows-sdk-cache --macos-sdk /path/to/MacOSX.sdk --jobs 2 --push
-```
-
-The command verifies the Windows `x86_64/xwin` and `aarch64/xwin` caches and macOS SDK 27.3, then builds and pushes the unified image in containers. The current workspace `.local` contains mail settings but no `TUNNEL_REGISTRY_URL`, `TUNNEL_REGISTRY_USERNAME`, or `TUNNEL_REGISTRY_PASSWORD`. The script never treats a mail password as a registry credential. Without the explicit private-registry keys, pushing requires an already authenticated Docker credential helper or the missing private-registry configuration.
-
-The Windows context must contain `x86_64/xwin/DONE`, `x86_64/xwin/sdk/include/um/windows.h`, `aarch64/xwin/DONE`, and `aarch64/xwin/sdk/include/um/windows.h`. The macOS context must be the macOS SDK 27.3 root containing `SDKSettings.json`, `usr/lib/libSystem.tbd`, `usr/include/stdlib.h`, and `usr/include/stdio.h`. The image build rejects an SDK with the wrong version, canonical name, or target architecture declarations.
-
-### 0.1 Build from a local checkout
-
-The local checkout is mounted read-only. The host only needs Python and Docker. By default the container builds Linux, Windows, and macOS for both `amd64` and `arm64`, producing both `client` and `server` for every target.
+Run this command from the repository root. The current directory is mounted read-only at `/src-input`, and output is mounted at `/output`. The container detects `Cargo.toml` and `Cargo.lock` in `/src-input` and gives local source priority.
 
 ```sh
-python deploy/release/source_builder.py --source . --output .ignore/source-build/output/local --jobs 2
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
 ```
 
-### 0.2 Build from a GitHub tag
+The command parts have these purposes.
 
-With only a tag, the container fetches the same tag from the configured GitHub repository. Git, Cargo, npm, and pnpm inherit the standard proxy variables.
-
-```sh
-python deploy/release/source_builder.py --tag v0.0.10 --output .ignore/source-build/output/v0.0.10 --jobs 2
-```
-
-Append the following option when the proxy listens only on the host loopback address.
-
-```sh
-python deploy/release/source_builder.py --tag v0.0.10 --output .ignore/source-build/output/v0.0.10 --jobs 2 --host-network
-```
-
-When both `--source` and `--tag` are supplied, the local checkout always wins. The tag is recorded but the two sources are never combined. `--jobs` defaults to 2 and accepts values from 1 through 30. Docker, Cargo, CMake, and frontend builds use the same value. The output directory is mounted as `/output`, and the container never writes build results to an image layer.
-
-To validate one target, provide both the system and architecture.
-
-```sh
-python deploy/release/source_builder.py --source . --output .ignore/source-build/output/windows-arm64 --os windows --arch arm64 --jobs 2
-```
-
-The runner rejects missing sources, missing output directories, unsafe Git tags, and CPU values above the limit. A failed target returns a non-zero status and never creates `latest`. The output keeps `BUILD-MANIFEST.txt`, `SHA256SUMS`, and completed target directories.
-
-This runbook starts at the repository root and uses containers for the console, native programs, and runtime images. The host only coordinates Python, Git, and Docker. Do not install Rust, Node.js, the Windows SDK, the macOS SDK, or native dependencies directly on the host for this build.
-
-Commands are listed in execution order. Confirm each command succeeds before running the next one, except for cleanup commands. Every path is relative to the current repository directory `.`. An official build requires a clean worktree fixed to the single commit that will be delivered.
-
-## 1. Build outputs and container boundaries
-
-A complete build produces the following outputs.
-
-| Type | Result |
+| Argument | Purpose |
 | --- | --- |
-| Linux native programs | One `client` archive and one `server` archive for `amd64` and `arm64` |
-| Windows native programs | One `client` archive and one `server` archive for `amd64` and `arm64` |
-| macOS native programs | One `client` archive and one `server` archive for `amd64` and `arm64` |
-| Runtime images | `xigexb/xigexb-tunnelc` and `xigexb/xigexb-tunnels`, each containing `linux/amd64` and `linux/arm64` |
+| `--rm` | Removes the container after it exits |
+| `--cpus 2` | Limits the container to two CPU cores |
+| `-e BUILD_JOBS=2` | Uses two parallel jobs for Cargo, CMake, and frontend builds |
+| `-v "$PWD:/src-input:ro"` | Mounts the current source tree read-only |
+| `-v "$PWD/.ignore/source-build/output:/output"` | Writes compiled programs back to the current directory |
+| `/opt/tunnel/bin/source-build` | Starts the source build entrypoint inside the image |
 
-The native phase therefore produces 12 archives. Each `build_native.py` invocation creates the console bundle in a container and then builds both `client` and `server` for that operating system and architecture.
+PowerShell also uses one `docker run` command. Use `${PWD}` in the paths.
 
-| System | Architecture | Rust triple | Native archive |
+```powershell
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -v "${PWD}:/src-input:ro" -v "${PWD}/.ignore/source-build/output:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+```
+
+## 3. Build a Git tag with one command
+
+Do not mount `/src-input` for tag builds. Pass `GIT_REF` and the container shallow-clones that ref from `GIT_REPOSITORY`. The command below builds `v0.0.10`. Replace the tag with the required version.
+
+```sh
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -e GIT_REF=v0.0.10 -e GIT_REPOSITORY=https://github.com/xigexb2/Tunnel.git -e HTTP_PROXY -e HTTPS_PROXY -e ALL_PROXY -e NO_PROXY -v "$PWD/.ignore/source-build/output/v0.0.10:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+```
+
+`GIT_REF` is a Git tag or another safe Git ref. `GIT_REPOSITORY` may point to any reachable HTTPS Git repository. If `/src-input` is mounted together with `GIT_REF`, local source always wins and the remote repository is not mixed into the build.
+
+Proxy variables are passed from the host environment. If the proxy binds only to the Linux host loopback interface, append `--network host`. Docker Desktop on Windows and macOS must use a proxy address reachable from the container. The container's `127.0.0.1` is not the host address.
+
+## 4. Change the CPU allocation
+
+The default is two cores. To use eight cores, change both `--cpus` and `BUILD_JOBS` to 8.
+
+```sh
+docker run --rm --cpus 8 -e BUILD_JOBS=8 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+```
+
+The accepted range is 1 through 30. The combined CPU allocation of concurrent containers must remain within 30 cores. Changing only `--cpus` leaves the build parallelism at the `BUILD_JOBS` value.
+
+## 5. Select server or client
+
+The default is `BUILD_ROLES=server,client`. Use the following command for server only. The entrypoint builds `web/console` first and then compiles the Rust server.
+
+```sh
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-server:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+```
+
+Use this command for client only. This mode skips the frontend build.
+
+```sh
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=client -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-client:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+```
+
+The only accepted values are `server`, `client`, and `server,client`.
+
+## 6. Build outputs
+
+Each command builds all six system and architecture combinations. Every combination produces one `client` and one `server` by default. Set `BUILD_ROLES=server`, `BUILD_ROLES=client`, or `BUILD_ROLES=server,client` to choose the roles.
+
+When `server` is selected, the entrypoint runs `pnpm install --frozen-lockfile` and `pnpm build` in `web/console`, verifies `dist-embed/console.json`, and only then compiles the Rust server. A client-only build skips the frontend, so it does not download unrelated frontend dependencies.
+
+| System | Architecture | Rust target | Output directories |
 | --- | --- | --- | --- |
-| Linux | `amd64` | `x86_64-unknown-linux-musl` | `.tar.gz` |
-| Linux | `arm64` | `aarch64-unknown-linux-musl` | `.tar.gz` |
-| Windows | `amd64` | `x86_64-pc-windows-msvc` | `.zip` |
-| Windows | `arm64` | `aarch64-pc-windows-msvc` | `.zip` |
-| macOS | `amd64` | `x86_64-apple-darwin` | `.tar.gz` |
-| macOS | `arm64` | `aarch64-apple-darwin` | `.tar.gz` |
+| Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`, `xigexb-tunnel-linux-amd64-server` |
+| Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`, `xigexb-tunnel-linux-arm64-server` |
+| Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`, `xigexb-tunnel-windows-amd64-server` |
+| Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`, `xigexb-tunnel-windows-arm64-server` |
+| macOS | `amd64` | `x86_64-apple-darwin` | `xigexb-tunnel-macos-amd64-client`, `xigexb-tunnel-macos-amd64-server` |
+| macOS | `arm64` | `aarch64-apple-darwin` | `xigexb-tunnel-macos-arm64-client`, `xigexb-tunnel-macos-arm64-server` |
 
-Linux ARM64 is cross-compiled in a `linux/amd64` container with Zig. The build must not run an ARM64 `rustc` through QEMU. Windows and macOS targets are also cross-compiled in `linux/amd64` containers. The macOS builders include the licensed macOS SDK 27.3. Windows builders include Windows SDK 10.0.26100.9457 and the matching MSVC CRT.
+All directories are created below mounted `/output`. `BUILD-MANIFEST.txt` records the source, ref, targets, and tool versions. `SHA256SUMS` records SHA-256 checksums for the build outputs.
 
-## 2. Create a separate build directory
+## 7. Custom frontend, Rust registries, and offline caches
 
-Build outputs are kept separate from the source tree under `.ignore/source-build/`. Git ignores this directory, while the native archives remain available for review and upload.
-
-### 2.1 Confirm the current directory is the repository root
+The image defaults to the Taobao npm/pnpm mirror at `https://registry.npmmirror.com/` and the ByteDance Rust mirror at `sparse+https://rsproxy.cn/index/`. Override either source for one build with environment variables. This example uses private endpoints.
 
 ```sh
-git rev-parse --show-toplevel
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server,client -e NPM_CONFIG_REGISTRY=https://npm.example.internal/ -e PNPM_CONFIG_REGISTRY=https://npm.example.internal/ -e CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://cargo.example.internal/index/ -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e HTTP_PROXY=http://172.16.8.171:9444 -e HTTPS_PROXY=http://172.16.8.171:9444 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-private:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
 ```
 
-The output must be the absolute path of the current Tunnel repository. Keep running all later commands from this directory.
+This changes dependency endpoints without changing targets, roles, or artifact layout. For an offline build, prepare Cargo, npm, and pnpm caches first. Add `--network none`, `-e CARGO_NET_OFFLINE=true`, `-e NPM_CONFIG_OFFLINE=true`, and `-e npm_config_offline=true` to the same `docker run`, then mount the caches read-only at `/usr/local/cargo` and `/root/.npm`. Missing cache entries must fail the build instead of silently reaching the public network.
 
-### 2.2 Create the separate output directory
-
-PowerShell:
-
-```powershell
-New-Item -ItemType Directory -Force .ignore/source-build/release-output | Out-Null
-```
-
-Linux, macOS, or Git Bash:
+The image maintainer can also set the defaults while preparing the image. `NPM_REGISTRY` controls npm and pnpm, while `CARGO_REGISTRY_INDEX` controls Cargo. An enterprise-owned complete Rust/Node base builder can be selected with `BASE_IMAGE=private-registry/path`. It must provide the Rust toolchain, rustup, Alpine package manager, and the standard compiler tools expected by the Dockerfile. A runtime-only image is not a valid replacement.
 
 ```sh
-mkdir -p .ignore/source-build/release-output
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-full --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --build-arg NPM_REGISTRY=https://npm.example.internal/ --build-arg CARGO_REGISTRY_INDEX=sparse+https://cargo.example.internal/index/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
 
-This creates the output directory for this build batch. Do not point it at `.git`, the user home directory, or another project.
+## 8. Platform and QEMU constraints
 
-### 2.3 Check the worktree
+The build container itself must run on a real `linux/amd64` Docker node. An ARM host must not let Docker Desktop or BuildKit emulate the `linux/amd64` container with QEMU. Use a remote native amd64 Docker node and switch the Docker context to that node when the workstation is ARM-based.
+
+The image never starts Windows, macOS, or ARM Linux programs during the build. It therefore never uses QEMU to emulate target programs. Rust targets, Zig, Clang, LLD, cargo-xwin, the Windows SDK, and the macOS SDK are fixed inside the image.
+
+## 9. Private image maintainer flow
+
+Regular users do not run this section. An image maintainer supplies an independent Windows SDK cache directory and a licensed macOS SDK 27.3 directory, then runs the following seven commands one at a time. Each command pushes one private-registry tag. The `full` image keeps all six targets, while each target image fixes its default `BUILD_TARGETS` value.
 
 ```sh
-git status --short
-```
-
-The output must be empty. Save or commit any reported source, configuration, or build-script changes before continuing.
-
-### 2.4 Record the build commit
-
-```sh
-git rev-parse HEAD
-```
-
-This records the commit shared by every native archive and container image. All six native targets must use the same commit.
-
-### 2.5 Set the official build environment
-
-PowerShell:
-
-```powershell
-$env:RELEASE_REVISION = (git rev-parse HEAD).Trim()
-```
-
-```powershell
-$env:RELEASE_OUTPUT = '.ignore/source-build/release-output'
-```
-
-Linux, macOS, or Git Bash:
-
-```sh
-export RELEASE_REVISION="$(git rev-parse HEAD)"
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-full --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
 
 ```sh
-export RELEASE_OUTPUT="$PWD/.ignore/source-build/release-output"
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-linux-amd64 --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-linux-amd64-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
-
-`RELEASE_REVISION` must be the 40-character lowercase SHA of the current commit. `RELEASE_OUTPUT` sends native and Compose archives to the separate directory. Set both variables again after opening a new terminal.
-
-### 2.6 Verify the source version
 
 ```sh
-python deploy/release/package.py verify
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-linux-arm64 --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-linux-arm64-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
-
-This checks the current commit, workspace version, `Cargo.toml`, `Cargo.lock`, and console version against the build requirements. It does not start a compiler container. Fix the version or commit state if it fails.
-
-## 3. Prepare the container build environment
-
-### 3.1 Check Docker Buildx
 
 ```sh
-docker buildx version
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-windows-amd64 --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-windows-amd64-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
-
-This confirms that Buildx is available on the host. Do not continue to multi-platform builds if this command fails.
-
-### 3.2 List available builders
 
 ```sh
-docker buildx ls
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-windows-arm64 --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-windows-arm64-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
-
-This confirms that a usable BuildKit builder exists. Official multi-platform images require a builder that supports multiple platforms.
-
-### 3.3 List the prebuilt image plan
 
 ```sh
-python deploy/release/build_base_images.py plan
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-macos-amd64 --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-macos-amd64-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
-
-This lists the console, general compiler, Linux, Windows, macOS, and offline packager images. The script defines four base images and twelve native builders. Official builds use the verified digests in `deploy/build/images.lock.json`.
-
-### 3.4 Build the prebuilt images
-
-Run this command only when the locked images are unavailable or the toolchain has changed. This command also builds in Docker and does not compile on the host.
 
 ```sh
-python deploy/release/build_base_images.py build --push
+docker buildx build --file deploy/build/Dockerfile.source-builder --target source-builder-macos-arm64 --platform linux/amd64 --build-context windows-sdk=/path/to/windows-sdk-cache --build-context macos-sdk=/path/to/MacOSX.sdk --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-macos-arm64-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 --push .
 ```
 
-This builds and pushes all prebuilt images. Before the first macOS image build, set `MACOS_SDK_DIR` to a licensed macOS SDK 27.3. Without registry write access, do not use `--push` until a writable registry credential is available.
+The Windows context must contain `x86_64/xwin/DONE`, `x86_64/xwin/sdk/include/um/windows.h`, `aarch64/xwin/DONE`, and `aarch64/xwin/sdk/include/um/windows.h`. The macOS SDK root must contain `SDKSettings.json`, `usr/lib/libSystem.tbd`, `usr/include/stdlib.h`, and `usr/include/stdio.h`, and it must be version 27.3.
 
-### 3.5 Lock the image digests
+`.local` is read only for explicitly named `TUNNEL_REGISTRY_URL`, `TUNNEL_REGISTRY_USERNAME`, and `TUNNEL_REGISTRY_PASSWORD`. SMTP usernames and passwords are never treated as registry credentials. When private-registry credentials are absent, log in with the Docker credential helper before publishing.
+
+## 10. Build dual-architecture Linux runtime images
+
+Runtime images are published only to the private registry and must contain both `linux/amd64` and `linux/arm64`. The following command builds the server runtime image inside BuildKit containers. Replace `v0.0.10` with the release tag.
 
 ```sh
-python deploy/release/build_base_images.py lock
+docker buildx build --file deploy/Dockerfile --target server --platform linux/amd64,linux/arm64 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnels:v0.0.10 --push .
 ```
 
-This reads the actual image digests, platforms, SDK, CRT, and libxml2 labels, then writes verified digests to the image lock file. Stop if locking fails.
-
-### 3.6 Verify the build images
+Use the following command for the client runtime image.
 
 ```sh
-python deploy/release/build_base_images.py verify
+docker buildx build --file deploy/Dockerfile --target client --platform linux/amd64,linux/arm64 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnelc:v0.0.10 --push .
 ```
 
-This checks that every required builder matches the lockfile digest. Run it even when the build environment has not changed. Re-lock and re-verify before rebuilding any affected target after a digest change.
-
-## 4. Build native programs for all six targets
-
-The following six commands must use the same source, lockfiles, and `RELEASE_OUTPUT`. Each command builds both roles, so all six commands produce six `client` archives and six `server` archives.
-
-One container uses eight CPU workers by default. The total CPU allocation across concurrent jobs must stay within 30 cores. Serial execution in the order below is recommended for reproducibility and disk control.
-
-### 4.1 Linux amd64 client and server
-
-```sh
-python deploy/release/build_native.py --os linux --arch amd64 --jobs 8
-```
-
-This compiles `x86_64-unknown-linux-musl` in a Linux amd64 container and creates Linux amd64 `client` and `server` archives.
-
-### 4.2 Linux arm64 client and server
-
-```sh
-python deploy/release/build_native.py --os linux --arch arm64 --jobs 8
-```
-
-This compiles `aarch64-unknown-linux-musl` in a `linux/amd64` container with the Zig cross toolchain. It does not run an ARM64 Rust compiler through QEMU.
-
-### 4.3 Windows amd64 client and server
-
-```sh
-python deploy/release/build_native.py --os windows --arch amd64 --jobs 8
-```
-
-This cross-compiles `x86_64-pc-windows-msvc` with the built-in Windows SDK, MSVC CRT, `cargo-xwin`, and `clang-cl`. The result is a Windows amd64 `.zip` archive.
-
-### 4.4 Windows arm64 client and server
-
-```sh
-python deploy/release/build_native.py --os windows --arch arm64 --jobs 8
-```
-
-This cross-compiles `aarch64-pc-windows-msvc` with the same Windows container toolchain. The result is a Windows arm64 `.zip` archive.
-
-### 4.5 macOS amd64 client and server
-
-```sh
-python deploy/release/build_native.py --os macos --arch amd64 --jobs 8
-```
-
-This cross-compiles `x86_64-apple-darwin` with the built-in macOS SDK 27.3, Clang, LLD, and Zig. The host does not mount an SDK.
-
-### 4.6 macOS arm64 client and server
-
-```sh
-python deploy/release/build_native.py --os macos --arch arm64 --jobs 8
-```
-
-This cross-compiles `aarch64-apple-darwin` with the same macOS container toolchain. The result is a macOS arm64 `.tar.gz` archive.
-
-### 4.7 List the native archives
-
-PowerShell:
-
-```powershell
-Get-ChildItem .ignore/source-build/release-output
-```
-
-Linux, macOS, or Git Bash:
-
-```sh
-find .ignore/source-build/release-output -maxdepth 1 -type f -print
-```
-
-This confirms that the output directory contains 12 native archives. Each archive also has a provenance record. Do not continue to image publication with a missing target.
-
-## 5. Package and verify the native programs offline
-
-### 5.1 Create the Compose archive
-
-```sh
-python deploy/release/package.py compose
-```
-
-This creates the Compose deployment archive in the offline packager container. The packager reads the deployment templates from the current commit without network access.
-
-### 5.2 Verify native archives
-
-```sh
-python deploy/release/package.py verify-packages
-```
-
-This checks the 12 native packages, including members, version, commit, provenance records, and executable architecture. An official release commit must already have a version tag pointing to `RELEASE_REVISION` because this command verifies the tag.
-
-### 5.3 Recheck archives and checksums
-
-```sh
-python deploy/release/package.py verify-archives
-```
-
-This read-only check rechecks the archives and `SHA256SUMS`. macOS programs also undergo Mach-O and SDK build-version checks. Stop image construction if this command fails.
-
-## 6. Build dual-platform runtime images
-
-Runtime images use the `server` and `client` targets in `deploy/Dockerfile`. Do not replace the container build stages with binaries copied from the host. The following commands create one multi-platform index for each role.
-
-### 6.1 Set the image version tag
-
-First print the source version.
-
-```sh
-python -c "import tomllib; print('v' + tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])"
-```
-
-This prints the version tag to use, such as `v0.0.10`. Set `RELEASE_VERSION` to that exact output and keep it equal to the native archive version.
-
-PowerShell:
-
-```powershell
-$env:RELEASE_VERSION = 'v0.0.10'
-```
-
-Linux, macOS, or Git Bash:
-
-```sh
-export RELEASE_VERSION='v0.0.10'
-```
-
-Replace the example with the value printed by the previous command.
-
-### 6.2 Build the dual-platform server image
-
-```sh
-docker buildx build --file deploy/Dockerfile --target server --platform linux/amd64,linux/arm64 --provenance=false --tag xigexb/xigexb-tunnels:${RELEASE_VERSION} --push .
-```
-
-BuildKit builds the server runtime image in containers and pushes one index containing `linux/amd64` and `linux/arm64` to `xigexb/xigexb-tunnels`. Do not create `latest` after a failed build.
-
-### 6.3 Build the dual-platform client image
-
-```sh
-docker buildx build --file deploy/Dockerfile --target client --platform linux/amd64,linux/arm64 --provenance=false --tag xigexb/xigexb-tunnelc:${RELEASE_VERSION} --push .
-```
-
-BuildKit builds the client runtime image in containers and pushes the two-platform index to `xigexb/xigexb-tunnelc`. Build the client and server repositories separately.
-
-### 6.4 Verify the version image indexes
-
-```sh
-python deploy/release/package.py verify-images
-```
-
-This first checks that both version tags contain `linux/amd64` and `linux/arm64`. Copy the indexes to `latest` only after this command succeeds.
-
-### 6.5 Copy verified indexes to latest
-
-Run these commands only after the version indexes pass verification. `regctl image copy` copies the complete multi-platform index instead of only the host architecture.
-
-```sh
-regctl image copy docker.io/xigexb/xigexb-tunnels:${RELEASE_VERSION} docker.io/xigexb/xigexb-tunnels:latest
-```
-
-This makes the server `latest` tag point to the built version index.
-
-```sh
-regctl image copy docker.io/xigexb/xigexb-tunnelc:${RELEASE_VERSION} docker.io/xigexb/xigexb-tunnelc:latest
-```
-
-This makes the client `latest` tag point to the built version index. Registry credentials are read from the host Docker or `regctl` login state and are never written to source or image layers.
-
-### 6.6 Verify remote image indexes
-
-```sh
-python deploy/release/package.py verify-images --with-latest
-```
-
-This checks that both version tags and both `latest` tags contain exactly `linux/amd64` and `linux/arm64`, then compares the top-level version and `latest` digests.
-
-### 6.7 Run the combined release check
-
-```sh
-python deploy/release/package.py verify-release
-```
-
-This jointly verifies native archives, the Compose archive, checksums, and remote container images. Stop publication if any package, platform, provenance record, or image platform is missing.
-
-## 7. Clean temporary content from this batch
-
-Keep the release archives, `SHA256SUMS`, and `provenance-*.json`. Build scripts clean per-task containers under `.ignore`. After confirming that no other project uses the same Buildx builder, remove unused BuildKit cache.
-
-```sh
-docker buildx prune --force --filter until=24h
-```
-
-This removes BuildKit cache unused for 24 hours. It can affect a shared builder. Use a dedicated builder or skip this command when the builder is shared.
-
-When the archives are no longer needed, remove only this batch directory.
-
-PowerShell:
-
-```powershell
-Remove-Item -Recurse -Force .ignore/source-build
-```
-
-Linux, macOS, or Git Bash:
-
-```sh
-rm -rf .ignore/source-build
-```
-
-## 8. Stop conditions
-
-- Stop when `RELEASE_REVISION` differs from the current commit.
-- Stop when the worktree is dirty, the version tag does not point to the current commit, or the Cargo and console versions differ.
-- Stop when a builder digest is missing from `deploy/build/images.lock.json`.
-- Stop on any failed platform build. Do not substitute another platform for the missing target.
-- Stop when `verify-packages`, `verify-archives`, or `verify-images` fails. Do not create or update `latest`.
-- Never link a Linux library into a Windows or macOS program, and never bypass the prebuilt containers with a host toolchain.
+Both commands use private base images and private destination tags. The `deploy/Dockerfile` accepts `CONSOLE_BUILDER_IMAGE`, `SERVER_BUILDER_IMAGE`, and `CLIENT_BUILDER_IMAGE` build arguments for enterprise-owned frontend, server, and client builder images. They never push to Docker Hub. Verify that Buildx uses real multi-architecture nodes before building. Do not emulate a missing architecture with QEMU.
+
+## 11. Common failures
+
+- `请挂载包含 Cargo.toml/Cargo.lock 的源码目录，或设置 GIT_REF Git 标签` means that neither local source nor `GIT_REF` was supplied.
+- `缺少合法 Windows SDK` or `缺少 macOS SDK` means that the selected tag is not a `source-builder-full` or target-specific image containing both SDKs.
+- `BUILD_JOBS 必须在 1 到 30 之间` means that the concurrency value is outside the resource limit.
+- A GitHub clone failure requires checking `GIT_REPOSITORY`, `GIT_REF`, and proxy variables.
+- A Docker platform emulation warning on an ARM host requires stopping the build and switching to a real `linux/amd64` Docker node. QEMU is not allowed.
+- `BUILD_ROLES` accepts only `server`, `client`, or `server,client`.
+- An unreachable custom registry or a missing offline cache must stop the build. Do not bypass the container with host tools.

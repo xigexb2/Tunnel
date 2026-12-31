@@ -3,6 +3,8 @@ ARG BASE_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:r
 ARG NPM_VERSION=12.2.3
 ARG PNPM_VERSION=12.31.0
 ARG CARGO_XWIN_VERSION=0.25.0
+ARG NPM_REGISTRY=https://registry.npmmirror.com/
+ARG CARGO_REGISTRY_INDEX=sparse+https://rsproxy.cn/index/
 
 FROM scratch AS windows-sdk
 FROM scratch AS macos-sdk
@@ -11,13 +13,19 @@ FROM ${BASE_IMAGE} AS source-builder
 ARG NPM_VERSION
 ARG PNPM_VERSION
 ARG CARGO_XWIN_VERSION
+ARG NPM_REGISTRY
+ARG CARGO_REGISTRY_INDEX
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:/usr/lib/llvm23/bin:/usr/lib/ninja-build/bin:/usr/local/cargo/bin:${PATH} \
     RUST_BACKTRACE=1 \
     CARGO_NET_GIT_FETCH_WITH_CLI=true \
     GIT_TERMINAL_PROMPT=0 \
-    NPM_CONFIG_REGISTRY=https://registry.npmmirror.com/ \
-    PNPM_CONFIG_REGISTRY=https://registry.npmmirror.com/
+    NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
+    PNPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
+    npm_config_registry=${NPM_REGISTRY} \
+    pnpm_config_registry=${NPM_REGISTRY} \
+    CARGO_REGISTRIES_CRATES_IO_INDEX=${CARGO_REGISTRY_INDEX} \
+    CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 WORKDIR /workspace
 
 # 通用构建工具全部在镜像内安装，宿主机不需要准备编译环境。
@@ -178,3 +186,40 @@ RUN set -eu; \
         -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_LEGACY=OFF -DLIBXML2_WITH_MODULES=OFF; \
     cmake --build out-arm64 --parallel "$LIBXML2_BUILD_JOBS"; cmake --install out-arm64; \
     test -s /opt/libxml2/linux-amd64/lib/libxml2.a && test -s /opt/libxml2/linux-arm64/lib/libxml2.a
+
+# 该阶段是对外发布的最终镜像。SDK、MSVC 缓存、静态库和全部工具已经写入镜像层，
+# 运行容器时不再要求挂载 SDK，也不依赖宿主机的编译环境。
+LABEL org.xigexb.builder.sdk="embedded" \
+      org.xigexb.builder.windows-sdk="embedded" \
+      org.xigexb.builder.macos-sdk="embedded" \
+      org.xigexb.builder.roles="server,client" \
+      org.xigexb.builder.qemu="disabled"
+
+# 为每个目标提供独立的私服镜像标签。各目标共用已经校验的工具链基础层，
+# 入口通过 BUILD_TARGETS 固定默认目标，调用方仍可显式覆盖它。
+FROM source-builder-all AS source-builder-full
+LABEL org.xigexb.builder.target="full"
+
+FROM source-builder-all AS source-builder-linux-amd64
+ENV BUILD_TARGETS=linux/amd64
+LABEL org.xigexb.builder.target="linux/amd64"
+
+FROM source-builder-all AS source-builder-linux-arm64
+ENV BUILD_TARGETS=linux/arm64
+LABEL org.xigexb.builder.target="linux/arm64"
+
+FROM source-builder-all AS source-builder-windows-amd64
+ENV BUILD_TARGETS=windows/amd64
+LABEL org.xigexb.builder.target="windows/amd64"
+
+FROM source-builder-all AS source-builder-windows-arm64
+ENV BUILD_TARGETS=windows/arm64
+LABEL org.xigexb.builder.target="windows/arm64"
+
+FROM source-builder-all AS source-builder-macos-amd64
+ENV BUILD_TARGETS=macos/amd64
+LABEL org.xigexb.builder.target="macos/amd64"
+
+FROM source-builder-all AS source-builder-macos-arm64
+ENV BUILD_TARGETS=macos/arm64
+LABEL org.xigexb.builder.target="macos/arm64"

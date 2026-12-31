@@ -5,18 +5,23 @@ set -eu
 WORK=/workspace/source
 rm -rf "$WORK"
 mkdir -p "$WORK"
-if [ "${SOURCE_MODE:-}" = "local" ]; then
-    test -d /src-input
+# 直接 docker run 时自动判断源码来源。存在有效的本地 Cargo 工程就优先使用本地挂载，
+# 否则使用 GIT_REF 从 GitHub 浅克隆，避免宿主机再运行 Python 调度脚本。
+if [ -d /src-input ]; then
+    test -f /src-input/Cargo.toml && test -f /src-input/Cargo.lock || {
+        echo "本地源码挂载缺少 Cargo.toml 或 Cargo.lock，已停止构建" >&2
+        exit 2
+    }
     # 不把宿主机的 Git 元数据、临时构建物和本地凭据带入构建容器。
     tar -C /src-input \
         --exclude=.git --exclude=.ignore --exclude=.local --exclude=target \
         --exclude=node_modules --exclude=dist --exclude=dist-embed \
         -cf - . | tar -C "$WORK" -xf -
-elif [ "${SOURCE_MODE:-}" = "github" ]; then
-    test -n "${GIT_REPOSITORY:-}" && test -n "${GIT_REF:-}"
+elif [ -n "${GIT_REF:-}" ]; then
+    GIT_REPOSITORY=${GIT_REPOSITORY:-https://github.com/xigexb2/Tunnel.git}
     git clone --depth 1 --branch "$GIT_REF" "$GIT_REPOSITORY" "$WORK"
 else
-    echo "SOURCE_MODE 必须是 local 或 github" >&2
+    echo "请挂载包含 Cargo.toml/Cargo.lock 的源码目录，或设置 GIT_REF Git 标签" >&2
     exit 2
 fi
 
@@ -28,9 +33,36 @@ case "$jobs" in
 esac
 test "$jobs" -ge 1
 test "$jobs" -le 30
+
+# 默认同时构建服务端和客户端。调用方可以用 BUILD_ROLES=server、client 或
+# server,client 选择制品范围，避免为只需要一个角色的场景编译无关程序。
+roles=${BUILD_ROLES:-server,client}
+build_server=0
+build_client=0
+old_role_ifs=$IFS
+IFS=,
+for requested_role in $roles; do
+    case "$requested_role" in
+        server) build_server=1 ;;
+        client) build_client=1 ;;
+        '') echo "BUILD_ROLES 不能包含空角色" >&2; exit 2 ;;
+        *) echo "BUILD_ROLES 只支持 server、client 或 server,client" >&2; exit 2 ;;
+    esac
+done
+IFS=$old_role_ifs
+test "$build_server" -eq 1 -o "$build_client" -eq 1 || {
+    echo "BUILD_ROLES 至少需要选择 server 或 client" >&2
+    exit 2
+}
 cd "$WORK"
 export CARGO_BUILD_JOBS="$jobs" CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
-if [ -d web/console ]; then
+# 服务端依赖管理台静态资源。只有选择 server 时才构建前端，并且保证它在 Rust
+# 服务端之前完成。只构建 client 时跳过前端，减少无关依赖下载和编译时间。
+if [ "$build_server" -eq 1 ]; then
+    test -d web/console || {
+        echo "构建 server 时必须存在 web/console 前端工程" >&2
+        exit 2
+    }
     cd web/console
     pnpm install --frozen-lockfile
     pnpm build
@@ -123,8 +155,12 @@ build_target() {
             exit 2
         }
     fi
-    build_role server
-    build_role client
+    if [ "$build_server" -eq 1 ]; then
+        build_role server
+    fi
+    if [ "$build_client" -eq 1 ]; then
+        build_role client
+    fi
     printf '%s\n' "源码构建完成：$spec，输出目录 /output/xigexb-tunnel-${os}-${arch}-<role>"
 }
 
@@ -139,11 +175,17 @@ IFS=$old_ifs
 
 # 生成可追溯的工具链和产物清单，校验文件不参与自身哈希。
 {
-    printf 'source_mode=%s\n' "${SOURCE_MODE:-unknown}"
+    if [ -d /src-input ]; then
+        source_mode=local
+    else
+        source_mode=github
+    fi
+    printf 'source_mode=%s\n' "$source_mode"
     printf 'repository=%s\n' "${GIT_REPOSITORY:-local}"
     printf 'git_ref=%s\n' "${GIT_REF:-local}"
     printf 'targets=%s\n' "$targets"
     printf 'jobs=%s\n' "$jobs"
+    printf 'roles=%s\n' "$roles"
     rustc --version
     cargo --version
     zig version
