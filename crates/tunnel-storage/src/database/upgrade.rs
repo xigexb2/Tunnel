@@ -201,6 +201,10 @@ pub(super) async fn run(connection: &mut MaintenanceConnection, backend: Backend
             .await
             .with_context(|| format!("升级前校验 {source} 原库结构失败"))?;
             tracing::info!(source, "开始单向升级数据库格式与安全组索引");
+            // MySQL 的索引 DDL 会隐式提交，必须先登记断点状态，完成阶段才能匹配 ready=0。
+            if matches!(backend, Backend::Mysql) {
+                mark_mysql(&mut connection.session(), source_signature).await?;
+            }
             let mut transaction = connection.begin(false).await?;
             finish(
                 &mut transaction.session(),

@@ -2,6 +2,7 @@
 # 使用镜像内置的 Apple SDK 交叉编译目标静态库，避免系统动态库影响 WAF 的 XML 能力。
 set -eu
 : "${SDKROOT:?}" "${MACOSX_DEPLOYMENT_TARGET:?}" "${LIBXML2_VERSION:?}" "${LIBXML2_SHA256:?}"
+install_dir=${TUNNEL_LIBXML2_INSTALL_DIR:-/opt/libxml2}
 case "$TARGET_CPU" in
     amd64) cpu=x86_64; arch=x86_64 ;;
     arm64) cpu=aarch64; arch=arm64 ;;
@@ -34,14 +35,14 @@ cmake -S "libxml2-$LIBXML2_VERSION" -B out -G 'Unix Makefiles' \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_AR="$(command -v llvm-ar)" \
     -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/libxml2 \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$install_dir" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PYTHON=OFF \
     -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF \
     -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_LEGACY=OFF -DLIBXML2_WITH_MODULES=OFF
 cmake --build out --parallel "$jobs"
 cmake --install out
-lib="$TUNNEL_LIBXML2_LIB_DIR/libxml2.a"
+lib="$install_dir/lib/libxml2.a"
 test -s "$lib"
 llvm-nm --defined-only "$lib" > symbols
 for symbol in xmlReadMemory xmlXPathEvalExpression xmlSchemaParse xmlValidateDtd; do
