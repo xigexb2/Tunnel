@@ -1,5 +1,55 @@
 # Tunnel 源码构建操作手册
 
+## 0. 推荐使用统一源码构建容器
+
+普通使用者不需要在宿主机安装 Rust、rustup、Zig、Python、Node.js、npm、pnpm、Vim、GCC、G++、Clang、LLVM、LLD、CMake、Ninja、pkg-config、Perl、xz、curl 或 wget。上述工具以及六个目标的 Rust 交叉编译入口都在私服源码构建镜像中。
+
+统一镜像固定使用 `linux/amd64` 构建容器。Linux ARM64、Windows 两种架构和 macOS 两种架构均由 Rust、Zig、Clang、LLD 和 cargo-xwin 交叉编译，构建过程禁止使用 QEMU 模拟目标编译器。Windows SDK、macOS SDK 27.3、MSVC CRT 和各目标的静态 libxml2 必须在镜像制备阶段校验并写入镜像，运行者无需配置这些工具。
+
+如果宿主机是 ARM 架构，必须为 Buildx 配置真实的 `linux/amd64` 构建节点。不能让 Docker Desktop 或 BuildKit 通过 QEMU 模拟整个构建容器。
+
+源码构建镜像只发布到私服，禁止推送 Docker Hub。镜像制备者在仓库根目录执行下面的命令，两个 SDK 上下文必须位于仓库外的独立目录。`--push` 只允许指向私服。
+
+```sh
+python deploy/release/build_source_builder.py --windows-sdk /path/to/windows-sdk-cache --macos-sdk /path/to/MacOSX.sdk --jobs 2 --push
+```
+
+该命令会校验 Windows `x86_64/xwin`、`aarch64/xwin` 缓存和 macOS SDK 27.3，然后在容器内制备并推送统一镜像。当前工作区的 `.local` 只发现邮件配置，没有发现 `TUNNEL_REGISTRY_URL`、`TUNNEL_REGISTRY_USERNAME` 和 `TUNNEL_REGISTRY_PASSWORD`。缺少私服凭据时，脚本不会把邮件密码当作镜像凭据，推送需要使用已登录的 Docker 凭据助手或补齐明确命名的私服配置。
+
+Windows 上下文必须包含 `x86_64/xwin/DONE`、`x86_64/xwin/sdk/include/um/windows.h`、`aarch64/xwin/DONE` 和 `aarch64/xwin/sdk/include/um/windows.h`。macOS 上下文必须是包含 `SDKSettings.json`、`usr/lib/libSystem.tbd`、`usr/include/stdlib.h` 和 `usr/include/stdio.h` 的 macOS SDK 27.3 根目录。镜像构建阶段会拒绝版本、规范名或目标架构不匹配的 SDK。
+
+### 0.1 使用本地源码
+
+本地源码目录只读挂载到容器，宿主机只需要 Python 和 Docker。容器默认一次构建 Linux、Windows、macOS 的 `amd64` 和 `arm64`，每个目标都生成 `client` 与 `server`。
+
+```sh
+python deploy/release/source_builder.py --source . --output .ignore/source-build/output/local --jobs 2
+```
+
+### 0.2 使用 GitHub 标签源码
+
+只给出标签时，容器从配置的 GitHub 仓库拉取同名标签。Git 拉取、Cargo、npm 和 pnpm 都继承标准代理变量。
+
+```sh
+python deploy/release/source_builder.py --tag v0.0.10 --output .ignore/source-build/output/v0.0.10 --jobs 2
+```
+
+如果代理只监听宿主机回环地址，再追加下面的参数。
+
+```sh
+python deploy/release/source_builder.py --tag v0.0.10 --output .ignore/source-build/output/v0.0.10 --jobs 2 --host-network
+```
+
+同时提供 `--source` 和 `--tag` 时始终使用本地源码，标签只作为记录信息，不会混合两份源码。`--jobs` 默认是 2，允许范围是 1 到 30，Docker、Cargo、CMake 和前端构建统一使用该值。输出目录通过容器的 `/output` 挂载，容器不会把编译结果写入镜像层。
+
+只验证一个目标时，同时指定系统和架构。
+
+```sh
+python deploy/release/source_builder.py --source . --output .ignore/source-build/output/windows-arm64 --os windows --arch arm64 --jobs 2
+```
+
+运行器会拒绝缺少源码来源、缺少输出目录、非法 Git 标签和超出 CPU 上限的参数。目标构建失败时返回非零状态，不创建 `latest`，输出目录保留 `BUILD-MANIFEST.txt`、`SHA256SUMS` 和已经完成目标的程序目录。
+
 这份手册从仓库根目录开始，使用容器完成管理台、原生程序和运行镜像的构建。宿主机只负责调用 Python、Git 和 Docker，不在宿主机直接安装 Rust、Node.js、Windows SDK、macOS SDK 或原生依赖。
 
 文档中的命令按执行顺序逐条列出。除清理命令外，每条命令都应确认成功后再执行下一条。所有路径都相对于当前仓库目录 `.`。正式构建要求工作树干净，并固定到要交付的同一提交。

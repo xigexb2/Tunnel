@@ -1,0 +1,180 @@
+# 统一源码构建入口。默认阶段只包含通用工具，Windows/macOS SDK 通过独立上下文注入。
+ARG BASE_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1-net1@sha256:476cb836e7c87cc6f047e8c0f7de1680f14fae4b90f43231b7c1a32fe354b67f
+ARG NPM_VERSION=12.2.3
+ARG PNPM_VERSION=12.31.0
+ARG CARGO_XWIN_VERSION=0.25.0
+
+FROM scratch AS windows-sdk
+FROM scratch AS macos-sdk
+
+FROM ${BASE_IMAGE} AS source-builder
+ARG NPM_VERSION
+ARG PNPM_VERSION
+ARG CARGO_XWIN_VERSION
+ENV PNPM_HOME=/pnpm \
+    PATH=/pnpm:/usr/lib/llvm23/bin:/usr/lib/ninja-build/bin:/usr/local/cargo/bin:${PATH} \
+    RUST_BACKTRACE=1 \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    GIT_TERMINAL_PROMPT=0 \
+    NPM_CONFIG_REGISTRY=https://registry.npmmirror.com/ \
+    PNPM_CONFIG_REGISTRY=https://registry.npmmirror.com/
+WORKDIR /workspace
+
+# 通用构建工具全部在镜像内安装，宿主机不需要准备编译环境。
+RUN apk add --no-cache \
+        bash ca-certificates clang23 clang23-libclang cmake coreutils curl gcc g++ git \
+        libc-dev libxml2-dev lld23 llvm23 make ninja-build nodejs npm perl pkgconf \
+        python3 py3-pip tar unzip vim wget xz zip zig && \
+    ln -sf /usr/bin/python3 /usr/local/bin/python && \
+    update-ca-certificates && \
+    npm install --global --no-audit --no-fund "npm@${NPM_VERSION}" "pnpm@${PNPM_VERSION}" && \
+    npm --version && pnpm --version && python --version && python3 --version && git --version && \
+    clang --version && clang-cl --version && gcc --version && g++ --version && zig version && \
+    cmake --version && ninja --version && vim --version | head -n 1
+
+# 预装所有 Rust 目标和 Windows 交叉编译入口。SDK 和目标库仍由专用阶段校验。
+RUN rustup target add \
+        x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+        x86_64-pc-windows-msvc aarch64-pc-windows-msvc \
+        x86_64-apple-darwin aarch64-apple-darwin && \
+    cargo install --locked --version "${CARGO_XWIN_VERSION}" cargo-xwin && \
+    rustc --version && cargo --version && cargo xwin --version
+
+# Linux ARM64 使用 Zig 和 Rust 自带 lld 作为交叉 C 链接器，容器始终运行在 linux/amd64。
+RUN cat > /usr/local/bin/aarch64-unknown-linux-musl-cc <<'PY'
+#!/usr/bin/env python3
+import os
+import sys
+
+args = [
+    "--target=aarch64-linux-musl"
+    if value in ("--target=aarch64-unknown-linux-musl", "aarch64-unknown-linux-musl")
+    else value
+    for value in sys.argv[1:]
+]
+if "-nostartfiles" in args or "-nodefaultlibs" in args:
+    linker_args = []
+    for value in args:
+        if value.startswith("-Wl,"):
+            linker_args.extend(item for item in value[4:].split(",") if item)
+        elif value in ("-nostartfiles", "-nodefaultlibs", "-nostdlib"):
+            continue
+        elif value.startswith("-mfix-cortex-a53-") or value.startswith("-fuse-ld="):
+            continue
+        elif value.startswith("--target="):
+            continue
+        else:
+            linker_args.append(value)
+    os.execv("/usr/local/bin/tunnel-ld.lld", ["ld.lld", *linker_args])
+if "--target=aarch64-linux-musl" not in args:
+    args.insert(0, "--target=aarch64-linux-musl")
+os.execvp("zig", ["zig", "cc", *args])
+PY
+RUN chmod 0755 /usr/local/bin/aarch64-unknown-linux-musl-cc && \
+    printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > /usr/local/bin/aarch64-linux-musl-ar && \
+    chmod 0755 /usr/local/bin/aarch64-linux-musl-ar && \
+    find /usr/local/rustup/toolchains -path '*/gcc-ld/ld.lld' -type f -exec ln -sf {} /usr/local/bin/tunnel-ld.lld \; && \
+    test -x /usr/local/bin/tunnel-ld.lld
+ENV CC_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    AR_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-linux-musl-ar \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/aarch64-unknown-linux-musl-cc
+
+COPY --chmod=755 source-builder-entrypoint.sh windows-libxml2.sh macos-libxml2.sh check-macos-sdk.py /opt/tunnel/bin/
+LABEL org.xigexb.builder.kind="source" \
+      org.xigexb.builder.platform="linux/amd64" \
+      org.xigexb.builder.qemu="disabled" \
+      org.xigexb.builder.sdk="external-context"
+ENTRYPOINT ["/opt/tunnel/bin/source-build"]
+
+# 只有显式选择该阶段时才读取 SDK 上下文。默认阶段不伪造 Windows/macOS SDK。
+FROM source-builder AS source-builder-windows
+RUN --mount=type=bind,from=windows-sdk,target=/sdk \
+    set -eu; \
+    test -s /sdk/x86_64/xwin/DONE && test -s /sdk/aarch64/xwin/DONE; \
+    test -s /sdk/x86_64/xwin/sdk/include/um/windows.h; \
+    test -s /sdk/aarch64/xwin/sdk/include/um/windows.h; \
+    rm -rf /opt/windows-sdk; mkdir -p /opt/windows-sdk; cp -a /sdk/. /opt/windows-sdk/; \
+    test -s /opt/windows-sdk/x86_64/xwin/DONE && test -s /opt/windows-sdk/aarch64/xwin/DONE
+ENV WINDOWS_SDK_ROOT=/opt/windows-sdk
+ENV XWIN_CACHE_DIR=/opt/windows-sdk
+LABEL org.xigexb.builder.windows-sdk="external-context"
+
+FROM source-builder-windows AS source-builder-windows-libs
+ARG LIBXML2_VERSION=2.15.4
+ARG LIBXML2_SHA256=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+ARG LIBXML2_BUILD_JOBS=2
+RUN set -eu; \
+    for pair in 'x86_64 windows-amd64' 'aarch64 windows-arm64'; do \
+        set -- $pair; cpu=$1; name=$2; \
+        XWIN_ARCH=$cpu XWIN_CACHE_DIR="/opt/windows-sdk/$cpu" \
+        LIBXML2_VERSION="$LIBXML2_VERSION" LIBXML2_SHA256="$LIBXML2_SHA256" \
+        LIBXML2_BUILD_JOBS="$LIBXML2_BUILD_JOBS" \
+        TUNNEL_LIBXML2_INSTALL_DIR="/opt/libxml2/$name" \
+        /opt/tunnel/bin/windows-libxml2.sh; \
+    done
+
+FROM source-builder-windows-libs AS source-builder-all
+ARG LIBXML2_VERSION=2.15.4
+ARG LIBXML2_SHA256=98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+ARG LIBXML2_BUILD_JOBS=2
+RUN --mount=type=bind,from=macos-sdk,target=/sdk \
+    set -eu; \
+    test -s /sdk/SDKSettings.json && test -s /sdk/usr/lib/libSystem.tbd; \
+    python3 -c 'import json; import sys; s=json.load(open("/sdk/SDKSettings.json")); a=s.get("SupportedTargets",{}).get("macosx",{}).get("Archs",[]); sys.exit(0 if s.get("Version")=="27.3" and s.get("CanonicalName")=="macosx27.3" and {"x86_64","arm64"}.issubset(a) else 1)'; \
+    rm -rf /opt/macos-sdk; mkdir -p /opt/macos-sdk; cp -a /sdk/. /opt/macos-sdk/; \
+    test -s /opt/macos-sdk/SDKSettings.json && test -s /opt/macos-sdk/usr/lib/libSystem.tbd; \
+    chmod 0755 /opt/tunnel/bin/check-macos-sdk.py; \
+    ln -sf check-macos-sdk.py /opt/tunnel/bin/check-macos-sdk
+ENV MACOS_SDK_ROOT=/opt/macos-sdk \
+    SDKROOT=/opt/macos-sdk \
+    MACOSX_DEPLOYMENT_TARGET=11.0
+RUN set -eu; \
+    for arch in aarch64 x86_64; do \
+        printf '%s\n' '#!/bin/sh' \
+            "exec clang --target=$arch-apple-macos\${MACOSX_DEPLOYMENT_TARGET} -isysroot \"\${SDKROOT}\" -fuse-ld=lld \"\$@\"" \
+            > "/usr/local/bin/$arch-apple-cc"; \
+        chmod 0755 "/usr/local/bin/$arch-apple-cc"; \
+    done
+ENV CC_aarch64_apple_darwin=/usr/local/bin/aarch64-apple-cc \
+    CC_x86_64_apple_darwin=/usr/local/bin/x86_64-apple-cc \
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/usr/local/bin/aarch64-apple-cc \
+    CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=/usr/local/bin/x86_64-apple-cc
+LABEL org.xigexb.builder.macos-sdk="external-context"
+
+RUN set -eu; \
+    for pair in 'amd64 x86_64 x86_64-apple-darwin' 'arm64 aarch64 aarch64-apple-darwin'; do \
+        set -- $pair; cpu=$1; arch=$2; target=$3; \
+        printf '%s\n' "$target" > /etc/tunnel-rust-target; \
+        TARGET_CPU=$cpu SDKROOT=/opt/macos-sdk MACOSX_DEPLOYMENT_TARGET=11.0 \
+        LIBXML2_VERSION="$LIBXML2_VERSION" LIBXML2_SHA256="$LIBXML2_SHA256" \
+        LIBXML2_BUILD_JOBS="$LIBXML2_BUILD_JOBS" \
+        TUNNEL_LIBXML2_INSTALL_DIR="/opt/libxml2/macos-$cpu" \
+        TUNNEL_LIBXML2_LIB_DIR="/opt/libxml2/macos-$cpu/lib" \
+        /opt/tunnel/bin/macos-libxml2.sh; \
+    done
+
+# Linux 两种目标的静态库在同一镜像内隔离，交叉链接只使用对应目录。
+RUN set -eu; \
+    mkdir -p /tmp/libxml2-linux && cd /tmp/libxml2-linux; \
+    wget -O libxml2.tar.xz "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-${LIBXML2_VERSION}.tar.xz"; \
+    echo "${LIBXML2_SHA256}  libxml2.tar.xz" | sha256sum -c -; \
+    tar -xJf libxml2.tar.xz; cd "libxml2-${LIBXML2_VERSION}"; \
+    cmake -S . -B out-amd64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/libxml2/linux-amd64 -DBUILD_SHARED_LIBS=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PYTHON=OFF \
+        -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF \
+        -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_LEGACY=OFF -DLIBXML2_WITH_MODULES=OFF; \
+    cmake --build out-amd64 --parallel "$LIBXML2_BUILD_JOBS"; cmake --install out-amd64; \
+    cmake -S . -B out-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+        -DCMAKE_C_COMPILER=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+        -DCMAKE_C_COMPILER_TARGET=aarch64-linux-musl -DCMAKE_AR=/usr/local/bin/aarch64-linux-musl-ar \
+        -DCMAKE_RANLIB=/usr/bin/llvm-ranlib -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+        -DCMAKE_INSTALL_PREFIX=/opt/libxml2/linux-arm64 -DBUILD_SHARED_LIBS=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PYTHON=OFF \
+        -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF \
+        -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_LEGACY=OFF -DLIBXML2_WITH_MODULES=OFF; \
+    cmake --build out-arm64 --parallel "$LIBXML2_BUILD_JOBS"; cmake --install out-arm64; \
+    test -s /opt/libxml2/linux-amd64/lib/libxml2.a && test -s /opt/libxml2/linux-arm64/lib/libxml2.a

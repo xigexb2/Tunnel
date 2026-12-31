@@ -2,6 +2,7 @@
 # 使用当前目标的 Windows SDK 和 CRT 生成可静态链接的 XML 库。
 set -eu
 : "${XWIN_CACHE_DIR:?}" "${XWIN_ARCH:?}" "${LIBXML2_VERSION:?}" "${LIBXML2_SHA256:?}"
+install_dir=${TUNNEL_LIBXML2_INSTALL_DIR:-/opt/libxml2}
 jobs=${LIBXML2_BUILD_JOBS:-8}
 case "$jobs" in ''|*[!0-9]*|0) echo '编译并发数无效' >&2; exit 2 ;; esac
 root="$XWIN_CACHE_DIR/xwin"
@@ -24,7 +25,7 @@ cmake -S "libxml2-$LIBXML2_VERSION" -B out -G Ninja \
     -DCMAKE_C_COMPILER=clang-cl -DCMAKE_C_COMPILER_TARGET="$target" \
     -DCMAKE_LINKER=lld-link -DCMAKE_AR="$(command -v llvm-lib)" \
     -DCMAKE_RC_COMPILER=llvm-rc -DCMAKE_MT=llvm-mt \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/libxml2 \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$install_dir" \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DBUILD_SHARED_LIBS=OFF \
     -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PYTHON=OFF \
     -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF \
@@ -35,7 +36,7 @@ cmake --build out --parallel "$jobs" > build.log 2>&1 || {
     exit 1
 }
 cmake --install out
-cd /opt/libxml2/lib
+cd "$install_dir/lib"
 ln -s libxml2s.lib xml2.lib
 test -s xml2.lib
 llvm-nm --defined-only xml2.lib > "$work/symbols"

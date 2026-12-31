@@ -1,5 +1,55 @@
 # Tunnel source build runbook
 
+## 0. Recommended unified source-builder container
+
+Regular users do not need Rust, rustup, Zig, Python, Node.js, npm, pnpm, Vim, GCC, G++, Clang, LLVM, LLD, CMake, Ninja, pkg-config, Perl, xz, curl, or wget on the host. The private source-builder image contains these tools and the Rust cross-compilation entry points for all six targets.
+
+The unified image uses a `linux/amd64` build container. Linux ARM64, both Windows architectures, and both macOS architectures are cross-compiled with Rust, Zig, Clang, LLD, and cargo-xwin. QEMU is forbidden for target compilation. Windows SDK, macOS SDK 27.3, the MSVC CRT, and target-specific static libxml2 must be verified and embedded while preparing the image. Users do not configure these tools at run time.
+
+When the host is ARM-based, configure Buildx with a real `linux/amd64` builder node. Docker Desktop and BuildKit must not emulate the entire build container through QEMU.
+
+Source-builder images are published only to the private registry. They must never be pushed to Docker Hub. An image maintainer runs the following command from the repository root. Both SDK contexts must be independent directories outside the repository.
+
+```sh
+python deploy/release/build_source_builder.py --windows-sdk /path/to/windows-sdk-cache --macos-sdk /path/to/MacOSX.sdk --jobs 2 --push
+```
+
+The command verifies the Windows `x86_64/xwin` and `aarch64/xwin` caches and macOS SDK 27.3, then builds and pushes the unified image in containers. The current workspace `.local` contains mail settings but no `TUNNEL_REGISTRY_URL`, `TUNNEL_REGISTRY_USERNAME`, or `TUNNEL_REGISTRY_PASSWORD`. The script never treats a mail password as a registry credential. Without the explicit private-registry keys, pushing requires an already authenticated Docker credential helper or the missing private-registry configuration.
+
+The Windows context must contain `x86_64/xwin/DONE`, `x86_64/xwin/sdk/include/um/windows.h`, `aarch64/xwin/DONE`, and `aarch64/xwin/sdk/include/um/windows.h`. The macOS context must be the macOS SDK 27.3 root containing `SDKSettings.json`, `usr/lib/libSystem.tbd`, `usr/include/stdlib.h`, and `usr/include/stdio.h`. The image build rejects an SDK with the wrong version, canonical name, or target architecture declarations.
+
+### 0.1 Build from a local checkout
+
+The local checkout is mounted read-only. The host only needs Python and Docker. By default the container builds Linux, Windows, and macOS for both `amd64` and `arm64`, producing both `client` and `server` for every target.
+
+```sh
+python deploy/release/source_builder.py --source . --output .ignore/source-build/output/local --jobs 2
+```
+
+### 0.2 Build from a GitHub tag
+
+With only a tag, the container fetches the same tag from the configured GitHub repository. Git, Cargo, npm, and pnpm inherit the standard proxy variables.
+
+```sh
+python deploy/release/source_builder.py --tag v0.0.10 --output .ignore/source-build/output/v0.0.10 --jobs 2
+```
+
+Append the following option when the proxy listens only on the host loopback address.
+
+```sh
+python deploy/release/source_builder.py --tag v0.0.10 --output .ignore/source-build/output/v0.0.10 --jobs 2 --host-network
+```
+
+When both `--source` and `--tag` are supplied, the local checkout always wins. The tag is recorded but the two sources are never combined. `--jobs` defaults to 2 and accepts values from 1 through 30. Docker, Cargo, CMake, and frontend builds use the same value. The output directory is mounted as `/output`, and the container never writes build results to an image layer.
+
+To validate one target, provide both the system and architecture.
+
+```sh
+python deploy/release/source_builder.py --source . --output .ignore/source-build/output/windows-arm64 --os windows --arch arm64 --jobs 2
+```
+
+The runner rejects missing sources, missing output directories, unsafe Git tags, and CPU values above the limit. A failed target returns a non-zero status and never creates `latest`. The output keeps `BUILD-MANIFEST.txt`, `SHA256SUMS`, and completed target directories.
+
 This runbook starts at the repository root and uses containers for the console, native programs, and runtime images. The host only coordinates Python, Git, and Docker. Do not install Rust, Node.js, the Windows SDK, the macOS SDK, or native dependencies directly on the host for this build.
 
 Commands are listed in execution order. Confirm each command succeeds before running the next one, except for cleanup commands. Every path is relative to the current repository directory `.`. An official build requires a clean worktree fixed to the single commit that will be delivered.
