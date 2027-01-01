@@ -89,7 +89,12 @@ impl PublicIngress {
                 } else {
                     let controls = self.state.controls.lock().await;
                     self.endpoints
-                        .candidates(&persisted, |provider| provider == SERVER_PROVIDER || controls.contains_key(provider))
+                        .candidates(&persisted, |provider| {
+                            provider == SERVER_PROVIDER
+                                || controls
+                                    .get(provider)
+                                    .is_some_and(|control| control.managed)
+                        })
                 };
                 ensure!(!candidates.is_empty(), "公共路由没有可用目标");
                 let (bound, index, origin) = self.dial_candidates(&persisted, &candidates, addresses).await?;
