@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::{collections::HashSet, net::SocketAddr};
 use uuid::Uuid;
 
 pub const MAX_ROUTES: usize = 64;
@@ -93,6 +93,7 @@ impl Config {
             "Endpoint 入口租约无效"
         );
         ensure!(self.routes.len() <= MAX_ROUTES, "Endpoint 入口数量超限");
+        let mut listeners = HashSet::with_capacity(self.routes.len());
         for route in &self.routes {
             ensure!(!route.id.is_nil(), "Endpoint 入口编号无效");
             ensure!(
@@ -100,6 +101,10 @@ impl Config {
                 "Endpoint 入口路径无效"
             );
             ensure!(route.listen.port() != 0, "Endpoint 入口监听端口无效");
+            ensure!(
+                listeners.insert((route.listen, route.kind)),
+                "Endpoint 入口监听重复"
+            );
             ensure!(
                 !route.host.is_empty() && route.host.len() <= MAX_TEXT_BYTES,
                 "Endpoint 入口主机无效"
@@ -136,6 +141,16 @@ impl Config {
                 if let Some(value) = &security.waf_policy {
                     ensure!(value.len() <= MAX_WAF_POLICY_BYTES, "Endpoint WAF 策略过大");
                 }
+            }
+            if matches!(route.kind, Kind::Tls | Kind::Https | Kind::Wss) {
+                let security = route
+                    .security
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("TLS、HTTPS 和 WSS 入口必须提供证书材料"))?;
+                ensure!(
+                    security.certificate_pem.is_some() && security.private_key_pem.is_some(),
+                    "TLS、HTTPS 和 WSS 入口必须同时提供证书和私钥"
+                );
             }
         }
         Ok(())
