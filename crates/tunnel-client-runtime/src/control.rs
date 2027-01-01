@@ -23,9 +23,11 @@ use super::{
     work::{Endpoint, ProxyTcp, RelayWork, WorkTarget, work},
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn control(
     config: &Config,
     id: &Arc<ActiveIdentity>,
+    actor: &'static str,
     slots: &Arc<Semaphore>,
     jobs: &mut JoinSet<()>,
     prepared: PreparedControl,
@@ -48,7 +50,7 @@ pub(crate) async fn control(
     let receive_timeout = Duration::from_secs(IO_TIMEOUT_SECS);
     let mut receive_deadline = Instant::now() + receive_timeout;
     extensions.logs.record(Event::ControlConnected);
-    audit::success("client", &config.endpoint, "control.ready", "phase=online");
+    audit::success(actor, &config.endpoint, "control.ready", "phase=online");
     let relay_pool = relay.as_ref().map(relay_pool::RelayConnectors::start);
     let mut visitors = bridge
         .is_none()
@@ -135,7 +137,7 @@ pub(crate) async fn control(
                     Err(error) => {
                         extensions.logs.record(Event::IdentityRotationFailed);
                         audit::failure(
-                            "client",
+                            actor,
                             &config.endpoint,
                             "identity.rotate",
                             "retrying",
@@ -324,7 +326,7 @@ pub(crate) async fn control(
                         let _permit = permit;
                         if let Err(error) = p2p::provide(&config, &id, access_id, target).await {
                             audit::failure(
-                                "client",
+                                actor,
                                 &config.endpoint,
                                 "p2p.provide",
                                 "failure",
@@ -339,7 +341,7 @@ pub(crate) async fn control(
         };
         let Ok(endpoint) = Endpoint::new(target, target_authority) else {
             audit::failure(
-                "client",
+                actor,
                 &config.endpoint,
                 "work.target.validate",
                 "rejected",
@@ -358,7 +360,7 @@ pub(crate) async fn control(
         if relay.is_none() && bridge.is_none() {
             extensions.logs.record(Event::WorkRelayFailed);
             audit::failure(
-                "client",
+                actor,
                 &config.endpoint,
                 "work.relay.select",
                 "failure",
@@ -388,7 +390,7 @@ pub(crate) async fn control(
             };
             if let Err(error) = work(connect, binding, target, action, &logs).await {
                 audit::failure(
-                    "client",
+                    actor,
                     &location,
                     "work.connect",
                     "failure",

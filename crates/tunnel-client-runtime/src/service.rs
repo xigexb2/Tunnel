@@ -111,8 +111,13 @@ pub async fn prepare_control_with_profile(
     profile: Option<DeviceProfile>,
 ) -> Result<PreparedControl> {
     ensure!(id.identity.expires_at > tunnel_pki::now(), "设备证书已过期");
+    let actor = if profile.as_ref().is_some_and(DeviceProfile::is_endpoint) {
+        "endpoint"
+    } else {
+        "client"
+    };
     audit::started(
-        "client",
+        actor,
         &config.endpoint,
         "control.authenticate",
         if mqtt.is_some() {
@@ -271,6 +276,11 @@ pub async fn serve_monitored_with_profile(
     mut prepared: Option<PreparedControl>,
     profile: Option<DeviceProfile>,
 ) -> Result<()> {
+    let actor = if profile.as_ref().is_some_and(DeviceProfile::is_endpoint) {
+        "endpoint"
+    } else {
+        "client"
+    };
     crate::p2p::validate_environment_aliases()?;
     if mqtt.is_none() {
         crate::p2p::validate_environment()?;
@@ -325,6 +335,7 @@ pub async fn serve_monitored_with_profile(
                     control(
                         &config,
                         &old,
+                        actor,
                         &slots,
                         &mut jobs,
                         connection,
@@ -370,14 +381,14 @@ pub async fn serve_monitored_with_profile(
                                 }
                                 extensions.logs.record(Event::IdentityRotated);
                                 audit::success(
-                                    "client",
+                                    actor,
                                     &config.endpoint,
                                     "identity.refresh",
                                     "identity=replaced",
                                 );
                             } else {
                                 audit::success(
-                                    "client",
+                                    actor,
                                     &config.endpoint,
                                     "identity.refresh",
                                     "identity=reused",
@@ -396,7 +407,7 @@ pub async fn serve_monitored_with_profile(
                         }
                         Ok(None) => {}
                         Err(error) => audit::failure(
-                            "client",
+                            actor,
                             &config.endpoint,
                             "identity.refresh",
                             "failure",
@@ -413,7 +424,7 @@ pub async fn serve_monitored_with_profile(
                     delay.as_millis(),
                 );
                 audit::failure(
-                    "client",
+                    actor,
                     &config.endpoint,
                     "control.connect",
                     "retrying",
