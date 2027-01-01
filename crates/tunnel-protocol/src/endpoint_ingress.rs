@@ -16,9 +16,12 @@ pub const MAX_SECURITY_RULES: usize = 128;
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Tcp,
+    Udp,
     Tls,
+    TlsUdp,
     Http,
     Https,
+    Http3,
     Ws,
     Wss,
     Quic,
@@ -142,7 +145,10 @@ impl Config {
                     ensure!(value.len() <= MAX_WAF_POLICY_BYTES, "Endpoint WAF 策略过大");
                 }
             }
-            if matches!(route.kind, Kind::Tls | Kind::Https | Kind::Wss) {
+            if matches!(
+                route.kind,
+                Kind::Tls | Kind::TlsUdp | Kind::Https | Kind::Wss | Kind::Http3
+            ) {
                 let security = route
                     .security
                     .as_ref()
