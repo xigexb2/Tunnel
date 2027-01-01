@@ -15,6 +15,7 @@ pub mod device_key;
 pub mod device_logs;
 pub mod device_profile;
 pub mod device_resources;
+pub mod endpoint_ingress;
 pub mod frame;
 pub mod http_headers;
 pub mod managed_visitors;
@@ -155,6 +156,9 @@ pub enum Request {
     DeviceResources {
         report: device_resources::Report,
     },
+    EndpointIngressApplied {
+        applied: endpoint_ingress::Applied,
+    },
     DeviceRuntimeApplied {
         session: Uuid,
         revision: String,
@@ -266,6 +270,9 @@ pub enum Response {
     },
     ReserveVisitorListener {
         reservation: managed_visitors::ListenerReservation,
+    },
+    EndpointIngressConfig {
+        config: endpoint_ingress::Config,
     },
     ConfigSnapshot {
         message: snapshot::Command,

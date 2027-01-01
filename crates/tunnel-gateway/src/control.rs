@@ -177,7 +177,7 @@ pub(super) async fn control(
             tokio::select! {
                 peer = liveness.read(&mut socket) => {
                     let Some(request) = peer? else { break; };
-                    handle_peer(&state, &mut socket, request, capabilities.config_snapshot, visits.is_some(), runtime.as_mut()).await?;
+                    handle_peer(&state, &mut socket, request, capabilities.config_snapshot, visits.is_some(), capabilities.endpoint, runtime.as_mut()).await?;
                 }
                 exchange = snapshot_rx.recv(), if capabilities.config_snapshot => {
                     let Some(exchange) = exchange else {
@@ -212,7 +212,7 @@ pub(super) async fn control(
                     }
                     match heartbeat(
                         hooks, &subject, (&mut socket, &liveness),
-                        capabilities.config_snapshot, visits.is_some(), runtime.as_mut(),
+                        capabilities.config_snapshot, visits.is_some(), capabilities.endpoint, runtime.as_mut(),
                     ).await? {
                         Admission::Allowed => {}
                         Admission::Rejected => {
@@ -334,12 +334,22 @@ async fn handle_peer(
     request: Request,
     snapshots: bool,
     visitor: bool,
+    endpoint: bool,
     runtime: Option<&mut device_extensions::RuntimeControl<'_>>,
 ) -> Result<()> {
     match request {
         Request::ConfigSnapshot { .. } if snapshots => {}
         Request::VisitorConfigApplied { .. } | Request::VisitorListenerReserved { .. }
             if visitor => {}
+        Request::EndpointIngressApplied { applied } if endpoint => {
+            applied.validate()?;
+            tracing::info!(
+                grant = %applied.grant,
+                revision = %applied.revision,
+                status = ?applied.status,
+                "Endpoint 公网入口配置回执"
+            );
+        }
         request @ (Request::DeviceRuntimeApplied { .. }
         | Request::DeviceLogs { .. }
         | Request::DeviceResources { .. }
@@ -362,6 +372,7 @@ async fn heartbeat(
     (socket, liveness): (&mut Socket, &liveness::Liveness),
     snapshots: bool,
     visitor: bool,
+    endpoint: bool,
     mut runtime: Option<&mut device_extensions::RuntimeControl<'_>>,
 ) -> Result<Admission> {
     let decision = hooks.heartbeat_allowed(subject);
@@ -375,7 +386,7 @@ async fn heartbeat(
             }
             incoming = liveness.read(socket) => {
                 let Some(request) = incoming? else { return Ok(Admission::PeerClosed); };
-                handle_peer(subject.state, socket, request, snapshots, visitor, runtime.as_deref_mut()).await?;
+                handle_peer(subject.state, socket, request, snapshots, visitor, endpoint, runtime.as_deref_mut()).await?;
             }
         }
     }

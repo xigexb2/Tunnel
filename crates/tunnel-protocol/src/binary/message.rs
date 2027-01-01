@@ -55,6 +55,7 @@ impl WireMessage for Request {
             Self::DeviceResources { .. } => 0x27,
             Self::DdnsObservation { .. } => 0x28,
             Self::DdnsClientUpdateResult { .. } => 0x29,
+            Self::EndpointIngressApplied { .. } => 0x2a,
         }
     }
 }
@@ -96,6 +97,7 @@ impl WireMessage for Response {
             Self::Error { .. } => 0x60,
             Self::ReserveVisitorListener { .. } => 0x61,
             Self::P2pLinkBandwidth { .. } => 0x62,
+            Self::EndpointIngressConfig { .. } => 0x63,
         }
     }
 }

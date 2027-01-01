@@ -196,6 +196,17 @@ pub(crate) async fn control(
                 .await?;
                 continue;
             }
+            Response::EndpointIngressConfig { config } => {
+                let applied = tunnel_protocol::endpoint_ingress::Applied {
+                    grant: config.grant,
+                    revision: config.revision,
+                    status: tunnel_protocol::endpoint_ingress::AppliedStatus::Unsupported,
+                    reason: Some("endpoint_ingress_runtime_not_enabled".into()),
+                };
+                applied.validate()?;
+                wire::send(&mut socket, &Request::EndpointIngressApplied { applied }).await?;
+                continue;
+            }
             Response::DeviceRuntimeConfig { config } => {
                 if bridge.is_none() {
                     for assignment in &config.ddns {
