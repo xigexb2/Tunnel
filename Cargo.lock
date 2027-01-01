@@ -1389,6 +1389,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "endpoint"
+version = "0.0.10"
+dependencies = [
+ "anyhow",
+ "clap",
+ "tokio",
+ "tracing",
+ "tunnel-client-runtime",
+ "tunnel-device-identity",
+ "tunnel-logging",
+ "tunnel-protocol",
+ "tunnel-transport",
+]
+
+[[package]]
 name = "enum_dispatch"
 version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"

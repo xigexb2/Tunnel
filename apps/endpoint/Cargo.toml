@@ -1,0 +1,18 @@
+[package]
+name = "endpoint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }
+tunnel-client-runtime = { path = "../../crates/tunnel-client-runtime" }
+tunnel-logging = { path = "../../crates/tunnel-logging" }
+tunnel-protocol = { path = "../../crates/tunnel-protocol" }
+tunnel-transport = { path = "../../crates/tunnel-transport" }

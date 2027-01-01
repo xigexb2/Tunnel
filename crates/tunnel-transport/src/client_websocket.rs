@@ -17,6 +17,11 @@ use handshake::upgrade_with_capabilities;
 mod native_visitor;
 mod visitor_carrier;
 
+/// 生成控制握手使用的设备公开资料，可选声明受限角色。
+pub async fn local_device_profile_with_role(role: Option<&str>) -> DeviceProfile {
+    profile::local_with_role(role).await
+}
+
 /// 入口地址不接受用户信息和查询参数
 pub async fn connect(endpoint: &str, path: &str, tls: &ClientConnector) -> Result<Socket> {
     connect_with_udp(endpoint, path, tls, false).await
@@ -52,6 +57,31 @@ pub async fn connect_control(
     relay_compression: Option<bool>,
     heartbeat_secs: u16,
 ) -> Result<Socket> {
+    connect_control_with_profile(
+        endpoint,
+        tls,
+        p2p,
+        proxy_protocol,
+        relay_protocols,
+        relay_compression,
+        heartbeat_secs,
+        profile::local().await,
+    )
+    .await
+}
+
+/// 使用调用方提供的设备画像建立控制连接，供 Endpoint 等独立角色声明能力。
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_control_with_profile(
+    endpoint: &str,
+    tls: &ClientConnector,
+    p2p: bool,
+    proxy_protocol: bool,
+    relay_protocols: Option<RelayProtocols>,
+    relay_compression: Option<bool>,
+    heartbeat_secs: u16,
+    profile: DeviceProfile,
+) -> Result<Socket> {
     ensure!(
         tunnel_protocol::control_auth::valid_heartbeat_secs(heartbeat_secs),
         "客户端控制心跳间隔无效"
@@ -67,7 +97,7 @@ pub async fn connect_control(
             relay_protocols,
             relay_compression,
             control_heartbeat: Some(heartbeat_secs),
-            profile: Some(profile::local().await),
+            profile: Some(profile),
             config_snapshot: true,
             ddns: true,
             proxy_v1: true,

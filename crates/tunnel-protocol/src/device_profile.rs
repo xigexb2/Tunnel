@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 pub const PROFILE_HEADER: &str = "x-xigexb-device-profile";
 pub const PROFILE_MAX_BYTES: usize = 2048;
 pub const PROFILE_MAX_ENCODED: usize = 2731;
+/// 设备公开元数据中声明运行角色的固定键。
+pub const ROLE_METADATA_KEY: &str = "xigexb.role";
+/// Endpoint 只承载入口和访问端连接，不作为映射提供端。
+pub const ENDPOINT_ROLE: &str = "endpoint";
 
 /// 正式控制会话可按设备配置启停的协议能力
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -28,6 +32,12 @@ pub struct DeviceProfile {
 }
 
 impl DeviceProfile {
+    /// 读取已校验的 Endpoint 角色标记。
+    pub fn is_endpoint(&self) -> bool {
+        self.metadata
+            .get(ROLE_METADATA_KEY)
+            .is_some_and(|value| value == ENDPOINT_ROLE)
+    }
     /// 校验每组条目数、键值字符范围及两组内容的合计字节数
     pub fn validate(&self) -> Result<()> {
         let mut total = 0;

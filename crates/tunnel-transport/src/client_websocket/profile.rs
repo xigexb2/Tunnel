@@ -6,6 +6,11 @@ use tunnel_protocol::device_profile::DeviceProfile;
 const MAX_HOSTNAME_BYTES: usize = 256;
 
 pub(super) async fn local() -> DeviceProfile {
+    local_with_role(None).await
+}
+
+/// 生成设备公开资料，并可声明受限的运行角色。
+pub async fn local_with_role(role: Option<&str>) -> DeviceProfile {
     let mut profile = DeviceProfile::default();
     profile.metadata.extend([
         (
@@ -27,6 +32,12 @@ pub(super) async fn local() -> DeviceProfile {
         profile
             .metadata
             .insert("hostname".to_owned(), hostname.to_owned());
+    }
+    if let Some(role) = role {
+        profile.metadata.insert(
+            tunnel_protocol::device_profile::ROLE_METADATA_KEY.to_owned(),
+            role.to_owned(),
+        );
     }
     profile
 }

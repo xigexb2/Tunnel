@@ -25,12 +25,55 @@ pub use mqtt::{MqttBrokerConfig, MqttBrokerSecurity, MqttOptions, MqttPeerTopics
 pub use relay_pool::{MAX_RELAY_POOL_SIZE, RelayOptions};
 use service::expect_ready;
 pub use service::{
-    PreparedControl, RetryBackoff, prepare_control, prepare_control_with_mqtt, serve_monitored,
-    serve_monitored_with_mqtt, service, validate_relay,
+    PreparedControl, RetryBackoff, prepare_control, prepare_control_with_mqtt,
+    prepare_control_with_profile, serve_monitored, serve_monitored_with_mqtt,
+    serve_monitored_with_profile, service, validate_relay,
 };
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};
 use visitor::{VisitRoute, VisitorListener};
 
+/// Endpoint 独立程序使用的托管入口控制器，复用客户端相同的租约和监听实现。
+pub struct EndpointVisitors {
+    inner: managed_visitors::ManagedVisitors,
+}
+
+impl EndpointVisitors {
+    /// 使用设备身份观察通道创建入口控制器。
+    pub fn new(
+        config: &tunnel_device_identity::Config,
+        identity: watch::Receiver<std::sync::Arc<tunnel_device_identity::ActiveIdentity>>,
+    ) -> Self {
+        Self {
+            inner: managed_visitors::ManagedVisitors::new(config, identity),
+        }
+    }
+
+    /// 应用服务端下发的入口配置，并返回协议确认消息。
+    pub async fn apply(
+        &mut self,
+        config: tunnel_protocol::managed_visitors::Config,
+    ) -> tunnel_protocol::Request {
+        self.inner.apply(config).await
+    }
+
+    /// 预留一条监听地址，供服务端提前确认端口状态。
+    pub fn reserve(
+        &mut self,
+        reservation: tunnel_protocol::managed_visitors::ListenerReservation,
+    ) -> tunnel_protocol::managed_visitors::ListenerStatus {
+        self.inner.reserve(reservation)
+    }
+
+    /// 清理已过期的监听预留。
+    pub fn expire_reservations(&mut self) {
+        self.inner.expire_reservations();
+    }
+
+    /// 返回最近一条监听预留的过期时间。
+    pub fn next_reservation_expiration(&self) -> Option<tokio::time::Instant> {
+        self.inner.next_reservation_expiration()
+    }
+}
 pub struct DeviceExtensionsChannel {
     pub config: watch::Sender<Option<tunnel_protocol::device_extensions::Config>>,
     pub applied: mpsc::Receiver<(uuid::Uuid, String, bool)>,

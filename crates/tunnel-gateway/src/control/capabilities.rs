@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct ControlCapabilities {
+    /// 由已认证设备公开元数据声明的 Endpoint 入口角色。
+    pub(crate) endpoint: bool,
     pub(crate) mqtt: bool,
     pub(crate) mqtt_activity: Option<tunnel_session::mqtt_runtime::MqttPeerActivity>,
     pub(crate) profile: Option<Arc<tunnel_protocol::device_profile::DeviceProfile>>,
@@ -60,6 +62,18 @@ impl ControlCapabilities {
                 FeatureGate::UdpSession => self.udp_session,
             };
             anyhow::ensure!(enabled == *expected, "网关无法协商设备功能 {gate:?}");
+        }
+        Ok(())
+    }
+
+    /// Endpoint 必须具备托管访问端监听能力，不能以普通客户端能力冒充入口节点。
+    pub(super) fn validate_endpoint(&self) -> anyhow::Result<()> {
+        if self.endpoint {
+            anyhow::ensure!(self.visitor_listener, "Endpoint 未协商托管访问端监听能力");
+            anyhow::ensure!(
+                self.heartbeat_secs.is_some(),
+                "Endpoint 控制连接必须启用主动心跳"
+            );
         }
         Ok(())
     }

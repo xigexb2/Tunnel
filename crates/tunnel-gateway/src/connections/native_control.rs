@@ -87,7 +87,12 @@ pub(super) async fn negotiate(
         caps.relay_compression.is_none() || (compression_policy && relay_protocols.is_some()),
         "工作中继压缩能力声明无效"
     );
+    let endpoint = hello
+        .profile
+        .as_ref()
+        .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint);
     let capabilities = ControlCapabilities {
+        endpoint,
         peer_generation,
         profile: hello.profile.map(Arc::new),
         udp_session: caps.udp_session,

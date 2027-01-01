@@ -33,6 +33,8 @@ pub(super) async fn control(
     (source, hooks): (SocketAddr, &ServerHooks),
 ) -> Result<()> {
     capabilities.validate_profile(&state)?;
+    capabilities.validate_endpoint()?;
+    let endpoint = capabilities.endpoint;
     let owner = state
         .db
         .device_owner(&device.id)
@@ -62,7 +64,8 @@ pub(super) async fn control(
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let (visitor_port_tx, mut visitor_port_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
-    let synchronize_mappings = capabilities.mapping_assignment && capabilities.config_snapshot;
+    let synchronize_mappings =
+        !endpoint && capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
     let mut visits = (!capabilities.mqtt).then(|| managed_visitors::VisitorControl {
         owner: &owner,
@@ -89,7 +92,9 @@ pub(super) async fn control(
                 heartbeat_secs: capabilities.heartbeat_secs,
                 heartbeat: None,
                 resources: Default::default(),
-                managed: true,
+                // Endpoint 只承载入口和托管访问端会话，禁止领取提供端工作票据。
+                // `visits` 仍按普通访问端能力建立，确保服务端可以下发一致的入口配置。
+                managed: !endpoint,
                 visits: None,
                 visitor_ports: (capabilities.visitor_listener && !capabilities.mqtt)
                     .then_some(visitor_port_tx),
@@ -106,7 +111,7 @@ pub(super) async fn control(
                 target_headers: capabilities.target_headers,
                 p2p: capabilities.p2p,
                 snapshots: capabilities.config_snapshot.then_some(snapshot_tx),
-                mapping_assignments: Some(Default::default()),
+                mapping_assignments: (!endpoint).then_some(Default::default()),
                 mapping_updates: mapping_updates.clone(),
                 work_revision: capabilities.work_revision,
                 relay_protocols: capabilities.relay_protocols,

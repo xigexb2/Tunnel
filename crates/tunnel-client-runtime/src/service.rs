@@ -12,7 +12,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_protocol::{Request, Response, device_logs::Event};
+use tunnel_protocol::{Request, Response, device_logs::Event, device_profile::DeviceProfile};
 use tunnel_transport::{self as wire, Socket};
 
 use super::relay_pool::RelayConnectors;
@@ -86,7 +86,7 @@ pub async fn prepare_control(
     id: &ActiveIdentity,
     relay: Option<&RelayOptions>,
 ) -> Result<PreparedControl> {
-    prepare_control_with_mqtt(config, id, relay, None).await
+    prepare_control_with_profile(config, id, relay, None, None).await
 }
 
 /// 建立直连或 MQTT 控制会话，收到网关就绪确认后交付给运行任务
@@ -97,6 +97,18 @@ pub async fn prepare_control_with_mqtt(
     id: &ActiveIdentity,
     relay: Option<&RelayOptions>,
     mqtt: Option<&MqttOptions>,
+) -> Result<PreparedControl> {
+    prepare_control_with_profile(config, id, relay, mqtt, None).await
+}
+
+/// 建立控制会话并使用调用方提供的设备公开资料。
+/// Endpoint 通过该入口声明受限角色，业务转发仍复用托管访问运行时。
+pub async fn prepare_control_with_profile(
+    config: &Config,
+    id: &ActiveIdentity,
+    relay: Option<&RelayOptions>,
+    mqtt: Option<&MqttOptions>,
+    profile: Option<DeviceProfile>,
 ) -> Result<PreparedControl> {
     ensure!(id.identity.expires_at > tunnel_pki::now(), "设备证书已过期");
     audit::started(
@@ -132,7 +144,7 @@ pub async fn prepare_control_with_mqtt(
         }
         None => (None, false),
     };
-    let mut socket = connect_managed(config, id, connectors.as_ref()).await?;
+    let mut socket = connect_managed(config, id, connectors.as_ref(), profile.as_ref()).await?;
     if let Some(options) = relay.filter(|_| retry_after_authentication) {
         // 新签发或轮换的证书可能需要先由控制连接确认，才能用于中继认证。
         let (selected, _) = options.connect_for_control(&id.tls).await?;
@@ -142,7 +154,7 @@ pub async fn prepare_control_with_mqtt(
         {
             // 先关闭旧会话，避免按旧声明收到与新中继不匹配的票据。
             drop(socket);
-            socket = connect_managed(config, id, Some(&selected)).await?;
+            socket = connect_managed(config, id, Some(&selected), profile.as_ref()).await?;
             connectors = Some(selected);
         }
     }
@@ -157,18 +169,36 @@ async fn connect_managed(
     config: &Config,
     id: &ActiveIdentity,
     relay: Option<&RelayConnectors>,
+    profile: Option<&DeviceProfile>,
 ) -> Result<Socket> {
     timeout(CONTROL_CONNECT_TIMEOUT, async {
-        let mut socket = wire::connect_control(
-            &config.endpoint,
-            &id.tls,
-            !id.tls.uses_upstream_proxy(),
-            true,
-            relay.map(|connectors| connectors.protocols),
-            relay.map(|connectors| connectors.default_compression),
-            config.control_heartbeat_secs,
-        )
-        .await?;
+        let mut socket = match profile {
+            Some(profile) => {
+                wire::connect_control_with_profile(
+                    &config.endpoint,
+                    &id.tls,
+                    !id.tls.uses_upstream_proxy(),
+                    true,
+                    relay.map(|connectors| connectors.protocols),
+                    relay.map(|connectors| connectors.default_compression),
+                    config.control_heartbeat_secs,
+                    profile.clone(),
+                )
+                .await?
+            }
+            None => {
+                wire::connect_control(
+                    &config.endpoint,
+                    &id.tls,
+                    !id.tls.uses_upstream_proxy(),
+                    true,
+                    relay.map(|connectors| connectors.protocols),
+                    relay.map(|connectors| connectors.default_compression),
+                    config.control_heartbeat_secs,
+                )
+                .await?
+            }
+        };
         wire::send(&mut socket, &Request::ControlManaged).await?;
         expect_ready(&mut socket).await?;
         Ok::<_, anyhow::Error>(socket)
@@ -205,7 +235,10 @@ pub async fn serve_monitored(
     phase: watch::Sender<ConnectionPhase>,
     prepared: Option<PreparedControl>,
 ) -> Result<()> {
-    serve_monitored_with_mqtt(config, identity, relay, None, extensions, phase, prepared).await
+    serve_monitored_with_profile(
+        config, identity, relay, None, extensions, phase, prepared, None,
+    )
+    .await
 }
 
 /// 运行 MQTT 或直连控制会话并发布连接阶段
@@ -216,9 +249,27 @@ pub async fn serve_monitored_with_mqtt(
     identity: watch::Sender<Arc<ActiveIdentity>>,
     relay: Option<RelayOptions>,
     mqtt: Option<MqttOptions>,
+    extensions: DeviceExtensionsChannel,
+    phase: watch::Sender<ConnectionPhase>,
+    prepared: Option<PreparedControl>,
+) -> Result<()> {
+    serve_monitored_with_profile(
+        config, identity, relay, mqtt, extensions, phase, prepared, None,
+    )
+    .await
+}
+
+/// 运行托管控制会话，并在所有重连和轮换连接中沿用设备公开资料。
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_monitored_with_profile(
+    config: Config,
+    identity: watch::Sender<Arc<ActiveIdentity>>,
+    relay: Option<RelayOptions>,
+    mqtt: Option<MqttOptions>,
     mut extensions: DeviceExtensionsChannel,
     phase: watch::Sender<ConnectionPhase>,
     mut prepared: Option<PreparedControl>,
+    profile: Option<DeviceProfile>,
 ) -> Result<()> {
     crate::p2p::validate_environment_aliases()?;
     if mqtt.is_none() {
@@ -252,7 +303,16 @@ pub async fn serve_monitored_with_mqtt(
         }
         let connection = match prepared.take() {
             Some(connection) => Ok(connection),
-            None => prepare_control_with_mqtt(&config, &old, relay.as_ref(), mqtt.as_ref()).await,
+            None => {
+                prepare_control_with_profile(
+                    &config,
+                    &old,
+                    relay.as_ref(),
+                    mqtt.as_ref(),
+                    profile.clone(),
+                )
+                .await
+            }
         };
         let connection_failed = connection.is_err();
         let outcome = match connection {

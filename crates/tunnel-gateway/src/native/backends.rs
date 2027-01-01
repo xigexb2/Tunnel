@@ -233,7 +233,11 @@ impl Backends {
         } else {
             let controls = route.state.controls.lock().await;
             (0..=self.extra.len())
-                .filter(|&index| controls.contains_key(self.provider(route, index)))
+                .filter(|&index| {
+                    controls
+                        .get(self.provider(route, index))
+                        .is_some_and(|control| control.managed)
+                })
                 .collect::<Vec<_>>()
         };
         let policy = self
