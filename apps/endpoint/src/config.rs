@@ -30,6 +30,9 @@ pub struct Args {
     /// 验证领证网关证书的可选 CA PEM。未填写时沿用 root。
     #[arg(long = "web-ca", env = "TUNNEL_ENDPOINT_WEB_CA")]
     pub web_ca: Option<PathBuf>,
+    /// 可选的 MQTT 中继配置文件，格式与客户端 mqtt 配置一致。
+    #[arg(long = "mqtt-config", env = "TUNNEL_ENDPOINT_MQTT_CONFIG")]
+    pub mqtt_config: Option<PathBuf>,
     /// 显式服务端工作中继入口。未填写时从 server-endpoint 推断。
     #[arg(
         long = "relay-endpoint",
@@ -119,6 +122,20 @@ impl Args {
             features: forward::RelayFeatures::default(),
             tuning: forward::RelayClientTuning::default(),
         })
+    }
+
+    /// 读取与客户端一致的 MQTT 中继配置，连接时仍使用 Endpoint 的 PQC 设备身份。
+    pub async fn mqtt_options(&self) -> Result<Option<forward::MqttOptions>> {
+        let Some(path) = &self.mqtt_config else {
+            return Ok(None);
+        };
+        let mut options: forward::MqttOptions = tunnel_config::read(path)
+            .with_context(|| format!("读取 Endpoint MQTT 配置 {}", path.display()))?;
+        if let Some(parent) = path.parent() {
+            options.resolve_paths(parent);
+        }
+        options.validate().context("Endpoint MQTT 配置无效")?;
+        Ok(Some(options))
     }
 }
 

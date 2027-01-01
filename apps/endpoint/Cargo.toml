@@ -13,6 +13,7 @@ tokio.workspace = true
 tracing.workspace = true
 tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }
 tunnel-client-runtime = { path = "../../crates/tunnel-client-runtime" }
+tunnel-config = { path = "../../crates/tunnel-config" }
 tunnel-logging = { path = "../../crates/tunnel-logging" }
 tunnel-protocol = { path = "../../crates/tunnel-protocol" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }

@@ -12,7 +12,11 @@ use tunnel_device_identity::Config as IdentityConfig;
 use tunnel_protocol::device_profile::ENDPOINT_ROLE;
 
 /// 初始化 Endpoint 身份并持续接收服务端下发的入口租约。
-pub async fn run(config: IdentityConfig, relay: forward::RelayOptions) -> Result<()> {
+pub async fn run(
+    config: IdentityConfig,
+    relay: Option<forward::RelayOptions>,
+    mqtt: Option<forward::MqttOptions>,
+) -> Result<()> {
     tokio::fs::create_dir_all(&config.directory)
         .await
         .context("创建 Endpoint 数据目录")?;
@@ -29,8 +33,8 @@ pub async fn run(config: IdentityConfig, relay: forward::RelayOptions) -> Result
     let service = forward::serve_monitored_with_profile(
         config,
         identity,
-        Some(relay),
-        None,
+        relay,
+        mqtt,
         forward::DeviceExtensionsChannel {
             config: runtime,
             applied,

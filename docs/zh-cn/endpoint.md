@@ -37,6 +37,16 @@ xigexb-endpoint \
 
 Endpoint 只按显式方案做确定性推断，不对同一地址盲目尝试明文 HTTP、WS 或 TLS 降级。首次领证始终使用受 PQC 根 CA 保护的 HTTPS/HTTP3 入口。
 
+Endpoint 也可以使用与客户端相同的 MQTT 中继配置。`mqtt-config` 指向一个只包含 `broker`、`topics` 和 `server_name` 的 YAML 或 TOML 文件。启用 MQTT 后，控制心跳、设备证书轮换、托管访问配置同步和工作流都复用客户端运行时，直连工作中继参数会自动停用。
+
+```bash
+xigexb-endpoint \
+  --server-endpoint edge.example.com \
+  --mqtt-config /etc/xigexb/endpoint-mqtt.yml \
+  --endpoint-key "$TUNNEL_ENDPOINT_KEY" \
+  --root /etc/xigexb/root.pem
+```
+
 首次启动会通过服务端 HTTP/3 领证入口完成设备证书申请。控制连接断开时，Endpoint 使用有界退避重连。证书轮换沿用客户端的候选密钥、原子切换和过期恢复流程。
 
 ## 入口配置和转发

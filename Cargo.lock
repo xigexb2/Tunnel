@@ -1397,6 +1397,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tunnel-client-runtime",
+ "tunnel-config",
  "tunnel-device-identity",
  "tunnel-logging",
  "tunnel-protocol",
