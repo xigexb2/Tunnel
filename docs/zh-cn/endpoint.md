@@ -16,11 +16,26 @@ Endpoint 目录只需要以下材料
 
 ```bash
 xigexb-endpoint \
-  --server-endpoint tls://edge.example.com:9651 \
+  --server-endpoint edge.example.com \
   --endpoint-key "$TUNNEL_ENDPOINT_KEY" \
-  --root /etc/xigexb/root.pen \
+  --root /etc/xigexb/root.pem \
   --data-path /var/lib/xigexb/endpoint
 ```
+
+`server-endpoint` 只填写裸域名时，Endpoint 会按客户端规则推导 `tls://edge.example.com:9651` 控制入口、`https://edge.example.com:9650` HTTP/3 领证入口和 `tls://edge.example.com:9652` 工作中继入口。主入口带有 `ws`、`wss`、`http` 或 `https` 方案时，Endpoint 会将其归一化为对应的控制和中继方案。显式端口会优先保留在 Web 方案上。
+
+可以显式覆盖中继入口。显式配置优先于自动推断，多个备用入口使用逗号分隔。
+
+```bash
+xigexb-endpoint \
+  --server-endpoint edge.example.com \
+  --relay-endpoint wss://edge.example.com:443 \
+  --relay-alternate-endpoint tls://edge.example.com:9652 \
+  --endpoint-key "$TUNNEL_ENDPOINT_KEY" \
+  --root /etc/xigexb/root.pem
+```
+
+Endpoint 只按显式方案做确定性推断，不对同一地址盲目尝试明文 HTTP、WS 或 TLS 降级。首次领证始终使用受 PQC 根 CA 保护的 HTTPS/HTTP3 入口。
 
 首次启动会通过服务端 HTTP/3 领证入口完成设备证书申请。控制连接断开时，Endpoint 使用有界退避重连。证书轮换沿用客户端的候选密钥、原子切换和过期恢复流程。
 

@@ -18,11 +18,12 @@ async fn main() -> Result<()> {
                 Ok(directory.to_owned())
             })?;
     let identity = args.identity_config().await?;
+    let relay = args.relay_options()?;
     if args.verify {
         identity.verify().await?.map(|_| ()).unwrap_or_else(|| {
             tracing::info!("Endpoint 身份材料有效，但尚未完成首次签发");
         });
         return log.finish(Ok(()));
     }
-    log.finish(runtime::run(identity).await)
+    log.finish(runtime::run(identity, relay).await)
 }
