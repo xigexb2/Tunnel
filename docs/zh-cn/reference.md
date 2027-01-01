@@ -268,7 +268,7 @@ Tunnel 服务端和客户端使用 MessagePack `v1` 帧。当前连接协议代�
 
 | 配置键 | 作用 |
 | --- | --- |
-| `tunnel_server_endpoint` | 服务端主端点，例如 `api.tunnel.example.com`。裸主机默认使用 `tls://` 和 `9651/TCP`。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。旧键 `endpoint` 仍兼容。 |
+| `tunnel_server_endpoint` | 服务端主端点，例如 `api.tunnel.example.com`。裸主机默认使用 `tls://` 和 `9651/TCP`。也支持 `tls`、`tcp`、`ws`、`wss`、`http`、`https` 方案，省略端口时按方案推导控制入口。主机部分须与服务端配置的 `host` 一致，以通过 TLS 证书验证。旧键 `endpoint` 仍兼容。 |
 | `certificate` | 从管理台下载的 ZIP 中解压出的客户端证书链，模板路径为 `cert/client.pem`。 |
 | `certificate_key` | 客户端 PEM 私钥，模板路径为 `cert/client.key`。 |
 | `tunnel_ca` | Tunnel CA 证书，模板路径为 `cert/tunnel-ca.pem`。 |

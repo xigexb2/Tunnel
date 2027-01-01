@@ -180,11 +180,16 @@ fn automatic_endpoint(
 /// 原生控制入口的默认端口由网关角色决定，包括 WS 和 WSS。
 pub fn control_endpoint(endpoint: &str) -> Result<String> {
     let (scheme, address) = endpoint.split_once("://").unwrap_or(("tls", endpoint));
-    ensure!(
-        matches!(scheme, "wss" | "tls" | "tcp" | "ws"),
-        "控制入口支持 wss、tls（tcp）和 ws"
-    );
-    let authority = server_authority(address, DEFAULT_CONTROL_PORT).context("控制入口地址无效")?;
+    let (scheme, default_port) = match scheme.to_ascii_lowercase().as_str() {
+        "tls" => ("tls".to_owned(), DEFAULT_CONTROL_PORT),
+        "tcp" => ("tcp".to_owned(), DEFAULT_CONTROL_PORT),
+        "ws" => ("ws".to_owned(), 80),
+        "wss" => ("wss".to_owned(), 443),
+        "http" => ("ws".to_owned(), 80),
+        "https" => ("wss".to_owned(), 443),
+        _ => bail!("控制入口支持 wss、tls（tcp）、ws、http 和 https"),
+    };
+    let authority = server_authority(address, default_port).context("控制入口地址无效")?;
     Ok(format!("{scheme}://{authority}"))
 }
 
@@ -192,17 +197,33 @@ pub fn control_endpoint(endpoint: &str) -> Result<String> {
 pub fn web_endpoint(control: &str) -> Result<String> {
     let uri: Uri = control.parse().context("服务端控制端点无效")?;
     let authority = uri.authority().context("服务端控制端点缺少主机")?;
-    let authority = server_authority(authority.host(), tunnel_protocol::DEFAULT_WEB_PORT)
-        .context("服务端领证端点无效")?;
+    let port = match uri.scheme_str() {
+        Some("wss") => authority
+            .port_u16()
+            .unwrap_or(tunnel_protocol::DEFAULT_WEB_PORT),
+        _ => tunnel_protocol::DEFAULT_WEB_PORT,
+    };
+    let host = authority.host();
+    let authority = server_authority(host, port).context("服务端领证端点无效")?;
     Ok(format!("https://{authority}"))
 }
 
 fn relay_endpoint(endpoint: &str) -> Result<String> {
     let (scheme, address) = endpoint.split_once("://").unwrap_or(("tls", endpoint));
-    let default_port = match scheme {
-        "kcp" => DEFAULT_KCP_RELAY_PORT,
-        "wss" | "tls" | "ws" | "quic" => DEFAULT_RELAY_PORT,
-        _ => bail!("工作中继支持 wss、tls、ws、quic 和 kcp"),
+    let (scheme, default_port) = match scheme.to_ascii_lowercase().as_str() {
+        "kcp" => ("kcp", DEFAULT_KCP_RELAY_PORT),
+        "wss" => ("wss", DEFAULT_RELAY_PORT),
+        "tls" => ("tls", DEFAULT_RELAY_PORT),
+        "ws" => ("ws", DEFAULT_RELAY_PORT),
+        "quic" => ("quic", DEFAULT_RELAY_PORT),
+        "http" => ("http", DEFAULT_RELAY_PORT),
+        "https" => ("https", DEFAULT_RELAY_PORT),
+        _ => bail!("工作中继支持 wss、tls、ws、http、https、quic 和 kcp"),
+    };
+    let scheme = match scheme {
+        "http" => "ws",
+        "https" => "wss",
+        value => value,
     };
     let authority = server_authority(address, default_port).context("工作中继地址无效")?;
     Ok(format!("{scheme}://{authority}"))
