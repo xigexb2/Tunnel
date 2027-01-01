@@ -129,7 +129,10 @@ async fn enrich_names(state: &State, events: &mut [ConfigurationEvent]) -> anyho
             routes.insert((owner.clone(), row.id), row.config.label);
         }
         for row in endpoint_rows {
-            routes.insert((owner.clone(), row.id), row.name);
+            routes.insert(
+                (owner.clone(), row.id),
+                format!("{}（{}）", row.name, row.address),
+            );
         }
     }
     for event in events {

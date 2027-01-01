@@ -27,7 +27,7 @@ let pending: AbortController | undefined
 
 void getEndpoints().then(response => {
   endpointOptions.value = response.endpoints.map(endpoint => ({
-    label: `${endpoint.name}（${endpoint.status === 'online' ? '在线' : '离线'}）`,
+    label: `${endpoint.name}（${endpoint.address}，${endpoint.status === 'online' ? '在线' : '离线'}）`,
     value: endpoint.id,
   }))
 }).catch(() => undefined)

@@ -181,7 +181,7 @@ onMounted(search)
 onMounted(() => {
   void getEndpoints().then(response => {
     endpointOptions.value = response.endpoints.map(item => ({
-      label: `${item.name}（${item.status === 'online' ? '在线' : '离线'}）`, value: item.id,
+      label: `${item.name}（${item.address}，${item.status === 'online' ? '在线' : '离线'}）`, value: item.id,
     }))
   }).catch(() => undefined)
 })
