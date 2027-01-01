@@ -44,6 +44,7 @@ export function useConsoleNavigation(access: NavigationAccess) {
     return {
       kind: configurationKinds.find(option => option.value === query.get('kind'))?.value as ConfigurationFilters['kind'],
       resource: query.get('resource') || undefined,
+      endpoint: query.get('endpoint') || undefined,
       device: query.get('device') || undefined,
       operation_id: query.get('operation_id') || undefined,
       phase: configurationPhases.find(option => option.value === query.get('phase'))?.value as ConfigurationFilters['phase'],

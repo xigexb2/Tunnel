@@ -5,6 +5,7 @@ import ListCursorPagination from '../lists/ListCursorPagination.vue'
 import { listPageSizes } from '../lists/useListPage'
 import { byteDisplayUnit, byteParts, formatDuration } from '../display/quantities'
 import { ApiError } from '../api'
+import { getEndpoints } from '../endpoints/api'
 import {
   activityDateTime, loadActivity, type ActivityPage, type ActivityQuery, type ActivityRow,
   type ActivitySecurityAction, type ActivityStatus,
@@ -14,7 +15,7 @@ const initialSecurityGroupId = new URL(window.location.href).searchParams.get('s
 const filters = reactive({
   sourceIp: '', cidr: '', from: '', until: '',
   securityAction: undefined as ActivitySecurityAction | undefined,
-  status: undefined as ActivityStatus | undefined, mappingPath: '', endpointId: '',
+  status: undefined as ActivityStatus | undefined, mappingPath: '', endpointId: new URL(window.location.href).searchParams.get('endpoint_id') ?? '',
 })
 const actions = [
   { label: '全部动作', value: undefined }, { label: '放行', value: 'allow' }, { label: '拦截', value: 'deny' },
@@ -32,6 +33,7 @@ const pageSize = ref<number>(listPageSizes[0])
 const loading = ref(false)
 const error = ref('')
 const lifetime = new AbortController()
+const endpointOptions = ref<{ label: string; value: string }[]>([])
 const rows = computed(() => page.value?.rows ?? [])
 const title = computed(() => initialSecurityGroupId ? '安全组连接活动' : '连接活动日志')
 
@@ -106,7 +108,14 @@ function reset() {
   Object.assign(filters, { sourceIp: '', cidr: '', from: '', until: '', securityAction: undefined, status: undefined, mappingPath: '', endpointId: '' })
   search()
 }
-onMounted(() => { void load() })
+onMounted(() => {
+  void load()
+  void getEndpoints(lifetime.signal).then(response => {
+    endpointOptions.value = response.endpoints.map(endpoint => ({
+      label: `${endpoint.name}（${endpoint.address}，${endpoint.status === 'online' ? '在线' : '离线'}）`, value: endpoint.id,
+    }))
+  }).catch(() => undefined)
+})
 onUnmounted(() => lifetime.abort())
 </script>
 
@@ -122,7 +131,7 @@ onUnmounted(() => lifetime.abort())
       <a-form-item label="安全动作"><a-select v-model:value="filters.securityAction" :options="actions" allow-clear /></a-form-item>
       <a-form-item label="连接状态"><a-select v-model:value="filters.status" :options="statuses" allow-clear /></a-form-item>
       <a-form-item label="映射路径"><a-input v-model:value="filters.mappingPath" placeholder="/业务路径" allow-clear /></a-form-item>
-      <a-form-item label="Endpoint 编号"><a-input v-model:value="filters.endpointId" placeholder="留空表示全部入口" allow-clear /></a-form-item>
+      <a-form-item label="入口 Endpoint"><a-select v-model:value="filters.endpointId" :options="endpointOptions" placeholder="全部入口" allow-clear show-search option-filter-prop="label" /></a-form-item>
       <div class="buttons"><a-button type="primary" html-type="submit" :loading="loading">查询</a-button><a-button :disabled="loading" @click="reset">重置</a-button></div>
     </a-form>
     <business-table :data="rows" :loading="loading" stripe :row-config="{ keyField: 'id' }" empty-text="暂无连接活动日志" custom-selection>

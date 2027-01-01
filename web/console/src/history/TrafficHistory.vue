@@ -8,6 +8,7 @@ import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
 import { dateTime, exportReport, loadReport, type Period, type Report, type ReportQuery, type ReportRow } from './api'
 import { useConsole } from '../store'
+import { getEndpoints } from '../endpoints/api'
 
 const props = defineProps<{ accounts: Account[]; devices: Client[]; account: Account }>()
 const consoleState = useConsole()
@@ -57,6 +58,8 @@ const sources = [{ label: '服务端中继', value: 'relay' }, { label: '客户�
 const ownerOptions = computed(() => props.accounts.map(row => ({ label: row.username, value: row.username })))
 const deviceOptions = computed(() => props.devices.map(row => ({ label: row.label, value: row.id })))
 const deviceLabels = computed(() => new Map(props.devices.map(row => [row.id, row.label])))
+const endpointOptions = ref<{ label: string; value: string }[]>([])
+const endpointLabels = computed(() => new Map(endpointOptions.value.map(row => [row.value, row.label])))
 const showDevices = computed(() => filters.dimension === 'device' && (!filters.owner || filters.owner === props.account.username))
 const report = shallowRef<Report>()
 const lastQuery = shallowRef<ReportQuery>()
@@ -97,6 +100,10 @@ const filtersChanged = computed(() => Boolean(lastQuery.value)
   && JSON.stringify(query()) !== JSON.stringify(lastQuery.value))
 const receivedCount = (value: string | null) => value === null ? '未收到' : formatCount(value)
 const datagramCount = (value: string) => formatCount(value) + ' 个'
+function attributeValue(row: ReportRow) {
+  if (lastQuery.value?.dimension !== 'endpoint') return row.resource || '—'
+  return endpointLabels.value.get(row.resource ?? '') ?? row.resource ?? '—'
+}
 
 function traffic(value: string | null) {
   if (value === null) return '未收到'
@@ -224,6 +231,13 @@ function cancelDownload() {
 }
 
 onMounted(load)
+onMounted(() => {
+  void getEndpoints(lifetime.signal).then(response => {
+    endpointOptions.value = response.endpoints.map(endpoint => ({
+      label: `${endpoint.name}（${endpoint.address}，${endpoint.status === 'online' ? '在线' : '离线'}）`, value: endpoint.id,
+    }))
+  }).catch(() => undefined)
+})
 watch(canExport, allowed => { if (!allowed) cancelDownload() })
 onUnmounted(() => {
   lifetime.abort()
@@ -258,7 +272,11 @@ onUnmounted(() => {
       <a-form-item v-if="showDevices" label="客户端">
         <a-select v-model:value="filters.device" aria-label="筛选客户端" :options="deviceOptions" placeholder="所有客户端" allow-clear show-search option-filter-prop="label" />
       </a-form-item>
-      <a-form-item v-if="resourceFilter" :label="resourceFilter.label">
+      <a-form-item v-if="resourceFilter && filters.dimension === 'endpoint'" :label="resourceFilter.label">
+        <a-select v-model:value="filters.resource" :options="endpointOptions" :aria-label="resourceFilter.label"
+          placeholder="所有 Endpoint" allow-clear show-search option-filter-prop="label" />
+      </a-form-item>
+      <a-form-item v-else-if="resourceFilter" :label="resourceFilter.label">
         <a-input v-model:value="filters.resource" :aria-label="resourceFilter.label"
           :placeholder="resourceFilter.placeholder" :maxlength="128" allow-clear />
       </a-form-item>
@@ -304,7 +322,7 @@ onUnmounted(() => {
           <vxe-column v-if="lastQuery?.dimension === 'device'" title="客户端" min-width="180">
             <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
           </vxe-column>
-          <vxe-column v-if="attributeReport" field="resource" :title="attributeReport.label" min-width="200" />
+          <vxe-column v-if="attributeReport" :title="attributeReport.label" min-width="200"><template #default="{ row }">{{ attributeValue(row) }}</template></vxe-column>
           <vxe-column title="上行流量" min-width="120" align="right">
             <template #default="{ row }"><span :title="exactBytes(row.bytes_up)">{{ traffic(row.bytes_up) }}</span></template>
           </vxe-column>
@@ -326,7 +344,7 @@ onUnmounted(() => {
         <dl class="history-record-fields">
           <div><dt>账号</dt><dd>{{ row.owner }}</dd></div>
           <div v-if="lastQuery?.dimension === 'device'" class="history-record-full"><dt>客户端</dt><dd>{{ deviceLabels.get(row.device) ?? row.device }}</dd></div>
-          <div v-if="attributeReport" class="history-record-full"><dt>{{ attributeReport.label }}</dt><dd>{{ row.resource || '—' }}</dd></div>
+          <div v-if="attributeReport" class="history-record-full"><dt>{{ attributeReport.label }}</dt><dd>{{ attributeValue(row) }}</dd></div>
           <div><dt>上行流量</dt><dd :title="exactBytes(row.bytes_up)">{{ traffic(row.bytes_up) }}</dd></div>
           <div><dt>下行流量</dt><dd :title="exactBytes(row.bytes_down)">{{ traffic(row.bytes_down) }}</dd></div>
           <template v-if="directReport">

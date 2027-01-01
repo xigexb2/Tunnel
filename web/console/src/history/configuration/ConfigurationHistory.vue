@@ -12,7 +12,7 @@ import { getEndpoints } from '../../endpoints/api'
 
 const props = defineProps<{
   initialFilters?: ConfigurationFilters
-  lockedFilters?: Pick<ConfigurationFilters, 'device' | 'resource' | 'kind' | 'operation_id'>
+  lockedFilters?: Pick<ConfigurationFilters, 'device' | 'resource' | 'endpoint' | 'kind' | 'operation_id'>
 }>()
 const filters = ref<ConfigurationFilters>({})
 const submitted = ref<ConfigurationFilters>({})
@@ -86,7 +86,7 @@ onUnmounted(() => pending?.abort())
       <a-form-item v-if="!lockedFilters?.kind" label="资源类型" :html-for="formId + '-kind'">
         <a-select :id="formId + '-kind'" v-model:value="filters.kind" :options="configurationKinds" placeholder="全部资源类型" allow-clear />
       </a-form-item>
-      <a-form-item v-if="!lockedFilters?.resource" label="Endpoint" :html-for="formId + '-endpoint'">
+      <a-form-item v-if="!lockedFilters?.resource && !lockedFilters?.endpoint" label="Endpoint" :html-for="formId + '-endpoint'">
         <a-select :id="formId + '-endpoint'" v-model:value="filters.endpoint" :options="endpointOptions"
           placeholder="全部 Endpoint" allow-clear show-search option-filter-prop="label" />
       </a-form-item>
@@ -99,7 +99,7 @@ onUnmounted(() => pending?.abort())
         <a-button @click="reset">重置</a-button>
       </div>
     </a-form>
-    <div v-if="filters.resource || filters.device || filters.operation_id" class="history-scope">
+    <div v-if="filters.resource || filters.endpoint || filters.device || filters.operation_id" class="history-scope">
       <a-tag v-if="filters.resource">资源筛选已锁定</a-tag>
       <a-tag v-if="filters.endpoint">Endpoint 筛选已锁定</a-tag>
       <a-tag v-if="filters.device">客户端筛选已锁定</a-tag>
