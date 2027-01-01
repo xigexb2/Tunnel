@@ -1,6 +1,6 @@
 //! 保留本地监听，并在开始读写 TCP 业务字节前选择访问路径。
 
-use super::{expect_ready, p2p, udp};
+use super::{audit, expect_ready, p2p, udp};
 use anyhow::Result;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
@@ -112,7 +112,13 @@ async fn visit_tcp(
     let mut applied = route.borrow().clone();
     let mut prewarm = warm::Supervisor::start(&config, &id, &route, &reusable, &backoff);
     let mut tasks = JoinSet::new();
-    tracing::info!(addr = %listener.local_addr()?, "本地 TCP 访问端口已就绪");
+    let listen = listener.local_addr()?;
+    audit::success(
+        "client",
+        &applied.endpoint,
+        "visitor.listen",
+        &format!("protocol=tcp listen={listen}"),
+    );
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
@@ -155,7 +161,13 @@ async fn visit_tcp(
                 tasks.spawn(async move {
                     let _permit = permit;
                     if let Err(error) = tcp::forward(tcp, &config, &id, &route, &backoff, &reusable).await {
-                        tracing::debug!(error = %format_args!("{error:#}"), "TCP 访问已结束");
+                        audit::failure(
+                            "client",
+                            &route.endpoint,
+                            "visitor.forward",
+                            "failure",
+                            &format!("protocol=tcp error={error:#}"),
+                        );
                     }
                 });
             }

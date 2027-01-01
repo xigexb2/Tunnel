@@ -41,7 +41,7 @@ pub(super) fn reports() -> impl Stream<Item = Report> {
                     }
                     sampler = Some(state);
                 }
-                tracing::debug!("本轮系统资源采集不可用，等待下次采样");
+                // 资源采样是内部观测，不写入业务日志，失败时静默等待下一周期。
             }
         },
     )

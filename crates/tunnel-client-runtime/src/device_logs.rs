@@ -109,7 +109,13 @@ impl DeviceLogArchive {
     /// 释放所有事件捕获句柄后等待归档写完并同步活动文件
     pub async fn finish(self) {
         if self.0.await.is_err() {
-            tracing::warn!("设备事件日志任务异常退出");
+            crate::audit::failure(
+                "client",
+                "local_log",
+                "device_event.archive",
+                "failure",
+                "reason=archive_task_exit",
+            );
         }
     }
 }

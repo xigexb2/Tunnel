@@ -22,7 +22,7 @@ pub(super) fn database_recorder(db: Arc<Database>) -> Arc<dyn ActivityRecorder> 
         let mut monitor = console::Monitor::default();
         while let Some(event) = receiver.recv().await {
             if let Err(error) = persist(&db, event, &mut monitor).await {
-                tracing::warn!(%error, "连接活动日志写入失败");
+                tracing::warn!(target: "tunnel_audit::server", audit_event = "activity.persist", actor_type = "system", actor_id = "server", operation = "activity_log.write", status = "failed", outcome = "failure", error = %error);
             }
         }
     });
@@ -36,7 +36,7 @@ struct Recorder {
 impl ActivityRecorder for Recorder {
     fn record(&self, event: ActivityEvent) {
         if self.sender.try_send(event).is_err() {
-            tracing::warn!("连接活动日志队列已满，丢弃一条记录");
+            tracing::warn!(target: "tunnel_audit::server", audit_event = "activity.queue", actor_type = "system", actor_id = "server", operation = "activity_log.enqueue", status = "dropped", outcome = "failure", queue_capacity = QUEUE_CAPACITY);
         }
     }
 }

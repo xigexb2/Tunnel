@@ -7,7 +7,33 @@ use std::{
     path::{Path, PathBuf},
 };
 use tracing::Level;
-use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    Layer, filter::filter_fn, fmt::format::debug_fn, layer::SubscriberExt, util::SubscriberInitExt,
+};
+
+/// 清理日志字段中的控制字符和终端转义，避免日志注入及不可读输出。
+fn sanitize_field(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut escape = false;
+    for character in value.chars() {
+        if escape {
+            if character.is_ascii_alphabetic() {
+                escape = false;
+            }
+            continue;
+        }
+        if character == '\u{1b}' {
+            escape = true;
+            continue;
+        }
+        if character.is_control() && character != '\t' {
+            output.push(' ');
+        } else {
+            output.push(character);
+        }
+    }
+    output
+}
 
 /// 管理日志输出路径、等级和结构化格式的启动参数
 #[derive(Args, Eq, PartialEq)]
@@ -128,10 +154,55 @@ impl LogArgs {
                 && !target.starts_with("tungstenite::handshake")
                 && !target.starts_with("tungstenite::protocol")
         };
+        // 统一输出为可读的业务字段，隐藏内部 runtime_event 和模块路径噪声。
+        let fields = debug_fn(|writer, field, value| {
+            if matches!(field.name(), "runtime_event" | "audit_event") {
+                return Ok(());
+            }
+            let name = match field.name() {
+                "actor" => "主体",
+                "actor_type" => "主体类型",
+                "actor_id" => "主体编号",
+                "client_id" => "客户端",
+                "source" | "peer" => "来源",
+                "source_ip" => "来源IP",
+                "source_port" => "来源端口",
+                "location" | "local" | "target" => "位置",
+                "local_port" => "本地端口",
+                "destination" => "目标",
+                "destination_ip" => "目标IP",
+                "destination_port" => "目标端口",
+                "operation" | "action" => "操作",
+                "status" | "outcome" | "result" => "结果",
+                "decision" => "决策",
+                "resource_type" => "资源类型",
+                "resource_name" => "资源",
+                "mapping_path" => "映射路径",
+                "connection_id" => "连接",
+                "phase" => "阶段",
+                "protocol" => "协议",
+                "policy_scope" => "策略范围",
+                "policy_group" => "安全组",
+                "policy_rule" => "策略规则",
+                "security_action" => "安全动作",
+                "close_reason" => "关闭原因",
+                "detail" => "说明",
+                "error" => "错误",
+                "message" => "说明",
+                other => other,
+            };
+            let value = sanitize_field(&format!("{value:?}"));
+            write!(writer, " {name}={value}")
+        });
         // 文件归档和标准错误各自独立输出完整的允许级别，便于容器日志系统实时采集。
-        let terminal = tracing_subscriber::fmt::layer().with_filter(filter_fn(output_enabled));
+        let terminal = tracing_subscriber::fmt::layer()
+            .with_target(false)
+            .fmt_fields(fields.clone())
+            .with_filter(filter_fn(output_enabled));
         let archive = file.as_ref().map(|writer| {
             tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .fmt_fields(fields)
                 .with_ansi(false)
                 .with_writer(writer.clone())
                 .with_filter(filter_fn(move |meta| {

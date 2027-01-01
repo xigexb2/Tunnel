@@ -1,6 +1,8 @@
 //! 串行监督本机请求，候选连接接管前保留当前控制任务。
 
-use crate::{Command, RelayConfig, device_runtime, forward, identity, resolve_cli, shutdown};
+use crate::{
+    Command, RelayConfig, audit, device_runtime, forward, identity, resolve_cli, shutdown,
+};
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
 use forward::operations::{
@@ -41,7 +43,13 @@ async fn startup_operations(
             Operation::Stop => return request,
         };
         if host.respond(request, result).is_err() {
-            tracing::debug!("无法发布本机运维应答");
+            audit::failure(
+                "client",
+                "identity_dir",
+                "local_operation.respond",
+                "failure",
+                "reason=response_write_failed",
+            );
         }
     }
 }
@@ -158,9 +166,21 @@ pub(super) async fn run(
                     {
                         // 旧控制任务已退出，已在后台成功切换的身份仍可用于下一次连接。
                         settings.active = observed_identity.borrow().clone();
-                        tracing::warn!(%error, "网关已确认候选连接，但未能提交本机替换证书");
+                        audit::failure(
+                            "client",
+                            &candidate.config.endpoint,
+                            "identity.replace.commit",
+                            "failure",
+                            &format!("error={error:#}"),
+                        );
                         if host.respond(request, Err(OperationError::IdentityChanged)).is_err() {
-                            tracing::debug!("无法发布本机运维应答");
+                            audit::failure(
+                                "client",
+                                "identity_dir",
+                                "local_operation.respond",
+                                "failure",
+                                "reason=response_write_failed",
+                            );
                         }
                         continue;
                     }
@@ -179,11 +199,27 @@ pub(super) async fn run(
                         phase,
                     );
                     if host.respond(request, Ok(status)).is_err() {
-                        tracing::warn!(generation, "启动配置已切换，本机运维应答未写入");
+                        audit::failure(
+                            "client",
+                            &settings.config.endpoint,
+                            "configuration.reload",
+                            "failure",
+                            &format!("generation={generation} reason=response_write_failed"),
+                        );
                     } else if prepared.is_some() {
-                        tracing::info!(generation, "连接配置已重新载入，网关已确认控制连接");
+                        audit::success(
+                            "local_operator",
+                            &settings.config.endpoint,
+                            "configuration.reload",
+                            &format!("generation={generation} phase=online"),
+                        );
                     } else {
-                        tracing::info!(generation, "MQTT 配置已重新载入，正在重连 Broker");
+                        audit::success(
+                            "local_operator",
+                            &settings.config.endpoint,
+                            "configuration.reload",
+                            &format!("generation={generation} phase=reconnecting transport=mqtt"),
+                        );
                     }
                 }
                 Some(Switch::Stop(request)) => {
@@ -238,7 +274,13 @@ impl LocalOperations<'_> {
                 )
             });
             if self.host.respond(request, state).is_err() {
-                tracing::debug!("无法发布本机运维应答");
+                audit::failure(
+                    "local_operator",
+                    &self.current.config.endpoint,
+                    "local_operation.respond",
+                    "failure",
+                    "reason=response_write_failed",
+                );
             }
         }
     }
@@ -261,7 +303,13 @@ impl LocalOperations<'_> {
         .await
         .map_err(|_| candidate_error)?
         .map_err(|error| {
-            tracing::debug!(%error, "客户端重载候选配置校验失败");
+            audit::failure(
+                "local_operator",
+                &self.current.config.endpoint,
+                "configuration.reload.validate",
+                "rejected",
+                &format!("error={error:#}"),
+            );
             candidate_error
         })?;
         if &log != self.log || candidate.log_path != self.current.log_path {

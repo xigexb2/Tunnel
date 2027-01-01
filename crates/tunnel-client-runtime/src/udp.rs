@@ -1,6 +1,6 @@
 //! UDP 提供端保留目标套接字，访问端按本地源地址复用转发会话。
 
-use super::VisitRoute;
+use super::{VisitRoute, audit};
 use anyhow::{Result, bail, ensure};
 use std::{
     collections::HashMap,
@@ -146,7 +146,13 @@ pub(super) async fn visit(
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<()> {
     let listener = Arc::new(listener);
-    tracing::info!(addr = %listener.local_addr()?, "本地 UDP 访问端口已就绪");
+    let listen = listener.local_addr()?;
+    audit::success(
+        "client",
+        &route.borrow().endpoint,
+        "visitor.listen",
+        &format!("protocol=udp listen={listen}"),
+    );
     let mut applied = route.borrow().clone();
     let mut peers = HashMap::<SocketAddr, Peer>::new();
     let mut tasks = JoinSet::new();
@@ -174,7 +180,13 @@ pub(super) async fn visit(
                 }
                 Err(error) => {
                     peers.retain(|_, slot| slot.task != error.id());
-                    tracing::error!(%error, "UDP 访问任务异常退出");
+                    audit::failure(
+                        "client",
+                        &applied.endpoint,
+                        "visitor.forward",
+                        "failure",
+                        &format!("protocol=udp task_exit error={error}"),
+                    );
                 }
             },
             received = listener.recv_from(&mut buffer) => {
@@ -217,7 +229,13 @@ pub(super) async fn visit(
                     (applied.clone(), identity.clone(), listener.clone());
                 let task = tasks.spawn(async move {
                     if let Err(error) = forward(&identity, &route, &listener, peer, first, recv).await {
-                        tracing::debug!(%error, "UDP 访问已结束");
+                        audit::failure(
+                            "client",
+                            &route.endpoint,
+                            "visitor.forward",
+                            "failure",
+                            &format!("protocol=udp peer={peer} error={error:#}"),
+                        );
                     }
                     peer
                 });

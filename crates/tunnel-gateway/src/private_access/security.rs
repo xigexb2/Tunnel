@@ -15,7 +15,7 @@ impl fmt::Display for Label<'_> {
     }
 }
 
-/// 入口没有生效策略时沿用开放行为，不能误报为命中了放行规则。
+/// 记录安全组准入的主体、位置、操作和最终业务状态。
 pub(crate) fn record(
     decision: Option<&AccessDecision<'_>>,
     peer: SocketAddr,
@@ -24,17 +24,28 @@ pub(crate) fn record(
     business: &str,
     client: &str,
 ) -> (bool, Option<usize>) {
+    let source_ip = peer.ip().to_string();
+    let source_port = peer.port();
     let Some(hit) = decision else {
-        tracing::info!(target: "tunnel_console::gateway", runtime_event = "console.step",
-            %peer, ?protocol, local_port, business = %Label(business), client = %Label(client),
-            action = "放行", group = "无生效安全组", rule = "未匹配", "安全组准入判定");
+        tracing::info!(target: "tunnel_audit::gateway",
+            audit_event = "security.admission", actor_type = "visitor", actor_id = %peer,
+            source_ip = %source_ip, source_port, destination_port = local_port,
+            resource_type = "mapping", resource_name = %Label(business), client_id = %Label(client),
+            protocol = ?protocol, operation = "tunnel.connect", decision = "allow",
+            status = "allowed", outcome = "success", policy_scope = "none",
+            policy_group = "none", policy_rule = "none");
         return (true, None);
     };
     let (action, index) = hit.result();
     let allowed = action == AccessAction::Allow;
-    tracing::info!(target: "tunnel_console::gateway", runtime_event = "console.step",
-        %peer, ?protocol, local_port, business = %Label(business), client = %Label(client),
-        scope = hit.scope, group = %Label(hit.group), action = if allowed { "放行" } else { "拦截" },
-        rule = %hit, "安全组准入判定");
+    tracing::info!(target: "tunnel_audit::gateway",
+        audit_event = "security.admission", actor_type = "visitor", actor_id = %peer,
+        source_ip = %source_ip, source_port, destination_port = local_port,
+        resource_type = "mapping", resource_name = %Label(business), client_id = %Label(client),
+        protocol = ?protocol, operation = "tunnel.connect",
+        decision = if allowed { "allow" } else { "deny" },
+        status = if allowed { "allowed" } else { "blocked" },
+        outcome = if allowed { "success" } else { "intercepted" },
+        policy_scope = %hit.scope, policy_group = %Label(hit.group), policy_rule = %hit);
     (allowed, index)
 }

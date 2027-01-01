@@ -1,4 +1,4 @@
-//! 仅从明确的服务端日志来源采集，业务字段不进入管理台。
+//! 仅从明确的服务端和客户端审计来源采集，业务字段按白名单进入管理台。
 
 use super::{Level, global};
 use tracing::{
@@ -7,7 +7,7 @@ use tracing::{
 };
 use tracing_subscriber::{Layer, layer::Context};
 
-/// 把允许的服务端 tracing 事件写入运行日志
+/// 把允许的服务端和客户端 tracing 事件写入运行日志
 pub(crate) struct RuntimeLayer;
 
 impl<S: Subscriber> Layer<S> for RuntimeLayer {
@@ -24,17 +24,25 @@ impl<S: Subscriber> Layer<S> for RuntimeLayer {
             _ => return,
         };
         // 仅处理内部显式标记的流程事件。第三方错误与任意业务字段仍不进入管理台。
-        if metadata.fields().field("runtime_event").is_some()
+        if (metadata.fields().field("runtime_event").is_some()
+            || metadata.fields().field("audit_event").is_some())
             && (metadata.target().starts_with("tunnel_console::")
+                || metadata.target().starts_with("tunnel_audit::")
+                || metadata.target().starts_with("tunnel_client::")
                 || metadata.target().starts_with("tunnel_management::acme::"))
         {
             let mut step = Step::default();
             event.record(&mut step);
             if step.allowed {
                 let component = if step.acme { "acme" } else { component };
-                global()
-                    .lock()
-                    .record(level, component, || step.message + &step.details);
+                global().lock().record(level, component, || {
+                    let message = if step.message.is_empty() {
+                        step.event
+                    } else {
+                        step.message
+                    };
+                    message + &step.details
+                });
                 return;
             }
         }
@@ -63,7 +71,8 @@ pub(crate) fn enabled(metadata: &Metadata<'_>) -> bool {
     metadata.is_event()
         && component(metadata.target()).is_some()
         && (*metadata.level() <= tracing::Level::WARN
-            || metadata.fields().field("runtime_event").is_some())
+            || metadata.fields().field("runtime_event").is_some()
+            || metadata.fields().field("audit_event").is_some())
 }
 
 fn component(target: &str) -> Option<&'static str> {
@@ -75,6 +84,18 @@ fn component(target: &str) -> Option<&'static str> {
             "management" => Some("management"),
             _ => None,
         };
+    }
+    if let Some(name) = target.strip_prefix("tunnel_audit::") {
+        return match name {
+            "client" => Some("client"),
+            "gateway" => Some("gateway"),
+            "management" => Some("management"),
+            "server" => Some("server"),
+            _ => Some("audit"),
+        };
+    }
+    if target.starts_with("tunnel_client::") {
+        return Some("client");
     }
     if target == "server" || target.starts_with("server::") {
         Some("server")
@@ -126,6 +147,7 @@ impl Visit for EventCode {
 struct Step {
     allowed: bool,
     acme: bool,
+    event: String,
     message: String,
     details: String,
 }
@@ -133,6 +155,31 @@ struct Step {
 /// 限制管理台显示内容，拒绝请求、凭据和命中样本等未登记字段。
 fn label(key: &str) -> Option<&'static str> {
     Some(match key {
+        "actor_type" => "主体类型",
+        "actor_id" => "主体",
+        "client_id" => "客户端",
+        "resource_type" => "资源类型",
+        "resource_name" => "资源",
+        "mapping_path" => "映射路径",
+        "connection_id" => "连接",
+        "phase" => "阶段",
+        "decision" => "决策",
+        "policy_scope" => "策略范围",
+        "policy_group" => "安全组",
+        "policy_rule" => "策略规则",
+        "detail" => "说明",
+        "error" => "错误",
+        "queue_capacity" => "队列容量",
+        "actor" => "主体",
+        "source" => "来源",
+        "source_ip" => "来源IP",
+        "source_port" => "来源端口",
+        "location" => "位置",
+        "destination" => "目标",
+        "destination_ip" => "目标IP",
+        "destination_port" => "目标端口",
+        "operation" => "操作",
+        "outcome" => "业务结果",
         "domain" => "域名",
         "provider" => "服务商",
         "connection" => "连接",
@@ -167,6 +214,10 @@ impl Visit for Step {
             "runtime_event" => {
                 self.acme = value == "acme.step";
                 self.allowed = self.acme || value == "console.step";
+            }
+            "audit_event" => {
+                self.allowed = true;
+                self.event = value.chars().take(96).collect();
             }
             "message" => self.message = value.chars().take(128).collect(),
             key => {

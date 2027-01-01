@@ -1,7 +1,7 @@
 //! 控制连接的建立、切换与重连状态。
 
 use crate::{
-    DeviceExtensionsChannel, MqttOptions, RelayOptions, control, operations::ConnectionPhase,
+    DeviceExtensionsChannel, MqttOptions, RelayOptions, audit, control, operations::ConnectionPhase,
 };
 use anyhow::{Context, Result, bail, ensure};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -99,8 +99,16 @@ pub async fn prepare_control_with_mqtt(
     mqtt: Option<&MqttOptions>,
 ) -> Result<PreparedControl> {
     ensure!(id.identity.expires_at > tunnel_pki::now(), "设备证书已过期");
-    tracing::info!(target: "tunnel_console::client", runtime_event = "console.step",
-        code = "connecting", mqtt = mqtt.is_some(), "正在连接网关并认证设备身份");
+    audit::started(
+        "client",
+        &config.endpoint,
+        "control.authenticate",
+        if mqtt.is_some() {
+            "transport=mqtt"
+        } else {
+            "transport=direct"
+        },
+    );
     if let Some(mqtt) = mqtt {
         ensure!(relay.is_none(), "MQTT 接入不能同时配置直连工作中继");
         let (socket, bridge) = timeout(CONTROL_CONNECT_TIMEOUT, async {
@@ -301,9 +309,19 @@ pub async fn serve_monitored_with_mqtt(
                                     workers.shutdown().await;
                                 }
                                 extensions.logs.record(Event::IdentityRotated);
-                                tracing::info!("原设备身份已失效，已重新加载设备证书和传输口令");
+                                audit::success(
+                                    "client",
+                                    &config.endpoint,
+                                    "identity.refresh",
+                                    "identity=replaced",
+                                );
                             } else {
-                                tracing::info!("已更新设备传输口令");
+                                audit::success(
+                                    "client",
+                                    &config.endpoint,
+                                    "identity.refresh",
+                                    "identity=reused",
+                                );
                             }
                             identity.send_replace(Arc::new(updated));
                             if replaced {
@@ -317,17 +335,29 @@ pub async fn serve_monitored_with_mqtt(
                             continue;
                         }
                         Ok(None) => {}
-                        Err(error) => tracing::debug!(%error, "未能更新设备传输口令"),
+                        Err(error) => audit::failure(
+                            "client",
+                            &config.endpoint,
+                            "identity.refresh",
+                            "failure",
+                            &format!("error={error:#}"),
+                        ),
                     }
                 }
                 retry_attempt = retry_attempt.saturating_add(1);
                 let delay = retry.next_delay();
-                tracing::warn!(
-                    error = %format_args!("{error:#}"),
-                    error_kind = classify_control_failure(&error),
+                let detail = format!(
+                    "error_kind={} retry_attempt={} retry_delay_ms={} error={error:#}",
+                    classify_control_failure(&error),
                     retry_attempt,
-                    retry_delay_ms = delay.as_millis() as u64,
-                    "控制连接异常，将按退避间隔重连"
+                    delay.as_millis(),
+                );
+                audit::failure(
+                    "client",
+                    &config.endpoint,
+                    "control.connect",
+                    "retrying",
+                    &detail,
                 );
                 sleep(delay).await;
             }

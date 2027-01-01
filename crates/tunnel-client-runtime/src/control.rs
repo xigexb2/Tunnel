@@ -1,8 +1,8 @@
 //! 控制连接消息的处理与客户端工作任务调度。
 
 use crate::{
-    DeviceExtensionsChannel, ddns, device_resources, managed_visitors, mqtt, p2p, relay_pool,
-    snapshot,
+    DeviceExtensionsChannel, audit, ddns, device_resources, managed_visitors, mqtt, p2p,
+    relay_pool, snapshot,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
@@ -48,7 +48,7 @@ pub(crate) async fn control(
     let receive_timeout = Duration::from_secs(IO_TIMEOUT_SECS);
     let mut receive_deadline = Instant::now() + receive_timeout;
     extensions.logs.record(Event::ControlConnected);
-    tracing::info!("控制连接已就绪");
+    audit::success("client", &config.endpoint, "control.ready", "phase=online");
     let relay_pool = relay.as_ref().map(relay_pool::RelayConnectors::start);
     let mut visitors = bridge
         .is_none()
@@ -134,7 +134,13 @@ pub(crate) async fn control(
                     Ok(new) => return Ok(new),
                     Err(error) => {
                         extensions.logs.record(Event::IdentityRotationFailed);
-                        tracing::warn!(%error, "设备轮换失败，将重试");
+                        audit::failure(
+                            "client",
+                            &config.endpoint,
+                            "identity.rotate",
+                            "retrying",
+                            &format!("error={error:#}"),
+                        );
                     }
                 }
                 rotation = None;
@@ -317,7 +323,13 @@ pub(crate) async fn control(
                     jobs.spawn(async move {
                         let _permit = permit;
                         if let Err(error) = p2p::provide(&config, &id, access_id, target).await {
-                            tracing::debug!(%error, "XTCP 提供端直连已结束");
+                            audit::failure(
+                                "client",
+                                &config.endpoint,
+                                "p2p.provide",
+                                "failure",
+                                &format!("access_id={access_id} error={error:#}"),
+                            );
                         }
                     });
                 }
@@ -326,7 +338,13 @@ pub(crate) async fn control(
             _ => bail!("控制响应无效"),
         };
         let Ok(endpoint) = Endpoint::new(target, target_authority) else {
-            tracing::warn!("网关下发的目标地址无效");
+            audit::failure(
+                "client",
+                &config.endpoint,
+                "work.target.validate",
+                "rejected",
+                "reason=invalid_target",
+            );
             continue;
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -339,7 +357,13 @@ pub(crate) async fn control(
         let bridge = bridge_handle.clone();
         if relay.is_none() && bridge.is_none() {
             extensions.logs.record(Event::WorkRelayFailed);
-            tracing::warn!(?protocol, ?compression, "客户端未配置所需工作中继入口");
+            audit::failure(
+                "client",
+                &config.endpoint,
+                "work.relay.select",
+                "failure",
+                &format!("protocol={protocol:?} compression={compression:?} reason=unavailable"),
+            );
             continue;
         }
         traffic.dispatched();
@@ -348,6 +372,7 @@ pub(crate) async fn control(
         jobs.spawn(async move {
             let _permit = permit;
             let binding = tunnel_protocol::snapshot::WorkBinding { ticket, revision };
+            let location = endpoint.authority().to_owned();
             let target = WorkTarget {
                 endpoint,
                 settings: target_settings,
@@ -362,7 +387,13 @@ pub(crate) async fn control(
                 }
             };
             if let Err(error) = work(connect, binding, target, action, &logs).await {
-                tracing::debug!(%error, "工作连接已结束");
+                audit::failure(
+                    "client",
+                    &location,
+                    "work.connect",
+                    "failure",
+                    &format!("error={error:#}"),
+                );
             }
         });
     }

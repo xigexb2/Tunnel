@@ -1,6 +1,6 @@
 //! 加载同一连接代次的启动配置和设备身份。
 
-use crate::{forward, identity};
+use crate::{audit, forward, identity};
 use anyhow::{Context, Result};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::{sleep, timeout};
@@ -107,10 +107,12 @@ async fn ensure_identity(config: &identity::Config) -> Result<identity::ActiveId
         match config.ensure_identity().await {
             Err(error) if identity::is_retryable_enrollment_error(&error) => {
                 let delay = backoff.next_delay();
-                tracing::warn!(
-                    error = %format_args!("{error:#}"),
-                    retry_delay_ms = delay.as_millis() as u64,
-                    "设备身份初始化暂未完成，将按退避间隔重试"
+                audit::failure(
+                    "client",
+                    &config.web_endpoint,
+                    "identity.enroll",
+                    "retrying",
+                    &format!("retry_delay_ms={} error={error:#}", delay.as_millis(),),
                 );
                 sleep(delay).await;
             }

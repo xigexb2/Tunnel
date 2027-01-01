@@ -10,6 +10,20 @@ Search the server console or System Logs by tunnel name, peer address or connect
 
 Management request entries show the method, route template, status and duration. Frequent communication events are aggregated by category. Console details are separate from file logging. Process logs rotate at the UTC date boundary or at 100 MiB. The archive worker retains the latest 30 compressed files and checks the limit hourly when idle. Connection activity records follow the separate retention policy below.
 
+## Process log format
+
+Process logs retain events that explain a business outcome. Each business event identifies the `actor`, `location`, `operation`, and `outcome`, then adds a tunnel, connection, rule, protocol, or duration when needed. Actors are `client`, `tunnel business`, `user`, or `system`. Locations use source/target IP and port, listener ports, or management route templates. Outcomes use `success`, `failure`, `allowed`, `blocked`, `retrying`, or `incomplete`.
+
+Fields use stable key-value output. `runtime_event` is an internal routing field and is omitted from operator-facing text. Passwords, tokens, private keys, request bodies, complete headers, and raw third-party responses must never be logged. Periodic heartbeats, resource samples, and counters are summarized or emitted only on failure, rather than producing one business-looking line per poll.
+
+Example:
+
+```text
+INFO actor="visitor" source="77.239.124.188:39808" location="50013" operation="access company-41dev-ssh" outcome="blocked" rule="foreign-ip/1"
+INFO actor="client" location="control channel" operation="apply mapping" outcome="success" revision=42 duration_ms=18
+WARN actor="system" location="DNS provider" operation="update record" outcome="retrying" reason="resolution timeout"
+```
+
 ## Recorded data
 
 | Category | Fields |

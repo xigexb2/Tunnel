@@ -5,6 +5,7 @@ use tokio::sync::{mpsc, watch};
 
 mod control;
 pub(crate) use control::control;
+mod audit;
 mod ddns;
 mod device_logs;
 mod device_resources;

@@ -15,6 +15,7 @@ use std::{
 use tunnel_client_runtime::operations::{ClientOperations, Operation};
 use tunnel_logging::LogArgs;
 
+mod audit;
 mod config;
 mod device_runtime;
 mod dial_args;

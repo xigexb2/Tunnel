@@ -1,5 +1,6 @@
 //! 由已认证控制连接启停设备扩展，置换监听前校验设备素材
 
+use crate::audit;
 use anyhow::{Context, Result, ensure};
 use std::{
     path::{Path, PathBuf},
@@ -83,7 +84,20 @@ pub(crate) async fn serve(
         let revision = config.revision.clone();
         let result = install(&mut current, config, &control, identity.clone()).await;
         if let Err(error) = &result {
-            tracing::debug!(%error, "设备扩展配置未应用");
+            audit::failure(
+                "client",
+                &control.endpoint,
+                "device_extension.apply",
+                "failure",
+                &format!("session={session} revision={revision} error={error:#}"),
+            );
+        } else {
+            audit::success(
+                "client",
+                &control.endpoint,
+                "device_extension.apply",
+                &format!("session={session} revision={revision}"),
+            );
         }
         let _ = receipts.try_send((session, revision, result.is_ok()));
     }

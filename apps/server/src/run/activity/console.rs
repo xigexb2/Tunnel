@@ -1,4 +1,4 @@
-//! 复用活动队列解析展示名称，日志查询与格式化不阻塞转发路径。
+//! 连接活动日志的控制台结构化审计输出。
 
 use std::{
     collections::HashMap,
@@ -8,11 +8,24 @@ use tunnel_session::{ActivityEvent, ActivityPhase};
 use tunnel_storage::{Database, SERVER_PROVIDER, activity::ActivityCreate};
 use uuid::Uuid;
 
-/// 连接只在开始至建立之间保存名称快照。关闭事件也负责回收建立失败的条目。
+/// 连接只在开始至关闭之间保存名称和位置快照，避免关闭事件缺少业务上下文。
+#[derive(Clone)]
+struct ConnectionContext {
+    business: String,
+    client: String,
+    visitor: String,
+    source_ip: String,
+    source_port: i64,
+    source_address: String,
+    mapping_path: String,
+    protocol: String,
+}
+
+/// 连接名称短期缓存和未关闭连接上下文。
 #[derive(Default)]
 pub(super) struct Monitor {
     labels: HashMap<(String, String), (Instant, String)>,
-    pending: HashMap<Uuid, (String, String)>,
+    pending: HashMap<Uuid, ConnectionContext>,
 }
 
 fn safe(value: &str) -> String {
@@ -64,33 +77,108 @@ impl Monitor {
         let business = display(&row.mapping_label, "未命名业务");
         let client = display(&row.provider_label, &row.provider);
         let visitor = display(&row.visitor_label, &row.visitor);
-        let blocked = event.phase == ActivityPhase::Blocked;
-        let action = if blocked { "拦截" } else { "接入" };
-        tracing::info!(target: "tunnel_console::gateway", runtime_event = "console.step",
-            connection = %event.id, peer = %row.source_address, business = %business,
-            client = %client, visitor = %visitor, protocol = %row.mapping_kind, action,
-            "穿透业务连接");
-        if !blocked && self.pending.len() < 8192 {
-            self.pending.insert(event.id, (business, client));
+        let protocol = row.mapping_kind.clone();
+        let allowed = event.phase != ActivityPhase::Blocked;
+        tracing::info!(target: "tunnel_audit::gateway",
+            audit_event = "tunnel.connection", connection_id = %event.id,
+            actor_type = "visitor", actor_id = %visitor, client_id = %client,
+            source_ip = %row.source_ip, source_port = row.source_port, source_address = %row.source_address,
+            resource_type = "mapping", resource_name = %business, mapping_path = %row.mapping_path,
+            protocol = %protocol, operation = "tunnel.connect", phase = "opened",
+            status = if allowed { "accepted" } else { "blocked" },
+            outcome = if allowed { "allow" } else { "deny" },
+            security_action = %event.security_action.as_deref().unwrap_or("allow"),
+            close_reason = event.close_reason.as_deref().unwrap_or(""));
+        if allowed && self.pending.len() < 8192 {
+            self.pending.insert(
+                event.id,
+                ConnectionContext {
+                    business,
+                    client,
+                    visitor,
+                    source_ip: row.source_ip.clone(),
+                    source_port: row.source_port,
+                    source_address: row.source_address.clone(),
+                    mapping_path: row.mapping_path.clone(),
+                    protocol,
+                },
+            );
         }
     }
 
     pub fn established(&mut self, event: &ActivityEvent) {
-        let (business, client) = self.pending.remove(&event.id).unwrap_or_else(|| {
-            (
-                String::new(),
-                safe(event.provider.as_deref().unwrap_or_default()),
-            )
-        });
-        tracing::info!(target: "tunnel_console::gateway", runtime_event = "console.step",
-            connection = %event.id, peer = %event.peer.map(|peer| peer.to_string()).unwrap_or_default(),
-            business = %business, client = %client, protocol = ?event.kind, "穿透业务连接已建立");
+        let context = self.pending.get(&event.id);
+        let peer = event.peer;
+        let actor_id = context.map_or_else(
+            || safe(event.visitor.as_deref().unwrap_or("")),
+            |v| v.visitor.clone(),
+        );
+        let client_id = context.map_or_else(
+            || safe(event.provider.as_deref().unwrap_or("")),
+            |v| v.client.clone(),
+        );
+        let source_ip = context.map_or_else(
+            || peer.map_or_else(String::new, |p| p.ip().to_string()),
+            |v| v.source_ip.clone(),
+        );
+        let source_port = context.map_or(0, |v| v.source_port);
+        let source_address = context.map_or_else(
+            || peer.map_or_else(String::new, |p| p.to_string()),
+            |v| v.source_address.clone(),
+        );
+        let resource_name = context.map_or_else(String::new, |v| v.business.clone());
+        let mapping_path = context.map_or_else(|| safe(&event.path), |v| v.mapping_path.clone());
+        let protocol = context.map_or_else(
+            || format!("{:?}", event.kind).to_ascii_lowercase(),
+            |v| v.protocol.clone(),
+        );
+        tracing::info!(target: "tunnel_audit::gateway",
+            audit_event = "tunnel.connection", connection_id = %event.id,
+            actor_type = "visitor", actor_id = %actor_id, client_id = %client_id,
+            source_ip = %source_ip, source_port, source_address = %source_address,
+            resource_type = "mapping", resource_name = %resource_name, mapping_path = %mapping_path,
+            protocol = %protocol, operation = "tunnel.connect", phase = "established",
+            status = "success", outcome = "allow");
     }
 
     pub fn close(&mut self, event: &ActivityEvent) {
-        self.pending.remove(&event.id);
-        tracing::info!(target: "tunnel_console::gateway", runtime_event = "console.step",
-            connection = %event.id, elapsed_ms = event.duration_ms.unwrap_or_default(),
-            bytes_up = event.bytes_up, bytes_down = event.bytes_down, "穿透业务连接已关闭");
+        let context = self.pending.remove(&event.id);
+        let peer = event.peer;
+        let actor_id = context.as_ref().map_or_else(
+            || safe(event.visitor.as_deref().unwrap_or("")),
+            |v| v.visitor.clone(),
+        );
+        let client_id = context.as_ref().map_or_else(
+            || safe(event.provider.as_deref().unwrap_or("")),
+            |v| v.client.clone(),
+        );
+        let source_ip = context.as_ref().map_or_else(
+            || peer.map_or_else(String::new, |p| p.ip().to_string()),
+            |v| v.source_ip.clone(),
+        );
+        let source_port = context.as_ref().map_or(0, |v| v.source_port);
+        let source_address = context.as_ref().map_or_else(
+            || peer.map_or_else(String::new, |p| p.to_string()),
+            |v| v.source_address.clone(),
+        );
+        let resource_name = context
+            .as_ref()
+            .map_or_else(String::new, |v| v.business.clone());
+        let mapping_path = context
+            .as_ref()
+            .map_or_else(|| safe(&event.path), |v| v.mapping_path.clone());
+        let protocol = context.as_ref().map_or_else(
+            || format!("{:?}", event.kind).to_ascii_lowercase(),
+            |v| v.protocol.clone(),
+        );
+        tracing::info!(target: "tunnel_audit::gateway",
+            audit_event = "tunnel.connection", connection_id = %event.id,
+            actor_type = "visitor", actor_id = %actor_id, client_id = %client_id,
+            source_ip = %source_ip, source_port, source_address = %source_address,
+            resource_type = "mapping", resource_name = %resource_name, mapping_path = %mapping_path,
+            protocol = %protocol, operation = "tunnel.connect", phase = "closed",
+            status = "closed", outcome = "complete", duration_ms = event.duration_ms.unwrap_or_default(),
+            bytes_up = event.bytes_up, bytes_down = event.bytes_down,
+            close_reason = event.close_reason.as_deref().unwrap_or("connection_closed"));
     }
 }
