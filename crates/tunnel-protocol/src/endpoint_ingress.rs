@@ -12,7 +12,7 @@ pub const MAX_WAF_POLICY_BYTES: usize = 128 * 1024;
 pub const MAX_SECURITY_RULES: usize = 128;
 
 /// Endpoint 本地入口协议。暂未实现的协议必须在 ACK 中明确拒绝。
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Tcp,
