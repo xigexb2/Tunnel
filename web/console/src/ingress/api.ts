@@ -3,7 +3,7 @@ import { api } from '../api'
 export type PortScope = 'global' | 'account' | 'provider'
 export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string }
 export type PortGroup = PortGroupDraft & { id: string }
-export type PortUsage = 'available' | 'used' | 'occupied'
+export type PortUsage = 'available' | 'allocated' | 'used' | 'occupied'
 export type PortEntry = {
   port: number
   group_id: string

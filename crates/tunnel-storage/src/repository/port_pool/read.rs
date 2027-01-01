@@ -24,6 +24,7 @@ const FILTER: &str = " WHERE (? = '' OR group_id = ?) \
     AND (LOWER(CONCAT('', port)) LIKE ? ESCAPE '!' OR LOWER(group_name) LIKE ? ESCAPE '!' \
         OR CASE WHEN group_enabled = 0 THEN '组已停用' WHEN enabled = 0 THEN '已停用' ELSE '已启用' END LIKE ? ESCAPE '!' \
         OR (tcp_allocated AND 'tcp' LIKE ? ESCAPE '!') OR (udp_allocated AND 'udp' LIKE ? ESCAPE '!') \
+        OR ((tcp_allocated OR udp_allocated) AND '已分配' LIKE ? ESCAPE '!') \
         OR (NOT tcp_allocated AND NOT udp_allocated AND '空闲' LIKE ? ESCAPE '!')) \
     AND (? = '' OR CASE WHEN group_enabled = 0 THEN 'group_disabled' \
         WHEN enabled = 0 THEN 'disabled' ELSE 'enabled' END = ?) \
@@ -48,7 +49,7 @@ impl PortPoolFilter<'_> {
             && matches!(self.status, "" | "enabled" | "disabled" | "group_disabled")
             && matches!(
                 self.occupation,
-                "" | "tcp" | "udp" | "free" | "available" | "used" | "occupied"
+                "" | "tcp" | "udp" | "free" | "available" | "allocated" | "used" | "occupied"
             )
     }
 
@@ -70,6 +71,7 @@ impl PortPoolFilter<'_> {
                 || label.contains(&keyword)
                 || (entry.tcp_allocated && "tcp".contains(&keyword))
                 || (entry.udp_allocated && "udp".contains(&keyword))
+                || ((entry.tcp_allocated || entry.udp_allocated) && "已分配".contains(&keyword))
                 || (!entry.tcp_allocated && !entry.udp_allocated && "空闲".contains(&keyword)))
     }
 }
@@ -298,6 +300,7 @@ impl Database {
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)
+                .bind(&keyword_pattern)
                 .bind(filter.status)
                 .bind(filter.status)
                 .bind(filter.occupation)
@@ -312,6 +315,7 @@ impl Database {
                 .bind(filter.group_id)
                 .bind(filter.group_id)
                 .bind(&port_pattern)
+                .bind(&keyword_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)

@@ -43,6 +43,19 @@ Use `GET /api/v1/public-routes/ports` for the account's available shared ports a
 
 [Web Reverse Proxy](reference.md#web-reverse-proxy) uses `config.kind: "http"`. Set the upstream protocols in `target` and `backends[].target`. Select [Server direct](reference.md#server-direct) with `config.provider: "server"`. Regular users with resource configuration permissions can manage authorized routes. Administrators register domains and upload certificates. The browser [converts Nginx and Pingora YAML files](examples.md#import-and-export-web-routes) locally and submits structured configuration when saving.
 
+### Port resource runtime states
+
+Administrators can page through port resources with `GET /api/v1/port-resources/entries`. The `occupation` query parameter accepts `available`, `allocated`, `used`, `occupied`, `tcp`, `udp`, and `free`. The `usage`, `tcp_usage`, and `udp_usage` fields report mutually exclusive runtime states.
+
+| State | Meaning |
+| --- | --- |
+| `available` | The port is not assigned to a tunnel business and can currently be bound. |
+| `allocated` | The port is assigned to a tunnel business, but Tunnel is not listening yet. |
+| `used` | Tunnel itself is currently listening on the port. |
+| `occupied` | The port cannot be bound because another program is using it. |
+
+When a port has different protocol states, `usage` aggregates them in this order: `occupied`, `used`, `allocated`, then `available`. Use `tcp_usage` and `udp_usage` for protocol-specific states. The contract permits `udp_usage` to be `null`.
+
 ## Business certificates and renewal
 
 Administrators can manage standalone SSL certificates and renewal policies for registered domains. Find **Global Issuance Settings** and **Domain renewal and history** under **Resources → SSL Certificates**. The certificate field in **Domain Management** only selects an optional association. All paths below use the `/api/v1` prefix.

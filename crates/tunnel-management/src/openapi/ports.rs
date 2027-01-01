@@ -37,7 +37,7 @@ pub(super) fn register(document: &mut Value) {
             parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"})),
             parameter("keyword","query",false,json!({"type":"string","maxLength":100,"description":"搜索端口号、端口组或登记状态"})),
             parameter("status","query",false,json!({"type":"string","enum":["enabled","disabled","group_disabled"]})),
-            parameter("occupation","query",false,json!({"type":"string","enum":["available","used","occupied","tcp","udp","free"]}))
+            parameter("occupation","query",false,json!({"type":"string","enum":["available","allocated","used","occupied","tcp","udp","free"],"description":"端口实际状态筛选。allocated 表示已分配给穿透业务但尚未由 Tunnel 监听，used 表示 Tunnel 正在监听，occupied 表示被其他程序占用"}))
         ],None,reference("PortResourcesPage")),
         "post":Access::AdminWrite.operation("addPortEntries","向指定端口组批量添加端口",&[],Some(object(
             &["group_id","ports"],json!({"group_id":uuid_schema(),"ports":{
@@ -99,7 +99,7 @@ pub(super) fn register(document: &mut Value) {
             "udp_usage":{"anyOf":[reference("PortUsage"),{"type":"null"}]}
         }),
     );
-    schemas["PortUsage"] = json!({"type":"string","enum":["available","used","occupied"]});
+    schemas["PortUsage"] = json!({"type":"string","enum":["available","allocated","used","occupied"],"description":"端口实际状态。available 表示未分配且可绑定，allocated 表示已分配给穿透业务但尚未监听，used 表示 Tunnel 正在监听，occupied 表示被其他程序占用"});
     schemas["PortAvailability"] = object(
         &["port", "group_name"],
         json!({

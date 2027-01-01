@@ -18,11 +18,17 @@ pub use monitor::PortPoolProbe;
 // 实际绑定互斥，调用方先取得映射读锁，避免并发探测相互误判。
 pub(crate) static PROBE_GATE: Mutex<()> = Mutex::const_new(());
 
+/// 端口探测状态，按实际监听与业务分配划分为互斥的四态。
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Usage {
+    /// 未分配且当前可以绑定。
     Available,
+    /// 已分配给穿透业务，但尚未由 Tunnel 监听。
+    Allocated,
+    /// 已由 Tunnel 自身监听使用。
     Used,
+    /// 当前不可绑定，且不是 Tunnel 自身监听。
     Occupied,
 }
 
@@ -38,11 +44,14 @@ pub(super) struct CheckedEntry {
 impl CheckedEntry {
     pub(super) fn matches(&self, usage: &str) -> bool {
         match usage {
-            "available" | "free" => self.usage == Usage::Available,
+            // free/tcp/udp 是持久化分配筛选，必须与数据库查询保持一致。
+            "free" => !self.entry.tcp_allocated && !self.entry.udp_allocated,
+            "tcp" => self.entry.tcp_allocated,
+            "udp" => self.entry.udp_allocated,
+            "available" => self.usage == Usage::Available,
+            "allocated" => self.usage == Usage::Allocated,
             "used" => self.usage == Usage::Used,
             "occupied" => self.usage == Usage::Occupied,
-            "tcp" => self.tcp_usage == Usage::Used,
-            "udp" => self.udp_usage == Some(Usage::Used),
             _ => true,
         }
     }
@@ -145,6 +154,8 @@ fn summarize(statuses: impl IntoIterator<Item = Usage>) -> Usage {
         match status {
             Usage::Occupied => return Usage::Occupied,
             Usage::Used => summary = Usage::Used,
+            Usage::Allocated if summary == Usage::Available => summary = Usage::Allocated,
+            Usage::Allocated => {}
             Usage::Available => {}
         }
     }
@@ -158,6 +169,7 @@ fn check_protocol(
     running: bool,
     allocated: bool,
 ) -> io::Result<Usage> {
+    // running 只表示 Tunnel 自己的监听快照，优先于任何绑定探测结果。
     if running {
         return Ok(Usage::Used);
     }
@@ -166,8 +178,9 @@ fn check_protocol(
             return Ok(Usage::Occupied);
         }
     }
+    // 探测可绑定时，业务分配与实际监听仍然是两个独立状态。
     Ok(if allocated {
-        Usage::Used
+        Usage::Allocated
     } else {
         Usage::Available
     })

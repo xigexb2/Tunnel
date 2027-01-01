@@ -43,6 +43,19 @@ curl --fail-with-body --cookie ./session.cookies 'https://console.example.com/ap
 
 [Web 反向代理](reference.md#web-反向代理)使用 `config.kind: "http"`，通过 `target` 和 `backends[].target` 指定回源协议。设置 `config.provider: "server"` 选择[服务器直连](reference.md#服务器直连)。有资源配置权限的普通账号可以管理已授权的路由。域名登记与证书上传由管理员完成。[Nginx 与 Pingora YAML 转换](examples.md#导入和导出-web-路由)在浏览器中执行，保存路由时提交结构化配置。
 
+### 端口资源实际状态
+
+管理员通过 `GET /api/v1/port-resources/entries` 分页读取端口资源。`occupation` 查询参数支持 `available`、`allocated`、`used`、`occupied`、`tcp`、`udp` 和 `free`。`usage`、`tcp_usage` 与 `udp_usage` 返回端口的实际状态，含义保持互斥。
+
+| 状态 | 含义 |
+| --- | --- |
+| `available` | 端口未分配给穿透业务，当前可以绑定。 |
+| `allocated` | 端口已经分配给穿透业务，但 Tunnel 当前还没有监听。 |
+| `used` | Tunnel 自身正在监听该端口。 |
+| `occupied` | 端口无法绑定，检测到被 Tunnel 以外的程序占用。 |
+
+端口同时存在多个协议状态时，`usage` 按 `occupied`、`used`、`allocated`、`available` 的顺序汇总。`tcp_usage` 和 `udp_usage` 用于查看各协议的独立状态，`udp_usage` 按接口契约允许为 `null`。
+
 ## 业务证书与续签
 
 管理员可管理独立 SSL证书和已登记域名的续签策略。管理台的「全局签发设置」和「域名续签与历史」均位于「资源 → SSL证书」。「域名管理」的证书设置只用于选择关联证书。以下接口使用 `/api/v1` 前缀。

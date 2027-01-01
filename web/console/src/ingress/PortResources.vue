@@ -35,7 +35,8 @@ const statuses = [
   { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }, { value: 'group_disabled', label: '组已停用' },
 ]
 const occupations = [
-  { value: 'available', label: '可用' }, { value: 'used', label: '已使用' }, { value: 'occupied', label: '被占用' },
+  { value: 'available', label: '可用' }, { value: 'allocated', label: '已分配' },
+  { value: 'used', label: '已使用' }, { value: 'occupied', label: '已占用' },
 ]
 const page = ref(1)
 const selected = ref<number[]>([])
@@ -267,7 +268,7 @@ function scopeLabel(row: PortGroup) {
       <a-tab-pane key="ports" tab="端口">
         <div class="resource-toolbar">
           <p v-if="resources?.probe_interval_seconds" class="port-probe-hint">
-            每{{ formatDuration(resources.probe_interval_seconds * 1000) }}检测一次，也可以手动测试单个端口。
+            每{{ formatDuration(resources.probe_interval_seconds * 1000) }}检测一次，也可以手动测试单个端口。已分配表示业务已登记，已使用表示 Tunnel 正在监听，已占用表示被其他程序占用。
           </p>
           <a-space wrap>
             <a-tag v-if="resources" color="blue">TCP 与 UDP 可使用同一端口号</a-tag>
