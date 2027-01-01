@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-服务端内置 Web 管理台。Docker 部署使用 `xigexb/xigexb-tunnels:latest` 和 `xigexb/xigexb-tunnelc:latest`。首次部署前，用 `docker run --rm xigexb/xigexb-tunnels:latest init-ca --help` 确认服务端镜像支持 `init-ca`。
+服务端内置 Web 管理台。Docker 部署使用 `xigexb/xigexb-tunnels:latest`、`xigexb/xigexb-tunnelc:latest` 和 `xigexb/xigexb-tunnela:latest`。首次部署前，用 `docker run --rm xigexb/xigexb-tunnels:latest init-ca --help` 确认服务端镜像支持 `init-ca`。
 
 ## 数据和日志目录
 
@@ -18,7 +18,7 @@
 
 ## Docker Compose 启动
 
-在 Linux 上为服务端和各客户端分别创建部署目录，复制[服务端模板](server/docker-compose.yml)和[客户端模板](client/docker-compose.yml)。
+在 Linux 上为服务端、各客户端和各 Endpoint 分别创建部署目录，复制[服务端模板](server/docker-compose.yml)、[客户端模板](client/docker-compose.yml)和[Endpoint 模板](endpoint/docker-compose.yml)。
 
 ### 服务端
 
@@ -180,22 +180,23 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## 原生启动
 
-按[正式发布规范](../docs/zh-cn/release.md)选择程序包。Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供服务端和客户端。历史版本请以对应发行页的附件为准。
+按[正式发布规范](../docs/zh-cn/release.md)选择程序包。Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供服务端、客户端和 Endpoint。历史版本请以对应发行页的附件为准。
 
 首次部署在工作目录执行 `./server init-ca`，生成 `cert/root.pem` 和 `cert/root.key`。设置 `TUNNEL_HOST` 和 `TUNNEL_INIT_ADMIN_PASSWORD` 后启动服务端，程序自动签发 Tunnel CA 并写入数据库。 [自定义路径与参数](../docs/zh-cn/setup.md#首次启动服务端)
 
-在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端并获取登记密钥。客户端可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe` 或 `.\client.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml)
+在本机使用 `http://127.0.0.1:9650/`，远程使用管理站点的 HTTPS 地址。登录后添加客户端或 Endpoint 并获取对应登记密钥。客户端和 Endpoint 可用可信的公开根证书直连领证，也可下载预签发证书 ZIP。Windows 使用 `.\server.exe`、`.\client.exe` 或 `.\endpoint.exe`。 [服务端模板](server.yml) · [客户端模板](client.yml) · [Endpoint 模板](endpoint/app.yml)
 
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
+./endpoint --server-endpoint tls://edge.example.com:9651 --endpoint-key "$TUNNEL_ENDPOINT_KEY" --root /etc/xigexb/root.pem
 ```
 
 ## 从源码部署
 
-下文的 `--load` 命令用于本地单平台验证。正式发布时，所有构建都在预制容器中完成。客户端和服务端运行镜像均须覆盖 `linux/amd64` 和 `linux/arm64`，各自的 `latest` 与版本标签须指向同一多架构索引摘要。
+下文的 `--load` 命令用于本地单平台验证。正式发布时，所有构建都在预制容器中完成。客户端、服务端和 Endpoint 运行镜像均须覆盖 `linux/amd64` 和 `linux/arm64`，各自的 `latest` 与版本标签须指向同一多架构索引摘要。
 
-运行镜像构建使用 `deploy/Dockerfile` 中固定摘要的管理台、客户端和服务端构建镜像。构建环境变更时，先按[构建说明](../docs/zh-cn/build.md)核验构建镜像、锁定新摘要并同步 Dockerfile。原生构建脚本的 `--local-images` 仅使用本地验证镜像，产物单独存放，不会更新正式锁文件。
+运行镜像构建使用 `deploy/Dockerfile` 中固定摘要的管理台、客户端和服务端构建镜像，Endpoint 复用客户端构建镜像。构建环境变更时，先按[构建说明](../docs/zh-cn/build.md)核验构建镜像、锁定新摘要并同步 Dockerfile。原生构建脚本的 `--local-images` 仅使用本地验证镜像，产物单独存放，不会更新正式锁文件。
 
 Linux、Windows 和 macOS 服务端构建镜像都包含 libxml2 2.15.4。Windows 和 macOS 服务端静态链接各自目标架构的 XML 库。Windows 客户端和服务端构建镜像内置 SDK、MSVC CRT 及运行时 DLL。macOS 客户端构建镜像内置 [macOS SDK 27.3](../docs/zh-cn/build.md#macos-sdk-与目标架构)，服务端镜像从对应架构的客户端构建镜像继承 SDK。编译两端程序无需宿主机 SDK。所有构建镜像均支持匿名只读访问，上传需提供写入凭据。SDK 的使用与分发须符合实际授权。
 
@@ -209,11 +210,14 @@ DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
   --tag xigexb/xigexb-tunnelc:latest --load .
+
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target endpoint \
+  --tag xigexb/xigexb-tunnela:latest --load .
 ```
 
 构建容器时限制 BuildKit 并行度，完成验证后清理没有使用的中间缓存。服务端运行镜像保留兼容外部服务端二进制的动态库。客户端运行镜像使用 scratch，不包含 Rust、Node.js、pnpm 或 libxml2。
 
-使用已编译的 `client` 二进制和 `deploy/Dockerfile.runtime` 打包时，将 `deploy/client/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
+使用已编译的 `client` 或 `endpoint` 二进制和 `deploy/Dockerfile.runtime` 打包时，将对应的 `deploy/client/app.yml` 或 `deploy/endpoint/app.yml` 一同放入构建上下文，保留其相对路径。打包服务端时提供 `server` 二进制并保留 `deploy/server/app.yml`。镜像使用对应角色的模板作为 `/app/app.yml`，WAF 随服务端主进程提供。
 
 使用 `docker image save` 和 `docker image load` 传输单平台镜像时，确保目标架构匹配。部署原生程序时，解压对应平台的归档并按原生命令启动。
 

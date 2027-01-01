@@ -161,7 +161,7 @@ def _compile(
     if args.os != "linux":
         steps.append(f'test "$(cat /etc/tunnel-rust-target)" = {target}')
     if args.os == "macos":
-        # 两个角色均使用镜像内置的 SDK，不允许宿主挂载覆盖工具链。
+        # 所有 macOS 角色均使用镜像内置的 SDK，不允许宿主挂载覆盖工具链。
         steps.extend([
             f'test "$SDKROOT" = {MACOS_SDK_ROOT}',
             'test -s "$SDKROOT/SDKSettings.json"',

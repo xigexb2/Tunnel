@@ -6,20 +6,20 @@
 
 ## 发布清单
 
-Linux、Windows 和 macOS 均须发布 `amd64` 和 `arm64` 的客户端及服务端。每个系统、架构和角色独立打包，共 **6 个客户端包和 6 个服务端包**。任一组合缺失时暂停正式发布。
+Linux、Windows 和 macOS 均须发布 `amd64` 和 `arm64` 的客户端、服务端及 Endpoint。每个系统、架构和角色独立打包，共 **6 个客户端包、6 个服务端包和 6 个 Endpoint 包**。任一组合缺失时暂停正式发布。
 
-| `RELEASE_OS` | `RELEASE_ARCH` | `client` | `server` | 格式 |
-| --- | --- | --- | --- | --- |
-| `linux` | `amd64` | 必需 | 必需 | `.tar.gz` |
-| `linux` | `arm64` | 必需 | 必需 | `.tar.gz` |
-| `windows` | `amd64` | 必需 | 必需 | `.zip` |
-| `windows` | `arm64` | 必需 | 必需 | `.zip` |
-| `macos` | `amd64` | 必需 | 必需 | `.tar.gz` |
-| `macos` | `arm64` | 必需 | 必需 | `.tar.gz` |
+| `RELEASE_OS` | `RELEASE_ARCH` | `client` | `server` | `endpoint` | 格式 |
+| --- | --- | --- | --- | --- | --- |
+| `linux` | `amd64` | 必需 | 必需 | 必需 | `.tar.gz` |
+| `linux` | `arm64` | 必需 | 必需 | 必需 | `.tar.gz` |
+| `windows` | `amd64` | 必需 | 必需 | 必需 | `.zip` |
+| `windows` | `arm64` | 必需 | 必需 | 必需 | `.zip` |
+| `macos` | `amd64` | 必需 | 必需 | 必需 | `.tar.gz` |
+| `macos` | `arm64` | 必需 | 必需 | 必需 | `.tar.gz` |
 
 原生包按 `xigexb-tunnel-vX.Y.Z-<系统>-<架构>-<角色>` 命名，追加表中的扩展名。每包包含对应的可执行文件、同名 YAML 配置和 `LICENSE`。另发布 `xigexb-tunnel-vX.Y.Z-compose.tar.gz`，其中的 Compose 模板跟随 `latest`。
 
-Docker Hub 的客户端仓库 `xigexb/xigexb-tunnelc` 和服务端仓库 `xigexb/xigexb-tunnels` 均须提供 `linux/amd64` 与 `linux/arm64`。在每个仓库内，`latest` 和本次 `vX.Y.Z` 必须指向同一多架构镜像索引。
+Docker Hub 的客户端仓库 `xigexb/xigexb-tunnelc`、服务端仓库 `xigexb/xigexb-tunnels` 和 Endpoint 仓库 `xigexb/xigexb-tunnela` 均须提供 `linux/amd64` 与 `linux/arm64`。在每个仓库内，`latest` 和本次 `vX.Y.Z` 必须指向同一多架构镜像索引。
 
 ## 固定版本与构建环境
 
@@ -45,7 +45,7 @@ python deploy/release/build_native.py --os macos --arch amd64
 python deploy/release/build_native.py --os macos --arch arm64
 ```
 
-每个目标先准备管理台，再编译服务端与客户端。同一提交和构建镜像生成的管理台资源可在多个目标间复用。脚本设置 `RELEASE_OS`、`RELEASE_ARCH` 和 Rust 目标三元组 `RELEASE_TARGET`，再由[打包脚本](../../deploy/release/packager.py)将程序目录只读挂载到断网容器。容器执行 `package.py native --cross-compiled`，检查可执行文件架构并压缩归档。此步骤跳过程序执行，目标平台的运行验证应单独记录。
+每个目标先准备管理台，再编译服务端、客户端和 Endpoint。同一提交和构建镜像生成的管理台资源可在多个目标间复用。脚本设置 `RELEASE_OS`、`RELEASE_ARCH` 和 Rust 目标三元组 `RELEASE_TARGET`，再由[打包脚本](../../deploy/release/packager.py)将程序目录只读挂载到断网容器。容器执行 `package.py native --cross-compiled`，检查可执行文件架构并压缩归档。此步骤跳过程序执行，目标平台的运行验证应单独记录。
 
 ## 发布前验收
 
@@ -57,9 +57,9 @@ python deploy/release/package.py verify-packages
 python deploy/release/package.py verify-archives
 ```
 
-`verify-packages` 比对当前提交、版本标签、锁文件、归档成员、可执行文件架构和来源记录。macOS 程序还须通过 Mach-O 文件类型和 `LC_BUILD_VERSION` 检查，确认目标平台为 macOS 且 SDK 版本为 27.3。通过后生成 `SHA256SUMS`，覆盖 13 个归档（12 个原生程序包、1 个 Compose 包）及 7 份 `provenance-*.json`。`verify-archives` 以只读方式复核归档和已有的校验文件。将这 20 个文件和校验文件共 **21 个附件** 上传至 GitHub Release 草稿。
+`verify-packages` 比对当前提交、版本标签、锁文件、归档成员、可执行文件架构和来源记录。macOS 程序还须通过 Mach-O 文件类型和 `LC_BUILD_VERSION` 检查，确认目标平台为 macOS 且 SDK 版本为 27.3。通过后生成 `SHA256SUMS`，覆盖 19 个归档（18 个原生程序包、1 个 Compose 包）及 7 份 `provenance-*.json`。`verify-archives` 以只读方式复核归档和已有的校验文件。将这 26 个文件和校验文件共 **27 个附件** 上传至 GitHub Release 草稿。
 
-参考[部署文档](../../deploy/README.md#从源码部署)中两个角色的构建参数。正式构建时将单平台示例的 `--load` 换成 `--platform linux/amd64,linux/arm64 --output type=oci,dest=<文件路径>`，各角色使用独立输出路径和本次版本标签。使用专用镜像工具将两份完整的多架构索引及其子镜像推送到对应仓库。以下命令使用 `regctl` 读取远端索引，可用 `REGCTL` 指定其路径。
+参考[部署文档](../../deploy/README.md#从源码部署)中三个角色的构建参数。正式构建时将单平台示例的 `--load` 换成 `--platform linux/amd64,linux/arm64 --output type=oci,dest=<文件路径>`，各角色使用独立输出路径和本次版本标签。使用专用镜像工具将三份完整的多架构索引及其子镜像推送到对应仓库。以下命令使用 `regctl` 读取远端索引，可用 `REGCTL` 指定其路径。
 
 ```sh
 python deploy/release/package.py verify-images

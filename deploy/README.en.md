@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [GitHub Releases](https://github.com/xigexb2/Tunnel/releases)
 
-The server includes the web console. Docker deployments use `xigexb/xigexb-tunnels:latest` and `xigexb/xigexb-tunnelc:latest`. Before first installation, run `docker run --rm xigexb/xigexb-tunnels:latest init-ca --help` to check that the server image supports `init-ca`.
+The server includes the web console. Docker deployments use `xigexb/xigexb-tunnels:latest`, `xigexb/xigexb-tunnelc:latest`, and `xigexb/xigexb-tunnela:latest`. Before first installation, run `docker run --rm xigexb/xigexb-tunnels:latest init-ca --help` to check that the server image supports `init-ca`.
 
 ## Data and log directories
 
@@ -18,7 +18,7 @@ Official `v0.0.1`, `v0.0.2`, `v0.0.3`, `v0.0.4`, `v0.0.5`, `v0.0.6`, `v0.0.7`, `
 
 ## Start with Docker Compose
 
-On Linux, copy the [server template](server/docker-compose.yml) and [client template](client/docker-compose.yml) into separate deployment directories.
+On Linux, create separate deployment directories for the server, each client, and each Endpoint. Copy the [server template](server/docker-compose.yml), [client template](client/docker-compose.yml), and [Endpoint template](endpoint/docker-compose.yml).
 
 ### Server
 
@@ -180,22 +180,23 @@ docker run -d --restart always --name tunnel-client --network host \
 
 ## Start native binaries
 
-Choose an archive using the [release requirements](../docs/en/release.md). Linux, Windows, and macOS each require separate server and client archives for both `amd64` and `arm64`. For older versions, check the assets on the release page.
+Choose an archive using the [release requirements](../docs/en/release.md). Linux, Windows, and macOS each require separate server, client, and Endpoint archives for both `amd64` and `arm64`. For older versions, check the assets on the release page.
 
 On first installation, run `./server init-ca` in the working directory to generate `cert/root.pem` and `cert/root.key`. Set `TUNNEL_HOST` and `TUNNEL_INIT_ADMIN_PASSWORD`, then start the server. It issues the Tunnel CA and stores it in the database. [Custom paths and options](../docs/en/setup.md#start-the-server-for-the-first-time)
 
-Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients and obtain registration keys. Clients can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use `.\server.exe` or `.\client.exe`. [Server template](server.yml) · [Client template](client.yml)
+Use `http://127.0.0.1:9650/` locally or the HTTPS management site remotely. Sign in to add clients or Endpoints and obtain the corresponding registration keys. Clients and Endpoints can enroll directly with the trusted public root certificate or use a pre-issued certificate ZIP. On Windows, use ` .\server.exe`, `.\client.exe`, or `.\endpoint.exe`. [Server template](server.yml) · [Client template](client.yml) · [Endpoint template](endpoint/app.yml)
 
 ```sh
 ./server --config ./server.yml run
 ./client --config ./client.yml run
+./endpoint --server-endpoint tls://edge.example.com:9651 --endpoint-key "$TUNNEL_ENDPOINT_KEY" --root /etc/xigexb/root.pem
 ```
 
 ## Deploy from source
 
-The `--load` commands below are for local, single-platform checks. All official builds run in prebuilt containers. Both runtime images must cover `linux/amd64` and `linux/arm64`. For each image, `latest` and the version tag must have the same multi-platform index digest.
+The `--load` commands below are for local, single-platform checks. All official builds run in prebuilt containers. The server, client, and Endpoint runtime images must each cover `linux/amd64` and `linux/arm64`. For each image, `latest` and the version tag must have the same multi-platform index digest.
 
-Runtime builds use the console, client, and server builder digests pinned in `deploy/Dockerfile`. When the build environment changes, follow the [build instructions](../docs/en/build.md) to verify the builder images, lock the new digests, and update the Dockerfile. The native build script's `--local-images` option uses local builders, keeps verification output separate, and leaves the official lockfile unchanged.
+Runtime builds use the console, client, and server builder digests pinned in `deploy/Dockerfile`. Endpoint reuses the client builder. When the build environment changes, follow the [build instructions](../docs/en/build.md) to verify the builder images, lock the new digests, and update the Dockerfile. The native build script's `--local-images` option uses local builders, keeps verification output separate, and leaves the official lockfile unchanged.
 
 Linux, Windows, and macOS server builders include libxml2 2.15.4. Windows and macOS servers statically link the XML library for their target architecture. Windows client and server builders include the SDK, MSVC CRT, and runtime DLLs. The macOS client builder includes [macOS SDK 27.3](../docs/en/build.md#macos-sdk-and-target-architectures). The matching server builder inherits it. Both applications compile without a host SDK. All builder images allow anonymous read-only access. Uploads require write credentials. SDK use and distribution are subject to the applicable license.
 
@@ -209,11 +210,14 @@ DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
   --tag xigexb/xigexb-tunnelc:latest --load .
+
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target endpoint \
+  --tag xigexb/xigexb-tunnela:latest --load .
 ```
 
 Limit BuildKit parallelism on shared builders and remove unused intermediate caches after validation. The server runtime keeps the shared library for externally built server binaries. The client runtime uses scratch and contains no Rust, Node.js, pnpm, or libxml2.
 
-When packaging a prebuilt `client` binary with `deploy/Dockerfile.runtime`, include `deploy/client/app.yml` at that relative path in the build context. A server package must provide the `server` binary and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, with WAF functionality embedded in the server process.
+When packaging a prebuilt `client` or `endpoint` binary with `deploy/Dockerfile.runtime`, include the matching `deploy/client/app.yml` or `deploy/endpoint/app.yml` at that relative path in the build context. A server package must provide the `server` binary and include `deploy/server/app.yml` at that path. Each image includes its role’s template as `/app/app.yml`, with WAF functionality embedded in the server process.
 
 When transferring single-platform images with `docker image save` and `docker image load`, ensure the target architecture matches. For native deployments, extract the archive for the target platform and follow the native startup instructions.
 

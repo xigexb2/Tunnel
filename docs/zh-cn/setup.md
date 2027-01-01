@@ -17,10 +17,10 @@
 
 ## 准备安装包或镜像
 
-按[正式发布规范](release.md)，Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供客户端和服务端程序包。两端的容器镜像均支持 `linux/amd64` 和 `linux/arm64`。历史版本可下载的文件以对应的 GitHub Release 为准。
+按[正式发布规范](release.md)，Linux、Windows 和 macOS 的 `amd64` 和 `arm64` 均须分别提供客户端、服务端和 Endpoint 程序包。三类容器镜像均支持 `linux/amd64` 和 `linux/arm64`。历史版本可下载的文件以对应的 GitHub Release 为准。
 
-- **原生程序**选择与目标系统和架构匹配的 `server` 和 `client`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以 `server`、`client` 表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`。 [从源码编译](build.md)
-- **Docker 镜像**使用 Linux 宿主机网络。先按 [Compose 部署](../../deploy/README.md#服务端) 填写 `.env` 并准备 `cert/` 和 `data/`。 [构建两端镜像](../../deploy/README.md#从源码部署)
+- **原生程序**选择与目标系统和架构匹配的 `server`、`client` 和 `endpoint`。服务端二进制内置 Web 管理台。将配置模板复制到各自的部署目录。下文以所需程序表示已在 `PATH` 中的命令，直接从当前目录运行时用 `./server`、`./client`、`./endpoint`，Windows PowerShell 用 `.\server.exe`、`.\client.exe`、`.\endpoint.exe`。 [从源码编译](build.md)
+- **Docker 镜像**使用 Linux 宿主机网络，按角色选择服务端、客户端和 Endpoint 模板。先按 [Compose 部署](../../deploy/README.md#服务端) 填写 `.env` 并准备 `cert/` 和 `data/`。 [构建镜像](../../deploy/README.md#从源码部署)
 
 服务端默认使用 SQLite，在可执行文件同级创建 `data/state.db`。Compose 将 `./data` 挂载到 `/app/data` 以便重建容器后保留数据库。每个客户端使用独立的身份目录和登记密钥。 [数据和日志目录](reference.md#数据和日志目录)
 

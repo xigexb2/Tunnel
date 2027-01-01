@@ -6,20 +6,20 @@ These requirements apply to future official releases. For historical versions, c
 
 ## Release contents
 
-Linux, Windows, and macOS each require both the client and the server on `amd64` and `arm64`. Package each operating system, architecture, and role separately for a total of **six client archives and six server archives**. Stop the release if any combination is missing.
+Linux, Windows, and macOS each require the client, server, and Endpoint on `amd64` and `arm64`. Package each operating system, architecture, and role separately for a total of **six client archives, six server archives, and six Endpoint archives**. Stop the release if any combination is missing.
 
-| `RELEASE_OS` | `RELEASE_ARCH` | `client` | `server` | Format |
-| --- | --- | --- | --- | --- |
-| `linux` | `amd64` | Required | Required | `.tar.gz` |
-| `linux` | `arm64` | Required | Required | `.tar.gz` |
-| `windows` | `amd64` | Required | Required | `.zip` |
-| `windows` | `arm64` | Required | Required | `.zip` |
-| `macos` | `amd64` | Required | Required | `.tar.gz` |
-| `macos` | `arm64` | Required | Required | `.tar.gz` |
+| `RELEASE_OS` | `RELEASE_ARCH` | `client` | `server` | `endpoint` | Format |
+| --- | --- | --- | --- | --- | --- |
+| `linux` | `amd64` | Required | Required | Required | `.tar.gz` |
+| `linux` | `arm64` | Required | Required | Required | `.tar.gz` |
+| `windows` | `amd64` | Required | Required | Required | `.zip` |
+| `windows` | `arm64` | Required | Required | Required | `.zip` |
+| `macos` | `amd64` | Required | Required | Required | `.tar.gz` |
+| `macos` | `arm64` | Required | Required | Required | `.tar.gz` |
 
 Name each native archive `xigexb-tunnel-vX.Y.Z-<os>-<arch>-<role>` and append the extension in the table. Each archive contains the executable, its matching YAML configuration, and `LICENSE`. Also publish `xigexb-tunnel-vX.Y.Z-compose.tar.gz`. Its Compose templates track `latest`.
 
-Both Docker Hub repositories, `xigexb/xigexb-tunnelc` for the client and `xigexb/xigexb-tunnels` for the server, must include `linux/amd64` and `linux/arm64`. In each repository, `latest` and the current `vX.Y.Z` must point to the same multi-platform image index.
+The Docker Hub repositories `xigexb/xigexb-tunnelc` for the client, `xigexb/xigexb-tunnels` for the server, and `xigexb/xigexb-tunnela` for Endpoint must each include `linux/amd64` and `linux/arm64`. In each repository, `latest` and the current `vX.Y.Z` must point to the same multi-platform image index.
 
 ## Pin the version and build environment
 
@@ -45,7 +45,7 @@ python deploy/release/build_native.py --os macos --arch amd64
 python deploy/release/build_native.py --os macos --arch arm64
 ```
 
-Each target prepares the console before compiling the server and client. Targets can share console assets generated from the same commit and builder image. The script sets `RELEASE_OS`, `RELEASE_ARCH`, and the Rust target triple in `RELEASE_TARGET`. The [packaging script](../../deploy/release/packager.py) mounts the binary directory read-only in an offline container. The container runs `package.py native --cross-compiled` to check executable architectures and compress the archives. This step skips execution. Record runtime checks on the target platform separately.
+Each target prepares the console before compiling the server, client, and Endpoint. Targets can share console assets generated from the same commit and builder image. The script sets `RELEASE_OS`, `RELEASE_ARCH`, and the Rust target triple in `RELEASE_TARGET`. The [packaging script](../../deploy/release/packager.py) mounts the binary directory read-only in an offline container. The container runs `package.py native --cross-compiled` to check executable architectures and compress the archives. This step skips execution. Record runtime checks on the target platform separately.
 
 ## Pre-release verification
 
@@ -57,9 +57,9 @@ python deploy/release/package.py verify-packages
 python deploy/release/package.py verify-archives
 ```
 
-`verify-packages` checks the current commit, version tag, lockfile, archive contents, executable architectures, and provenance records. For macOS, it also checks the Mach-O file type and `LC_BUILD_VERSION` to confirm the executable targets macOS and uses SDK 27.3. On success, it creates `SHA256SUMS` covering 13 archives (12 native packages and one Compose archive) and seven `provenance-*.json` files. The `verify-archives` command rechecks the archives and existing checksum file with read-only access. Upload those 20 files and the checksum file to a draft GitHub Release for a total of **21 assets**.
+`verify-packages` checks the current commit, version tag, lockfile, archive contents, executable architectures, and provenance records. For macOS, it also checks the Mach-O file type and `LC_BUILD_VERSION` to confirm the executable targets macOS and uses SDK 27.3. On success, it creates `SHA256SUMS` covering 19 archives (18 native packages and one Compose archive) and seven `provenance-*.json` files. The `verify-archives` command rechecks the archives and existing checksum file with read-only access. Upload those 26 files and the checksum file to a draft GitHub Release for a total of **27 assets**.
 
-Start with the build arguments for each role in the [deployment guide](../../deploy/README.en.md#deploy-from-source). For release builds, replace `--load` in each single-platform example with `--platform linux/amd64,linux/arm64 --output type=oci,dest=<file-path>`. Give each role its own output path and use the release version tag. Use a dedicated registry tool to push each complete multi-platform index and its child images to the corresponding repository. The following command reads the remote indexes with `regctl`. Use `REGCTL` to specify its path.
+Start with the build arguments for each of the three roles in the [deployment guide](../../deploy/README.en.md#deploy-from-source). For release builds, replace `--load` in each single-platform example with `--platform linux/amd64,linux/arm64 --output type=oci,dest=<file-path>`. Give each role its own output path and use the release version tag. Use a dedicated registry tool to push each complete multi-platform index and its child images to the corresponding repository. The following command reads the remote indexes with `regctl`. Use `REGCTL` to specify its path.
 
 ```sh
 python deploy/release/package.py verify-images

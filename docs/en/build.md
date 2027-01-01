@@ -2,13 +2,13 @@
 
 [Documentation](README.md) · [简体中文](../zh-cn/build.md)
 
-Build the console, native binaries, and runtime images in prebuilt containers. A separate packaging container compresses files, generates provenance records, and verifies archives. The host coordinates these steps with Python 3.11 or later, Git, and Docker. Follow the [release requirements](release.md) for six client archives, six server archives, and two dual-platform runtime images.
+Build the console, native binaries, and runtime images in prebuilt containers. A separate packaging container compresses files, generates provenance records, and verifies archives. The host coordinates these steps with Python 3.11 or later, Git, and Docker. Follow the [release requirements](release.md) for six client archives, six server archives, six Endpoint archives, and three dual-platform runtime images.
 
 ## Retrieve native binaries
 
 The compiler copies each executable to a temporary directory mounted from the host. The packaging container reads that directory and writes an archive containing the executable, its matching YAML configuration, and `LICENSE` to the host. Official builds use `.ignore/release-output/` by default. Set `RELEASE_OUTPUT` to choose a different directory. Local image checks always use `.ignore/local-build-output/`.
 
-Select the archive for the operating system, architecture, and role. Extract the Windows `.zip` to get `client.exe` or `server.exe`. Extract the Linux or macOS `.tar.gz` to get `client` or `server`. Keep the configuration file alongside the executable and follow the [native startup instructions](../../deploy/README.en.md#start-native-binaries). The target machine can run these binaries without Docker.
+Select the archive for the operating system, architecture, and role. Extract the Windows `.zip` to get `client.exe`, `server.exe`, or `endpoint.exe`. Extract the Linux or macOS `.tar.gz` to get `client`, `server`, or `endpoint`. Keep the configuration file alongside the executable and follow the [native startup instructions](../../deploy/README.en.md#start-native-binaries). The target machine can run these binaries without Docker.
 
 ## Prebuilt environments
 
@@ -22,15 +22,15 @@ In `build_base_images.py`, `--pull-registry` and `--push-registry` set the read 
 | --- | --- | --- |
 | Console | `linux/amd64`, `linux/arm64` | Node.js 26.15.1, npm 12.2.3, pnpm 12.31.0 |
 | General client and server builders | `linux/amd64`, `linux/arm64` | Alpine 3.25.1, Rust 1.101.0, and CMake. The server also includes libxml2 2.15.4 |
-| Linux AMD64 client and server | `linux/amd64` | Use the matching Rust base image |
-| Linux ARM64 client and server | `linux/amd64` | Use the Rust `aarch64-unknown-linux-musl` target and Zig 0.17.1 without running an ARM64 `rustc` in QEMU |
-| Windows client and server | `linux/amd64` | Cross-compile MSVC targets with `cargo-xwin`, `clang-cl`, and Zig 0.17.1 |
-| macOS client and server | `linux/amd64` | Cross-compile with Clang, LLD, Zig 0.17.1, and the built-in macOS SDK 27.3 |
+| Linux AMD64 client, server, and Endpoint | `linux/amd64` | Use the matching Rust base image. Endpoint reuses the client toolchain |
+| Linux ARM64 client, server, and Endpoint | `linux/amd64` | Use the Rust `aarch64-unknown-linux-musl` target and Zig 0.17.1 without running an ARM64 `rustc` in QEMU |
+| Windows client, server, and Endpoint | `linux/amd64` | Cross-compile MSVC targets with `cargo-xwin`, `clang-cl`, and Zig 0.17.1 |
+| macOS client, server, and Endpoint | `linux/amd64` | Cross-compile with Clang, LLD, Zig 0.17.1, and the built-in macOS SDK 27.3 |
 | Packaging and archive verification | `linux/amd64` | Dedicated Python and Git environment with networking disabled |
 
 For both architectures, the Windows client and server builders include Windows SDK 10.0.26100.9457, MSVC CRT 14.52.37029, headers, and matching runtime DLLs. Use the built-in toolchain without mounting an external cache. The Windows server builder uses `clang-cl` to compile libxml2 2.15.4 for the target architecture and links it statically.
 
-The [native build script](../../deploy/release/build_native.py) runs `pnpm install --frozen-lockfile` and `pnpm build` in the console container. Cargo embeds the generated `web/console/dist-embed/console.json` into the server. Rust builds use `--locked`. Dependency caches are isolated by image, target, toolchain, and lockfile. Builds from the same commit and image can share console assets. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
+The [native build script](../../deploy/release/build_native.py) runs `pnpm install --frozen-lockfile` and `pnpm build` in the console container. Cargo embeds the generated `web/console/dist-embed/console.json` into the server. Rust builds use `--locked`. Each target independently builds the server, client, and Endpoint. Endpoint reuses the client builder image without WAF dependencies. Dependency caches are isolated by image, target, toolchain, and lockfile. Builds from the same commit and image can share console assets. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
 
 ## macOS SDK and target architectures
 
@@ -81,6 +81,12 @@ python deploy/release/package.py compose --local-images
 
 `--local-images` checks local image platforms, runs containers by image ID, and disables pulls of builder images. Compilation may still download project dependencies. Local artifacts always go to `.ignore/local-build-output`, separate from official release files. This mode leaves the registry and lockfile unchanged. Append `--dry-run` to preview commands.
 
+To check Endpoint coverage without starting compilation containers, run the matrix verifier below. It previews all six native targets and confirms the Endpoint Rust target, container platform, no-QEMU path, three runtime images, and Compose template.
+
+```sh
+python deploy/release/verify_endpoint_build.py
+```
+
 ## Maintain builder images
 
 When the environment changes and a new builder version is ready to publish, run the [base image script](../../deploy/release/build_base_images.py) in the order below. The default selection includes all 16 images. To publish a subset, specify the same `--image` option at every step. Stop if any step fails.
@@ -89,7 +95,7 @@ When the environment changes and a new builder version is ready to publish, run 
 | --- | --- |
 | `--image macos` | Four macOS client and server builders |
 | `--image base` | Console, general client and server builders, and packager |
-| `--image native` | All 12 native builders for Linux, Windows, and macOS |
+| `--image native` | All 12 native builders for Linux, Windows, and macOS. Endpoint reuses the client builders |
 | `--image server-linux-arm64` | Example of selecting one builder by name |
 
 ```sh
@@ -111,7 +117,7 @@ When rebuilding the server builder, the default source is GNOME. To supply the a
 
 ## Single-platform image checks
 
-The following `--load` commands load images for the current platform locally. An official release requires one image index per role covering both `linux/amd64` and `linux/arm64`. Follow the [release requirements](release.md) to compare the digests of the version tag and `latest`.
+The following `--load` commands load images for the current platform locally. An official release requires one image index per role for the server, client, and Endpoint, each covering both `linux/amd64` and `linux/arm64`. Follow the [release requirements](release.md) to compare the digests of the version tag and `latest`.
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
@@ -119,6 +125,9 @@ DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
   --tag xigexb/xigexb-tunnels:latest --load .
+
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target endpoint \
+  --tag xigexb/xigexb-tunnela:latest --load .
 ```
 
 ## Deploy the build outputs

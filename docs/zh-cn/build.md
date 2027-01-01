@@ -2,13 +2,13 @@
 
 [文档首页](README.md) · [English](../en/build.md)
 
-管理台、原生程序和运行镜像均在预制容器中构建。独立的打包容器负责压缩、生成来源记录和校验归档。宿主机使用 Python 3.11 或更新版本、Git 和 Docker 调度这些步骤。按[正式发布规范](release.md)准备 6 个客户端包、6 个服务端包及两组双架构运行镜像。
+管理台、原生程序和运行镜像均在预制容器中构建。独立的打包容器负责压缩、生成来源记录和校验归档。宿主机使用 Python 3.11 或更新版本、Git 和 Docker 调度这些步骤。按[正式发布规范](release.md)准备 6 个客户端包、6 个服务端包、6 个 Endpoint 包及三组双架构运行镜像。
 
 ## 取得原生程序
 
 编译容器把可执行文件复制到宿主机挂载的临时目录，打包容器再把程序、同名 YAML 配置和 `LICENSE` 写入宿主机上的归档。正式构建默认输出到 `.ignore/release-output/`，可用 `RELEASE_OUTPUT` 指定独立目录。本地镜像验证固定输出到 `.ignore/local-build-output/`。
 
-按系统、架构和角色选择归档。解压 Windows 的 `.zip` 可取得 `client.exe` 或 `server.exe`，解压 Linux 或 macOS 的 `.tar.gz` 可取得 `client` 或 `server`。保留配置文件，按[原生启动说明](../../deploy/README.md#原生启动)运行。目标机器无需安装 Docker。
+按系统、架构和角色选择归档。解压 Windows 的 `.zip` 可取得 `client.exe`、`server.exe` 或 `endpoint.exe`，解压 Linux 或 macOS 的 `.tar.gz` 可取得 `client`、`server` 或 `endpoint`。保留配置文件，按[原生启动说明](../../deploy/README.md#原生启动)运行。目标机器无需安装 Docker。
 
 ## 预制构建环境
 
@@ -22,15 +22,15 @@
 | --- | --- | --- |
 | 管理台 | `linux/amd64`、`linux/arm64` | Node.js 26.15.1、npm 12.2.3、pnpm 12.31.0 |
 | 客户端、服务端通用基础镜像 | `linux/amd64`、`linux/arm64` | Alpine 3.25.1、Rust 1.101.0 和 CMake。服务端另含 libxml2 2.15.4 |
-| Linux AMD64 客户端、服务端 | `linux/amd64` | 使用对应角色的 Rust 基础镜像 |
-| Linux ARM64 客户端、服务端 | `linux/amd64` | 使用 Rust `aarch64-unknown-linux-musl` target 和 Zig 0.17.1，容器内不运行 ARM64 `rustc` |
-| Windows 客户端、服务端 | `linux/amd64` | 用 `cargo-xwin`、`clang-cl` 和 Zig 0.17.1 交叉编译 MSVC 目标 |
-| macOS 客户端、服务端 | `linux/amd64` | 用 Clang、LLD、Zig 0.17.1 和镜像内置的 macOS SDK 27.3 交叉编译 |
+| Linux AMD64 客户端、服务端、Endpoint | `linux/amd64` | 使用对应角色的 Rust 基础镜像，Endpoint 复用客户端工具链 |
+| Linux ARM64 客户端、服务端、Endpoint | `linux/amd64` | 使用 Rust `aarch64-unknown-linux-musl` target 和 Zig 0.17.1，容器内不运行 ARM64 `rustc` |
+| Windows 客户端、服务端、Endpoint | `linux/amd64` | 用 `cargo-xwin`、`clang-cl` 和 Zig 0.17.1 交叉编译 MSVC 目标 |
+| macOS 客户端、服务端、Endpoint | `linux/amd64` | 用 Clang、LLD、Zig 0.17.1 和镜像内置的 macOS SDK 27.3 交叉编译 |
 | 打包和归档校验 | `linux/amd64` | 独立的 Python 和 Git 环境，运行时关闭网络 |
 
 两种架构的 Windows 客户端和服务端构建镜像均内置 Windows SDK 10.0.26100.9457、MSVC CRT 14.52.37029、头文件和对应的运行时 DLL。使用镜像内的工具链，无需挂载外部缓存。Windows 服务端使用 `clang-cl` 为目标架构编译 libxml2 2.15.4 并静态链接。
 
-[原生包构建脚本](../../deploy/release/build_native.py)在管理台容器中执行 `pnpm install --frozen-lockfile` 和 `pnpm build`。Cargo 将生成的 `web/console/dist-embed/console.json` 嵌入服务端。Rust 构建使用 `--locked`。按镜像、目标、工具链和锁文件隔离依赖缓存，同一提交及镜像生成的管理台资源可以复用。[Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
+[原生包构建脚本](../../deploy/release/build_native.py)在管理台容器中执行 `pnpm install --frozen-lockfile` 和 `pnpm build`。Cargo 将生成的 `web/console/dist-embed/console.json` 嵌入服务端。Rust 构建使用 `--locked`。每个目标会独立编译服务端、客户端和 Endpoint，Endpoint 与客户端共用无 WAF 构建镜像。按镜像、目标、工具链和锁文件隔离依赖缓存，同一提交及镜像生成的管理台资源可以复用。[Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
 
 ## macOS SDK 与目标架构
 
@@ -81,6 +81,12 @@ python deploy/release/package.py compose --local-images
 
 `--local-images` 检查本地镜像平台，按镜像 ID 启动容器并禁止拉取构建镜像。编译时仍可能下载项目依赖。验证产物固定写入 `.ignore/local-build-output`，与正式发布目录隔离。此模式不发布镜像，也不更新锁文件。可追加 `--dry-run` 仅预览命令。
 
+可在不启动编译容器的情况下检查 Endpoint 是否覆盖源码构建、六个平台原生包、三类双架构镜像和 Compose 模板。该脚本会逐个运行六个原生构建预览，并确认 Endpoint 使用正确的 Rust target、构建平台和无 QEMU 路径。
+
+```sh
+python deploy/release/verify_endpoint_build.py
+```
+
 ## 维护构建镜像
 
 仅在构建环境变更且准备发布新版本时，按以下顺序运行[基础镜像脚本](../../deploy/release/build_base_images.py)。默认处理全部 16 个镜像。分组发布时，每一步均指定相同的 `--image` 参数。任何一步失败时停止。
@@ -89,7 +95,7 @@ python deploy/release/package.py compose --local-images
 | --- | --- |
 | `--image macos` | 4 个 macOS 客户端和服务端构建镜像 |
 | `--image base` | 管理台、通用客户端、通用服务端和打包镜像 |
-| `--image native` | Linux、Windows 和 macOS 的 12 个原生构建镜像 |
+| `--image native` | Linux、Windows 和 macOS 的 12 个原生构建镜像，Endpoint 复用客户端镜像 |
 | `--image server-linux-arm64` | 按名称选择单个构建镜像的示例 |
 
 ```sh
@@ -111,7 +117,7 @@ python deploy/release/build_base_images.py verify --with-latest
 
 ## 单平台镜像验证
 
-下面的 `--load` 命令用于将当前平台的镜像加载到本地。正式发布还须为两个角色各生成一份包含 `linux/amd64` 和 `linux/arm64` 的镜像索引，并按[发布规范](release.md)核对版本标签与 `latest` 的摘要。
+下面的 `--load` 命令用于将当前平台的镜像加载到本地。正式发布还须为服务端、客户端和 Endpoint 各生成一份包含 `linux/amd64` 和 `linux/arm64` 的镜像索引，并按[发布规范](release.md)核对版本标签与 `latest` 的摘要。
 
 ```sh
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
@@ -119,6 +125,9 @@ DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target client \
 
 DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target server \
   --tag xigexb/xigexb-tunnels:latest --load .
+
+DOCKER_BUILDKIT=1 docker buildx build --file deploy/Dockerfile --target endpoint \
+  --tag xigexb/xigexb-tunnela:latest --load .
 ```
 
 ## 部署编译产物

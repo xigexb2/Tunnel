@@ -114,7 +114,7 @@ def package_native(revision, version, cross_compiled):
     windows = operating_system == "windows"
     # 容器构建仅导出本次程序，避免读取共享工作区的旧目标文件。
     directory = Path(os.environ.get("RELEASE_TARGET_DIR", ROOT / "target")) / target / "release"
-    # 两个角色均通过架构检查后才写包，防止缺件时仅更新其中一份。
+    # 所有原生角色均通过架构检查后才写包，防止缺件时仅更新其中一份。
     binaries = {}
     for role in checks.native_roles(operating_system):
         binary = directory / (f"{role}.exe" if windows else role)
