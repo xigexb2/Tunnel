@@ -6,6 +6,7 @@ mod single;
 use super::{AccessPolicy, AccessPolicySet, GlobalSecurityPolicy, SecurityGroup};
 use crate::{
     Database,
+    public_ingress::decode_route_settings,
     repository::{NativeTransaction, native_read, native_transaction},
 };
 use anyhow::Result;
@@ -156,7 +157,8 @@ impl Database {
         groups: &[SecurityBindingSpec],
     ) -> Result<BindingChange> {
         let mut tx = self.begin_native_security_write(owner).await?;
-        let endpoint = self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=? AND enabled=1");
+        // 停用节点仍允许清除绑定，否则删除保护会让停用 Endpoint 无法解除引用。
+        let endpoint = self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=?");
         let exists = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*endpoint))
                 .bind(endpoint_id)
@@ -375,19 +377,26 @@ impl Database {
 
     /// 返回 Endpoint 承载的公网路由路径，供安全组变更后刷新入口策略。
     pub async fn security_endpoint_paths(&self, endpoint_id: &str) -> Result<Vec<String>> {
-        let statement =
-            self.sql("SELECT id FROM public_routes WHERE ingress_endpoint=? ORDER BY id");
+        // 入口节点已经支持多选，不能只查询兼容字段 ingress_endpoint 的首个节点。
+        let statement = self.sql("SELECT id,settings FROM public_routes ORDER BY id");
         Ok(native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(endpoint_id)
                 .fetch_all(pool)
                 .await?
                 .into_iter()
                 .map(|row| {
-                    row.try_get_unchecked::<String, _>("id")
-                        .map(|id| format!("{}{id}", crate::PublicRoute::RUNTIME_PREFIX))
+                    let id = row.try_get_unchecked::<String, _>("id")?;
+                    let settings = row.try_get_unchecked::<String, _>("settings")?;
+                    let config = decode_route_settings(&settings)?;
+                    Ok((config
+                        .ingress_endpoints
+                        .iter()
+                        .any(|value| value == endpoint_id)
+                        || config.ingress_endpoint.as_deref() == Some(endpoint_id))
+                    .then(|| format!("{}{id}", crate::PublicRoute::RUNTIME_PREFIX)))
                 })
-                .collect::<sqlx::Result<_>>()?
+                .filter_map(Result::transpose)
+                .collect::<Result<Vec<_>>>()?
         }))
     }
 
