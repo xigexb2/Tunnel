@@ -268,6 +268,11 @@ impl Database {
     ) -> Result<(i64, i64, Vec<PortPoolEntry>)> {
         ensure!(page > 0 && (1..=100).contains(&page_size), "分页参数无效");
         ensure!(filter.is_valid(), "端口筛选参数无效");
+        // available、allocated、used 和 occupied 依赖运行时探测，必须由管理层在探测后筛选。
+        ensure!(
+            matches!(filter.occupation, "" | "tcp" | "udp" | "free"),
+            "端口实际状态须经过运行时探测"
+        );
         let database = self;
         let port_pattern = format!("%{}%", filter.port);
         let keyword = filter.keyword.to_lowercase();

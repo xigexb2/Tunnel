@@ -12,7 +12,7 @@ use tracing_subscriber::{
 };
 
 /// 清理日志字段中的控制字符和终端转义，避免日志注入及不可读输出。
-fn sanitize_field(value: &str) -> String {
+fn sanitize_field(field: &str, value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut escape = false;
     for character in value.chars() {
@@ -32,7 +32,31 @@ fn sanitize_field(value: &str) -> String {
             output.push(character);
         }
     }
+    if field == "error" {
+        return "[错误详情已隐藏]".to_owned();
+    }
+    if field == "detail" {
+        return sanitize_detail(&output);
+    }
     output
+}
+
+/// 隐藏审计说明中的完整错误链，保留受控键值和业务结果字段。
+pub(crate) fn sanitize_detail(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    for token in value.split_whitespace() {
+        if token.trim_matches(['"', '\'']).starts_with("error=") {
+            result.push_str("error=[错误详情已隐藏]");
+            break;
+        }
+        if result.is_empty() {
+            result.push_str(token);
+        } else {
+            result.push(' ');
+            result.push_str(token);
+        }
+    }
+    result.chars().take(512).collect()
 }
 
 /// 管理日志输出路径、等级和结构化格式的启动参数
@@ -191,7 +215,7 @@ impl LogArgs {
                 "message" => "说明",
                 other => other,
             };
-            let value = sanitize_field(&format!("{value:?}"));
+            let value = sanitize_field(field.name(), &format!("{value:?}"));
             write!(writer, " {name}={value}")
         });
         // 文件归档和标准错误各自独立输出完整的允许级别，便于容器日志系统实时采集。

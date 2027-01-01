@@ -147,6 +147,7 @@ impl Visit for EventCode {
 struct Step {
     allowed: bool,
     acme: bool,
+    audit_allowed: Option<bool>,
     event: String,
     message: String,
     details: String,
@@ -213,11 +214,24 @@ impl Visit for Step {
         match field.name() {
             "runtime_event" => {
                 self.acme = value == "acme.step";
-                self.allowed = self.acme || value == "console.step";
+                if self.audit_allowed.is_none() {
+                    self.allowed = self.acme || value == "console.step";
+                }
             }
             "audit_event" => {
-                self.allowed = true;
-                self.event = value.chars().take(96).collect();
+                let allowed = matches!(
+                    value,
+                    "client.operation"
+                        | "tunnel.connection"
+                        | "security.admission"
+                        | "activity.persist"
+                        | "activity.queue"
+                );
+                self.audit_allowed = Some(allowed);
+                self.allowed = allowed;
+                if allowed {
+                    self.event = value.chars().take(96).collect();
+                }
             }
             "message" => self.message = value.chars().take(128).collect(),
             key => {
@@ -228,8 +242,15 @@ impl Visit for Step {
                     self.details.push(' ');
                     self.details.push_str(name);
                     self.details.push('=');
-                    self.details
-                        .extend(value.chars().filter(|c| !c.is_control()).take(256));
+                    if key == "error" {
+                        self.details.push_str("[错误详情已隐藏]");
+                    } else if key == "detail" {
+                        self.details
+                            .extend(crate::subscriber::sanitize_detail(value).chars().take(256));
+                    } else {
+                        self.details
+                            .extend(value.chars().filter(|c| !c.is_control()).take(256));
+                    }
                 }
             }
         }
