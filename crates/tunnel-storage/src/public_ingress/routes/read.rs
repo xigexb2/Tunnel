@@ -274,7 +274,7 @@ impl Database {
         port: u16,
         path: &str,
     ) -> Result<Option<PublicRoute>> {
-        let key = socket_route_key(port, path)?;
+        let key = socket_route_key(port, path, None)?;
         let statement = self.sql(
             "SELECT r.id,r.owner,r.revision,r.settings,r.password_hash FROM public_domains d \
              JOIN public_routes r ON r.host=d.host AND r.owner=d.owner \

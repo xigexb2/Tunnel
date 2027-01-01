@@ -49,3 +49,9 @@ COPY --chmod=0755 client /app/xtc
 COPY --chmod=0644 deploy/client/app.yml /app/app.yml
 ENTRYPOINT ["/app/xtc"]
 CMD ["run"]
+
+FROM runtime AS endpoint
+COPY --chmod=0755 endpoint /app/endpoint
+COPY --chmod=0644 deploy/endpoint/app.yml /app/app.yml
+ENTRYPOINT ["/app/endpoint"]
+CMD ["run"]

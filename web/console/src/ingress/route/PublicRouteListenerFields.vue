@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
 import { getPublicRoutePorts, type PublicKind, type PublicRoutePort } from '../public-api'
 
-const props = defineProps<{ busy: boolean; kind: PublicKind }>()
+const props = defineProps<{ busy: boolean; kind: PublicKind; endpointId?: string }>()
 const port = defineModel<number | undefined>('port')
 const tls = defineModel<boolean>('tls', { required: true })
 const http3 = defineModel<boolean>('http3', { required: true })
@@ -46,7 +46,8 @@ async function refresh() {
   error.value = ''
   loading.value = true
   try {
-    const result = await getPublicRoutePorts(lifetime.signal)
+    const query = props.endpointId?.trim() ? `?endpoint_id=${encodeURIComponent(props.endpointId.trim())}` : ''
+    const result = await getPublicRoutePorts(lifetime.signal, query)
     lifetime.signal.throwIfAborted()
     available.value = result
   } catch (reason) {
@@ -55,6 +56,11 @@ async function refresh() {
     loading.value = false
   }
 }
+
+watch(() => props.endpointId, () => {
+  if (port.value != null) port.value = undefined
+  void refresh()
+})
 
 onMounted(refresh)
 onUnmounted(() => lifetime.abort())

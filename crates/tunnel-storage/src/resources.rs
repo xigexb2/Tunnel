@@ -16,7 +16,7 @@ pub use security::{
 pub(super) const RESOURCE_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS ingress_port_groups (
     id VARCHAR(36) PRIMARY KEY, name VARCHAR(120) NOT NULL UNIQUE, enabled BIGINT NOT NULL,
-    scope VARCHAR(12) NOT NULL, assignee VARCHAR(40) NOT NULL
+    scope VARCHAR(12) NOT NULL, assignee VARCHAR(40) NOT NULL, endpoint_id VARCHAR(36)
 );
 CREATE TABLE IF NOT EXISTS ingress_port_pool (
     port BIGINT PRIMARY KEY CHECK(port BETWEEN 1 AND 65535), group_id VARCHAR(36) NOT NULL,

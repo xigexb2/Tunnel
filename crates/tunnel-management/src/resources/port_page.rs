@@ -26,6 +26,7 @@ pub(super) struct PageQuery {
     page: Option<u32>,
     page_size: Option<u32>,
     group_id: Option<String>,
+    endpoint_id: Option<String>,
     port: Option<String>,
     keyword: Option<String>,
     status: Option<String>,
@@ -45,6 +46,7 @@ pub(super) async fn list(
     let page_size = crate::list_page_size(query.page_size);
     let filter = PortPoolFilter {
         group_id: query.group_id.as_deref().unwrap_or_default(),
+        endpoint_id: query.endpoint_id.as_deref().unwrap_or_default(),
         port: query.port.as_deref().unwrap_or_default(),
         keyword: query.keyword.as_deref().unwrap_or_default().trim(),
         status: query.status.as_deref().unwrap_or_default(),

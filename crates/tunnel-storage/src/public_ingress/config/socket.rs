@@ -43,6 +43,7 @@ impl PublicRouteConfig {
             target: primary.target.clone(),
             port: Some(port),
             listen_port: None,
+            ingress_endpoint: None,
             web_tls: false,
             web_http3: false,
             web_proxy: None,

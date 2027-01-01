@@ -55,9 +55,9 @@ docker run --rm --cpus 8 -e BUILD_JOBS=8 -v "$PWD:/src-input:ro" -v "$PWD/.ignor
 
 允许的范围是 1 到 30。多个容器并行运行时，总 CPU 限制仍然不得超过 30 核。只修改 `--cpus` 而不修改 `BUILD_JOBS` 时，容器仍按 `BUILD_JOBS` 的值并行。
 
-## 5. 选择 server 或 client
+## 5. 选择 server、client 或 endpoint
 
-默认值是 `BUILD_ROLES=server,client`。只构建服务端时使用下面命令，入口会先构建 `web/console`，再编译 Rust 服务端。
+默认值是 `BUILD_ROLES=server,client,endpoint`。只构建服务端时使用下面命令，入口会先构建 `web/console`，再编译 Rust 服务端。
 
 ```sh
 docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-server:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
@@ -69,17 +69,17 @@ docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server -v "$PWD:/src-inp
 docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=client -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-client:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
 ```
 
-允许值只有 `server`、`client` 和 `server,client`。
+允许值为 `server`、`client`、`endpoint` 以及这些角色的逗号组合。
 
 ## 6. 构建结果
 
-每次命令默认构建六个系统和架构组合，并且每个组合生成一个 `client` 和一个 `server`。角色可以通过 `BUILD_ROLES=server`、`BUILD_ROLES=client` 或 `BUILD_ROLES=server,client` 配置，默认值是 `server,client`。
+每次命令默认构建六个系统和架构组合，并且每个组合生成一个 `client`、一个 `server` 和一个 `endpoint`。角色可以通过 `BUILD_ROLES` 选择，默认值是 `server,client,endpoint`。
 
 选择 `server` 时，入口先执行 `web/console` 的 `pnpm install --frozen-lockfile` 和 `pnpm build`，确认 `dist-embed/console.json` 生成后，再编译 Rust 服务端。选择 `client` 时跳过前端构建。这样服务端制品始终包含先完成的管理台资源，客户端构建不会下载无关的前端依赖。
 
 | 系统 | 架构 | Rust 目标 | 输出目录 |
 | --- | --- | --- | --- |
-| Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`、`xigexb-tunnel-linux-amd64-server` |
+| Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`、`xigexb-tunnel-linux-amd64-server`、`xigexb-tunnel-linux-amd64-endpoint` |
 | Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`、`xigexb-tunnel-linux-arm64-server` |
 | Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`、`xigexb-tunnel-windows-amd64-server` |
 | Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`、`xigexb-tunnel-windows-arm64-server` |
@@ -93,7 +93,7 @@ docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=client -v "$PWD:/src-inp
 镜像默认使用淘宝 npm/pnpm 镜像 `https://registry.npmmirror.com/` 和字节系 Rust 镜像 `sparse+https://rsproxy.cn/index/`。单次构建可以通过环境变量覆盖这两个源，下面命令使用企业私服。
 
 ```sh
-docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server,client -e NPM_CONFIG_REGISTRY=https://npm.example.internal/ -e PNPM_CONFIG_REGISTRY=https://npm.example.internal/ -e CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://cargo.example.internal/index/ -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e HTTP_PROXY=http://172.16.8.171:9444 -e HTTPS_PROXY=http://172.16.8.171:9444 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-private:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server,client,endpoint -e NPM_CONFIG_REGISTRY=https://npm.example.internal/ -e PNPM_CONFIG_REGISTRY=https://npm.example.internal/ -e CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://cargo.example.internal/index/ -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e HTTP_PROXY=http://172.16.8.171:9444 -e HTTPS_PROXY=http://172.16.8.171:9444 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-private:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
 ```
 
 作用是只改变依赖下载地址，不改变目标、角色和输出目录。需要离线构建时，提前准备 Cargo、npm 和 pnpm 缓存，然后在同一条 `docker run` 中增加 `--network none -e CARGO_NET_OFFLINE=true -e NPM_CONFIG_OFFLINE=true -e npm_config_offline=true`，并把缓存只读挂载到 `/usr/local/cargo` 和 `/root/.npm`。缺少缓存时必须失败，不能偷偷访问公网。
@@ -169,5 +169,5 @@ docker buildx build --file deploy/Dockerfile --target client --platform linux/am
 - 输出 `BUILD_JOBS 必须在 1 到 30 之间` 时，说明并发参数超出总资源限制。
 - GitHub 拉取失败时，检查 `GIT_REPOSITORY`、`GIT_REF` 和代理变量。
 - ARM 宿主机出现 Docker 平台模拟提示时，停止构建并切换到真实 `linux/amd64` Docker 节点，禁止使用 QEMU。
-- `BUILD_ROLES` 只能使用 `server`、`client` 或 `server,client`。
+- `BUILD_ROLES` 支持 `server`、`client`、`endpoint` 以及这些角色的逗号组合。
 - 自定义源不可达或离线缓存缺少依赖时，构建必须停止，不能使用宿主机工具链绕过容器。

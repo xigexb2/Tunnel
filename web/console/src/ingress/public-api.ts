@@ -61,6 +61,8 @@ export type PublicRouteConfig = {
   waf_enabled?: boolean | null
   path?: string
   listen_port: number
+  /** 空值表示服务端入口，填写后使用指定 Endpoint 的端口池。 */
+  ingress_endpoint?: string | null
   web_tls?: boolean
   web_http3?: boolean
   web_proxy?: WebProxy | null
@@ -98,7 +100,7 @@ export type PublicSnapshot = {
 
 export const getPublicDomains = (signal?: AbortSignal) => api<PublicDomain[]>('/public-domains', 'GET', undefined, signal)
 export const getPublicRoutes = (signal?: AbortSignal) => api<PublicSnapshot>('/public-routes', 'GET', undefined, signal)
-export const getPublicRoutePorts = (signal?: AbortSignal) => api<PublicRoutePort[]>('/public-routes/ports', 'GET', undefined, signal)
+export const getPublicRoutePorts = (signal?: AbortSignal, query = '') => api<PublicRoutePort[]>(`/public-routes/ports${query}`, 'GET', undefined, signal)
 export const savePublicDomain = (host: string, owner: string, certificate_id?: string | null, signal?: AbortSignal) =>
   api<PublicDomain>('/public-domains', 'POST', { host, owner, certificate_id }, signal)
 const domainPath = (host: string) => '/public-domains/' + encodeURIComponent(host)

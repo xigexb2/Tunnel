@@ -1,0 +1,4 @@
+# Endpoint 只需配置服务端控制入口，端口和业务配置由服务端实时下发。
+# server_endpoint: "edge.example.com"
+# endpoint_key: "/app/cert/endpoint.key"
+# root: "/app/cert/root.pem"

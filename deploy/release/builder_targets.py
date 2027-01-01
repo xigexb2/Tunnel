@@ -286,7 +286,8 @@ def record_versions(versions: dict[str, str]) -> None:
 
 
 BASE_IMAGES = tuple(Builder(role) for role in ("console", "client", "server", "packager"))
-NATIVE_IMAGES = tuple(Builder(*target) for target in NATIVE_TARGETS)
+# Endpoint 复用 Client 构建镜像，避免为相同工具链重复生成镜像。
+NATIVE_IMAGES = tuple(Builder(*target) for target in NATIVE_TARGETS if target[0] != "endpoint")
 
 
 def native_builder(
@@ -295,7 +296,9 @@ def native_builder(
     """只允许正式发布清单中的角色、系统和架构组合。"""
     if (role, os_name, arch) not in NATIVE_TARGETS:
         raise ValueError(f"不支持的构建目标 {role}/{os_name}/{arch}")
-    return Builder(role, os_name, arch).for_build(local=local, preview=preview)
+    # Endpoint 与 Client 共享同一套无 libxml2 的 PQC 工具链，仍单独编译和输出 endpoint 程序。
+    image_role = "client" if role == "endpoint" else role
+    return Builder(image_role, os_name, arch).for_build(local=local, preview=preview)
 
 
 def console_builder(*, local: bool = False, preview: bool = False) -> str:

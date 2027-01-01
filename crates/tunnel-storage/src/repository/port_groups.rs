@@ -5,22 +5,22 @@ use crate::{Database, PortGroup, PortGroupInput, write_queue::Lane};
 use anyhow::{Result, ensure};
 use sqlx::Row;
 
-const LIST: &str =
-    "SELECT id,name,enabled,scope,assignee FROM ingress_port_groups ORDER BY name,id LIMIT 256";
+const LIST: &str = "SELECT id,name,enabled,scope,assignee,endpoint_id FROM ingress_port_groups ORDER BY name,id LIMIT 256";
 const GROUP_TALLY: &str = "SELECT CAST(COUNT(*) AS BIGINT) FROM ingress_port_groups";
 const MYSQL_GROUP_TALLY: &str = "SELECT CAST(COUNT(*) AS SIGNED) FROM ingress_port_groups";
 const LOCK_GROUP_CREATION: &str =
     "SELECT pool_required FROM ingress_port_policy WHERE id=1 FOR UPDATE";
-const GROUP_ACCESS: &str = "SELECT scope,assignee FROM ingress_port_groups WHERE id=?";
-const LOCK_GROUP: &str = "SELECT scope,assignee FROM ingress_port_groups WHERE id=? FOR UPDATE";
+const GROUP_ACCESS: &str = "SELECT scope,assignee,endpoint_id FROM ingress_port_groups WHERE id=?";
+const LOCK_GROUP: &str =
+    "SELECT scope,assignee,endpoint_id FROM ingress_port_groups WHERE id=? FOR UPDATE";
 const REVOKE_WEB_GRANTS: &str = "DELETE FROM public_web_port_grants
     WHERE port IN (SELECT port FROM ingress_port_pool WHERE group_id=?)";
-const ADD: &str =
-    "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee) VALUES(?,?,?,?,?)";
-const EDIT: &str = "UPDATE ingress_port_groups SET name=?,enabled=?,scope=?,assignee=? WHERE id=?";
+const ADD: &str = "INSERT INTO ingress_port_groups(id,name,enabled,scope,assignee,endpoint_id) VALUES(?,?,?,?,?,?)";
+const EDIT: &str =
+    "UPDATE ingress_port_groups SET name=?,enabled=?,scope=?,assignee=?,endpoint_id=? WHERE id=?";
 const REMOVE: &str = "DELETE FROM ingress_port_groups WHERE id=?";
 
-type GroupRow = (String, String, i64, String, String);
+type GroupRow = (String, String, i64, String, String, Option<String>);
 
 enum Change<'a> {
     Add {
@@ -49,6 +49,7 @@ impl Repository {
                             row.try_get(2)?,
                             row.try_get_unchecked(3)?,
                             row.try_get_unchecked(4)?,
+                            row.try_get(5)?,
                         ))
                     })
                     .collect::<sqlx::Result<_>>()?
@@ -110,6 +111,7 @@ macro_rules! write_group {
                     .bind(i64::from(config.enabled))
                     .bind(config.scope.name())
                     .bind(&config.assignee)
+                    .bind(&config.endpoint_id)
                     .execute(&mut *transaction)
                     .await?;
                 true
@@ -124,6 +126,7 @@ macro_rules! write_group {
                     // 明确更改授权范围或对象时同步撤销旧共享授权，仅改名或暂停使用时保留。
                     if row.try_get_unchecked::<String, _>("scope")? != config.scope.name()
                         || row.try_get_unchecked::<String, _>("assignee")? != config.assignee
+                        || row.try_get::<Option<String>, _>("endpoint_id")? != config.endpoint_id
                     {
                         sqlx::query(sqlx::AssertSqlSafe($db.sql(REVOKE_WEB_GRANTS)))
                             .bind($id)
@@ -135,6 +138,7 @@ macro_rules! write_group {
                         .bind(i64::from(config.enabled))
                         .bind(config.scope.name())
                         .bind(&config.assignee)
+                        .bind(&config.endpoint_id)
                         .bind($id)
                         .execute(&mut *transaction)
                         .await?;

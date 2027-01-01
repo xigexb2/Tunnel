@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS public_web_port_grants (
 
 // 只为升级时已经共用 Web 入口的账号补充授权，不改变端口组及原生映射的权限。
 const WEB_ACCESS: &str = "SELECT p.enabled AS port_enabled,g.enabled AS group_enabled,
+    g.endpoint_id,
     CASE WHEN w.owner IS NULL THEN g.scope ELSE 'account' END AS scope,
     COALESCE(w.owner,g.assignee) AS assignee
     FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id
@@ -107,13 +108,18 @@ impl Database {
         }))
     }
 
-    pub async fn available_web_ports(&self, owner: &str) -> Result<Vec<(u16, bool)>> {
+    pub async fn available_web_ports(
+        &self,
+        owner: &str,
+        ingress_endpoint: Option<&str>,
+    ) -> Result<Vec<(u16, bool)>> {
         let statement = self.sql(
             "SELECT p.port, CASE WHEN EXISTS (
                 SELECT 1 FROM native_port_claims n WHERE n.port=p.port AND n.kind='udp'
              ) THEN 0 ELSE 1 END AS http3
              FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id
              WHERE p.enabled=1 AND g.enabled=1
+                AND COALESCE(g.endpoint_id,'') = COALESCE(?, '')
                 AND (g.scope='global' OR (g.scope='account' AND g.assignee=?)
                 OR EXISTS (SELECT 1 FROM public_web_port_grants w WHERE w.port=p.port AND w.owner=?)
                 OR (g.scope='provider' AND EXISTS (
@@ -126,6 +132,7 @@ impl Database {
         );
         native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(ingress_endpoint)
                 .bind(owner)
                 .bind(owner)
                 .bind(owner)
@@ -146,7 +153,7 @@ impl Database {
         &self,
         owner: &str,
         port: u16,
-    ) -> Result<Option<(PortScope, String, bool)>> {
+    ) -> Result<Option<(PortScope, String, bool, Option<String>)>> {
         let statement = self.sql(WEB_ACCESS);
         native_read!(self, pool, {
             let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -160,6 +167,7 @@ impl Database {
                     row.try_get_unchecked("assignee")?,
                     row.try_get::<i64, _>("port_enabled")? != 0
                         && row.try_get::<i64, _>("group_enabled")? != 0,
+                    row.try_get("endpoint_id")?,
                 ))
             })
             .transpose()
@@ -200,7 +208,7 @@ impl Database {
             "请从端口池选择监听端口"
         );
         let statement = self.sql(WEB_ACCESS);
-        let (scope_permitted, enabled) = native_transaction!(tx, connection, {
+        let (scope_permitted, enabled, endpoint_matches) = native_transaction!(tx, connection, {
             let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .bind(i64::from(port))
@@ -214,6 +222,7 @@ impl Database {
                     .all(|(provider, _)| scope.allows(&assignee, owner, provider)),
                 row.try_get::<i64, _>("port_enabled")? != 0
                     && row.try_get::<i64, _>("group_enabled")? != 0,
+                row.try_get::<Option<String>, _>("endpoint_id")? == config.ingress_endpoint,
             )
         });
         // 允许停用保留原引用，用于收回端口授权后的配置整理。
@@ -224,15 +233,17 @@ impl Database {
                     && old.config.members().eq(config.members())
             });
         ensure!(
-            scope_permitted || existing_reference,
-            "端口池未向当前路由的所有目标客户端开放该端口"
+            (scope_permitted && endpoint_matches) || existing_reference,
+            "端口池未向当前路由的所有目标客户端或入口端点开放该端口"
         );
         if !config.enabled {
             return Ok(());
         }
         ensure!(enabled, "该业务监听端口已停用");
-        self.check_tls_share(tx, port, config, previous.map_or("", |old| &old.id))
-            .await?;
+        if config.ingress_endpoint.is_none() {
+            self.check_tls_share(tx, port, config, previous.map_or("", |old| &old.id))
+                .await?;
+        }
         let occupied = self.sql(match self.backend {
             Backend::Sqlite => {
                 "SELECT port FROM native_port_claims WHERE port=? AND (kind='tcp' OR ?=1) LIMIT 1"
@@ -250,7 +261,7 @@ impl Database {
                 .is_some()
         });
         ensure!(
-            !in_use,
+            config.ingress_endpoint.is_some() || !in_use,
             PublicRouteConflict("监听端口的 TCP 或 HTTP/3 所需 UDP 已被原生映射占用")
         );
         Ok(())

@@ -42,6 +42,9 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
       <vxe-column title="授权目标" min-width="140">
         <template #default="{ row }">{{ scopeLabel(row) }}</template>
       </vxe-column>
+      <vxe-column title="入口端点" min-width="140">
+        <template #default="{ row }">{{ row.endpoint_id || '服务端' }}</template>
+      </vxe-column>
       <vxe-column title="状态" width="100">
         <template #default="{ row }">
           <a-tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '已启用' : '已停用' }}</a-tag>

@@ -115,9 +115,16 @@ async fn create_route(
         input.config.members().map(|(id, _)| id),
     )
     .await?;
-    let reservation = endpoints
-        .reserve_route(&input.config)
-        .map_err(configuration::listen_error)?;
+    let reservation = input
+        .config
+        .ingress_endpoint
+        .is_none()
+        .then(|| {
+            endpoints
+                .reserve_route(&input.config)
+                .map_err(configuration::listen_error)
+        })
+        .transpose()?;
     let audit_owner = account.username.clone();
     configuration::complete(async move {
         let _guard = guard;
@@ -129,7 +136,9 @@ async fn create_route(
         state
             .history
             .operation(&audit_owner, &change.route.id, "create", "public_route");
-        reservation.activate();
+        if let Some(reservation) = reservation {
+            reservation.activate();
+        }
         configuration::finish(&state, &endpoints, &change).await;
         Ok(configuration::response(change))
     })
@@ -196,9 +205,16 @@ async fn update_route(
         )
         .await?;
     }
-    let reservation = endpoints
-        .reserve_route(&input.config)
-        .map_err(configuration::listen_error)?;
+    let reservation = input
+        .config
+        .ingress_endpoint
+        .is_none()
+        .then(|| {
+            endpoints
+                .reserve_route(&input.config)
+                .map_err(configuration::listen_error)
+        })
+        .transpose()?;
     let audit_owner = account.username.clone();
     configuration::complete(async move {
         let owner = &account.username;
@@ -211,7 +227,9 @@ async fn update_route(
         state
             .history
             .operation(&audit_owner, &id, "update", "public_route");
-        reservation.activate();
+        if let Some(reservation) = reservation {
+            reservation.activate();
+        }
         let updated = &change.route;
         endpoints.invalidate_health(&id);
         if requires_revocation(&old, updated) {
@@ -221,6 +239,7 @@ async fn update_route(
             && (!updated.config.enabled
                 || old.config.kind != updated.config.kind
                 || old.config.listen_port != updated.config.listen_port
+                || old.config.ingress_endpoint != updated.config.ingress_endpoint
                 || old.config.web_http3 != updated.config.web_http3)
         {
             endpoints.close_unused(&state.db).await
@@ -252,6 +271,7 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
         || before.kind != after.kind
         || before.path != after.path
         || before.listen_port != after.listen_port
+        || before.ingress_endpoint != after.ingress_endpoint
         || before.web_tls != after.web_tls
         || before.web_http3 != after.web_http3
         || before.username != after.username

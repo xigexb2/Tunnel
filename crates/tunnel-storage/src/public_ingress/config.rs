@@ -57,6 +57,9 @@ pub struct PublicRouteConfig {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    /// 公网入口节点编号，空值表示由服务端承载入口。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub web_tls: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -146,6 +149,17 @@ impl PublicRouteConfig {
     /// 校验固定目标、业务组合及入站转发边界；调用后字段可安全参与路由键计算
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
+        if let Some(endpoint) = self.ingress_endpoint.as_mut() {
+            *endpoint = endpoint.trim().to_owned();
+            ensure!(
+                !endpoint.is_empty()
+                    && endpoint.len() <= 36
+                    && endpoint
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+                "入口端点编号无效"
+            );
+        }
         self.validate_listener_port()?;
         self.normalize_web_proxy()?;
         ensure!(

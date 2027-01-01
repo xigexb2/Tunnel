@@ -55,9 +55,9 @@ docker run --rm --cpus 8 -e BUILD_JOBS=8 -v "$PWD:/src-input:ro" -v "$PWD/.ignor
 
 The accepted range is 1 through 30. The combined CPU allocation of concurrent containers must remain within 30 cores. Changing only `--cpus` leaves the build parallelism at the `BUILD_JOBS` value.
 
-## 5. Select server or client
+## 5. Select server, client, or endpoint
 
-The default is `BUILD_ROLES=server,client`. Use the following command for server only. The entrypoint builds `web/console` first and then compiles the Rust server.
+The default is `BUILD_ROLES=server,client,endpoint`. Use the following command for server only. The entrypoint builds `web/console` first and then compiles the Rust server.
 
 ```sh
 docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-server:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
@@ -69,17 +69,17 @@ Use this command for client only. This mode skips the frontend build.
 docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=client -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-client:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
 ```
 
-The only accepted values are `server`, `client`, and `server,client`.
+Accepted values are `server`, `client`, `endpoint`, and comma-separated combinations.
 
 ## 6. Build outputs
 
-Each command builds all six system and architecture combinations. Every combination produces one `client` and one `server` by default. Set `BUILD_ROLES=server`, `BUILD_ROLES=client`, or `BUILD_ROLES=server,client` to choose the roles.
+Each command builds all six system and architecture combinations. Every combination produces one `client`, one `server`, and one `endpoint` by default. Use `BUILD_ROLES` to choose the roles.
 
 When `server` is selected, the entrypoint runs `pnpm install --frozen-lockfile` and `pnpm build` in `web/console`, verifies `dist-embed/console.json`, and only then compiles the Rust server. A client-only build skips the frontend, so it does not download unrelated frontend dependencies.
 
 | System | Architecture | Rust target | Output directories |
 | --- | --- | --- | --- |
-| Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`, `xigexb-tunnel-linux-amd64-server` |
+| Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`, `xigexb-tunnel-linux-amd64-server`, `xigexb-tunnel-linux-amd64-endpoint` |
 | Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`, `xigexb-tunnel-linux-arm64-server` |
 | Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`, `xigexb-tunnel-windows-amd64-server` |
 | Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`, `xigexb-tunnel-windows-arm64-server` |
@@ -93,7 +93,7 @@ All directories are created below mounted `/output`. `BUILD-MANIFEST.txt` record
 The image defaults to the Taobao npm/pnpm mirror at `https://registry.npmmirror.com/` and the ByteDance Rust mirror at `sparse+https://rsproxy.cn/index/`. Override either source for one build with environment variables. This example uses private endpoints.
 
 ```sh
-docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server,client -e NPM_CONFIG_REGISTRY=https://npm.example.internal/ -e PNPM_CONFIG_REGISTRY=https://npm.example.internal/ -e CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://cargo.example.internal/index/ -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e HTTP_PROXY=http://172.16.8.171:9444 -e HTTPS_PROXY=http://172.16.8.171:9444 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-private:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
+docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=server,client,endpoint -e NPM_CONFIG_REGISTRY=https://npm.example.internal/ -e PNPM_CONFIG_REGISTRY=https://npm.example.internal/ -e CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://cargo.example.internal/index/ -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e HTTP_PROXY=http://172.16.8.171:9444 -e HTTPS_PROXY=http://172.16.8.171:9444 -v "$PWD:/src-input:ro" -v "$PWD/.ignore/source-build/output-private:/output" mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnel-source-builder:source-full-rust1.101.0-node26.15-pnpm12.31-zig0.17.1 /opt/tunnel/bin/source-build
 ```
 
 This changes dependency endpoints without changing targets, roles, or artifact layout. For an offline build, prepare Cargo, npm, and pnpm caches first. Add `--network none`, `-e CARGO_NET_OFFLINE=true`, `-e NPM_CONFIG_OFFLINE=true`, and `-e npm_config_offline=true` to the same `docker run`, then mount the caches read-only at `/usr/local/cargo` and `/root/.npm`. Missing cache entries must fail the build instead of silently reaching the public network.
@@ -169,5 +169,5 @@ Both commands use private base images and private destination tags. The `deploy/
 - `BUILD_JOBS 必须在 1 到 30 之间` means that the concurrency value is outside the resource limit.
 - A GitHub clone failure requires checking `GIT_REPOSITORY`, `GIT_REF`, and proxy variables.
 - A Docker platform emulation warning on an ARM host requires stopping the build and switching to a real `linux/amd64` Docker node. QEMU is not allowed.
-- `BUILD_ROLES` accepts only `server`, `client`, or `server,client`.
+- `BUILD_ROLES` accepts `server`, `client`, `endpoint`, and comma-separated combinations.
 - An unreachable custom registry or a missing offline cache must stop the build. Do not bypass the container with host tools.

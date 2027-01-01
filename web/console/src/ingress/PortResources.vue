@@ -41,7 +41,7 @@ const occupations = [
 const page = ref(1)
 const selected = ref<number[]>([])
 const pageSize = ref(10)
-const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '' })
+const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '', endpoint_id: null })
 const scopeOptions = [
   { value: 'global', label: '所有账号' },
   { value: 'account', label: '指定账号' },
@@ -134,6 +134,7 @@ function openGroup(row?: PortGroup) {
   Object.assign(draft, {
     name: row?.name ?? '', enabled: row?.enabled ?? true,
     scope: row?.scope ?? 'global', assignee: row?.assignee ?? '',
+    endpoint_id: row?.endpoint_id ?? null,
   })
   initialGroup.value = JSON.stringify(groupInput())
   formError.value = ''
@@ -141,7 +142,8 @@ function openGroup(row?: PortGroup) {
 }
 
 function groupInput() {
-  return { ...draft, name: draft.name.trim(), assignee: draft.scope === 'global' ? '' : draft.assignee }
+  const endpoint = draft.endpoint_id?.trim() || null
+  return { ...draft, name: draft.name.trim(), assignee: draft.scope === 'global' ? '' : draft.assignee, endpoint_id: endpoint }
 }
 
 function saveGroup() {
@@ -150,6 +152,7 @@ function saveGroup() {
     const input = groupInput()
     const { name, assignee } = input
     if (!name) throw new Error('请输入端口组名称')
+    if (input.endpoint_id && !/^[A-Za-z0-9_-]{1,36}$/.test(input.endpoint_id)) throw new Error('入口端点编号格式无效')
     if (draft.scope !== 'global' && !assignee) {
       throw new Error(draft.scope === 'account' ? '请选择获得端口使用权限的账号' : '请选择获得端口使用权限的客户端')
     }
@@ -321,6 +324,10 @@ function scopeLabel(row: PortGroup) {
         </a-form-item>
         <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee" required>
           <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
+        </a-form-item>
+        <a-form-item label="入口端点" name="endpoint_id"
+          extra="不填写时端口归属服务端。填写 Endpoint 编号后，该组端口只可用于该 Endpoint 的公网入口。">
+          <a-input v-model:value="draft.endpoint_id" maxlength="36" placeholder="留空使用服务端" />
         </a-form-item>
         <a-form-item label="状态" name="enabled">
           <Switch v-model:checked="draft.enabled" aria-label="启用端口组" checked-children="启用" un-checked-children="停用" :disabled="busy" />

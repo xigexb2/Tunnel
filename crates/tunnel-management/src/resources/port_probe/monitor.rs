@@ -14,7 +14,7 @@ pub(crate) const INTERVAL_SECONDS: u64 = 45;
 const MAX_SAMPLE_AGE: Duration = Duration::from_secs(INTERVAL_SECONDS * 2);
 
 #[derive(Clone, Default)]
-pub struct PortPoolProbe(Arc<RwLock<HashMap<u16, Sample>>>);
+pub struct PortPoolProbe(Arc<RwLock<HashMap<(Option<String>, u16), Sample>>>);
 
 struct Sample {
     measured: Instant,
@@ -83,7 +83,12 @@ impl PortPoolProbe {
         let measured = Instant::now();
         *self.0.write().await = checked
             .iter()
-            .map(|entry| (entry.entry.port, Sample::record(entry, measured)))
+            .map(|entry| {
+                (
+                    (entry.entry.endpoint_id.clone(), entry.entry.port),
+                    Sample::record(entry, measured),
+                )
+            })
             .collect();
         Ok(checked.len())
     }
@@ -124,7 +129,7 @@ impl PortPoolProbe {
         let samples = self.0.read().await;
         for entry in entries {
             match samples
-                .get(&entry.port)
+                .get(&(entry.endpoint_id.clone(), entry.port))
                 .filter(|sample| sample.matches(&entry))
             {
                 Some(sample) => checked.push(sample.checked(entry)),
@@ -136,17 +141,16 @@ impl PortPoolProbe {
 
     pub(in crate::resources) async fn remember(&self, checked: &[CheckedEntry]) {
         let measured = Instant::now();
-        self.0.write().await.extend(
-            checked
-                .iter()
-                .map(|entry| (entry.entry.port, Sample::record(entry, measured))),
-        );
+        self.0.write().await.extend(checked.iter().map(|entry| {
+            (
+                (entry.entry.endpoint_id.clone(), entry.entry.port),
+                Sample::record(entry, measured),
+            )
+        }));
     }
 
     pub(in crate::resources) async fn invalidate(&self, ports: &[u16]) {
         let mut samples = self.0.write().await;
-        for port in ports {
-            samples.remove(port);
-        }
+        samples.retain(|(_, port), _| !ports.contains(port));
     }
 }

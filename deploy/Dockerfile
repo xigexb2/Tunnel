@@ -71,6 +71,30 @@ RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM}-${CLIEN
         install -Dm0755 target/container/client /out/client; \
     fi
 
+# Endpoint 与客户端共用无 WAF 的 PQC 工具链，使用相同的真实目标架构交叉构建。
+FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS endpoint-build
+ARG TARGETPLATFORM
+ARG TARGETARCH
+ARG CLIENT_BUILDER_IMAGE
+WORKDIR /build
+COPY rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock ./
+COPY apps/ apps/
+COPY crates/ crates/
+COPY third_party/h3/ third_party/h3/
+COPY third_party/modsecurity-rs/ third_party/modsecurity-rs/
+RUN --mount=type=cache,id=tunnel-endpoint-cargo-registry-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=tunnel-endpoint-cargo-git-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=tunnel-endpoint-target-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/build/target,sharing=locked \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' && \
+        cargo build --profile container --locked --package endpoint --target aarch64-unknown-linux-musl && \
+        install -Dm0755 target/aarch64-unknown-linux-musl/container/endpoint /out/endpoint; \
+    else \
+        cargo build --profile container --locked --package endpoint && \
+        install -Dm0755 target/container/endpoint /out/endpoint; \
+    fi
+
 FROM --platform=$BUILDPLATFORM ${BUSYBOX_IMAGE} AS runtime-dirs
 RUN install -d -m 0755 /runtime/cert && \
     install -d -m 0700 -o 10001 -g 10001 /runtime/data /runtime/logs
@@ -112,4 +136,10 @@ FROM runtime AS client
 COPY --from=client-build --chmod=0755 /out/client /app/xtc
 COPY --chmod=0644 deploy/client/app.yml /app/app.yml
 ENTRYPOINT ["/app/xtc"]
+CMD ["run"]
+
+FROM runtime AS endpoint
+COPY --from=endpoint-build --chmod=0755 /out/endpoint /app/endpoint
+COPY --chmod=0644 deploy/endpoint/app.yml /app/app.yml
+ENTRYPOINT ["/app/endpoint"]
 CMD ["run"]

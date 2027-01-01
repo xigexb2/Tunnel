@@ -1,13 +1,14 @@
 import { api } from '../api'
 
 export type PortScope = 'global' | 'account' | 'provider'
-export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string }
+export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string; endpoint_id?: string | null }
 export type PortGroup = PortGroupDraft & { id: string }
 export type PortUsage = 'available' | 'allocated' | 'used' | 'occupied'
 export type PortEntry = {
   port: number
   group_id: string
   group_name: string
+  endpoint_id: string | null
   enabled: boolean
   group_enabled: boolean
   tcp_allocated: boolean
@@ -66,8 +67,9 @@ export function getPorts(page: number, pageSize: number, filters: { keyword: str
 }
 export const testPort = (port: number) => api<PortEntry>(`/port-resources/entries/${port}/test`)
 export const getSecurity = (signal?: AbortSignal) => api<SecurityResources>('/security-groups', 'GET', undefined, signal)
-export const getPortOptions = (provider: string, kind: string) => {
+export const getPortOptions = (provider: string, kind: string, endpointId?: string | null) => {
   const query = new URLSearchParams({ provider, kind, include_policy: 'true' })
+  if (endpointId) query.set('endpoint_id', endpointId)
   return api<{ required: boolean; ports: { port: number; group_name: string }[] }>(`/port-resources/available?${query}`)
 }
 export const getDecision = (id: string, probe: SecurityProbe) => {

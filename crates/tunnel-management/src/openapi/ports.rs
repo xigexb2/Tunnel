@@ -34,6 +34,7 @@ pub(super) fn register(document: &mut Value) {
             parameter("page","query",false,json!({"type":"integer","minimum":1,"default":1})),
             super::page_size_parameter(),
             parameter("group_id","query",false,json!({"type":"string","maxLength":36})),
+            parameter("endpoint_id","query",false,json!({"type":"string","maxLength":36,"description":"入口端点编号，留空表示全部端点"})),
             parameter("port","query",false,json!({"type":"string","pattern":"^[0-9]{0,5}$","description":"端口号码筛选"})),
             parameter("keyword","query",false,json!({"type":"string","maxLength":100,"description":"搜索端口号、端口组或登记状态"})),
             parameter("status","query",false,json!({"type":"string","enum":["enabled","disabled","group_disabled"]})),
@@ -72,7 +73,8 @@ pub(super) fn register(document: &mut Value) {
         json!({
             "name":{"type":"string"},"enabled":{"type":"boolean"},
             "scope":{"enum":["global","account","provider"]},
-            "assignee":{"type":"string","default":"","description":"按授权范围填写账号名或提供端 ID，全局范围留空"}
+            "assignee":{"type":"string","default":"","description":"按授权范围填写账号名或提供端 ID，全局范围留空"},
+            "endpoint_id":{"type":["string","null"],"maxLength":36,"description":"入口端点编号，留空表示服务端"}
         }),
     );
     schemas["PortGroup"] = json!({"allOf":[reference("PortGroupInput"),object(
@@ -96,14 +98,15 @@ pub(super) fn register(document: &mut Value) {
             "enabled":{"type":"boolean"},"group_enabled":{"type":"boolean"},
             "tcp_allocated":{"type":"boolean"},"udp_allocated":{"type":"boolean"},
             "usage":reference("PortUsage"),"tcp_usage":reference("PortUsage"),
-            "udp_usage":{"anyOf":[reference("PortUsage"),{"type":"null"}]}
+            "udp_usage":{"anyOf":[reference("PortUsage"),{"type":"null"}]},
+            "endpoint_id":{"type":["string","null"],"maxLength":36}
         }),
     );
     schemas["PortUsage"] = json!({"type":"string","enum":["available","allocated","used","occupied"],"description":"端口实际状态。available 表示未分配且可绑定，allocated 表示已分配给穿透业务但尚未监听，used 表示 Tunnel 正在监听，occupied 表示被其他程序占用"});
     schemas["PortAvailability"] = object(
-        &["port", "group_name"],
+        &["port", "group_name", "endpoint_id"],
         json!({
-            "port":port,"group_name":{"type":"string"}
+            "port":port,"group_name":{"type":"string"},"endpoint_id":{"type":["string","null"],"maxLength":36}
         }),
     );
     schemas["PortProvider"] = object(

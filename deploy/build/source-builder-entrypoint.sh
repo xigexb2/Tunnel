@@ -34,24 +34,25 @@ esac
 test "$jobs" -ge 1
 test "$jobs" -le 30
 
-# 默认同时构建服务端和客户端。调用方可以用 BUILD_ROLES=server、client 或
-# server,client 选择制品范围，避免为只需要一个角色的场景编译无关程序。
-roles=${BUILD_ROLES:-server,client}
+# 默认同时构建服务端、客户端和 Endpoint。调用方可用 BUILD_ROLES 选择制品范围。
+roles=${BUILD_ROLES:-server,client,endpoint}
 build_server=0
 build_client=0
+build_endpoint=0
 old_role_ifs=$IFS
 IFS=,
 for requested_role in $roles; do
     case "$requested_role" in
         server) build_server=1 ;;
         client) build_client=1 ;;
+        endpoint) build_endpoint=1 ;;
         '') echo "BUILD_ROLES 不能包含空角色" >&2; exit 2 ;;
-        *) echo "BUILD_ROLES 只支持 server、client 或 server,client" >&2; exit 2 ;;
+        *) echo "BUILD_ROLES 只支持 server、client、endpoint 及其逗号组合" >&2; exit 2 ;;
     esac
 done
 IFS=$old_role_ifs
-test "$build_server" -eq 1 -o "$build_client" -eq 1 || {
-    echo "BUILD_ROLES 至少需要选择 server 或 client" >&2
+test "$build_server" -eq 1 -o "$build_client" -eq 1 -o "$build_endpoint" -eq 1 || {
+    echo "BUILD_ROLES 至少需要选择一个角色" >&2
     exit 2
 }
 cd "$WORK"
@@ -160,6 +161,9 @@ build_target() {
     fi
     if [ "$build_client" -eq 1 ]; then
         build_role client
+    fi
+    if [ "$build_endpoint" -eq 1 ]; then
+        build_role endpoint
     fi
     printf '%s\n' "源码构建完成：$spec，输出目录 /output/xigexb-tunnel-${os}-${arch}-<role>"
 }

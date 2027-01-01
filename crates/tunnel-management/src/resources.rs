@@ -76,6 +76,7 @@ async fn list_ports(
             100,
             PortPoolFilter {
                 group_id: "",
+                endpoint_id: "",
                 port: "",
                 keyword: "",
                 status: "",
@@ -297,6 +298,7 @@ async fn delete_ports(
 struct PortQuery {
     provider: String,
     kind: String,
+    endpoint_id: Option<String>,
     #[serde(default)]
     include_policy: bool,
 }
@@ -329,7 +331,12 @@ async fn available_ports(
         };
         let candidates = state
             .db
-            .available_ports(&account.username, &query.provider, &query.kind)
+            .available_ports(
+                &account.username,
+                &query.provider,
+                &query.kind,
+                query.endpoint_id.as_deref(),
+            )
             .await
             .map_err(failure)?;
         let configured = state

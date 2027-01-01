@@ -8,10 +8,10 @@ use std::collections::HashMap;
 
 const ALLOCATION_ROWS: usize = 2 * u16::MAX as usize;
 const SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_name,\
-    g.enabled AS group_enabled,g.scope,g.assignee FROM ingress_port_pool p \
+    g.enabled AS group_enabled,g.scope,g.assignee,g.endpoint_id FROM ingress_port_pool p \
     JOIN ingress_port_groups g ON p.group_id=g.id";
 const PAGE_SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_name,\
-    g.enabled AS group_enabled,g.scope,g.assignee,\
+    g.enabled AS group_enabled,g.scope,g.assignee,g.endpoint_id,\
     (EXISTS(SELECT 1 FROM native_port_claims n WHERE n.kind='tcp' AND n.port=p.port) OR \
      EXISTS(SELECT 1 FROM public_web_ports w JOIN public_routes r ON r.id=w.route_id \
             WHERE w.protocol='tcp' AND w.port=p.port AND r.enabled=1)) AS tcp_allocated,\
@@ -20,6 +20,7 @@ const PAGE_SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_na
             WHERE w.protocol='udp' AND w.port=p.port AND r.enabled=1)) AS udp_allocated \
     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id";
 const FILTER: &str = " WHERE (? = '' OR group_id = ?) \
+    AND (? = '' OR COALESCE(endpoint_id,'') = ?) \
     AND CONCAT('', port) LIKE ? \
     AND (LOWER(CONCAT('', port)) LIKE ? ESCAPE '!' OR LOWER(group_name) LIKE ? ESCAPE '!' \
         OR CASE WHEN group_enabled = 0 THEN '组已停用' WHEN enabled = 0 THEN '已停用' ELSE '已启用' END LIKE ? ESCAPE '!' \
@@ -34,6 +35,7 @@ const FILTER: &str = " WHERE (? = '' OR group_id = ?) \
 /// 端口池分页使用的查询条件，空值表示不限制该字段。
 pub struct PortPoolFilter<'a> {
     pub group_id: &'a str,
+    pub endpoint_id: &'a str,
     pub port: &'a str,
     pub keyword: &'a str,
     pub status: &'a str,
@@ -43,6 +45,7 @@ pub struct PortPoolFilter<'a> {
 impl PortPoolFilter<'_> {
     pub fn is_valid(&self) -> bool {
         self.group_id.len() <= 36
+            && self.endpoint_id.len() <= 36
             && self.port.len() <= 5
             && self.port.bytes().all(|byte| byte.is_ascii_digit())
             && self.keyword.chars().count() <= 100
@@ -64,6 +67,8 @@ impl PortPoolFilter<'_> {
         let port = entry.port.to_string();
         let keyword = self.keyword.to_lowercase();
         (self.group_id.is_empty() || self.group_id == entry.group_id)
+            && (self.endpoint_id.is_empty()
+                || self.endpoint_id == entry.endpoint_id.as_deref().unwrap_or_default())
             && (self.status.is_empty() || self.status == status)
             && port.contains(self.port)
             && (port.contains(&keyword)
@@ -130,6 +135,7 @@ macro_rules! pool_entry {
                 group_name: $text!($row, "group_name"),
                 enabled: $row.try_get::<i64, _>("enabled")? != 0,
                 group_enabled: $row.try_get::<i64, _>("group_enabled")? != 0,
+                endpoint_id: $row.try_get("endpoint_id")?,
                 tcp_allocated: false,
                 udp_allocated: false,
             },
@@ -298,6 +304,8 @@ impl Database {
             let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(&*count))
                 .bind(filter.group_id)
                 .bind(filter.group_id)
+                .bind(filter.endpoint_id)
+                .bind(filter.endpoint_id)
                 .bind(&port_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)
@@ -319,6 +327,8 @@ impl Database {
             let rows = sqlx::query(sqlx::AssertSqlSafe(&*select))
                 .bind(filter.group_id)
                 .bind(filter.group_id)
+                .bind(filter.endpoint_id)
+                .bind(filter.endpoint_id)
                 .bind(&port_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)

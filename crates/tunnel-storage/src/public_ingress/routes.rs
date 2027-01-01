@@ -286,7 +286,14 @@ fn prepare(config: &mut PublicRouteConfig, password_hash: Option<&str>) -> Resul
 
 pub(crate) fn route_key(config: &PublicRouteConfig) -> Result<String> {
     if config.kind.is_socket() {
-        return socket_route_key(config.port.context("路由入口缺少端口")?, &config.path);
+        if config.ingress_endpoint.is_none() {
+            return socket_route_key(config.port.context("路由入口缺少端口")?, &config.path, None);
+        }
+        return socket_route_key(
+            config.port.context("路由入口缺少端口")?,
+            &config.path,
+            config.ingress_endpoint.as_deref(),
+        );
     }
     listener_route_key(config, config.web_tls)
 }
@@ -294,11 +301,27 @@ pub(crate) fn route_key(config: &PublicRouteConfig) -> Result<String> {
 /// 同域名、同端口及同路径的明文与加密 Web 路由各自拥有独立的匹配键。
 pub(super) fn listener_route_key(config: &PublicRouteConfig, tls: bool) -> Result<String> {
     let port = config.listen_port.context("路由缺少业务监听端口")?;
+    if config.ingress_endpoint.is_none() {
+        if tls {
+            return Ok(pki::fingerprint(&serde_json::to_vec(&(
+                port,
+                &config.path,
+                &config.route_user,
+                "tls",
+            ))?));
+        }
+        return Ok(pki::fingerprint(&serde_json::to_vec(&(
+            port,
+            &config.path,
+            &config.route_user,
+        ))?));
+    }
     if tls {
         return Ok(pki::fingerprint(&serde_json::to_vec(&(
             port,
             &config.path,
             &config.route_user,
+            &config.ingress_endpoint,
             "tls",
         ))?));
     }
@@ -306,11 +329,14 @@ pub(super) fn listener_route_key(config: &PublicRouteConfig, tls: bool) -> Resul
         port,
         &config.path,
         &config.route_user,
+        &config.ingress_endpoint,
     ))?))
 }
 
-fn socket_route_key(port: u16, path: &str) -> Result<String> {
-    Ok(pki::fingerprint(&serde_json::to_vec(&(port, path))?))
+fn socket_route_key(port: u16, path: &str, endpoint: Option<&str>) -> Result<String> {
+    Ok(pki::fingerprint(&serde_json::to_vec(&(
+        port, path, endpoint,
+    ))?))
 }
 
 fn shadow_target(target: &str) -> &str {

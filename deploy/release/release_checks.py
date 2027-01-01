@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 
-ROLES = ("server", "client")
+ROLES = ("server", "client", "endpoint")
 MACOS_SDK = "27.3"
 MACHINES = {
     "linux": {"amd64": 62, "arm64": 183},

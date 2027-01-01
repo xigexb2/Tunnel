@@ -6,10 +6,10 @@ use crate::{
 };
 use axum::{
     Extension, Json,
-    extract::State as AppState,
+    extract::{Query, State as AppState},
     http::{HeaderMap, StatusCode},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{net::SocketAddr, sync::Arc};
 use tunnel_authorization::Permission;
@@ -27,14 +27,28 @@ pub(super) struct AvailablePort {
     tcpmux: bool,
 }
 
+#[derive(Deserialize)]
+pub(super) struct AvailableQuery {
+    endpoint_id: Option<String>,
+}
+
 pub(super) async fn available(
     AppState(state): AppState<Arc<State>>,
     Extension(native): Extension<Arc<NativeIngress>>,
     Extension(endpoints): Extension<PublicEndpoints>,
     headers: HeaderMap,
+    Query(query): Query<AvailableQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let ports = candidates(&state, &native, &endpoints, &account.username, true).await?;
+    let ports = candidates(
+        &state,
+        &native,
+        &endpoints,
+        &account.username,
+        query.endpoint_id.as_deref(),
+        true,
+    )
+    .await?;
     Ok(Json(json!(ports)))
 }
 
@@ -44,13 +58,19 @@ pub(super) async fn candidates(
     native: &NativeIngress,
     endpoints: &PublicEndpoints,
     owner: &str,
+    ingress_endpoint: Option<&str>,
     check_http3: bool,
 ) -> Result<Vec<AvailablePort>, ApiError> {
     let _guard = state.mapping_gate.read().await;
-    let ports = state.db.available_web_ports(owner).await.map_err(failure)?;
-    let Some((ip, running)) = endpoints.web_port_snapshot() else {
-        return Ok(Vec::new());
-    };
+    let ports = state
+        .db
+        .available_web_ports(owner, ingress_endpoint)
+        .await
+        .map_err(failure)?;
+    let (ip, running) = endpoints.web_port_snapshot().map_or(
+        (std::net::IpAddr::from([0, 0, 0, 0]), Default::default()),
+        |value| value,
+    );
     let mut available = Vec::with_capacity(ports.len());
     let sockets = ListenerProbe::default();
     let compat = native.compat_port_occupation();
@@ -60,7 +80,17 @@ pub(super) async fn candidates(
             tokio::task::yield_now().await;
         }
         let (compat_tcp, compat_udp) = compat.get(&port).copied().unwrap_or_default();
-        if !native.allows_port(port) || compat_tcp {
+        if (ingress_endpoint.is_none() && (!native.allows_port(port) || compat_tcp)) {
+            continue;
+        }
+        if ingress_endpoint.is_some() {
+            available.push(AvailablePort {
+                port,
+                http: true,
+                https: true,
+                http3,
+                tcpmux: true,
+            });
             continue;
         }
         let address = SocketAddr::new(ip, port);
@@ -103,7 +133,7 @@ pub(super) async fn validate(
         StatusCode::BAD_REQUEST,
         "请从端口池选择业务监听端口",
     ))?;
-    if !native.allows_port(port) {
+    if config.ingress_endpoint.is_none() && !native.allows_port(port) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
     }
     // 即使证书失效，仍允许停用原有路由。新建的停用路由和编辑操作必须完整校验。

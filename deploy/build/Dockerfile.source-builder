@@ -192,7 +192,7 @@ RUN set -eu; \
 LABEL org.xigexb.builder.sdk="embedded" \
       org.xigexb.builder.windows-sdk="embedded" \
       org.xigexb.builder.macos-sdk="embedded" \
-      org.xigexb.builder.roles="server,client" \
+      org.xigexb.builder.roles="server,client,endpoint" \
       org.xigexb.builder.qemu="disabled"
 
 # 为每个目标提供独立的私服镜像标签。各目标共用已经校验的工具链基础层，

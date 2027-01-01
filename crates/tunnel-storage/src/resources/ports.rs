@@ -10,6 +10,15 @@ use uuid::Uuid;
 
 const MAX_GROUPS: usize = 256;
 
+fn valid_endpoint_id(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.len() <= 36
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// 端口组授权范围，分全局、账号或指定提供端
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +64,9 @@ pub struct PortGroupInput {
     pub scope: PortScope,
     #[serde(default)]
     pub assignee: String,
+    /// 入口节点编号，空值表示服务端自身。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_id: Option<String>,
 }
 
 /// 持久化端口组标识及可序列化授权参数
@@ -67,7 +79,14 @@ pub struct PortGroup {
 
 impl PortGroup {
     pub(crate) fn from_storage(
-        (id, name, enabled, scope, assignee): (String, String, i64, String, String),
+        (id, name, enabled, scope, assignee, endpoint_id): (
+            String,
+            String,
+            i64,
+            String,
+            String,
+            Option<String>,
+        ),
     ) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id,
@@ -76,6 +95,7 @@ impl PortGroup {
                 enabled: enabled != 0,
                 scope: PortScope::parse(&scope)?,
                 assignee,
+                endpoint_id,
             },
         })
     }
@@ -96,6 +116,7 @@ pub struct PortPoolEntry {
     pub group_name: String,
     pub enabled: bool,
     pub group_enabled: bool,
+    pub endpoint_id: Option<String>,
     pub tcp_allocated: bool,
     pub udp_allocated: bool,
 }
@@ -105,6 +126,7 @@ pub struct PortPoolEntry {
 pub struct PortAvailability {
     pub port: u16,
     pub group_name: String,
+    pub endpoint_id: Option<String>,
 }
 
 /// 可被端口组授权的客户端及归属信息
@@ -136,6 +158,9 @@ impl Database {
             !input.name.trim().is_empty() && input.name.len() <= 120,
             "端口组名称无效"
         );
+        if let Some(endpoint_id) = input.endpoint_id.as_deref() {
+            ensure!(valid_endpoint_id(endpoint_id), "端点编号无效");
+        }
         let valid = match input.scope {
             PortScope::Global => input.assignee.is_empty(),
             PortScope::Account => self.account(&input.assignee).await?.is_some(),
@@ -180,7 +205,8 @@ impl Database {
 
     /// 选择入口端口时检查账号归属，写入路径时逐个校验目标客户端。
     pub async fn public_socket_port_available_to(&self, owner: &str, port: u16) -> Result<bool> {
-        let Some((scope, assignee, true)) = self.web_port_access(owner, port).await? else {
+        let Some((scope, assignee, true, _endpoint_id)) = self.web_port_access(owner, port).await?
+        else {
             return Ok(false);
         };
         match scope {
@@ -199,15 +225,15 @@ impl Database {
         let Some(port) = config.listener_port() else {
             return Ok(false);
         };
-        Ok(self
-            .web_port_access(owner, port)
-            .await?
-            .is_some_and(|(scope, assignee, enabled)| {
+        Ok(self.web_port_access(owner, port).await?.is_some_and(
+            |(scope, assignee, enabled, endpoint_id)| {
                 enabled
+                    && endpoint_id == config.ingress_endpoint
                     && config
                         .members()
                         .all(|(provider, _)| scope.allows(&assignee, owner, provider))
-            }))
+            },
+        ))
     }
 
     /// 根据当前资源登记判断映射主提供端是否获准监听

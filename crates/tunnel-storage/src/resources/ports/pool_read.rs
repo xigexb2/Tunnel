@@ -37,6 +37,7 @@ impl Database {
         owner: &str,
         provider: &str,
         kind: &str,
+        endpoint_id: Option<&str>,
     ) -> Result<Vec<PortAvailability>> {
         ensure!(matches!(kind, "tcp" | "udp"), "端口协议无效");
         let (ports, allocated) = tokio::try_join!(self.list_port_pool(), self.port_occupation())?;
@@ -44,11 +45,14 @@ impl Database {
             .into_iter()
             .filter(|entry| {
                 let used = allocated.get(&entry.view.port).copied().unwrap_or_default();
-                entry.allows(owner, provider) && !(if kind == "tcp" { used.0 } else { used.1 })
+                entry.view.endpoint_id.as_deref() == endpoint_id
+                    && entry.allows(owner, provider)
+                    && !(if kind == "tcp" { used.0 } else { used.1 })
             })
             .map(|entry| PortAvailability {
                 port: entry.view.port,
                 group_name: entry.view.group_name,
+                endpoint_id: entry.view.endpoint_id,
             })
             .collect())
     }

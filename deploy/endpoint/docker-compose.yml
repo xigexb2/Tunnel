@@ -1,0 +1,13 @@
+services:
+  endpoint:
+    image: xigexb/xigexb-tunnela:latest
+    restart: unless-stopped
+    environment:
+      TUNNEL_SERVER_ENDPOINT: ${TUNNEL_SERVER_ENDPOINT:?请设置服务端控制入口}
+      TUNNEL_ENDPOINT_KEY: ${TUNNEL_ENDPOINT_KEY:-/app/cert/endpoint.key}
+      TUNNEL_ENDPOINT_ROOT: ${TUNNEL_ENDPOINT_ROOT:-/app/cert/root.pem}
+    volumes:
+      - ./app.yml:/app/app.yml:ro
+      - ./cert:/app/cert:ro
+      - ./data:/app/data
+      - ./logs:/app/logs

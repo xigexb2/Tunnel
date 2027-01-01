@@ -71,6 +71,9 @@ pub(super) fn merge_compat_usage(
     compat: &HashMap<u16, (bool, bool)>,
 ) {
     for entry in entries {
+        if entry.endpoint_id.is_some() {
+            continue;
+        }
         if let Some(&(tcp, udp)) = compat.get(&entry.port) {
             entry.tcp_allocated |= tcp;
             entry.udp_allocated |= udp;
@@ -94,6 +97,24 @@ impl Probe {
     }
 
     pub(super) fn check(&self, entry: PortPoolEntry) -> io::Result<CheckedEntry> {
+        if entry.endpoint_id.is_some() {
+            let tcp_usage = if entry.tcp_allocated {
+                Usage::Allocated
+            } else {
+                Usage::Available
+            };
+            let udp_usage = if entry.udp_allocated {
+                Usage::Allocated
+            } else {
+                Usage::Available
+            };
+            return Ok(CheckedEntry {
+                entry,
+                usage: summarize([tcp_usage, udp_usage]),
+                tcp_usage,
+                udp_usage: Some(udp_usage),
+            });
+        }
         let port = entry.port;
         let (tcp_usage, udp_usage) = {
             let (native_tcp, native_udp) =
