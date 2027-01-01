@@ -13,6 +13,9 @@ deploy/client/*
 !deploy/server
 deploy/server/*
 !deploy/server/app.yml
+!deploy/endpoint
+deploy/endpoint/*
+!deploy/endpoint/app.yml
 target
 data
 cert
