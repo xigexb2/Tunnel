@@ -103,13 +103,23 @@ impl Config {
                 !route.path.is_empty() && route.path.len() <= MAX_TEXT_BYTES,
                 "Endpoint 入口路径无效"
             );
-            ensure!(route.listen.port() != 0, "Endpoint 入口监听端口无效");
+            ensure!(
+                route.listen.port() != 0
+                    && !route.listen.ip().is_multicast()
+                    && !matches!(route.listen.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast()),
+                "Endpoint 入口监听地址无效"
+            );
+            crate::validate_path(&route.path)?;
+            crate::validate_path(&route.target_path)?;
             ensure!(
                 listeners.insert((route.listen, route.kind)),
                 "Endpoint 入口监听重复"
             );
             ensure!(
-                !route.host.is_empty() && route.host.len() <= MAX_TEXT_BYTES,
+                !route.host.is_empty()
+                    && route.host.len() <= MAX_TEXT_BYTES
+                    && !route.host.contains(['/', '?', '#', '@'])
+                    && !route.host.chars().any(char::is_control),
                 "Endpoint 入口主机无效"
             );
             ensure!(
