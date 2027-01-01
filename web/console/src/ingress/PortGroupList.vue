@@ -10,6 +10,7 @@ const props = defineProps<{
   busy: boolean
   ready: boolean
   scopeLabel: (row: PortGroup) => string
+  endpointLabel?: (id: string) => string
 }>()
 const emit = defineEmits<{ edit: [row?: PortGroup]; remove: [row: PortGroup]; refresh: [] }>()
 const keyword = ref('')
@@ -43,7 +44,7 @@ const { page, pageSize, total, visibleRows, setPage } = useListPage(() => props.
         <template #default="{ row }">{{ scopeLabel(row) }}</template>
       </vxe-column>
       <vxe-column title="入口端点" min-width="140">
-        <template #default="{ row }">{{ row.endpoint_id || '服务端' }}</template>
+        <template #default="{ row }">{{ row.endpoint_ids?.length ? row.endpoint_ids.map((id: string) => props.endpointLabel?.(id) ?? id).join('、') : '服务端' }}</template>
       </vxe-column>
       <vxe-column title="状态" width="100">
         <template #default="{ row }">

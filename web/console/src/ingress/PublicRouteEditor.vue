@@ -2,6 +2,7 @@
 import { computed, reactive, ref, useId, watch } from 'vue'
 import { Checkbox, Modal, Switch } from 'ant-design-vue'
 import type { Client } from '../api'
+import { getEndpoints, type EndpointNode } from '../endpoints/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import MappingRelayField from '../operations/MappingRelayField.vue'
 import MappingCompressionField from '../operations/MappingCompressionField.vue'
@@ -42,12 +43,14 @@ const primaryTarget = ref<InstanceType<typeof PublicTargetField>>()
 const backendTargets = new Map<number, InstanceType<typeof PublicTargetField>>()
 const maxExtraBackends = 7
 const draft = reactive(createRouteDraft(props.domains[0]?.host ?? '', original))
+const endpointNodes = ref<EndpointNode[]>([])
 // 下拉框使用字符串，提交时保留继承、开启、关闭三种状态。
 const wafMode = computed({
   get: () => draft.wafEnabled == null ? 'inherit' : draft.wafEnabled ? 'enabled' : 'disabled',
   set: (value: string) => { draft.wafEnabled = value === 'inherit' ? null : value === 'enabled' },
 })
 if (!original && !props.devices.length) draft.provider = SERVER_PROVIDER
+void getEndpoints().then(result => { endpointNodes.value = result.endpoints.filter(row => row.enabled) }).catch(() => undefined)
 let nextBackendId = draft.backends.length
 const importRevision = ref(0)
 const imported = ref('')
@@ -169,9 +172,7 @@ function submit(preview = false) {
       throw new Error('路由名称最多 120 字节，请删除控制字符')
     }
     if (!draft.host) throw new Error(isTcpmux.value ? '请选择 CONNECT 目标名称' : '请选择业务域名')
-    if (draft.ingressEndpoint.trim() && !/^[A-Za-z0-9_-]{1,36}$/.test(draft.ingressEndpoint.trim())) {
-      throw new Error('入口端点编号只能包含字母、数字、短横线或下划线')
-    }
+    if (draft.ingressEndpoints.some(id => !/^[A-Za-z0-9_-]{1,36}$/.test(id))) throw new Error('入口端点编号只能包含字母、数字、短横线或下划线')
     if (!validPort(draft.listenPort)) throw new Error('请选择业务监听端口')
     if (draft.enabled && !preview) listenerFields.value?.validate()
     if (!draft.provider) throw new Error('请选择服务器直连或目标客户端')
@@ -198,7 +199,7 @@ function submit(preview = false) {
     const config: PublicRouteConfig = {
       label, target, host: draft.host, provider: draft.provider,
       enabled: draft.enabled, kind: draft.kind, path,
-      ingress_endpoint: draft.ingressEndpoint.trim() || undefined,
+      ingress_endpoints: draft.ingressEndpoints.slice(),
       username, route_user: routeUser,
       ...listener,
       connect_passthrough: draft.kind === 'tcpmux' && draft.passthrough,
@@ -236,14 +237,15 @@ function submit(preview = false) {
           <a-select id="public-kind" v-model:value="draft.kind" :options="publicRouteKinds" />
         </a-form-item>
       </div>
-      <a-form-item label="公网入口端点" html-for="public-ingress-endpoint"
-        extra="留空由服务端承载入口。填写 Endpoint 编号后，只能选择该 Endpoint 端口组中的端口。">
-        <a-input id="public-ingress-endpoint" v-model:value="draft.ingressEndpoint" :maxlength="36"
-          placeholder="留空使用服务端" />
+      <a-form-item label="公网入口节点" html-for="public-ingress-endpoint"
+        extra="不选择时由服务端承载入口。可多选 Endpoint，端口必须同时存在于所选节点的端口组。">
+        <a-select id="public-ingress-endpoint" v-model:value="draft.ingressEndpoints" mode="multiple"
+          :options="endpointNodes.map(row => ({ value: row.id, label: row.name }))" placeholder="服务端入口（不选择 Endpoint）"
+          show-search option-filter-prop="label" />
       </a-form-item>
       <PublicRouteListenerFields ref="listenerFields" v-model:port="draft.listenPort"
         v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" v-model:redirect="draft.redirectHttps"
-        :busy="busy" :kind="draft.kind" :endpoint-id="draft.ingressEndpoint" />
+        :busy="busy" :kind="draft.kind" :endpoint-ids="draft.ingressEndpoints" />
       <a-form-item :label="isTcpmux ? 'CONNECT 目标名称' : '业务域名'" html-for="public-host" required>
         <a-select id="public-host" v-model:value="draft.host" :options="domainOptions" show-search option-filter-prop="label" />
         <template v-if="draft.kind === 'http' && draft.webTls" #extra>

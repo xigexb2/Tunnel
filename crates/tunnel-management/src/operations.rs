@@ -29,10 +29,12 @@ async fn diagnostics(
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
     let owner = &account.username;
-    let (mut mappings, native_mappings, allowed) = tokio::try_join!(
+    let (mut mappings, native_mappings, allowed, public_routes, endpoint_nodes) = tokio::try_join!(
         state.db.mappings(owner),
         state.db.native_mappings(owner),
         state.db.visitor_access_counts(owner),
+        state.db.public_routes(owner),
+        state.db.endpoint_nodes(),
     )
     .map_err(failure)?;
     mappings.extend(native_mappings);
@@ -134,5 +136,71 @@ async fn diagnostics(
         }));
     }
     result.sort_unstable_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
-    Ok(Json(json!(result)))
+
+    // 仅返回当前账号公网路由明确引用的入口节点，避免诊断接口泄露其他账号的节点目录。
+    let mut routes_by_endpoint: HashMap<String, Vec<Value>> = HashMap::new();
+    for route in &public_routes {
+        if let Some(endpoint_id) = route.config.ingress_endpoint.as_deref() {
+            routes_by_endpoint
+                .entry(endpoint_id.to_owned())
+                .or_default()
+                .push(json!({
+                    "id": route.id,
+                    "label": route.config.label,
+                    "host": route.config.host,
+                    "kind": route.config.kind.name(),
+                    "enabled": route.config.enabled,
+                }));
+        }
+    }
+    let referenced_endpoints: std::collections::HashSet<String> =
+        routes_by_endpoint.keys().cloned().collect();
+    let mut found_endpoints = std::collections::HashSet::new();
+    let mut endpoints = endpoint_nodes
+        .into_iter()
+        .filter(|endpoint| referenced_endpoints.contains(&endpoint.id))
+        .map(|endpoint| {
+            found_endpoints.insert(endpoint.id.clone());
+            let routes = routes_by_endpoint.remove(&endpoint.id).unwrap_or_default();
+            json!({
+                "id": endpoint.id,
+                "name": endpoint.name,
+                "address": endpoint.address,
+                "enabled": endpoint.enabled,
+                "status": endpoint.status,
+                "active_listeners": endpoint.active_listeners,
+                "active_connections": endpoint.active_connections,
+                // Endpoint 当前登记表没有流量上报字段，明确返回空值，避免把未采集伪装成零流量。
+                "bytes_up": null,
+                "bytes_down": null,
+                "capabilities": endpoint.capabilities,
+                "routes": routes,
+                "reason": if !endpoint.enabled { "节点已停用" } else if endpoint.status == "offline" {
+                    "节点未连接服务端，公网入口不可用"
+                } else {
+                    "节点已连接服务端"
+                },
+                "traffic_reported": false,
+            })
+        })
+        .collect::<Vec<_>>();
+    // 配置引用已被删除或未完成登记时仍返回明确诊断，避免页面把问题误显示成“无端点”。
+    for endpoint_id in referenced_endpoints.difference(&found_endpoints) {
+        endpoints.push(json!({
+            "id": endpoint_id,
+            "name": "未知端点",
+            "address": "—",
+            "enabled": false,
+            "status": "missing",
+            "active_listeners": 0,
+            "active_connections": 0,
+            "bytes_up": null,
+            "bytes_down": null,
+            "capabilities": [],
+            "routes": routes_by_endpoint.remove(endpoint_id).unwrap_or_default(),
+            "reason": "公网路由引用的 Endpoint 登记不存在",
+            "traffic_reported": false,
+        }));
+    }
+    Ok(Json(json!({ "mappings": result, "endpoints": endpoints })))
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onUnmounted, reactive, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { Switch as ASwitch, Tabs as ATabs, TabPane as ATabPane } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { api, ApiError, type Client, type Mapping } from '../api'
@@ -49,6 +49,23 @@ const initialMute = draft.mute_minutes
 const policy = ref(rulePolicy(draft.event_type, current?.policy))
 const initialGroup = policy.value.group_by
 const resourceFieldId = useId()
+const endpointOptions = ref<{ value: string; label: string }[]>([])
+const endpointLoading = ref(false)
+async function loadEndpoints() {
+  endpointLoading.value = true
+  try {
+    const response = await api<{ endpoints: { id: string; name: string; status: string }[] }>('/endpoints', 'GET')
+    endpointOptions.value = response.endpoints.map(endpoint => ({
+      value: endpoint.id,
+      label: `${endpoint.name || '未命名 Endpoint'}${endpoint.status === 'offline' ? '（离线）' : ''}`,
+    }))
+  } catch {
+    endpointOptions.value = []
+  } finally {
+    endpointLoading.value = false
+  }
+}
+onMounted(() => { void loadEndpoints() })
 const metricByEvent = new Map<EventKind, typeof policy.value.metric>()
 let expiryDays = policy.value.certificate_expiry_days
 const eventResource = computed({
@@ -85,6 +102,7 @@ const { active: domainEvent, options: domainOptions, loading: loadingDomains, hi
 const expiryValid = computed(() => !domainEvent.value || within(policy.value.certificate_expiry_days ?? 0, 1, 90))
 const clientMetric = computed(() => isClientMetric(draft.event_type))
 const needsDevice = computed(() => clientMetric.value || ['device_offline', 'certificate_expiry'].includes(draft.event_type))
+const needsEndpoint = computed(() => draft.event_type.startsWith('endpoint_'))
 const deviceOptions = computed(() => props.devices.map(device => ({
   value: device.id, label: (device.label || '未命名客户端') + (clientMetric.value && !device.online ? '（离线）' : ''),
 })))
@@ -131,7 +149,7 @@ const channelOptions = computed(() => props.channels.map(channel => ({
   value: channel.id, label: channel.enabled ? channel.name : channel.name + '（已停用）',
 })))
 const resource = computed(() => {
-  if (needsDevice.value || domainEvent.value || routeEvent.value || mappingScope.value) return eventResource.value || null
+  if (needsDevice.value || needsEndpoint.value || domainEvent.value || routeEvent.value || mappingScope.value) return eventResource.value || null
   return draft.event_type === 'job_failed' ? eventResource.value || null : null
 })
 const submission = computed(() => ({
@@ -246,6 +264,11 @@ async function save() {
             :extra="clientMetric ? '留空时对当前账号的所有客户端分别判断。每 15 秒采样一次，离线或缺失的读数不计入平均值。' : '留空时适用于当前账号的所有设备。'">
             <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(deviceOptions)"
               :placeholder="clientMetric ? '所有客户端' : '所有设备'" allow-clear show-search option-filter-prop="label" />
+          </a-form-item>
+          <a-form-item v-else-if="needsEndpoint" label="Endpoint 范围" :html-for="resourceFieldId"
+            extra="留空时覆盖所有已登记 Endpoint。">
+            <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(endpointOptions)"
+              :loading="endpointLoading" placeholder="所有 Endpoint" allow-clear show-search option-filter-prop="label" />
           </a-form-item>
           <a-form-item v-else-if="domainEvent" label="业务证书范围" :html-for="resourceFieldId" :extra="domainHint">
             <a-select :id="resourceFieldId" v-model:value="eventResource" :options="withCurrent(domainOptions)" :loading="loadingDomains" placeholder="所有业务证书"

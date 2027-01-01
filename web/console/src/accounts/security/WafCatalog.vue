@@ -8,6 +8,8 @@ import {
   getWafClients,
   updateWafCatalog,
   getWafRouteOptions,
+  getWafEndpointOptions,
+  type WafEndpointOption,
   type WafRouteOption,
   type WafCatalog,
   type WafRule,
@@ -30,6 +32,7 @@ const catalog = ref<WafCatalog>()
 const clients = ref<import('../../api').Client[]>([])
 const clientsTruncated = ref(false)
 const routes = ref<WafRouteOption[]>([])
+const endpoints = ref<WafEndpointOption[]>([])
 const routesTruncated = ref(false)
 const selectedRule = ref('')
 const ruleForms = ref<Record<string, WafRuleForm>>(Object.create(null))
@@ -48,14 +51,15 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    const [saved, clientRows, routeSnapshot] = await Promise.all([
-      getWafCatalog(consoleSessionSignal()), getWafClients(consoleSessionSignal()), getWafRouteOptions(consoleSessionSignal()),
+    const [saved, clientRows, routeSnapshot, endpointSnapshot] = await Promise.all([
+      getWafCatalog(consoleSessionSignal()), getWafClients(consoleSessionSignal()), getWafRouteOptions(consoleSessionSignal()), getWafEndpointOptions(consoleSessionSignal()),
     ])
     catalog.value = saved
     clients.value = clientRows.clients.filter(client => client.id !== 'server')
     clientsTruncated.value = clientRows.truncated
     routesTruncated.value = routeSnapshot.truncated
     routes.value = routeSnapshot.routes
+    endpoints.value = endpointSnapshot.endpoints
     selectedRule.value = saved.rules[0]?.id ?? ''
     if (selectedRule.value) selectRuleEditor(saved.rules[0]!)
   } catch (reason) {
@@ -286,7 +290,7 @@ onMounted(load)
                 @update-name="setRuleName" @update-enabled="setRuleEnabled" @update-advanced="toggleAdvanced"
                 @update-form="updateRuleForm" @update-text="updateAdvancedText" @copy="copyText(selected.seclang)"
                 @download="downloadText(selected.seclang, `${selected.id}.conf`)" @remove="removeRule(selected.id)" />
-              <WafBindingEditor :key="selectedRule" :catalog="catalog" :rule-id="selectedRule" :clients="clients" :routes="routes" />
+              <WafBindingEditor :key="selectedRule" :catalog="catalog" :rule-id="selectedRule" :clients="clients" :endpoints="endpoints" :routes="routes" />
             </template>
             <a-empty v-else description="选择或新增一条规则" />
           </div>

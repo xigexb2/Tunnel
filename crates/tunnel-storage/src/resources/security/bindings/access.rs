@@ -3,7 +3,6 @@
 use super::{AccessPolicy, AccessPolicySet, SecurityGroup};
 use crate::{Database, Mapping, PublicRoute, SERVER_PROVIDER, repository::native_read};
 use anyhow::Result;
-use sqlx::Row;
 
 impl Database {
     /// 公网路由使用保留路径，绑定和客户端归属分别来自运行路径和公网路由表。
@@ -13,17 +12,18 @@ impl Database {
         path: &str,
     ) -> Result<Option<AccessPolicySet>> {
         if let Some(id) = path.strip_prefix(PublicRoute::RUNTIME_PREFIX) {
-            let statement = self.sql("SELECT provider FROM public_routes WHERE owner=? AND id=?");
-            let provider: Option<String> = native_read!(self, pool, {
-                sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_one(pool)
-                    .await?
-                    .try_get_unchecked("provider")?
-            });
+            let Some(route) = self.public_route(owner, id).await? else {
+                return Ok(None);
+            };
             return self
-                .layered_access(owner, path, provider.as_deref(), true, true)
+                .layered_access(
+                    owner,
+                    path,
+                    Some(route.config.provider.as_str()),
+                    true,
+                    true,
+                    &route.config.ingress_endpoints,
+                )
                 .await;
         }
         match self.mapping(owner, path).await? {
@@ -51,6 +51,7 @@ impl Database {
             (row.provider != SERVER_PROVIDER).then_some(row.provider.as_str()),
             row.apply_global_security_group,
             row.apply_client_security_group,
+            &[],
         )
         .await
     }
@@ -62,6 +63,7 @@ impl Database {
         provider: Option<&str>,
         mut apply_global: bool,
         apply_client: bool,
+        endpoint_ids: &[String],
     ) -> Result<Option<AccessPolicySet>> {
         if let Some(id) = provider.filter(|_| apply_global) {
             let statement = self.sql("SELECT apply_global_security_group FROM clients WHERE id=?");
@@ -84,6 +86,10 @@ impl Database {
             Some(id) => self.client_policies(owner, id).await?,
             None => Vec::new(),
         };
+        let mut endpoint = Vec::new();
+        for endpoint_id in endpoint_ids {
+            endpoint.extend(self.endpoint_policies(owner, endpoint_id).await?);
+        }
         let statement = self.sql(
             "SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules
              FROM ingress_security_bindings b JOIN ingress_security_groups g ON b.group_id=g.id
@@ -100,7 +106,7 @@ impl Database {
             .into_iter()
             .map(|group| AccessPolicy::compile(&group.config))
             .collect::<Result<Vec<_>>>()?;
-        let set = AccessPolicySet::from_layers([global, client, route]);
+        let set = AccessPolicySet::from_layers([global, client, endpoint, route]);
         Ok((!set.is_empty()).then_some(set))
     }
 
@@ -141,5 +147,31 @@ impl Database {
             .into_iter()
             .map(|group| AccessPolicy::compile(&group.config))
             .collect()
+    }
+
+    async fn endpoint_policies(&self, owner: &str, endpoint_id: &str) -> Result<Vec<AccessPolicy>> {
+        let statement = self.sql("SELECT g.id,g.name,g.description,g.enabled,g.global_enabled,g.global_order,g.global_forced,g.default_action,g.rules FROM ingress_security_endpoint_bindings b JOIN ingress_security_groups g ON b.group_id=g.id WHERE b.owner=? AND b.endpoint_id=? AND g.enabled=1 ORDER BY g.global_order,b.bind_order,g.id");
+        let groups: Vec<SecurityGroup> = native_read!(self, pool, {
+            sqlx::query_as(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .bind(endpoint_id)
+                .fetch_all(pool)
+                .await?
+        });
+        groups
+            .into_iter()
+            .map(|group| AccessPolicy::compile(&group.config))
+            .collect()
+    }
+
+    /// 读取指定 Endpoint 的安全组策略，供公网入口运行时组合。
+    pub async fn endpoint_access(
+        &self,
+        owner: &str,
+        endpoint_id: &str,
+    ) -> Result<Option<AccessPolicy>> {
+        let policies = self.endpoint_policies(owner, endpoint_id).await?;
+        Ok((!policies.is_empty())
+            .then(|| AccessPolicySet::from_layers([Vec::new(), Vec::new(), policies]).as_policy()))
     }
 }

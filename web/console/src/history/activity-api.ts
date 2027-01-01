@@ -11,6 +11,9 @@ export type ActivityRow = {
   mapping_kind?: string | null
   transport?: string | null
   public_route?: string | null
+  endpoint_id?: string | null
+  endpoint_label?: string | null
+  endpoint_path?: string | null
   provider?: string | null
   provider_label?: string | null
   visitor?: string | null
@@ -52,6 +55,7 @@ export type ActivityQuery = {
   security_action?: ActivitySecurityAction
   status?: ActivityStatus
   mapping_path?: string
+  endpoint_id?: string
   security_group_id?: string
   page_size: number
   page?: number
@@ -64,6 +68,7 @@ export function loadActivity(query: ActivityQuery, signal?: AbortSignal) {
   if (query.security_action) params.set('security_action', query.security_action)
   if (query.status) params.set('status', query.status)
   if (query.mapping_path) params.set('mapping_path', query.mapping_path)
+  if (query.endpoint_id) params.set('endpoint_id', query.endpoint_id)
   if (query.security_group_id) params.set('security_group_id', query.security_group_id)
   if (query.from != null) params.set('from', String(query.from))
   if (query.until != null) params.set('to', String(query.until))

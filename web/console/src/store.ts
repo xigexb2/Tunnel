@@ -12,6 +12,15 @@ function emptyStatus(): Status {
     udp_active: 0,
     datagrams_up: '0',
     datagrams_down: '0',
+    endpoint: {
+      total: 0,
+      online: 0,
+      offline: 0,
+      disabled: 0,
+      upload: '0',
+      download: '0',
+      traffic_available: false,
+    },
   }
 }
 

@@ -37,6 +37,7 @@ pub(super) fn schemas(schemas: &mut Value) {
         "oneOf":[
             {"type":"object","required":["kind"],"properties":{"kind":{"const":"global"}}},
             {"type":"object","required":["kind","target"],"properties":{"kind":{"const":"client"},"target":{"type":"string","maxLength":128}}},
+            {"type":"object","required":["kind","target"],"properties":{"kind":{"const":"endpoint"},"target":{"type":"string","maxLength":128}}},
             {"type":"object","required":["kind","target"],"properties":{"kind":{"const":"mapping"},"target":{"type":"string","maxLength":128}}},
             {"type":"object","required":["kind"],"properties":{"kind":{"const":"management"}}}
         ]
@@ -74,7 +75,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "mode":{"enum":["Detect","Block"],"description":"规则命中后的处理模式。"},
             "limits":limits,
             "rules":{"type":"array","maxItems":512,"items":reference("WafRule"),"description":"独立的 SecLang 规则文本。"},
-            "bindings":{"type":"array","maxItems":4096,"items":reference("WafBinding"),"description":"将规则绑定到 global、client、mapping 或 management 作用域。"},
+            "bindings":{"type":"array","maxItems":4096,"items":reference("WafBinding"),"description":"将规则绑定到 global、client、endpoint、mapping 或 management 作用域。"},
             "clients":{"type":"object","additionalProperties":{"type":"boolean"},"maxProperties":2048,"description":"客户端开关快照。未列出的客户端默认关闭。保存规则库时保留当前开关，请通过单客户端接口修改。"},
             "legacy_route_fallback":{"type":"boolean","description":"仅用于兼容 0.0.6 旧全局策略。迁移后缺少客户端开关时继承旧全局启用状态，新配置应保持 false。"}
         }),
@@ -98,6 +99,15 @@ pub(super) fn register(document: &mut Value) {
                 "clients":{"type":"array","maxItems":2048,"items":reference("Client")},
                 "truncated":{"type":"boolean"}
             }
+        }))
+    });
+    document["paths"]["/waf/endpoints"] = json!({
+        "get": Access::AdminRead.operation("getWafEndpoints", "读取 WAF 可关联的 Endpoint 选项", &[], None, json!({
+            "type":"object",
+            "required":["endpoints"],
+            "properties":{"endpoints":{"type":"array","maxItems":256,"items":{"type":"object","required":["id","name","address","enabled"],"properties":{
+                "id":{"type":"string"},"name":{"type":"string"},"address":{"type":"string"},"enabled":{"type":"boolean"}
+            }}}}
         }))
     });
     let toggle = object(&["enabled"], json!({"enabled":{"type":"boolean"}}));

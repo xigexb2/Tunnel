@@ -60,6 +60,7 @@ impl Database {
         category: &str,
         scope: Option<&str>,
         before: Option<(i64, &str)>,
+        subject: Option<&str>,
         keyword: Option<&str>,
         keyword_codes: &[&str],
         limit: i64,
@@ -71,6 +72,7 @@ impl Database {
                     category,
                     scope,
                     before,
+                    subject,
                     pattern.as_deref(),
                     keyword_codes,
                     limit,
@@ -88,6 +90,7 @@ impl Database {
                     category,
                     scope,
                     before,
+                    subject,
                     pattern.as_deref(),
                     keyword_codes,
                     limit,
@@ -128,6 +131,7 @@ fn audit_select<'a, DB: sqlx::Database>(
     category: &'a str,
     scope: Option<&'a str>,
     before: Option<(i64, &'a str)>,
+    subject: Option<&'a str>,
     pattern: Option<&'a str>,
     keyword_codes: &'a [&'a str],
     limit: i64,
@@ -142,6 +146,9 @@ where
     query.push_bind(category);
     if let Some(owner) = scope {
         query.push(" AND owner=").push_bind(owner);
+    }
+    if let Some(subject) = subject {
+        query.push(" AND subject=").push_bind(subject);
     }
     if let Some(pattern) = pattern {
         query.push(" AND (");

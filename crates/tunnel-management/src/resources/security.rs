@@ -34,6 +34,7 @@ const ENABLE: &str = "/api/v1/security-groups/{id}/enable";
 const REPLACE: &str = "/api/v1/security-groups/{id}/replace";
 const BINDING: &str = "/api/v1/security-bindings/{*path}";
 const CLIENT_BINDING: &str = "/api/v1/clients/{id}/security-group";
+const ENDPOINT_BINDING: &str = "/api/v1/endpoints/{id}/security-group";
 const DEFAULT_SECURITY_GROUP_ORDER: i64 = 10;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -47,6 +48,7 @@ pub(super) fn router() -> Router<Arc<State>> {
         .route(REPLACE, post(replacement::replace))
         .route(BINDING, put(bindings::bind_mapping))
         .route(CLIENT_BINDING, put(bindings::bind_client))
+        .route(ENDPOINT_BINDING, put(bindings::bind_endpoint))
 }
 
 #[derive(Serialize)]
@@ -64,10 +66,11 @@ fn group_view(group: SecurityGroup) -> anyhow::Result<GroupView> {
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let _guard = state.mapping_gate.read().await;
-    let (groups, bindings, client_bindings) = tokio::try_join!(
+    let (groups, bindings, client_bindings, endpoint_bindings) = tokio::try_join!(
         state.db.security_groups(&account.username),
         state.db.security_bindings(&account.username),
         state.db.security_client_bindings(&account.username),
+        state.db.security_endpoint_bindings(&account.username),
     )
     .map_err(failure)?;
     let groups = groups
@@ -76,7 +79,7 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(failure)?;
     Ok(Json(
-        json!({ "groups": groups, "bindings": bindings, "client_bindings": client_bindings }),
+        json!({ "groups": groups, "bindings": bindings, "client_bindings": client_bindings, "endpoint_bindings": endpoint_bindings }),
     ))
 }
 

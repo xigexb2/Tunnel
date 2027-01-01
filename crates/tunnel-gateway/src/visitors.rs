@@ -221,6 +221,8 @@ pub(super) async fn visit(
                 target: Some(mapping.target.clone()),
                 security_rule,
                 public_route: false,
+                    endpoint_id: None,
+                    endpoint_path: None,
                 can_limit: true,
             });
             link.as_ref().map(ActiveLink::establish);

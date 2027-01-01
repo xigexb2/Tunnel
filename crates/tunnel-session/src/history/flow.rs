@@ -117,11 +117,21 @@ impl FlowCollection {
                     .add(sample);
                 for (dimension, resource) in [
                     ("credential", format!("{}/{}", key.device, key.credential)),
-                    ("mapping", key.mapping),
+                    ("mapping", key.mapping.clone()),
                     ("node", "local".to_owned()),
                 ] {
                     attributed
                         .entry((key.owner.clone(), dimension.to_owned(), resource))
+                        .or_default()
+                        .add(sample);
+                }
+                if !key.endpoint.is_empty() {
+                    attributed
+                        .entry((
+                            key.owner.clone(),
+                            "endpoint".to_owned(),
+                            key.endpoint.clone(),
+                        ))
                         .or_default()
                         .add(sample);
                 }

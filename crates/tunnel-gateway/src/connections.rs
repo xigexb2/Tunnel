@@ -184,7 +184,7 @@ pub(super) async fn accept(
     capabilities.endpoint = capabilities
         .profile
         .as_ref()
-        .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint);
+        .is_some_and(|profile| profile.is_endpoint());
     if capabilities.endpoint {
         // Endpoint 只接收访问端配置，禁止协商提供端映射快照和工作修订能力。
         capabilities.mapping_assignment = false;

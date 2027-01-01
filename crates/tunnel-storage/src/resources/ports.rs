@@ -10,6 +10,15 @@ use uuid::Uuid;
 
 const MAX_GROUPS: usize = 256;
 
+pub(crate) fn decode_endpoint_ids(raw: Option<String>) -> Vec<String> {
+    let Some(raw) = raw else { return Vec::new() };
+    serde_json::from_str(&raw).unwrap_or_else(|_| vec![raw])
+}
+
+pub(crate) fn encode_endpoint_ids(ids: &[String]) -> Option<String> {
+    (!ids.is_empty()).then(|| serde_json::to_string(ids).expect("Endpoint 编号序列化不应失败"))
+}
+
 fn valid_endpoint_id(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty()
@@ -64,9 +73,12 @@ pub struct PortGroupInput {
     pub scope: PortScope,
     #[serde(default)]
     pub assignee: String,
-    /// 入口节点编号，空值表示服务端自身。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint_id: Option<String>,
+    /// 入口节点编号列表，空值表示服务端自身。
+    #[serde(default)]
+    pub endpoint_ids: Vec<String>,
+    /// 数据库兼容列，始终为入口节点列表的 JSON 编码，不对外返回。
+    #[serde(skip)]
+    pub(crate) endpoint_id: Option<String>,
 }
 
 /// 持久化端口组标识及可序列化授权参数
@@ -95,6 +107,7 @@ impl PortGroup {
                 enabled: enabled != 0,
                 scope: PortScope::parse(&scope)?,
                 assignee,
+                endpoint_ids: decode_endpoint_ids(endpoint_id.clone()),
                 endpoint_id,
             },
         })
@@ -117,6 +130,7 @@ pub struct PortPoolEntry {
     pub enabled: bool,
     pub group_enabled: bool,
     pub endpoint_id: Option<String>,
+    pub endpoint_ids: Vec<String>,
     pub tcp_allocated: bool,
     pub udp_allocated: bool,
 }
@@ -158,9 +172,17 @@ impl Database {
             !input.name.trim().is_empty() && input.name.len() <= 120,
             "端口组名称无效"
         );
-        if let Some(endpoint_id) = input.endpoint_id.as_deref() {
+        ensure!(
+            input.endpoint_ids.len() <= 64,
+            "Endpoint 节点最多选择 64 个"
+        );
+        for endpoint_id in &input.endpoint_ids {
             ensure!(valid_endpoint_id(endpoint_id), "端点编号无效");
         }
+        ensure!(
+            self.endpoint_nodes_exist(&input.endpoint_ids).await?,
+            "入口节点不存在"
+        );
         let valid = match input.scope {
             PortScope::Global => input.assignee.is_empty(),
             PortScope::Account => self.account(&input.assignee).await?.is_some(),
@@ -173,6 +195,8 @@ impl Database {
     /// 验证作用域与授权对象后创建新的端口组
     pub async fn create_port_group(&self, input: PortGroupInput) -> Result<PortGroup> {
         self.validate_port_group(&input).await?;
+        let mut input = input;
+        input.endpoint_id = encode_endpoint_ids(&input.endpoint_ids);
         let id = Uuid::new_v4().to_string();
         self.repository
             .add_port_group(self, &id, &input, MAX_GROUPS)
@@ -183,6 +207,8 @@ impl Database {
     /// 按编号修改归属约束和启用状态，缺少目标时返回 `false`
     pub async fn update_port_group(&self, id: &str, input: PortGroupInput) -> Result<bool> {
         self.validate_port_group(&input).await?;
+        let mut input = input;
+        input.endpoint_id = encode_endpoint_ids(&input.endpoint_ids);
         self.repository.edit_port_group(self, id, &input).await
     }
 

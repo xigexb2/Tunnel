@@ -86,6 +86,7 @@ defineExpose({ refresh })
       <a-descriptions-item label="映射路径"><code>{{ link.path || '—' }}</code></a-descriptions-item>
       <a-descriptions-item label="协议 / 传输">{{ linkKind(link.kind) }} / {{ link.transport || '—' }}</a-descriptions-item>
       <a-descriptions-item label="来源地址">{{ link.peer || '—' }}</a-descriptions-item>
+      <a-descriptions-item label="入口端点">{{ link.endpoint_id || '服务器入口' }}<span v-if="link.endpoint_path"> · {{ link.endpoint_path }}</span></a-descriptions-item>
       <a-descriptions-item label="提供端客户端">{{ link.provider ? deviceLabel(link.provider) : '—' }}</a-descriptions-item>
       <a-descriptions-item v-if="link.visitor" label="访问端客户端">{{ deviceLabel(link.visitor) }}</a-descriptions-item>
       <a-descriptions-item label="建立时间"><RecordTime :seconds="link.started_at_ms / 1000" /></a-descriptions-item>

@@ -222,6 +222,14 @@ pub(super) fn sample(
         | "client_cpu_usage"
         | "client_memory_usage"
         | "client_disk_usage" => "上海分公司客户端",
+        "endpoint_offline"
+        | "endpoint_heartbeat_timeout"
+        | "endpoint_certificate_expiry"
+        | "endpoint_ingress_apply_failed"
+        | "endpoint_ingress_lease_expired"
+        | "endpoint_waf_blocked"
+        | "endpoint_security_blocked"
+        | "endpoint_direct_fallback" => "华东 Endpoint",
         "public_domain_certificate_expiry" => "portal.example.com",
         "mapping_apply_failed" | "route_quota_threshold" | "native_target_unhealthy" => {
             "仓库管理系统"

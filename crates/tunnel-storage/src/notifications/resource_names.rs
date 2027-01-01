@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 enum Source {
     Client,
+    Endpoint,
     Certificate,
     Native,
     Public,
@@ -21,6 +22,7 @@ impl Source {
         match event {
             "device_offline" | "certificate_expiry" => Some(Self::Client),
             event if super::RulePolicy::is_client_metric(event) => Some(Self::Client),
+            event if is_endpoint_event(event) => Some(Self::Endpoint),
             "public_domain_certificate_expiry" => Some(Self::Certificate),
             "mapping_apply_failed" | "native_target_unhealthy" => Some(Self::Native),
             "public_target_unhealthy" => Some(Self::Public),
@@ -36,6 +38,7 @@ impl Source {
                 "SELECT c.id,c.label FROM clients c JOIN client_owners o
                 ON o.client_id=c.id WHERE o.owner=? AND c.id"
             }
+            Self::Endpoint => "SELECT id,name FROM ingress_endpoint_nodes WHERE id",
             Self::Certificate => {
                 "SELECT resource_id,host FROM public_domain_certificates
                 WHERE owner=? AND resource_id"
@@ -85,6 +88,7 @@ impl Names {
                 }
                 return match source {
                     Source::Client => "未命名客户端",
+                    Source::Endpoint => "未命名 Endpoint",
                     Source::Certificate => "公网域名证书",
                     Source::Public => "未命名业务路由",
                     _ => "未命名映射",
@@ -95,6 +99,7 @@ impl Names {
         match event {
             "device_offline" | "certificate_expiry" => "客户端已移除",
             event if super::RulePolicy::is_client_metric(event) => "客户端已移除",
+            event if is_endpoint_event(event) => "Endpoint 已移除",
             "public_domain_certificate_expiry" => "域名证书已移除",
             "public_target_unhealthy" => "业务路由已移除",
             "mapping_apply_failed"
@@ -115,6 +120,20 @@ impl Names {
     }
 }
 
+fn is_endpoint_event(event: &str) -> bool {
+    matches!(
+        event,
+        "endpoint_offline"
+            | "endpoint_heartbeat_timeout"
+            | "endpoint_certificate_expiry"
+            | "endpoint_ingress_apply_failed"
+            | "endpoint_ingress_lease_expired"
+            | "endpoint_waf_blocked"
+            | "endpoint_security_blocked"
+            | "endpoint_direct_fallback"
+    )
+}
+
 impl Database {
     pub(super) async fn notification_names<'a>(
         &self,
@@ -132,7 +151,10 @@ impl Database {
             let statement = source.query(keys.len());
             let sql = self.adapt_sql(&statement);
             let rows: Vec<(String, String)> = native_read!(self, pool, {
-                let mut query = query_for(pool, &sql).bind(owner);
+                let mut query = query_for(pool, &sql);
+                if source != Source::Endpoint {
+                    query = query.bind(owner);
+                }
                 for key in &keys {
                     query = query.bind(*key);
                 }
@@ -189,8 +211,11 @@ impl Database {
             let statement = source.query(1);
             let sql = self.adapt_sql(&statement);
             let row: Option<(String, String)> = native_transaction!(tx, connection, {
-                query_for(&mut *connection, &sql)
-                    .bind(&observation.owner)
+                let mut query = query_for(&mut *connection, &sql);
+                if source != Source::Endpoint {
+                    query = query.bind(&observation.owner);
+                }
+                query
                     .bind(&observation.resource)
                     .try_map(|row| Ok((text(&row, 0)?, text(&row, 1)?)))
                     .fetch_optional(connection)

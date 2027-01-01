@@ -133,6 +133,8 @@ impl PublicIngress {
             target: None,
             security_rule,
             public_route: true,
+            endpoint_id: None,
+            endpoint_path: None,
             can_limit: true,
         });
         let activity = link.as_ref().map(ActiveLink::id);

@@ -118,6 +118,8 @@ pub(super) async fn authorize_visit(
                 target: Some(mapping.target.clone()),
                 security_rule: None,
                 public_route: false,
+                endpoint_id: None,
+                endpoint_path: None,
                 can_limit: true,
             },
             rule.map(|index| format!("index:{index}")),

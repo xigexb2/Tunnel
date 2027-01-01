@@ -58,6 +58,8 @@ pub(super) async fn forward_queries(
             target: Some(route.mapping.target.clone()),
             security_rule: security_rule.map(|index| format!("index:{index}")),
             public_route: false,
+            endpoint_id: None,
+            endpoint_path: None,
             can_limit: true,
         });
         link.as_ref().map(ActiveLink::establish);

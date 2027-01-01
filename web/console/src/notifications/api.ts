@@ -4,6 +4,9 @@ import { formatDateTime } from '../display/date-time'
 export type ChannelKind = 'dingtalk' | 'wecom' | 'feishu' | 'webhook' | 'email'
 export type Channel = { id: string; name: string; kind: ChannelKind; enabled: boolean; revision: number }
 export type EventKind = 'device_offline' | 'certificate_expiry' | 'job_failed'
+  | 'endpoint_offline' | 'endpoint_heartbeat_timeout' | 'endpoint_certificate_expiry'
+  | 'endpoint_ingress_apply_failed' | 'endpoint_ingress_lease_expired' | 'endpoint_waf_blocked'
+  | 'endpoint_security_blocked' | 'endpoint_direct_fallback'
   | 'public_domain_certificate_expiry'
   | 'gateway_certificate_expiry' | 'gateway_rotation_failed' | 'database_unavailable' | 'mapping_apply_failed' | 'p2p_fallback'
   | 'route_quota_threshold' | 'native_target_unhealthy' | 'public_target_unhealthy' | 'flow_collection_delayed'
@@ -54,6 +57,10 @@ export const notificationChannelLabel = (kind: string) => Object.hasOwn(channelL
 export const eventLabels: Record<EventKind | 'channel_test', string> = {
   public_domain_certificate_expiry: '业务域名证书即将到期',
   device_offline: '设备离线', certificate_expiry: '设备证书到期', job_failed: '定时任务失败',
+  endpoint_offline: 'Endpoint 离线', endpoint_heartbeat_timeout: 'Endpoint 心跳超时',
+  endpoint_certificate_expiry: 'Endpoint 证书到期', endpoint_ingress_apply_failed: 'Endpoint 入口配置应用失败',
+  endpoint_ingress_lease_expired: 'Endpoint 入口租约过期', endpoint_waf_blocked: 'Endpoint WAF 拦截异常',
+  endpoint_security_blocked: 'Endpoint 安全组拦截异常', endpoint_direct_fallback: 'Endpoint 直连回落到中继',
   client_cpu_usage: '客户端 CPU 使用率', client_memory_usage: '客户端内存使用率', client_disk_usage: '客户端磁盘使用率',
   gateway_certificate_expiry: '网关证书到期', gateway_rotation_failed: '网关轮换失败', channel_test: '渠道测试',
   database_unavailable: '数据库不可用', mapping_apply_failed: '原生映射监听失败',

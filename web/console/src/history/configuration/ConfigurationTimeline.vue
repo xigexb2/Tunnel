@@ -24,6 +24,7 @@ function resourceLabel(row: ConfigurationEvent) {
 }
 
 function clientLabel(row: ConfigurationEvent) {
+  if (row.kind === 'endpoint') return row.resource_name || row.resource || '未知端点'
   return row.device_name || (row.device ? '未知客户端' : '—')
 }
 
@@ -61,7 +62,7 @@ onUnmounted(() => pending?.abort())
       <div><dt>版本</dt><dd>{{ event.revision }}</dd></div>
       <div><dt>归属</dt><dd>{{ event.owner }}</dd></div>
       <div><dt>资源</dt><dd>{{ resourceLabel(event) }}</dd></div>
-      <div class="configuration-event-wide"><dt>客户端</dt><dd>{{ clientLabel(event) }}</dd></div>
+      <div class="configuration-event-wide"><dt>客户端/端点</dt><dd>{{ clientLabel(event) }}</dd></div>
       <div class="configuration-event-wide"><dt>操作 ID</dt><dd><code>{{ event.operation_id }}</code></dd></div>
       <div v-if="event.session" class="configuration-event-wide"><dt>客户端会话</dt><dd><code>{{ event.session }}</code></dd></div>
       <div class="configuration-event-wide"><dt>结果</dt><dd>{{ configurationResult(event) }}</dd></div>
@@ -91,7 +92,7 @@ onUnmounted(() => pending?.abort())
         </div>
         <dl class="history-record-fields">
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>
-          <div v-if="row.device" class="history-record-full"><dt>客户端</dt><dd>{{ clientLabel(row) }}</dd></div>
+          <div v-if="row.device || row.kind === 'endpoint'" class="history-record-full"><dt>客户端/端点</dt><dd>{{ clientLabel(row) }}</dd></div>
           <div v-if="row.session" class="history-record-full"><dt>客户端会话</dt><dd>{{ row.session }}</dd></div>
           <div v-if="row.result" class="history-record-full"><dt>结果</dt><dd>{{ configurationResult(row) }}</dd></div>
         </dl>

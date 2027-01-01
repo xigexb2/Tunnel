@@ -58,6 +58,7 @@ pub(crate) fn routes() -> Router<Arc<State>> {
 #[derive(Deserialize)]
 struct AuditQuery {
     category: String,
+    endpoint: Option<String>,
     before: Option<i64>,
     cursor: Option<Uuid>,
     keyword: Option<String>,
@@ -82,6 +83,10 @@ async fn audit(
         "login" | "connection" | "operation" | "notification"
     ) || query.before.is_some() != query.cursor.is_some()
         || !(1..=100).contains(&size)
+        || query
+            .endpoint
+            .as_ref()
+            .is_some_and(|value| value.parse::<Uuid>().is_err())
         || keyword.is_some_and(|value| value.len() > 384)
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "审计查询参数无效"));
@@ -92,7 +97,15 @@ async fn audit(
     let codes = keyword_codes(query.keyword_codes.as_deref())?;
     let mut rows = state
         .db
-        .audit(&query.category, scope, before, keyword, &codes, size + 1)
+        .audit(
+            &query.category,
+            scope,
+            before,
+            query.endpoint.as_deref(),
+            keyword,
+            &codes,
+            size + 1,
+        )
         .await
         .map_err(failure)?;
     let has_more = rows.len() > size as usize;

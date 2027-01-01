@@ -65,6 +65,8 @@ pub(super) const CATALOG: &[Capability] = &[
         Admin
     ),
     page!(clients, "列表", "客户端", Read),
+    page!(endpoints, "Endpoint 节点", "客户端", Admin),
+    action!(endpoints.manage, "管理 Endpoint 节点", "客户端", Admin),
     action!(clients.create, "添加客户端", "客户端", Configure),
     action!(clients.key, "查看客户端密钥", "客户端", Configure),
     action!(clients.delete, "删除客户端", "客户端", Configure),

@@ -136,6 +136,7 @@ macro_rules! pool_entry {
                 enabled: $row.try_get::<i64, _>("enabled")? != 0,
                 group_enabled: $row.try_get::<i64, _>("group_enabled")? != 0,
                 endpoint_id: $row.try_get("endpoint_id")?,
+                endpoint_ids: crate::resources::decode_endpoint_ids($row.try_get("endpoint_id")?),
                 tcp_allocated: false,
                 udp_allocated: false,
             },

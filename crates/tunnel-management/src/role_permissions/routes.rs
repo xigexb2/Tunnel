@@ -90,6 +90,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             false => Any(&["accounts.manage"]),
         },
         "clients/options" if read => Any(DEVICES),
+        "endpoints" if read => Any(&["page.endpoints"]),
+        "endpoints" | "endpoints/{id}" | "endpoints/{id}/drain" => Any(&["endpoints.manage"]),
         "clients/types" if read => Any(&["clients.create", "page.clients"]),
         "geox" | "geox/update" => Any(&["page.geox"]),
         path if path == "download-proxies" || path.starts_with("download-proxies/") => {
@@ -247,6 +249,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "clients/{id}/security-group" => {
             Any(&["clients.configure", "mappings.edit", "security.manage"])
         }
+        "endpoints/{id}/security-group" => Any(&["endpoints.manage", "security.manage"]),
         "port-resources/available" => Any(&["page.ports", "mappings.create", "mappings.edit"]),
         "port-resources/entries/{port}/test" => Any(&["page.ports"]),
         "port-resources"
@@ -262,6 +265,7 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
             "page.public",
             "page.mappings",
             "page.clients",
+            "page.endpoints",
         ]),
         "security-groups/{id}/preview" | "security-groups/{id}/impact" => Any(&["page.security"]),
         "security-groups"

@@ -78,4 +78,12 @@ pub struct DeviceExtensionsChannel {
     pub config: watch::Sender<Option<tunnel_protocol::device_extensions::Config>>,
     pub applied: mpsc::Receiver<(uuid::Uuid, String, bool)>,
     pub logs: DeviceLogCapture,
+    /// Endpoint 入口配置通道。普通客户端保持为空，避免改变既有行为。
+    pub ingress: Option<EndpointIngressChannel>,
+}
+
+/// Endpoint 入口管理器与控制连接之间的双向通道。
+pub struct EndpointIngressChannel {
+    pub config: mpsc::Sender<tunnel_protocol::endpoint_ingress::Config>,
+    pub applied: mpsc::Receiver<tunnel_protocol::endpoint_ingress::Applied>,
 }

@@ -28,6 +28,14 @@ pub async fn run(
     let (phase, _) = watch::channel(ConnectionPhase::Connecting);
     let (runtime, _) = watch::channel(None);
     let (_applied_sender, applied) = mpsc::channel(16);
+    let (ingress_config, ingress_configs) = mpsc::channel(8);
+    let (ingress_applied, ingress_acknowledgements) = mpsc::channel(8);
+    let ingress_task = tokio::spawn(crate::ingress::run(
+        ingress_configs,
+        ingress_applied,
+        config.endpoint.clone(),
+        identity.subscribe(),
+    ));
     let (logs, archive) = forward::DeviceLogCapture::open(config.directory.join("endpoint.log"));
     let profile = tunnel_transport::local_device_profile_with_role(Some(ENDPOINT_ROLE)).await;
     let service = forward::serve_monitored_with_profile(
@@ -39,6 +47,10 @@ pub async fn run(
             config: runtime,
             applied,
             logs: logs.clone(),
+            ingress: Some(forward::EndpointIngressChannel {
+                config: ingress_config,
+                applied: ingress_acknowledgements,
+            }),
         },
         phase,
         None,
@@ -50,6 +62,8 @@ pub async fn run(
     };
     drop(logs);
     archive.finish().await;
+    ingress_task.abort();
+    let _ = ingress_task.await;
     result
 }
 

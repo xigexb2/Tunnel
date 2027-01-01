@@ -5,7 +5,7 @@ mod catalog;
 mod policy;
 mod replacement;
 
-pub use bindings::{BindingChange, SecurityBindingSpec};
+pub use bindings::{BindingChange, SecurityBindingSpec, SecurityEndpointBinding};
 pub use catalog::{SecurityChange, SecurityGroupImpact};
 pub use policy::{AccessDecision, AccessPolicy, AccessPolicySet, GlobalSecurityPolicy};
 

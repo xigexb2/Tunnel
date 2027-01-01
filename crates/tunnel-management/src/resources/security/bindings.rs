@@ -2,7 +2,7 @@
 
 use super::{BINDING, group_missing};
 use crate::{
-    Api, ApiError, auth, failure,
+    Api, ApiError, ClientIp, auth, failure,
     role_permissions::{self, RolePermissions},
     write_guard,
 };
@@ -17,7 +17,11 @@ use std::{collections::HashSet, sync::Arc};
 use tunnel_authorization::Permission;
 use tunnel_gateway::NativeIngress;
 use tunnel_session::State;
-use tunnel_storage::{BindingChange, SecurityBindingSpec};
+use tunnel_storage::{
+    BindingChange, SecurityBindingSpec,
+    configuration_history::{Operation, Phase, ResourceKind},
+};
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +150,107 @@ pub(super) async fn bind_client(
     })
     .await
     .map_err(failure)?
+}
+
+/// 在 Endpoint 资源页面维护 Endpoint 安全组关联。
+pub(super) async fn bind_endpoint(
+    AppState(state): AppState<Arc<State>>,
+    Extension(native): Extension<Arc<NativeIngress>>,
+    Extension(permissions): Extension<RolePermissions>,
+    Extension(ClientIp(client_ip)): Extension<ClientIp>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<BindInput>,
+) -> Api {
+    write_guard(&headers)?;
+    let guard = state.mapping_gate.clone().write_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            "/api/v1/endpoints/{id}/security-group",
+            &Method::PUT,
+        )
+        .await?;
+        let account = auth(&state, &headers, Permission::Configure).await?;
+        validate_bindings(&input.bindings)?;
+        let result = state
+            .db
+            .replace_security_endpoint_bindings(&account.username, &id, &input.bindings)
+            .await
+            .map_err(failure)?;
+        match result {
+            BindingChange::GroupMissing => Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "Endpoint 或安全组不存在或已停用",
+            )),
+            BindingChange::GroupDisabled => Err(ApiError(
+                StatusCode::CONFLICT,
+                "安全组已停用，请选择启用的安全组",
+            )),
+            BindingChange::Conflict => Err(ApiError(
+                StatusCode::CONFLICT,
+                "安全组绑定已变更或未确认，请刷新后重试",
+            )),
+            BindingChange::Applied(_) | BindingChange::Unchanged => {
+                let paths = state
+                    .db
+                    .security_endpoint_paths(&id)
+                    .await
+                    .map_err(failure)?;
+                refresh_paths(&state, &native, &account.username, &paths).await?;
+                record_endpoint_security_change(
+                    &state,
+                    &account.username,
+                    &id,
+                    input.bindings.is_empty(),
+                    client_ip,
+                )
+                .await;
+                Ok(Json(
+                    json!({ "endpoint_id": id, "bindings": input.bindings }),
+                ))
+            }
+        }
+    })
+    .await
+    .map_err(failure)?
+}
+
+async fn record_endpoint_security_change(
+    state: &State,
+    owner: &str,
+    endpoint: &str,
+    cleared: bool,
+    source: std::net::IpAddr,
+) {
+    let (action, audit_action) = if cleared {
+        ("security_group_clear", "endpoint_security_groups_cleared")
+    } else {
+        ("security_group_bind", "endpoint_security_groups_saved")
+    };
+    state
+        .history
+        .operation_with_source(owner, endpoint, audit_action, "success", Some(source));
+    let operation_id = Uuid::new_v4().to_string();
+    let operation = Operation {
+        id: &operation_id,
+        owner,
+        kind: ResourceKind::Endpoint,
+        resource: endpoint,
+        device: "",
+        action,
+        revision: 1,
+    };
+    if let Err(error) = state
+        .db
+        .record_configuration_event(&operation, Phase::Persisted, "", "saved")
+        .await
+    {
+        tracing::warn!(runtime_event = "endpoint.security_configuration_history_failed", endpoint = %endpoint, %error, "Endpoint 安全组配置记录写入失败");
+    }
 }
 
 async fn apply_binding(

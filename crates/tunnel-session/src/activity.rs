@@ -30,6 +30,10 @@ pub struct ActivityEvent {
     pub visitor: Option<String>,
     pub target: Option<String>,
     pub public_route: bool,
+    /// 承担公网入口的 Endpoint 编号，未选择 Endpoint 时为空。
+    pub endpoint_id: Option<String>,
+    /// Endpoint 上实际承载的监听地址或路径。
+    pub endpoint_path: Option<String>,
     pub happened_at_ms: i64,
     pub started_at_ms: i64,
     pub established_at_ms: Option<i64>,

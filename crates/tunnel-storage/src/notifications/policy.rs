@@ -123,6 +123,17 @@ impl RulePolicy {
         (Self::is_runtime_event(event) && !Self::is_client_metric(event))
             || matches!(
                 event,
+                "endpoint_offline"
+                    | "endpoint_heartbeat_timeout"
+                    | "endpoint_certificate_expiry"
+                    | "endpoint_ingress_apply_failed"
+                    | "endpoint_ingress_lease_expired"
+                    | "endpoint_waf_blocked"
+                    | "endpoint_security_blocked"
+                    | "endpoint_direct_fallback"
+            )
+            || matches!(
+                event,
                 "job_failed"
                     | "gateway_certificate_expiry"
                     | "gateway_rotation_failed"

@@ -62,7 +62,7 @@ export type PublicRouteConfig = {
   path?: string
   listen_port: number
   /** 空值表示服务端入口，填写后使用指定 Endpoint 的端口池。 */
-  ingress_endpoint?: string | null
+  ingress_endpoints?: string[]
   web_tls?: boolean
   web_http3?: boolean
   web_proxy?: WebProxy | null

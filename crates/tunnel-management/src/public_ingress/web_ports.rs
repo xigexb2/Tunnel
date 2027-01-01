@@ -29,7 +29,7 @@ pub(super) struct AvailablePort {
 
 #[derive(Deserialize)]
 pub(super) struct AvailableQuery {
-    endpoint_id: Option<String>,
+    endpoint_ids: Option<String>,
 }
 
 pub(super) async fn available(
@@ -40,12 +40,24 @@ pub(super) async fn available(
     Query(query): Query<AvailableQuery>,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let endpoint_ids = query
+        .endpoint_ids
+        .as_deref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let ports = candidates(
         &state,
         &native,
         &endpoints,
         &account.username,
-        query.endpoint_id.as_deref(),
+        &endpoint_ids,
         true,
     )
     .await?;
@@ -58,13 +70,13 @@ pub(super) async fn candidates(
     native: &NativeIngress,
     endpoints: &PublicEndpoints,
     owner: &str,
-    ingress_endpoint: Option<&str>,
+    ingress_endpoints: &[String],
     check_http3: bool,
 ) -> Result<Vec<AvailablePort>, ApiError> {
     let _guard = state.mapping_gate.read().await;
     let ports = state
         .db
-        .available_web_ports(owner, ingress_endpoint)
+        .available_web_ports(owner, ingress_endpoints)
         .await
         .map_err(failure)?;
     let (ip, running) = endpoints.web_port_snapshot().map_or(
@@ -80,10 +92,10 @@ pub(super) async fn candidates(
             tokio::task::yield_now().await;
         }
         let (compat_tcp, compat_udp) = compat.get(&port).copied().unwrap_or_default();
-        if (ingress_endpoint.is_none() && (!native.allows_port(port) || compat_tcp)) {
+        if ingress_endpoints.is_empty() && (!native.allows_port(port) || compat_tcp) {
             continue;
         }
-        if ingress_endpoint.is_some() {
+        if !ingress_endpoints.is_empty() {
             available.push(AvailablePort {
                 port,
                 http: true,
@@ -129,6 +141,17 @@ pub(super) async fn validate(
     config
         .normalize()
         .map_err(super::configuration::write_error)?;
+    if !state
+        .db
+        .endpoint_nodes_exist(&config.ingress_endpoints)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "所选 Endpoint 节点不存在或已失效",
+        ));
+    }
     let port = config.listener_port().ok_or(ApiError(
         StatusCode::BAD_REQUEST,
         "请从端口池选择业务监听端口",

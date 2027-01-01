@@ -288,6 +288,10 @@ export type Status = {
   online: number;   route_metrics: Record<string, RouteMetrics>
   udp_active: number;   upload: Decimal
   work_latency: ((WorkLatency) | (null))
+  endpoint?: {
+    total: number; online: number; offline: number; disabled: number
+    upload: Decimal; download: Decimal; traffic_available: boolean
+  }
 }
 
 export type TargetAdapter = {

@@ -4,7 +4,7 @@ import { formatDateTime } from '../display/date-time'
 export type Period = 'minute' | 'hour' | 'day' | 'month'
 export type ReportQuery = {
   period: Period
-  dimension: 'account' | 'device' | 'credential' | 'mapping' | 'node'
+  dimension: 'global' | 'account' | 'endpoint' | 'device' | 'credential' | 'mapping' | 'node'
   source: 'relay' | 'direct'
   order: 'newest' | 'oldest'
   from: number
@@ -39,7 +39,15 @@ export type Report = {
   has_more: boolean
   next_cursor: string | null
   collection?: TrafficCollection | null
+  totals: TrafficTotals
   rows: ReportRow[]
+}
+export type TrafficTotals = {
+  bytes_up: string
+  bytes_down: string
+  datagrams_up: string
+  datagrams_down: string
+  unsettled?: string | null
 }
 export type AuditCategory = 'login' | 'connection' | 'operation' | 'notification'
 export type AuditRow = {
@@ -160,11 +168,13 @@ function waitForExport(signal: AbortSignal) {
 }
 
 export function auditPage(
-  category: AuditCategory, pageSize: number, keyword: string, codes: readonly string[], cursor?: AuditCursor, signal?: AbortSignal,
+  category: AuditCategory, pageSize: number, keyword: string, codes: readonly string[], endpoint?: string,
+  cursor?: AuditCursor, signal?: AbortSignal,
 ) {
   const params = new URLSearchParams({ category, page_size: String(pageSize) })
   if (keyword) params.set('keyword', keyword)
   if (codes.length) params.set('keyword_codes', codes.join(','))
+  if (endpoint) params.set('endpoint', endpoint)
   if (cursor) {
     params.set('before', String(cursor.before))
     params.set('cursor', cursor.cursor)

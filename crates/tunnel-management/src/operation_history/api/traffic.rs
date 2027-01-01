@@ -3,6 +3,7 @@
 mod csv;
 pub(super) mod exports;
 mod observation;
+mod totals;
 
 pub(super) use csv::export_report;
 
@@ -98,12 +99,13 @@ impl ReportQuery {
         let bucket = bucket.parse::<i64>().map_err(|_| invalid())?;
         if bucket < self.from
             || bucket >= self.until
-            || owner.is_empty()
+            || (dimension != ReportDimension::Global && owner.is_empty())
             || owner.chars().count() > 40
-            || selection
-                .owner
-                .as_deref()
-                .is_some_and(|scope| scope != owner)
+            || (dimension != ReportDimension::Global
+                && selection
+                    .owner
+                    .as_deref()
+                    .is_some_and(|scope| scope != owner))
         {
             return Err(invalid());
         }
@@ -121,7 +123,7 @@ impl ReportQuery {
             {
                 return Err(invalid());
             }
-        } else if !device.is_empty() {
+        } else if dimension != ReportDimension::Global && !device.is_empty() {
             return Err(invalid());
         }
         Ok(Some(ReportPosition {
@@ -213,9 +215,11 @@ async fn report_selection(
 ) -> Result<ReportSelection, ApiError> {
     let account = auth(state, headers, Permission::Read).await?;
     let dimension = match query.dimension.as_deref() {
+        Some("global") => ReportDimension::Global,
         Some("device") => ReportDimension::Device,
         Some("credential") => ReportDimension::Credential,
         Some("mapping") => ReportDimension::Mapping,
+        Some("endpoint") => ReportDimension::Endpoint,
         Some("node") => ReportDimension::Node,
         Some("account") | None => ReportDimension::Account,
         _ => return Err(ApiError(StatusCode::BAD_REQUEST, "无效的统计维度")),
@@ -237,7 +241,7 @@ async fn report_selection(
         || query.from < 0
         || query.from >= query.until
         || (dimension != ReportDimension::Device && query.device.is_some())
-        || (direct && dimension.attributed().is_some())
+        || (direct && (dimension.attributed().is_some() || dimension == ReportDimension::Global))
         || query
             .resource
             .as_deref()
@@ -306,13 +310,13 @@ fn valid_resource(dimension: ReportDimension, key: &str) -> bool {
         ReportDimension::Mapping => key
             .strip_prefix("/_xigexb/public/")
             .map_or_else(|| tunnel_protocol::validate_path(key).is_ok(), uuid),
-        ReportDimension::Node => {
+        ReportDimension::Endpoint | ReportDimension::Node => {
             (1..=64).contains(&key.len())
                 && key
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         }
-        ReportDimension::Account | ReportDimension::Device => false,
+        ReportDimension::Global | ReportDimension::Account | ReportDimension::Device => false,
     }
 }
 
@@ -327,6 +331,7 @@ pub(super) async fn report(
     let after = query.position(&selection)?;
     let direct = selection.direct;
     let attribute = selection.dimension.attributed();
+    let totals = totals::report(&state, &selection).await.map_err(failure)?;
     let mut rows = selection
         .rows(&state, after, size + 1)
         .await
@@ -361,6 +366,13 @@ pub(super) async fn report(
         "has_more": has_more,
         "next_cursor": next_cursor,
         "collection": selection.observe_gateway.then(|| observation::collection(&state.history)),
+        "totals": {
+            "bytes_up": totals.bytes_up.to_string(),
+            "bytes_down": totals.bytes_down.to_string(),
+            "datagrams_up": totals.datagrams_up.to_string(),
+            "datagrams_down": totals.datagrams_down.to_string(),
+            "unsettled": direct.then(|| totals.unsettled.to_string()),
+        },
         "rows": rows
     })))
 }

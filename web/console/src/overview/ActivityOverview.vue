@@ -93,6 +93,9 @@ const problems = useListPage(() => mappingOverview.value.problems.filter(row => 
     row.config_state, row.config_error, row.provider)
 }), () => [problemKeyword.value, problemStatus.value])
 const offline = computed(() => props.devices.filter(device => !device.online))
+const endpoints = computed(() => props.status.endpoint ?? {
+  total: 0, online: 0, offline: 0, disabled: 0, upload: '0', download: '0', traffic_available: false,
+})
 const stale = computed(() => props.observedAt !== undefined && now.value - props.observedAt >= 12_000)
 const sampleTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai' })
 const workLatency = computed(() => {
@@ -134,6 +137,11 @@ const quickActions = computed(() => actionLinks.filter(action => consoleState.ca
       <MetricTile label="活跃转发会话" :value="active" icon="activity"
         aria-label="活跃转发会话，统计经过网关的流量" />
       <MetricTile label="离线客户端" :value="offline.length" icon="offline" :tone="offline.length ? 'warning' : undefined" />
+      <MetricTile label="在线 Endpoint" :value="endpoints.online" icon="globe"
+        :note="`共 ${endpoints.total} 个，离线 ${endpoints.offline} 个`"
+        :tone="endpoints.offline ? 'warning' : undefined" />
+      <MetricTile label="Endpoint 流量" :value="endpoints.traffic_available ? '已接入' : '待接入'" icon="traffic"
+        :note="endpoints.traffic_available ? '按 Endpoint 独立计量' : '当前入口流量仍由服务端统计'" />
       <MetricTile label="配置或监听异常" :value="mappingOverview.failed" icon="alert"
         :tone="mappingOverview.failed ? 'danger' : undefined" />
       <MetricTile label="最近一次成功绑定耗时" icon="clock"

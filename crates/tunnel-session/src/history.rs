@@ -24,6 +24,8 @@ struct FlowKey {
     device: String,
     credential: i64,
     mapping: String,
+    /// 公网入口所属端点，空值表示服务端或未指定入口。
+    endpoint: String,
 }
 
 #[derive(Default)]
@@ -49,11 +51,25 @@ impl History {
         credential: i64,
         mapping: &str,
     ) -> Arc<Traffic> {
+        self.relay_traffic_at(owner, device, credential, mapping, None)
+            .await
+    }
+
+    /// 记录指定端点入口的流量。端点编号来自服务端已校验的公网路由配置。
+    pub async fn relay_traffic_at(
+        &self,
+        owner: &str,
+        device: &str,
+        credential: i64,
+        mapping: &str,
+        endpoint: Option<&str>,
+    ) -> Arc<Traffic> {
         let key = FlowKey {
             owner: owner.to_owned(),
             device: device.to_owned(),
             credential,
             mapping: mapping.to_owned(),
+            endpoint: endpoint.unwrap_or_default().to_owned(),
         };
         if let Some(traffic) = self.counters.read().await.get(&key) {
             return traffic.clone();

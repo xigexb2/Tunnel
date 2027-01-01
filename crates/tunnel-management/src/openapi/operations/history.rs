@@ -36,6 +36,12 @@ pub(super) fn register(document: &mut Value) {
                 false,
                 json!({"type":"string","maxLength":384}),
             ),
+            parameter(
+                "endpoint",
+                "query",
+                false,
+                json!({"type":"string","format":"uuid","maxLength":36,"description":"按 Endpoint 编号筛选。Endpoint CRUD 事件的 subject 字段保存该编号"}),
+            ),
             crate::openapi::page_size_parameter(),
         ],
         None,
@@ -52,6 +58,7 @@ pub(super) fn register(document: &mut Value) {
         "get":Access::Read.operation("listConfigurationHistory","分页查询配置发布、回执及生效记录",&[
             parameter("kind","query",false,reference("ConfigurationResource")),
             parameter("resource","query",false,json!({"type":"string","maxLength":128})),
+            parameter("endpoint","query",false,json!({"type":"string","format":"uuid","maxLength":36,"description":"按 Endpoint 编号筛选，同时限定资源类型为 endpoint"})),
             parameter("device","query",false,json!({"type":"string","maxLength":36})),
             parameter("operation_id","query",false,uuid_schema()),
             parameter("phase","query",false,reference("ConfigurationPhase")),
@@ -99,7 +106,7 @@ pub(super) fn register(document: &mut Value) {
         }),
     );
     schemas["ConfigurationResource"] = json!({
-        "enum":["mapping","visitor","device_runtime","native_group","public_route"]
+        "enum":["mapping","visitor","device_runtime","native_group","public_route","endpoint"]
     });
     schemas["ConfigurationPhase"] = json!({
         "enum":["persisted","dispatched","prepared","committed","applied","platform_applied","failed","superseded"]

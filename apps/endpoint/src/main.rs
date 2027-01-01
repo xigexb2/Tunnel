@@ -6,6 +6,7 @@ use anyhow::Result;
 use clap::Parser;
 
 mod config;
+mod ingress;
 mod runtime;
 
 #[tokio::main]

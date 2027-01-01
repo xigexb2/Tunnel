@@ -8,27 +8,31 @@ use sqlx::{Encode, FromRow, QueryBuilder, Type};
 /// 选择账号、客户端或映射作为流量报表统计维度
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReportDimension {
+    Global,
     Account,
     Device,
     Credential,
     Mapping,
+    Endpoint,
     Node,
 }
 
 impl ReportDimension {
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Global => "global",
             Self::Account => "account",
             Self::Device => "device",
             Self::Credential => "credential",
             Self::Mapping => "mapping",
+            Self::Endpoint => "endpoint",
             Self::Node => "node",
         }
     }
 
     pub const fn attributed(self) -> Option<&'static str> {
         match self {
-            Self::Account | Self::Device => None,
+            Self::Global | Self::Account | Self::Device => None,
             _ => Some(self.name()),
         }
     }
@@ -69,6 +73,16 @@ pub struct ReportRow {
     pub provider_matched: i64,
     #[sqlx(default)]
     pub provider_mismatched: i64,
+}
+
+/// 所选时间范围的完整合计，不受当前分页限制。
+#[derive(Default, FromRow)]
+pub struct ReportTotals {
+    pub bytes_up: i64,
+    pub bytes_down: i64,
+    pub datagrams_up: i64,
+    pub datagrams_down: i64,
+    pub unsettled: i64,
 }
 
 #[derive(FromRow)]
@@ -138,6 +152,9 @@ impl Database {
 
     /// 按账号作用域和查询维度汇总时间桶，支持带位置的分页读取
     pub async fn flow_report(&self, input: ReportFilter<'_>) -> Result<Vec<ReportRow>> {
+        if input.dimension == ReportDimension::Global && !input.direct {
+            return super::report_totals::global_report(self, &input).await;
+        }
         macro_rules! fetch {
             ($pool:expr, $driver:ty) => {{
                 let mut query = report_query::<$driver>(&input, self.backend);
@@ -276,7 +293,7 @@ where
     query
 }
 
-fn append_keyword<'a, DB: sqlx::Database>(
+pub(super) fn append_keyword<'a, DB: sqlx::Database>(
     query: &mut QueryBuilder<DB>,
     input: &ReportFilter<'a>,
     backend: crate::Backend,

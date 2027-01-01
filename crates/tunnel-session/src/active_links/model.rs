@@ -42,6 +42,10 @@ pub struct ActiveLinkMetadata {
     pub security_rule: Option<String>,
     pub can_limit: bool,
     pub public_route: bool,
+    /// 承担公网入口的 Endpoint 编号。服务器入口或旧记录为空。
+    pub endpoint_id: Option<String>,
+    /// Endpoint 上实际承载的监听地址或路径。
+    pub endpoint_path: Option<String>,
 }
 
 /// 一次观测的连接信息，速率为手动叠加的单链路额度
@@ -61,6 +65,10 @@ pub struct ActiveLinkSnapshot {
     pub bandwidth: DeviceBandwidthLimits,
     pub can_limit: bool,
     pub public_route: bool,
+    /// 承担公网入口的 Endpoint 编号，服务器入口为空。
+    pub endpoint_id: Option<String>,
+    /// Endpoint 上实际承载的监听地址或路径。
+    pub endpoint_path: Option<String>,
     pub closing: bool,
 }
 

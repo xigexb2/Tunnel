@@ -32,22 +32,25 @@ const periods = [
   { label: '日', value: 'day' }, { label: '月', value: 'month' },
 ]
 const orders = [{ label: '最新在前', value: 'newest' }, { label: '最早在前', value: 'oldest' }]
-const baseDimensions = [{ label: '账号', value: 'account' }, { label: '客户端', value: 'device' }]
+const baseDimensions = [
+  { label: '全局', value: 'global' }, { label: '账号', value: 'account' }, { label: '客户端', value: 'device' },
+]
 const attributes = {
   credential: { label: '凭据版本', placeholder: '客户端 ID/版本' },
-  mapping: { label: '映射路径', placeholder: '/业务路径' },
+  mapping: { label: '穿透业务', placeholder: '/业务路径' },
+  endpoint: { label: '端点', placeholder: '端点编号' },
   node: { label: '网关节点', placeholder: '节点名称' },
 }
 function resourceField(dimension: ReportQuery['dimension'] | undefined) {
-  if (dimension === 'credential' || dimension === 'mapping' || dimension === 'node') return attributes[dimension]
+  if (dimension === 'credential' || dimension === 'mapping' || dimension === 'endpoint' || dimension === 'node') return attributes[dimension]
 }
-const dimensions = computed(() => filters.source === 'direct' ? baseDimensions : [
+const dimensions = computed(() => filters.source === 'direct' ? baseDimensions.filter(item => item.value === 'account' || item.value === 'device') : [
   ...baseDimensions,
   ...Object.entries(attributes).map(([value, item]) => ({ value, label: item.label })),
 ])
 const resourceFilter = computed(() => resourceField(filters.dimension))
 watch(() => filters.source, source => {
-  if (source === 'direct' && resourceFilter.value) filters.dimension = 'account'
+  if (source === 'direct' && !['account', 'device'].includes(filters.dimension)) filters.dimension = 'account'
 })
 watch(() => filters.dimension, () => { filters.resource = '' })
 const sources = [{ label: '服务端中继', value: 'relay' }, { label: '客户端直连', value: 'direct' }]
@@ -69,6 +72,9 @@ const rows = computed(() => report.value?.rows ?? [])
 const trafficUnit = computed(() => {
   // 同页上下行采用同一单位，使不同时段和方向可直接比较。
   let largest = 0n
+  for (const bytes of [report.value?.totals?.bytes_up, report.value?.totals?.bytes_down]) {
+    if (bytes) largest = largest > BigInt(bytes) ? largest : BigInt(bytes)
+  }
   for (const { bytes_up, bytes_down } of rows.value) {
     for (const bytes of [bytes_up, bytes_down]) {
       if (bytes === null) continue
@@ -99,6 +105,11 @@ function traffic(value: string | null) {
 }
 
 const exactBytes = (value: string | null) => value === null ? undefined : formatCount(value) + ' B'
+const totalTraffic = (value: string | undefined) => {
+  if (!value) return '0 B'
+  const { value: amount, unit } = byteParts(value, trafficUnit.value)
+  return amount + ' ' + unit
+}
 
 function reportingLabel(row: ReportRow) {
   if (row.reporting === 'endpoint_unreported' || row.bytes_up === null) return '缺少流量上报'
@@ -267,6 +278,7 @@ onUnmounted(() => {
     <p v-if="report" class="summary" role="status">
       时区 {{ report.timezone }}
       <template v-if="lastQuery?.period === 'month'"> · 按日期范围覆盖的整月统计</template>
+      <template v-if="report.totals"> · 当前筛选合计：上行 {{ totalTraffic(report.totals.bytes_up) }}，下行 {{ totalTraffic(report.totals.bytes_down) }}</template>
     </p>
     <p v-if="collection" class="summary" role="status">
       当前网关最近完成采集 {{ collection.last_completed_at === null ? '暂无记录' : dateTime(collection.last_completed_at, report?.timezone) }}
@@ -288,7 +300,7 @@ onUnmounted(() => {
           <vxe-column title="时间桶起点" min-width="166">
             <template #default="{ row }"><HistoryTimestamp :value="row.bucket" :time-zone="report?.timezone" /></template>
           </vxe-column>
-          <vxe-column field="owner" title="账号" min-width="110" />
+          <vxe-column field="owner" title="账号" min-width="110"><template #default="{ row }">{{ row.owner || '全局' }}</template></vxe-column>
           <vxe-column v-if="lastQuery?.dimension === 'device'" title="客户端" min-width="180">
             <template #default="{ row }">{{ deviceLabels.get(row.device) ?? row.device }}</template>
           </vxe-column>

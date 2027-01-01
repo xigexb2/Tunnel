@@ -6,6 +6,7 @@ export const paths = {
   public: '/console/public',
   certificates: '/console/certificates',
   clients: '/console/clients',
+  endpoints: '/console/endpoints',
   ddns: '/console/ddns',
   dnsCredentials: '/console/dns-credentials',
   rotation: '/console/rotation',

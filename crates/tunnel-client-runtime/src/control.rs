@@ -55,6 +55,7 @@ pub(crate) async fn control(
     let mut visitors = bridge
         .is_none()
         .then(|| managed_visitors::ManagedVisitors::new(config, observed_identity));
+    let mut ingress = extensions.ingress.take();
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
     let mut snapshots = snapshot::LocalSnapshots::default();
@@ -111,6 +112,17 @@ pub(crate) async fn control(
                     extensions.logs.record(if applied { Event::RuntimeApplied } else { Event::RuntimeApplyFailed });
                 }
                 wire::send(&mut socket, &Request::DeviceRuntimeApplied { session, revision, applied }).await?;
+                continue;
+            }
+            ingress_applied = async {
+                match ingress.as_mut() {
+                    Some(channel) => channel.applied.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let applied = ingress_applied.ok_or_else(|| anyhow::anyhow!("Endpoint 入口管理器已停止"))?;
+                applied.validate()?;
+                wire::send(&mut socket, &Request::EndpointIngressApplied { applied }).await?;
                 continue;
             }
             Some(report) = resources.next(), if report_resources => {
@@ -197,14 +209,27 @@ pub(crate) async fn control(
                 continue;
             }
             Response::EndpointIngressConfig { config } => {
-                let applied = tunnel_protocol::endpoint_ingress::Applied {
-                    grant: config.grant,
-                    revision: config.revision,
-                    status: tunnel_protocol::endpoint_ingress::AppliedStatus::Unsupported,
-                    reason: Some("endpoint_ingress_runtime_not_enabled".into()),
-                };
-                applied.validate()?;
-                wire::send(&mut socket, &Request::EndpointIngressApplied { applied }).await?;
+                config.validate()?;
+                if let Some(channel) = ingress.as_mut() {
+                    if channel.config.send(config.clone()).await.is_err() {
+                        let applied = tunnel_protocol::endpoint_ingress::Applied {
+                            grant: config.grant,
+                            revision: config.revision,
+                            status: tunnel_protocol::endpoint_ingress::AppliedStatus::Rejected,
+                            reason: Some("endpoint_ingress_manager_stopped".into()),
+                        };
+                        wire::send(&mut socket, &Request::EndpointIngressApplied { applied })
+                            .await?;
+                    }
+                } else {
+                    let applied = tunnel_protocol::endpoint_ingress::Applied {
+                        grant: config.grant,
+                        revision: config.revision,
+                        status: tunnel_protocol::endpoint_ingress::AppliedStatus::Unsupported,
+                        reason: Some("endpoint_ingress_runtime_not_enabled".into()),
+                    };
+                    wire::send(&mut socket, &Request::EndpointIngressApplied { applied }).await?;
+                }
                 continue;
             }
             Response::DeviceRuntimeConfig { config } => {

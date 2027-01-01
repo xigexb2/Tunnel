@@ -45,6 +45,7 @@ struct ActivityQuery {
     security_action: Option<String>,
     status: Option<String>,
     mapping_path: Option<String>,
+    endpoint_id: Option<String>,
     security_group_id: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
@@ -90,11 +91,19 @@ impl ActivityQuery {
         {
             return Err(ApiError(StatusCode::BAD_REQUEST, "映射路径过长"));
         }
+        if self
+            .endpoint_id
+            .as_deref()
+            .is_some_and(|value| value.is_empty() || value.len() > 36)
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "Endpoint 编号无效"));
+        }
         Ok((
             ActivityFilter {
                 owner: owner.map(str::to_owned),
                 id: None,
                 mapping_path: self.mapping_path.clone(),
+                endpoint_id: self.endpoint_id.clone(),
                 source_ip,
                 source_cidr: cidr,
                 security_action: self.security_action.clone(),
@@ -185,6 +194,12 @@ async fn detail(
 async fn enrich_activity_labels(db: &Database, rows: &mut [ActivityLog]) -> anyhow::Result<()> {
     let mut labels = HashMap::<(String, String), Option<String>>::new();
     let mut clients = HashMap::<String, HashMap<String, String>>::new();
+    let endpoint_labels = db
+        .endpoint_nodes()
+        .await?
+        .into_iter()
+        .map(|endpoint| (endpoint.id, endpoint.name))
+        .collect::<HashMap<_, _>>();
     for row in rows.iter_mut().filter(|row| row.mapping_label.is_empty()) {
         let key = (row.owner.clone(), row.mapping_path.clone());
         let label = match labels.get(&key) {
@@ -200,6 +215,12 @@ async fn enrich_activity_labels(db: &Database, rows: &mut [ActivityLog]) -> anyh
         }
     }
     for row in rows.iter_mut() {
+        if !row.endpoint_id.is_empty() {
+            row.endpoint_label = endpoint_labels
+                .get(&row.endpoint_id)
+                .cloned()
+                .unwrap_or_default();
+        }
         if row.provider_label.is_empty() && !row.provider.is_empty() {
             row.provider_label =
                 activity_client_label(db, &mut clients, &row.owner, &row.provider).await?;

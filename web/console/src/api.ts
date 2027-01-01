@@ -16,6 +16,18 @@ export type {
   Status,
 } from './generated/openapi'
 
+/** Endpoint 入口节点登记信息。运行态字段由服务端根据在线会话填充。 */
+export type Endpoint = {
+  id: string
+  name: string
+  address: string
+  enabled: boolean
+  status: 'online' | 'offline' | 'disabled' | string
+  active_listeners: number
+  active_connections: number
+  capabilities: string[]
+}
+
 let session = new AbortController()
 
 export function resetConsoleSession() {

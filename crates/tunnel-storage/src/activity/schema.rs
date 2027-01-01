@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS connection_activity (
     started_at BIGINT NOT NULL, established_at BIGINT, disconnected_at BIGINT,
     duration_ms BIGINT NOT NULL, bytes_up BIGINT NOT NULL, bytes_down BIGINT NOT NULL,
     datagrams_up BIGINT NOT NULL, datagrams_down BIGINT NOT NULL,
-    status VARCHAR(16) NOT NULL, close_reason VARCHAR(160) NOT NULL
+    status VARCHAR(16) NOT NULL, close_reason VARCHAR(160) NOT NULL,
+    endpoint_id VARCHAR(36) NOT NULL DEFAULT '', endpoint_label VARCHAR(120) NOT NULL DEFAULT '',
+    endpoint_path VARCHAR(255) NOT NULL DEFAULT ''
 );
 "#;
 
@@ -28,4 +30,5 @@ CREATE INDEX connection_activity_time ON connection_activity(started_at,id);
 CREATE INDEX connection_activity_source_time ON connection_activity(source_ip,started_at,id);
 CREATE INDEX connection_activity_security_time ON connection_activity(security_group_id,started_at,id);
 CREATE INDEX connection_activity_mapping_time ON connection_activity(owner,mapping_path,started_at,id);
+CREATE INDEX connection_activity_endpoint_time ON connection_activity(endpoint_id,started_at,id);
 ";

@@ -182,6 +182,9 @@ fn create(
             "native"
         }
         .to_owned(),
+        endpoint_id: event.endpoint_id.clone().unwrap_or_default(),
+        endpoint_label: String::new(),
+        endpoint_path: event.endpoint_path.clone().unwrap_or_default(),
         provider: event.provider.clone().unwrap_or_default(),
         provider_label: String::new(),
         visitor: event.visitor.clone().unwrap_or_default(),

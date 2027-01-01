@@ -10,6 +10,46 @@ pub const SCENARIOS: &[(&str, &str, &str)] = &[
         "检查客户端进程、网络和网关连接。",
     ),
     (
+        "endpoint_offline",
+        "Endpoint 离线",
+        "检查 Endpoint 进程、网络和服务端控制连接。",
+    ),
+    (
+        "endpoint_heartbeat_timeout",
+        "Endpoint 心跳超时",
+        "检查 Endpoint 心跳配置、网络时延和控制连接。",
+    ),
+    (
+        "endpoint_certificate_expiry",
+        "Endpoint 证书即将到期",
+        "检查 Endpoint 证书轮换状态并安排更新。",
+    ),
+    (
+        "endpoint_ingress_apply_failed",
+        "Endpoint 入口配置应用失败",
+        "检查入口端口、证书、租约及 Endpoint 能力回执。",
+    ),
+    (
+        "endpoint_ingress_lease_expired",
+        "Endpoint 入口租约已过期",
+        "检查服务端下发的入口租约和 Endpoint 控制连接。",
+    ),
+    (
+        "endpoint_waf_blocked",
+        "Endpoint WAF 拦截异常",
+        "检查 Endpoint WAF 规则命中情况和业务请求。",
+    ),
+    (
+        "endpoint_security_blocked",
+        "Endpoint 安全组拦截异常",
+        "检查 Endpoint 安全组规则、来源地址和监听端口。",
+    ),
+    (
+        "endpoint_direct_fallback",
+        "Endpoint 直连回落到服务端中继",
+        "检查 Endpoint 与 Client 的直连网络和授权租约。",
+    ),
+    (
         "client_cpu_usage",
         "客户端 CPU 使用率告警",
         "检查高负载进程和可用 CPU 配额。",
@@ -147,6 +187,14 @@ pub fn phase_title(event: &str, phase: &str) -> Option<&'static str> {
 fn recovered(event: &str) -> &'static str {
     match event {
         "device_offline" => "客户端已重新上线",
+        "endpoint_offline" => "Endpoint 已重新上线",
+        "endpoint_heartbeat_timeout" => "Endpoint 心跳已恢复",
+        "endpoint_certificate_expiry" => "Endpoint 证书有效期已恢复",
+        "endpoint_ingress_apply_failed" => "Endpoint 入口配置已恢复",
+        "endpoint_ingress_lease_expired" => "Endpoint 入口租约已更新",
+        "endpoint_waf_blocked" => "Endpoint WAF 拦截已恢复",
+        "endpoint_security_blocked" => "Endpoint 安全组拦截已恢复",
+        "endpoint_direct_fallback" => "Endpoint 已恢复直连 Client",
         "client_cpu_usage" => "客户端 CPU 使用率已恢复正常",
         "client_memory_usage" => "客户端内存使用率已恢复正常",
         "client_disk_usage" => "客户端磁盘使用率已恢复正常",

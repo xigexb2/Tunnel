@@ -26,12 +26,17 @@ impl Database {
         let clients = self
             .security_group_clients(&mut tx, owner, source_id)
             .await?;
-        let current = impact(&source, paths.clone(), clients)?;
+        let endpoints = self
+            .security_group_endpoints(&mut tx, owner, source_id)
+            .await?;
+        let current = impact(&source, paths.clone(), clients, endpoints)?;
         let source_client_paths = self
             .security_group_client_paths(&mut tx, owner, source_id)
             .await?;
         if current.revision != source_revision
-            || (current.paths.is_empty() && current.clients.is_empty())
+            || (current.paths.is_empty()
+                && current.clients.is_empty()
+                && current.endpoints.is_empty())
         {
             return Ok(SecurityChange::Conflict(current));
         }
@@ -52,10 +57,17 @@ impl Database {
              WHERE s.group_id=? AND (s.owner<>? OR EXISTS (
                  SELECT 1 FROM ingress_security_client_bindings t
                  WHERE t.owner=s.owner AND t.client_id=s.client_id AND t.group_id=?))
+             UNION ALL SELECT 1 FROM ingress_security_endpoint_bindings s
+             WHERE s.group_id=? AND (s.owner<>? OR EXISTS (
+                 SELECT 1 FROM ingress_security_endpoint_bindings t
+                 WHERE t.owner=s.owner AND t.endpoint_id=s.endpoint_id AND t.group_id=?))
              LIMIT 1",
         );
         let blocked = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*conflict))
+                .bind(source_id)
+                .bind(owner)
+                .bind(target_id)
                 .bind(source_id)
                 .bind(owner)
                 .bind(target_id)
@@ -99,6 +111,20 @@ impl Database {
             client_changed == current.clients.len() as u64,
             "安全组换绑数量与已确认的客户端数量不同"
         );
+        let endpoint_changed = native_transaction!(&mut tx, connection, {
+            let statement = self.sql("UPDATE ingress_security_endpoint_bindings SET group_id=? WHERE owner=? AND group_id=?");
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(target_id)
+                .bind(owner)
+                .bind(source_id)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        });
+        ensure!(
+            endpoint_changed == current.endpoints.len() as u64,
+            "安全组换绑数量与已确认的 Endpoint 数量不同"
+        );
         let mut refresh_paths = current.paths.clone();
         refresh_paths.extend(source_client_paths);
         refresh_paths.sort_unstable();
@@ -107,7 +133,7 @@ impl Database {
         let target_code = URL_SAFE_NO_PAD.encode(Uuid::parse_str(target_id)?.as_bytes());
         let detail = format!(
             "to={target_code},n={}",
-            current.paths.len() + current.clients.len()
+            current.paths.len() + current.clients.len() + current.endpoints.len()
         );
         self.audit_security(&mut tx, owner, source_id, "security_group_replace", &detail)
             .await?;

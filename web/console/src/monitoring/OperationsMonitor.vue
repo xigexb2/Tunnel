@@ -207,6 +207,17 @@ const errorDirections = { in: '客户端 4xx', out: '服务端 5xx' }
           <div><dt>活跃 UDP 会话</dt><dd>{{ format(gateway?.active_udp_sessions) }}</dd></div>
           <div><dt>待处理转发任务</dt><dd>{{ format(gateway?.pending_work) }}</dd></div>
           <div><dt>已观测转发路由</dt><dd>{{ format(gateway?.observed_routes) }}</dd></div>
+          <div><dt>Endpoint 总数</dt><dd>{{ format(gateway?.endpoint_total) }}</dd></div>
+          <div><dt>Endpoint 在线</dt><dd>{{ format(gateway?.endpoint_online) }}</dd></div>
+          <div><dt>Endpoint 离线</dt><dd>{{ format(gateway?.endpoint_offline) }}</dd></div>
+          <div><dt>Endpoint 已停用</dt><dd>{{ format(gateway?.endpoint_disabled) }}</dd></div>
+          <div><dt>系统累计上行</dt><dd>{{ formatBytes(gateway?.upload_bytes) }}</dd></div>
+          <div><dt>系统累计下行</dt><dd>{{ formatBytes(gateway?.download_bytes) }}</dd></div>
+          <div><dt>Endpoint 上行</dt><dd>{{ formatBytes(gateway?.endpoint_upload_bytes) }}</dd></div>
+          <div><dt>Endpoint 下行</dt><dd>{{ formatBytes(gateway?.endpoint_download_bytes) }}</dd></div>
+          <div v-if="!gateway?.endpoint_traffic_available" class="monitor-details__note">
+            <dt>端点流量口径</dt><dd>等待 Endpoint 数据面计量</dd>
+          </div>
         </dl>
       </section>
       <section class="monitor-panel monitor-throughput">

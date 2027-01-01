@@ -113,6 +113,8 @@ impl ActiveLink {
             visitor: entry.metadata.visitor.clone(),
             target: entry.metadata.target.clone(),
             public_route: entry.metadata.public_route,
+            endpoint_id: entry.metadata.endpoint_id.clone(),
+            endpoint_path: entry.metadata.endpoint_path.clone(),
             happened_at_ms: now,
             started_at_ms: entry.started_at_ms,
             established_at_ms: (phase == ActivityPhase::Established)

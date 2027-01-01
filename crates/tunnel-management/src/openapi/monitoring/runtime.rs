@@ -82,11 +82,21 @@ pub(crate) fn register(document: &mut Value) {
             "observed_routes",
             "upload_bytes",
             "download_bytes",
+            "endpoint_total",
+            "endpoint_online",
+            "endpoint_offline",
+            "endpoint_disabled",
+            "endpoint_upload_bytes",
+            "endpoint_download_bytes",
+            "endpoint_traffic_available",
         ],
         json!({
             "online_devices":count,"online_providers":count,"active_sessions":count,
             "active_udp_sessions":count,"pending_work":count,"observed_routes":count,
-            "upload_bytes":reference("Decimal"),"download_bytes":reference("Decimal")
+            "upload_bytes":reference("Decimal"),"download_bytes":reference("Decimal"),
+            "endpoint_total":count,"endpoint_online":count,"endpoint_offline":count,
+            "endpoint_disabled":count,"endpoint_upload_bytes":reference("Decimal"),
+            "endpoint_download_bytes":reference("Decimal"),"endpoint_traffic_available":{"type":"boolean"}
         }),
     );
     schemas["MonitorThroughput"] = object(

@@ -11,6 +11,7 @@ mod direct;
 mod jobs;
 mod native;
 mod report;
+mod report_totals;
 mod retention;
 pub use attribution::AttributedSample;
 pub(crate) use attribution::FLOW_ATTRIBUTION_SCHEMA;
@@ -21,7 +22,9 @@ pub(crate) use direct::{
 };
 pub use jobs::{JobRun, JobRunFilter, JobRunPage, OperationJob};
 use native::native_traffic_transaction;
-pub use report::{ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow};
+pub use report::{
+    ReportDimension, ReportFilter, ReportOrder, ReportPosition, ReportRow, ReportTotals,
+};
 
 pub(crate) const HISTORY_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS flow_history (

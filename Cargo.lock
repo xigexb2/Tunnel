@@ -1394,14 +1394,19 @@ version = "0.0.10"
 dependencies = [
  "anyhow",
  "clap",
+ "rustls",
+ "rustls-pemfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tunnel-client-runtime",
  "tunnel-config",
  "tunnel-device-identity",
  "tunnel-logging",
+ "tunnel-pki",
  "tunnel-protocol",
  "tunnel-transport",
+ "uuid",
 ]
 
 [[package]]

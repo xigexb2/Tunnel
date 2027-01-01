@@ -2,12 +2,13 @@
 import { computed, ref } from 'vue'
 import { Switch, message } from 'ant-design-vue'
 import type { Client } from '../../api'
-import { scopeKey, scopeLabel, type WafBinding, type WafCatalog, type WafRouteOption, type WafScope } from './waf-api'
+import { scopeKey, scopeLabel, type WafBinding, type WafCatalog, type WafEndpointOption, type WafRouteOption, type WafScope } from './waf-api'
 
 const props = defineProps<{
   catalog: WafCatalog
   ruleId: string
   clients: Client[]
+  endpoints: WafEndpointOption[]
   routes: WafRouteOption[]
 }>()
 const kind = ref<WafScope['kind']>('global')
@@ -16,21 +17,24 @@ const scopes = [
   { label: '全局', value: 'global' },
   { label: '系统管理 Web', value: 'management' },
   { label: '客户端', value: 'client' },
+  { label: 'Endpoint', value: 'endpoint' },
   { label: '穿透业务', value: 'mapping' },
 ]
-const needsTarget = computed(() => kind.value === 'client' || kind.value === 'mapping')
+const needsTarget = computed(() => kind.value === 'client' || kind.value === 'endpoint' || kind.value === 'mapping')
 const targets = computed(() => kind.value === 'client'
   ? props.clients.map(client => ({ label: client.label, value: client.id }))
-  : props.routes.filter(route => route.kind === 'http').map(route => ({ label: route.label, value: route.id })))
+  : kind.value === 'endpoint'
+    ? props.endpoints.filter(endpoint => endpoint.enabled).map(endpoint => ({ label: endpoint.name, value: endpoint.id }))
+    : props.routes.filter(route => route.kind === 'http').map(route => ({ label: route.label, value: route.id })))
 const bindings = computed(() => props.catalog.bindings.filter(item => item.rule_id === props.ruleId))
 
 function addBinding() {
   const { catalog, ruleId } = props
   const selected = kind.value
   let scope: WafScope
-  if (selected === 'client' || selected === 'mapping') {
+  if (selected === 'client' || selected === 'endpoint' || selected === 'mapping') {
     if (!target.value || !targets.value.some(item => item.value === target.value)) {
-      message.warning(selected === 'client' ? '请选择要关联的客户端' : '请选择要关联的穿透业务')
+      message.warning(selected === 'client' ? '请选择要关联的客户端' : selected === 'endpoint' ? '请选择要关联的 Endpoint' : '请选择要关联的穿透业务')
       return
     }
     scope = { kind: selected, target: target.value }

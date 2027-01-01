@@ -34,7 +34,7 @@ pub(super) fn register(document: &mut Value) {
             "dimension",
             "query",
             false,
-            json!({"type":"string","enum":["account","device","credential","mapping","node"],"default":"account"}),
+            json!({"type":"string","enum":["global","account","endpoint","device","credential","mapping","node"],"default":"account","description":"全局、账号、端点、客户端、凭据版本、穿透业务或网关节点"}),
         ),
         parameter(
             "source",
@@ -58,7 +58,7 @@ pub(super) fn register(document: &mut Value) {
             "resource",
             "query",
             false,
-            json!({"type":"string","description":"凭据维度使用设备 UUID/代次，映射维度使用映射路径，节点维度使用节点标识"}),
+            json!({"type":"string","description":"凭据维度使用设备 UUID/代次，穿透业务维度使用映射路径，端点维度使用端点编号，节点维度使用节点标识"}),
         ),
         parameter(
             "keyword",
@@ -151,6 +151,12 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"string","maxLength":128}),
         ),
+        parameter(
+            "endpoint_id",
+            "query",
+            false,
+            json!({"type":"string","maxLength":36,"description":"入口 Endpoint 编号，留空表示服务器入口和所有 Endpoint"}),
+        ),
         parameter("security_group_id", "query", false, uuid_schema()),
         parameter(
             "page",
@@ -206,13 +212,28 @@ pub(super) fn register(document: &mut Value) {
             "has_more",
             "next_cursor",
             "collection",
+            "totals",
             "rows",
         ],
         json!({
             "timezone":{"type":"string"},"source":{"type":"string","enum":["relay","direct"]},
-            "truncated":{"type":"boolean"},"has_more":{"type":"boolean"},"next_cursor":nullable("string"),"rows":array("TrafficRow"),
+            "truncated":{"type":"boolean"},"has_more":{"type":"boolean"},"next_cursor":nullable("string"),"totals":reference("TrafficTotals"),"rows":array("TrafficRow"),
             "collection":{"description":"当前响应网关的采集进度。仅向平台管理员和运维人员的中继报表返回对象。",
                 "anyOf":[reference("TrafficCollection"),{"type":"null"}]}
+        }),
+    );
+    schemas["TrafficTotals"] = object(
+        &[
+            "bytes_up",
+            "bytes_down",
+            "datagrams_up",
+            "datagrams_down",
+            "unsettled",
+        ],
+        json!({
+            "bytes_up":reference("Decimal"),"bytes_down":reference("Decimal"),
+            "datagrams_up":reference("Decimal"),"datagrams_down":reference("Decimal"),
+            "unsettled":nullable_counter()
         }),
     );
     schemas["TrafficCollection"] = object(
@@ -284,12 +305,13 @@ pub(super) fn register(document: &mut Value) {
             "id",
             "owner",
             "mapping_path",
+            "endpoint_id",
             "source_ip",
             "started_at",
             "status",
         ],
         json!({
-            "id":uuid_schema(),"owner":{"type":"string"},"mapping_path":{"type":"string"},"mapping_label":{"type":"string"},"mapping_kind":{"type":"string"},"transport":{"type":"string"},"public_route":{"type":"string"},"provider":{"type":"string"},"provider_label":{"type":"string"},"visitor":{"type":"string"},"visitor_label":{"type":"string"},"target":{"type":"string"},"source_ip":{"type":"string"},"source_port":{"type":"integer"},"source_address":{"type":"string"},"ip_country":{"type":"string"},"ip_region":{"type":"string"},"ip_isp":{"type":"string"},"ip_asn":{"type":"string"},"security_group_id":{"type":"string"},"security_group_name":{"type":"string"},"security_action":{"type":"string","enum":["allow","deny"]},"security_rule_index":{"type":"integer"},"security_rule_cidr":{"type":"string"},"security_rule_action":{"type":"string"},"security_protocol":{"type":"string"},"security_port_start":{"type":"integer"},"security_port_end":{"type":"integer"},"started_at":{"type":"integer","format":"int64"},"established_at":{"type":["integer","null"],"format":"int64"},"disconnected_at":{"type":["integer","null"],"format":"int64"},"duration_ms":{"type":"integer","minimum":0},"bytes_up":{"type":"integer","minimum":0},"bytes_down":{"type":"integer","minimum":0},"datagrams_up":{"type":"integer","minimum":0},"datagrams_down":{"type":"integer","minimum":0},"status":{"type":"string"},"close_reason":{"type":"string"}
+            "id":uuid_schema(),"owner":{"type":"string"},"mapping_path":{"type":"string"},"mapping_label":{"type":"string"},"mapping_kind":{"type":"string"},"transport":{"type":"string"},"public_route":{"type":"string"},"endpoint_id":{"type":"string"},"endpoint_label":{"type":"string"},"endpoint_path":{"type":"string"},"provider":{"type":"string"},"provider_label":{"type":"string"},"visitor":{"type":"string"},"visitor_label":{"type":"string"},"target":{"type":"string"},"source_ip":{"type":"string"},"source_port":{"type":"integer"},"source_address":{"type":"string"},"ip_country":{"type":"string"},"ip_region":{"type":"string"},"ip_isp":{"type":"string"},"ip_asn":{"type":"string"},"security_group_id":{"type":"string"},"security_group_name":{"type":"string"},"security_action":{"type":"string","enum":["allow","deny"]},"security_rule_index":{"type":"integer"},"security_rule_cidr":{"type":"string"},"security_rule_action":{"type":"string"},"security_protocol":{"type":"string"},"security_port_start":{"type":"integer"},"security_port_end":{"type":"integer"},"started_at":{"type":"integer","format":"int64"},"established_at":{"type":["integer","null"],"format":"int64"},"disconnected_at":{"type":["integer","null"],"format":"int64"},"duration_ms":{"type":"integer","minimum":0},"bytes_up":{"type":"integer","minimum":0},"bytes_down":{"type":"integer","minimum":0},"datagrams_up":{"type":"integer","minimum":0},"datagrams_down":{"type":"integer","minimum":0},"status":{"type":"string"},"close_reason":{"type":"string"}
         }),
     );
     schemas["ActivityPage"] = object(

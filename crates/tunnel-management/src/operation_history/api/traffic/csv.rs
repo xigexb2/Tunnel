@@ -155,8 +155,10 @@ fn csv_header(direct: bool, dimension: ReportDimension) -> String {
         "\u{feff}时间桶起点(UTC毫秒),账号,提供端设备ID,客户端自报请求字节,客户端自报响应字节,该时间桶建立且未结算的直连数,上报状态\r\n".into()
     } else {
         let label = match dimension {
+            ReportDimension::Global => "全局合计",
             ReportDimension::Credential => "提供端设备ID/凭据代次",
-            ReportDimension::Mapping => "映射路径",
+            ReportDimension::Mapping => "穿透业务",
+            ReportDimension::Endpoint => "端点",
             ReportDimension::Node => "网关节点",
             ReportDimension::Account | ReportDimension::Device => "设备ID",
         };

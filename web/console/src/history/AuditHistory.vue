@@ -8,6 +8,7 @@ import HistoryRecords from './HistoryRecords.vue'
 import HistoryTimestamp from './HistoryTimestamp.vue'
 import { ApiError } from '../api'
 import { auditPage, type AuditCategory, type AuditCursor, type AuditPage, type AuditRow } from './api'
+import { getEndpoints } from '../endpoints/api'
 
 const categories = [
   { label: '登录记录', value: 'login' },
@@ -57,12 +58,15 @@ const actionNames: Record<string, string> = {
   security_group_add: '新增安全组', security_group_edit: '编辑安全组', security_group_stop: '停用安全组',
   security_group_del: '删除安全组', security_group_replace: '替换安全组',
   security_group_bind: '绑定安全组', security_group_free: '解绑安全组',
+  endpoint_created: '新建 Endpoint', endpoint_updated: '更新 Endpoint', endpoint_deleted: '删除 Endpoint',
+  endpoint_draining: '排空 Endpoint', endpoint_connected: 'Endpoint 建立连接', endpoint_disconnected: 'Endpoint 断开连接',
+  endpoint_security_groups_saved: '保存 Endpoint 安全组', endpoint_security_groups_cleared: '清除 Endpoint 安全组',
 }
 const reasons: Record<string, string> = {
   authenticated: '认证通过', invalid_credentials: '认证失败', rate_limited: '已限频',
   session_limit: '会话数达到上限', peer_closed: '对端已断开', replaced: '已由新连接接替',
   service_stopped: '服务停止', certificate_expired: '证书过期', connection_error: '连接异常',
-  saved: '已保存', succeeded: '已完成', success: '成功', failed: '失败',
+  saved: '已保存', deleted: '已删除', draining: '已进入排空', succeeded: '已完成', success: '成功', failed: '失败',
   enabled: '已启用', disabled: '已停用',
   non_persistent_notification_attempted: '尝试发送临时通知',
   captcha_required: '需要验证码', login_ip_locked: '登录来源 IP 已封禁', role_disabled: '用户角色已禁用',
@@ -111,17 +115,25 @@ const error = ref('')
 const details = ref<AuditRow>()
 const hasContext = computed(() => displayed.value === 'connection')
 const lifecycle = new AbortController()
+const endpoint = ref<string>()
+const endpointOptions = ref<{ label: string; value: string }[]>([])
 
-async function load(category: AuditCategory, target: number, cursor: AuditCursor | undefined, size: number, query: string) {
+function auditSubject(row: AuditRow) {
+  if (!row.action.startsWith('endpoint_')) return row.subject
+  const endpoint = endpointOptions.value.find(option => option.value === row.subject)
+  return endpoint ? `${endpoint.label}（${row.subject}）` : `Endpoint ${row.subject}`
+}
+
+async function load(category: AuditCategory, target: number, cursor: AuditCursor | undefined, size: number, query: string, endpointId = endpoint.value) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
     const codes = query ? [...new Set([...Object.entries(actionNames), ...Object.entries(reasons)]
       .filter(([, label]) => matchesKeyword(query, label)).map(([code]) => code))] : []
-    let result = await auditPage(category, size, query, codes, cursor, lifecycle.signal)
+    let result = await auditPage(category, size, query, codes, endpointId, cursor, lifecycle.signal)
     if (target > 0 && !result.rows.length) {
-      result = await auditPage(category, size, query, codes, undefined, lifecycle.signal)
+      result = await auditPage(category, size, query, codes, endpointId, undefined, lifecycle.signal)
       target = 0
     }
     if (!target) cursors.value = [undefined]
@@ -166,6 +178,13 @@ function move(direction: -1 | 1) {
 }
 
 onMounted(search)
+onMounted(() => {
+  void getEndpoints().then(response => {
+    endpointOptions.value = response.endpoints.map(item => ({
+      label: `${item.name}（${item.status === 'online' ? '在线' : '离线'}）`, value: item.id,
+    }))
+  }).catch(() => undefined)
+})
 onUnmounted(() => lifecycle.abort())
 </script>
 
@@ -176,6 +195,8 @@ onUnmounted(() => lifecycle.abort())
       <a-input-search v-model:value="keyword" aria-label="搜索审计记录" placeholder="搜索账号、对象、来源或结果" :maxlength="96"
         allow-clear :disabled="busy" @search="search" />
       <a-select v-model:value="selected" aria-label="审计类别" :options="categories" :disabled="busy" @change="search" />
+      <a-select v-model:value="endpoint" aria-label="Endpoint 筛选" :options="endpointOptions" allow-clear
+        placeholder="全部 Endpoint" :disabled="busy" show-search option-filter-prop="label" @change="search" />
       <a-button :loading="busy" @click="refresh">刷新</a-button>
     </div>
     <HistoryRecords :items="page?.rows ?? []" :row-key="row => row.id" :loading="busy" empty="暂无审计记录" :table-min-width="900">
@@ -185,7 +206,7 @@ onUnmounted(() => lifecycle.abort())
           <vxe-column title="时间" min-width="156"><template #default="{ row }"><HistoryTimestamp :value="row.happened_at" /></template></vxe-column>
           <vxe-column field="owner" title="账号" min-width="90" />
           <vxe-column title="动作" min-width="112"><template #default="{ row }">{{ auditAction(row.action) }}</template></vxe-column>
-          <vxe-column field="subject" title="对象" min-width="140" />
+          <vxe-column title="对象" min-width="220"><template #default="{ row }">{{ auditSubject(row) }}</template></vxe-column>
           <vxe-column field="source_addr" title="来源" min-width="130" />
           <vxe-column title="结果" min-width="125"><template #default="{ row }">{{ auditResult(row) }}</template></vxe-column>
           <vxe-column title="操作" width="78"><template #default="{ row }"><a-button type="link" size="small" @click="details = row">详情</a-button></template></vxe-column>
@@ -199,7 +220,7 @@ onUnmounted(() => lifecycle.abort())
         <dl class="history-record-fields">
           <div><dt>时间</dt><dd><HistoryTimestamp :value="row.happened_at" /></dd></div>
           <div><dt>账号</dt><dd>{{ row.owner || '—' }}</dd></div>
-          <div class="history-record-full"><dt>对象</dt><dd>{{ row.subject || '—' }}</dd></div>
+          <div class="history-record-full"><dt>对象</dt><dd>{{ auditSubject(row) || '—' }}</dd></div>
           <div><dt>来源</dt><dd>{{ row.source_addr || '—' }}</dd></div>
           <div><dt>结果</dt><dd>{{ auditResult(row) }}</dd></div>
         </dl>
@@ -220,7 +241,7 @@ onUnmounted(() => lifecycle.abort())
           <a-descriptions :column="1" size="small" bordered>
             <a-descriptions-item label="审计 ID">{{ details.id }}</a-descriptions-item>
             <a-descriptions-item label="账号">{{ details.owner || '—' }}</a-descriptions-item>
-            <a-descriptions-item label="对象">{{ details.subject || '—' }}</a-descriptions-item>
+            <a-descriptions-item label="对象">{{ auditSubject(details) || '—' }}</a-descriptions-item>
             <a-descriptions-item label="来源">{{ details.source_addr || '—' }}</a-descriptions-item>
           </a-descriptions>
         </TabPane>

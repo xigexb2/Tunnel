@@ -57,8 +57,11 @@ pub struct PublicRouteConfig {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
-    /// 公网入口节点编号，空值表示由服务端承载入口。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// 公网入口节点编号列表，空值表示由服务端承载入口。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ingress_endpoints: Vec<String>,
+    /// 兼容内部单节点判断，始终取入口节点列表首项。
+    #[serde(default, skip_serializing)]
     pub ingress_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub web_tls: bool,
@@ -149,8 +152,19 @@ impl PublicRouteConfig {
     /// 校验固定目标、业务组合及入站转发边界；调用后字段可安全参与路由键计算
     pub fn normalize(&mut self) -> Result<()> {
         self.host = super::normalize_public_domain(&self.host)?;
-        if let Some(endpoint) = self.ingress_endpoint.as_mut() {
-            *endpoint = endpoint.trim().to_owned();
+        if self.ingress_endpoints.is_empty() {
+            if let Some(endpoint) = self.ingress_endpoint.take() {
+                self.ingress_endpoints.push(endpoint);
+            }
+        }
+        self.ingress_endpoints = self
+            .ingress_endpoints
+            .iter()
+            .map(|endpoint| endpoint.trim().to_owned())
+            .collect();
+        ensure!(self.ingress_endpoints.len() <= 64, "入口节点最多选择 64 个");
+        let mut seen = HashSet::with_capacity(self.ingress_endpoints.len());
+        for endpoint in &self.ingress_endpoints {
             ensure!(
                 !endpoint.is_empty()
                     && endpoint.len() <= 36
@@ -159,7 +173,9 @@ impl PublicRouteConfig {
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
                 "入口端点编号无效"
             );
+            ensure!(seen.insert(endpoint), "入口端点不能重复");
         }
+        self.ingress_endpoint = self.ingress_endpoints.first().cloned();
         self.validate_listener_port()?;
         self.normalize_web_proxy()?;
         ensure!(

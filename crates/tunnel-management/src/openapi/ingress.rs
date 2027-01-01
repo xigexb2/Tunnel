@@ -291,7 +291,7 @@ fn public_schemas(schemas: &mut Value) {
             "ingress_id":uuid_schema(),
             "port":{"type":"integer","minimum":1,"maximum":65535,"description":"WS/WSS 路径使用所属入口的业务端口。"},
             "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理、HTTPS 透传和 TCPMUX 必须从端口池选择监听端口。可复用同一个 TCP 端口。"},
-            "ingress_endpoint":{"type":["string","null"],"maxLength":36,"description":"公网入口端点编号，留空由服务端承载入口。"},
+            "ingress_endpoints":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":36},"description":"公网入口 Endpoint 节点编号列表，留空由服务端承载入口。"},
             "web_tls":{"type":"boolean","default":false,"description":"启用 HTTPS/WSS，需要有效业务证书"},
             "web_http3":{"type":"boolean","default":false,"description":"HTTPS 路由同时使用同号 UDP 监听 HTTP/3"},
             "web_proxy":{"anyOf":[reference("WebProxyOptions"),{"type":"null"}]},

@@ -19,6 +19,8 @@ export type ActiveLink = {
   closing: boolean
   can_limit?: boolean
   public_route?: boolean
+  endpoint_id?: string | null
+  endpoint_path?: string | null
 }
 
 export type ActiveLinkFilters = { page: number; page_size: number; keyword?: string; kind?: string; path?: string; client?: string; provider?: string; visitor?: string }

@@ -92,6 +92,7 @@ pub(super) fn router() -> Router<Arc<State>> {
                 .layer(DefaultBodyLimit::max(MAX_CATALOG_REQUEST_BYTES)),
         )
         .route("/api/v1/waf/clients", axum::routing::get(read_clients))
+        .route("/api/v1/waf/endpoints", axum::routing::get(read_endpoints))
         .route(
             "/api/v1/waf/clients/{id}",
             axum::routing::get(client::read)
@@ -176,6 +177,15 @@ async fn read_clients(AppState(state): AppState<Arc<State>>, headers: HeaderMap)
     })))
 }
 
+async fn read_endpoints(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
+    let account = auth(&state, &headers, Permission::Read).await?;
+    require_admin(&account)?;
+    let endpoints = state.db.endpoint_nodes().await.map_err(failure)?;
+    Ok(Json(json!({
+        "endpoints": endpoints.into_iter().take(256).collect::<Vec<_>>(),
+    })))
+}
+
 async fn update_catalog(
     AppState(state): AppState<Arc<State>>,
     headers: HeaderMap,
@@ -240,6 +250,28 @@ async fn save_catalog(
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "WAF 规则库序列化后超过运行状态大小上限",
+        ));
+    }
+    let endpoint_ids = catalog
+        .bindings
+        .iter()
+        .filter_map(|binding| match &binding.scope {
+            tunnel_waf::WafScope::Endpoint(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if !state
+        .db
+        .endpoint_nodes_exist(&endpoint_ids)
+        .await
+        .map_err(|error| {
+            tracing::debug!(%error, "WAF Endpoint 作用域校验失败");
+            ApiError(StatusCode::BAD_REQUEST, "WAF Endpoint 作用域不存在")
+        })?
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "WAF Endpoint 作用域不存在",
         ));
     }
     state

@@ -17,3 +17,8 @@ tunnel-config = { path = "../../crates/tunnel-config" }
 tunnel-logging = { path = "../../crates/tunnel-logging" }
 tunnel-protocol = { path = "../../crates/tunnel-protocol" }
 tunnel-transport = { path = "../../crates/tunnel-transport" }
+rustls.workspace = true
+rustls-pemfile.workspace = true
+tokio-rustls.workspace = true
+tunnel-pki = { path = "../../crates/tunnel-pki" }
+uuid.workspace = true

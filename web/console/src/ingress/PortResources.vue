@@ -4,6 +4,7 @@ import { Modal, Switch, TabPane as ATabPane, Tabs as ATabs, message } from 'ant-
 import { api, type Account } from '../api'
 import { formatCount, formatDuration } from '../display/quantities'
 import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
+import { getEndpoints, type EndpointNode } from '../endpoints/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import PortGroupList from './PortGroupList.vue'
 import PortPoolTable from './PortPoolTable.vue'
@@ -41,7 +42,8 @@ const occupations = [
 const page = ref(1)
 const selected = ref<number[]>([])
 const pageSize = ref(10)
-const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '', endpoint_id: null })
+const draft = reactive<PortGroupDraft>({ name: '', enabled: true, scope: 'global', assignee: '', endpoint_ids: [] })
+const endpointNodes = ref<EndpointNode[]>([])
 const scopeOptions = [
   { value: 'global', label: '所有账号' },
   { value: 'account', label: '指定账号' },
@@ -99,7 +101,10 @@ async function run(action: () => Promise<void>, dialog = false) {
 }
 
 onMounted(() => {
-  void run(() => refresh())
+  void run(async () => {
+    const [resources] = await Promise.all([getEndpoints(), refresh()])
+    endpointNodes.value = resources.endpoints.filter(row => row.enabled)
+  })
   // 端口探测只刷新当前展示的端口列表，避免干扰端口组操作和正在编辑的表单。
   refreshTimer = setInterval(() => {
     if (tab.value !== 'ports' || entriesDialog.value || groupDialog.value) return
@@ -134,7 +139,7 @@ function openGroup(row?: PortGroup) {
   Object.assign(draft, {
     name: row?.name ?? '', enabled: row?.enabled ?? true,
     scope: row?.scope ?? 'global', assignee: row?.assignee ?? '',
-    endpoint_id: row?.endpoint_id ?? null,
+    endpoint_ids: row?.endpoint_ids ?? [],
   })
   initialGroup.value = JSON.stringify(groupInput())
   formError.value = ''
@@ -142,8 +147,8 @@ function openGroup(row?: PortGroup) {
 }
 
 function groupInput() {
-  const endpoint = draft.endpoint_id?.trim() || null
-  return { ...draft, name: draft.name.trim(), assignee: draft.scope === 'global' ? '' : draft.assignee, endpoint_id: endpoint }
+  const endpointIds = [...new Set(draft.endpoint_ids.map(id => id.trim()).filter(Boolean))]
+  return { ...draft, name: draft.name.trim(), assignee: draft.scope === 'global' ? '' : draft.assignee, endpoint_ids: endpointIds }
 }
 
 function saveGroup() {
@@ -152,7 +157,7 @@ function saveGroup() {
     const input = groupInput()
     const { name, assignee } = input
     if (!name) throw new Error('请输入端口组名称')
-    if (input.endpoint_id && !/^[A-Za-z0-9_-]{1,36}$/.test(input.endpoint_id)) throw new Error('入口端点编号格式无效')
+    if (input.endpoint_ids.some(id => !/^[A-Za-z0-9_-]{1,36}$/.test(id))) throw new Error('入口端点编号格式无效')
     if (draft.scope !== 'global' && !assignee) {
       throw new Error(draft.scope === 'account' ? '请选择获得端口使用权限的账号' : '请选择获得端口使用权限的客户端')
     }
@@ -255,6 +260,8 @@ function removeSelected() {
   })
 }
 
+function endpointLabel(id: string) { return endpointNodes.value.find(row => row.id === id)?.name ?? id }
+
 function scopeLabel(row: PortGroup) {
   if (row.scope === 'global') return '所有账号'
   if (row.scope === 'account') return row.assignee
@@ -311,7 +318,7 @@ function scopeLabel(row: PortGroup) {
       </a-tab-pane>
       <a-tab-pane key="groups" tab="端口组">
         <PortGroupList :rows="resources?.groups ?? []" :busy="busy" :ready="!!resources" :can-manage="canManage"
-          :scope-label="scopeLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
+          :scope-label="scopeLabel" :endpoint-label="endpointLabel" @edit="openGroup" @remove="removeGroup" @refresh="run(() => refresh())" />
       </a-tab-pane>
     </a-tabs>
     <BusinessDrawer :open="canManage && groupDialog" :title="groupId ? '编辑端口组' : '新建端口组'"
@@ -325,9 +332,10 @@ function scopeLabel(row: PortGroup) {
         <a-form-item v-if="draft.scope !== 'global'" label="授权目标" name="assignee" required>
           <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
         </a-form-item>
-        <a-form-item label="入口端点" name="endpoint_id"
-          extra="不填写时端口归属服务端。填写 Endpoint 编号后，该组端口只可用于该 Endpoint 的公网入口。">
-          <a-input v-model:value="draft.endpoint_id" maxlength="36" placeholder="留空使用服务端" />
+        <a-form-item label="入口节点" name="endpoint_ids"
+          extra="不选择时由服务端承载入口。可多选 Endpoint，所选节点会收到同一端口组配置。">
+          <a-select v-model:value="draft.endpoint_ids" mode="multiple" :options="endpointNodes.map(row => ({ value: row.id, label: row.name }))"
+            :disabled="busy" placeholder="服务端入口（不选择 Endpoint）" show-search option-filter-prop="label" />
         </a-form-item>
         <a-form-item label="状态" name="enabled">
           <Switch v-model:checked="draft.enabled" aria-label="启用端口组" checked-children="启用" un-checked-children="停用" :disabled="busy" />

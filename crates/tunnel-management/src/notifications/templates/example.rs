@@ -8,6 +8,38 @@ pub(super) fn description(event: &str, phase: &str) -> &'static str {
             "已连续 3 分钟未收到客户端心跳。",
             "已重新收到客户端心跳，连接正常。",
         ),
+        "endpoint_offline" => (
+            "已连续 3 分钟未收到 Endpoint 控制心跳。",
+            "已重新收到 Endpoint 控制心跳，连接正常。",
+        ),
+        "endpoint_heartbeat_timeout" => (
+            "Endpoint 连续多个心跳周期未确认。",
+            "Endpoint 心跳确认已恢复。",
+        ),
+        "endpoint_certificate_expiry" => (
+            "Endpoint 证书将在 3 小时后到期。",
+            "Endpoint 已使用新证书连接。",
+        ),
+        "endpoint_ingress_apply_failed" => (
+            "Endpoint 未能应用服务端下发的入口配置，监听保持关闭。",
+            "Endpoint 已成功应用最新入口配置。",
+        ),
+        "endpoint_ingress_lease_expired" => (
+            "Endpoint 入口租约已到期，相关监听已撤销。",
+            "Endpoint 已获得有效入口租约并恢复监听。",
+        ),
+        "endpoint_waf_blocked" => (
+            "Endpoint WAF 在观察窗口内拦截请求次数异常升高。",
+            "Endpoint WAF 拦截量已恢复到正常范围。",
+        ),
+        "endpoint_security_blocked" => (
+            "Endpoint 安全组在观察窗口内拦截请求次数异常升高。",
+            "Endpoint 安全组拦截量已恢复到正常范围。",
+        ),
+        "endpoint_direct_fallback" => (
+            "Endpoint 到 Client 的直连失败，业务已切换到服务端中继。",
+            "Endpoint 已重新建立到 Client 的直连。",
+        ),
         "client_cpu_usage" => (
             "近 60 秒内 4 次采样，主机 CPU 平均使用率为 92%，触发阈值为 85%。",
             "近 60 秒内 4 次采样，主机 CPU 平均使用率已降至 42%。",

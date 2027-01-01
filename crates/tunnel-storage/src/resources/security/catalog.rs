@@ -22,6 +22,7 @@ const LOCK_OWNER: &str = "UPDATE accounts SET must_change=must_change WHERE user
 pub struct SecurityGroupImpact {
     pub paths: Vec<String>,
     pub clients: Vec<String>,
+    pub endpoints: Vec<String>,
     /// 安全组配置和有序绑定路径共同生成确认版本。
     pub revision: String,
 }
@@ -37,11 +38,13 @@ pub(super) fn impact(
     group: &SecurityGroup,
     paths: Vec<String>,
     clients: Vec<String>,
+    endpoints: Vec<String>,
 ) -> Result<SecurityGroupImpact> {
-    let state = serde_json::to_vec(&(group, &paths, &clients))?;
+    let state = serde_json::to_vec(&(group, &paths, &clients, &endpoints))?;
     Ok(SecurityGroupImpact {
         paths,
         clients,
+        endpoints,
         revision: tunnel_pki::fingerprint(&state),
     })
 }
@@ -115,7 +118,17 @@ impl Database {
                 .map(|row| row.try_get_unchecked("client_id"))
                 .collect::<sqlx::Result<Vec<String>>>()?
         });
-        Ok(Some(impact(&group, paths, clients)?))
+        let endpoints = native_read!(self, pool, {
+            let statement = self.sql("SELECT endpoint_id FROM ingress_security_endpoint_bindings WHERE group_id=? ORDER BY owner,endpoint_id");
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(id)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("endpoint_id"))
+                .collect::<sqlx::Result<Vec<String>>>()?
+        });
+        Ok(Some(impact(&group, paths, clients, endpoints)?))
     }
 
     pub(super) async fn security_group_paths(
@@ -150,6 +163,24 @@ impl Database {
                 .await?
                 .into_iter()
                 .map(|row| row.try_get_unchecked("client_id"))
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
+    pub(super) async fn security_group_endpoints(
+        &self,
+        tx: &mut NativeTransaction,
+        _owner: &str,
+        id: &str,
+    ) -> Result<Vec<String>> {
+        let statement = self.sql("SELECT endpoint_id FROM ingress_security_endpoint_bindings WHERE group_id=? ORDER BY owner,endpoint_id");
+        Ok(native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(id)
+                .fetch_all(connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get_unchecked("endpoint_id"))
                 .collect::<sqlx::Result<_>>()?
         }))
     }
@@ -232,6 +263,7 @@ impl Database {
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
         let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        let endpoints = self.security_group_endpoints(&mut tx, owner, id).await?;
         let mut refresh_paths = paths.clone();
         refresh_paths.extend(self.security_group_client_paths(&mut tx, owner, id).await?);
         // 全局安全组优先级覆盖所有映射。切换或编辑全局策略时必须刷新全部运行监听，
@@ -244,7 +276,9 @@ impl Database {
         let stale = previous_enabled.is_some_and(|enabled| enabled != group.config.enabled);
         let revision = group.revision()?;
         if stale || expected_revision != Some(revision.as_str()) {
-            return Ok(SecurityChange::Conflict(impact(&group, paths, clients)?));
+            return Ok(SecurityChange::Conflict(impact(
+                &group, paths, clients, endpoints,
+            )?));
         }
         let statement = self.sql(
             "UPDATE ingress_security_groups SET name=?,description=?,enabled=?,global_enabled=?,global_order=?,global_forced=?,default_action=?,rules=?
@@ -288,6 +322,7 @@ impl Database {
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
         let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        let endpoints = self.security_group_endpoints(&mut tx, owner, id).await?;
         let mut refresh_paths = paths.clone();
         refresh_paths.extend(self.security_group_client_paths(&mut tx, owner, id).await?);
         if group.config.global_enabled {
@@ -295,7 +330,7 @@ impl Database {
         }
         refresh_paths.sort_unstable();
         refresh_paths.dedup();
-        let current = impact(&group, paths, clients)?;
+        let current = impact(&group, paths, clients, endpoints)?;
         if current.revision != revision {
             return Ok(SecurityChange::Conflict(current));
         }
@@ -329,6 +364,7 @@ impl Database {
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
         let clients = self.security_group_clients(&mut tx, owner, id).await?;
+        let endpoints = self.security_group_endpoints(&mut tx, owner, id).await?;
         let mut refresh_paths = paths.clone();
         refresh_paths.extend(self.security_group_client_paths(&mut tx, owner, id).await?);
         if group.config.global_enabled {
@@ -336,7 +372,7 @@ impl Database {
         }
         refresh_paths.sort_unstable();
         refresh_paths.dedup();
-        let current = impact(&group, paths, clients)?;
+        let current = impact(&group, paths, clients, endpoints)?;
         if current.revision != revision {
             return Ok(SecurityChange::Conflict(current));
         }
@@ -363,8 +399,11 @@ impl Database {
         };
         let paths = self.security_group_paths(&mut tx, owner, id).await?;
         let clients = self.security_group_clients(&mut tx, owner, id).await?;
-        if !paths.is_empty() || !clients.is_empty() {
-            return Ok(SecurityChange::Conflict(impact(&group, paths, clients)?));
+        let endpoints = self.security_group_endpoints(&mut tx, owner, id).await?;
+        if !paths.is_empty() || !clients.is_empty() || !endpoints.is_empty() {
+            return Ok(SecurityChange::Conflict(impact(
+                &group, paths, clients, endpoints,
+            )?));
         }
         let statement = self.sql("DELETE FROM ingress_security_groups WHERE id=?");
         native_transaction!(&mut tx, connection, {

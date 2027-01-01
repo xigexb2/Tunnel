@@ -110,6 +110,8 @@ pub(super) async fn run(
                             target: Some(current.mapping.target.clone()),
                             security_rule: None,
                             public_route: false,
+                    endpoint_id: None,
+                    endpoint_path: None,
                             can_limit: true,
                         },
                         rule.map(|index| format!("index:{index}")),
@@ -222,6 +224,8 @@ async fn forward_session(
         target: Some(route.mapping.target.clone()),
         security_rule: security_rule.map(|index| format!("index:{index}")),
         public_route: false,
+        endpoint_id: None,
+        endpoint_path: None,
         can_limit: true,
     });
     link.as_ref().map(ActiveLink::establish);

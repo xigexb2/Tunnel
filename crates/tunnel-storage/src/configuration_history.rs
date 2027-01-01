@@ -47,6 +47,7 @@ pub enum ResourceKind {
     DeviceRuntime,
     NativeGroup,
     PublicRoute,
+    Endpoint,
 }
 
 impl ResourceKind {
@@ -57,6 +58,7 @@ impl ResourceKind {
             Self::DeviceRuntime => "device_runtime",
             Self::NativeGroup => "native_group",
             Self::PublicRoute => "public_route",
+            Self::Endpoint => "endpoint",
         }
     }
 
@@ -67,6 +69,7 @@ impl ResourceKind {
             "device_runtime" => Ok(Self::DeviceRuntime),
             "native_group" => Ok(Self::NativeGroup),
             "public_route" => Ok(Self::PublicRoute),
+            "endpoint" => Ok(Self::Endpoint),
             _ => Err(sqlx::Error::Protocol("配置资源类型无效".into())),
         }
     }

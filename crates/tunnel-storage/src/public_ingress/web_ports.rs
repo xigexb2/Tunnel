@@ -111,6 +111,29 @@ impl Database {
     pub async fn available_web_ports(
         &self,
         owner: &str,
+        ingress_endpoints: &[String],
+    ) -> Result<Vec<(u16, bool)>> {
+        if ingress_endpoints.is_empty() {
+            return self.available_web_ports_for_endpoint(owner, None).await;
+        }
+        let mut common = self
+            .available_web_ports_for_endpoint(owner, Some(&ingress_endpoints[0]))
+            .await?;
+        for endpoint in &ingress_endpoints[1..] {
+            let next = self
+                .available_web_ports_for_endpoint(owner, Some(endpoint))
+                .await?;
+            common.retain(|row| {
+                next.iter()
+                    .any(|candidate| candidate.0 == row.0 && (!row.1 || candidate.1))
+            });
+        }
+        Ok(common)
+    }
+
+    async fn available_web_ports_for_endpoint(
+        &self,
+        owner: &str,
         ingress_endpoint: Option<&str>,
     ) -> Result<Vec<(u16, bool)>> {
         let statement = self.sql(

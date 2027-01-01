@@ -20,6 +20,7 @@ use uuid::Uuid;
 pub(super) struct ConfigurationQuery {
     kind: Option<ResourceKind>,
     resource: Option<String>,
+    endpoint: Option<String>,
     device: Option<String>,
     operation_id: Option<Uuid>,
     keyword: Option<String>,
@@ -48,6 +49,10 @@ pub(super) async fn history(
             .resource
             .as_ref()
             .is_some_and(|value| value.len() > 128)
+        || query
+            .endpoint
+            .as_ref()
+            .is_some_and(|value| value.parse::<Uuid>().is_err())
         || query.device.as_ref().is_some_and(|value| value.len() > 36)
         || keyword.is_some_and(|value| value.len() > 384)
     {
@@ -55,10 +60,26 @@ pub(super) async fn history(
     }
     let operation_id = query.operation_id.map(|id| id.to_string());
     let codes = super::api::keyword_codes(query.keyword_codes.as_deref())?;
+    if query.endpoint.is_some()
+        && query
+            .kind
+            .is_some_and(|kind| kind != ResourceKind::Endpoint)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Endpoint 筛选不能与其他资源类型同时使用",
+        ));
+    }
+    let kind = query
+        .endpoint
+        .as_ref()
+        .map(|_| ResourceKind::Endpoint)
+        .or(query.kind);
+    let resource = query.endpoint.as_deref().or(query.resource.as_deref());
     let filter = HistoryFilter {
         owner: (account.role != "admin").then_some(account.username.as_str()),
-        kind: query.kind,
-        resource: query.resource.as_deref(),
+        kind,
+        resource,
         device: query.device.as_deref(),
         operation_id: operation_id.as_deref(),
         keyword,
@@ -88,11 +109,12 @@ async fn enrich_names(state: &State, events: &mut [ConfigurationEvent]) -> anyho
     let mut mappings = HashMap::new();
     let mut routes = HashMap::new();
     for owner in owners {
-        let (client_rows, mapping_rows, native_mapping_rows, route_rows) = tokio::try_join!(
+        let (client_rows, mapping_rows, native_mapping_rows, route_rows, endpoint_rows) = tokio::try_join!(
             state.db.clients(&owner),
             state.db.mappings(&owner),
             state.db.native_mappings(&owner),
             state.db.public_routes(&owner),
+            state.db.endpoint_nodes(),
         )?;
         for row in client_rows {
             clients.insert((owner.clone(), row.id), row.label);
@@ -106,6 +128,9 @@ async fn enrich_names(state: &State, events: &mut [ConfigurationEvent]) -> anyho
         for row in route_rows {
             routes.insert((owner.clone(), row.id), row.config.label);
         }
+        for row in endpoint_rows {
+            routes.insert((owner.clone(), row.id), row.name);
+        }
     }
     for event in events {
         if !event.device.is_empty() {
@@ -114,7 +139,7 @@ async fn enrich_names(state: &State, events: &mut [ConfigurationEvent]) -> anyho
                 .cloned();
         }
         event.resource_name = match event.kind {
-            ResourceKind::PublicRoute => routes
+            ResourceKind::PublicRoute | ResourceKind::Endpoint => routes
                 .get(&(event.owner.clone(), event.resource.clone()))
                 .cloned(),
             ResourceKind::DeviceRuntime => clients

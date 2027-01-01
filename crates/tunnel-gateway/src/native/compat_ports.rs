@@ -169,7 +169,7 @@ impl<T: AsRef<str>> PortAccess<T> {
                 .map(|entry| entry.port)
                 .collect(),
             Self::Provider { owner, id } => db
-                .available_ports(owner.as_ref(), id.as_ref(), kind.name())
+                .available_ports(owner.as_ref(), id.as_ref(), kind.name(), None)
                 .await?
                 .into_iter()
                 .map(|entry| entry.port)

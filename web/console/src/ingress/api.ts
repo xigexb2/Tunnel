@@ -1,7 +1,7 @@
 import { api } from '../api'
 
 export type PortScope = 'global' | 'account' | 'provider'
-export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string; endpoint_id?: string | null }
+export type PortGroupDraft = { name: string; enabled: boolean; scope: PortScope; assignee: string; endpoint_ids: string[] }
 export type PortGroup = PortGroupDraft & { id: string }
 export type PortUsage = 'available' | 'allocated' | 'used' | 'occupied'
 export type PortEntry = {
@@ -9,6 +9,7 @@ export type PortEntry = {
   group_id: string
   group_name: string
   endpoint_id: string | null
+  endpoint_ids?: string[]
   enabled: boolean
   group_enabled: boolean
   tcp_allocated: boolean
@@ -54,8 +55,13 @@ export type SecurityDraft = {
 }
 export type SecurityGroup = SecurityDraft & { id: string; revision: string }
 export type SecurityBindingSpec = { group_id: string; bind_order: number }
-export type SecurityResources = { groups: SecurityGroup[]; bindings?: ({ path: string } & SecurityBindingSpec)[]; client_bindings?: ({ client_id: string } & SecurityBindingSpec)[] }
-export type SecurityImpact = { paths: string[]; clients?: string[]; revision: string }
+export type SecurityResources = {
+  groups: SecurityGroup[]
+  bindings?: ({ path: string } & SecurityBindingSpec)[]
+  client_bindings?: ({ client_id: string } & SecurityBindingSpec)[]
+  endpoint_bindings?: ({ endpoint_id: string } & SecurityBindingSpec)[]
+}
+export type SecurityImpact = { paths: string[]; clients?: string[]; endpoints?: string[]; revision: string }
 
 export function getPorts(page: number, pageSize: number, filters: { keyword: string; group: string; status: string; occupation: string }) {
   const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
@@ -101,3 +107,5 @@ export const bindSecurity = (path: string, bindings: SecurityBindingSpec[], sign
 
 export const bindClientSecurity = (clientId: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) =>
   api(`/clients/${encodeURIComponent(clientId)}/security-group`, 'PUT', { bindings }, signal)
+export const bindEndpointSecurity = (endpointId: string, bindings: SecurityBindingSpec[], signal?: AbortSignal) =>
+  api(`/endpoints/${encodeURIComponent(endpointId)}/security-group`, 'PUT', { bindings }, signal)

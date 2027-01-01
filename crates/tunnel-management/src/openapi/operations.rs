@@ -54,7 +54,7 @@ pub(super) fn register(document: &mut Value) {
         "post":Access::Write.operation("revokePrivateAccessGrant","撤销临时授权并断开存量访问",&[],Some(reference("VisitorTarget")),updated)
     });
     paths["/proxy-diagnostics"] = json!({
-        "get":Access::Read.operation("listProxyDiagnostics","读取业务映射运行态及回退统计",&[],None,array("ProxyDiagnostics"))
+        "get":Access::Read.operation("listProxyDiagnostics","读取业务映射及入口端点运行态",&[],None,reference("ProxyDiagnosticsSnapshot"))
     });
     let mut probe = Access::Write.operation(
         "probeProxyLink",
@@ -217,7 +217,7 @@ fn diagnostics_schemas(schemas: &mut Value) {
             })),{"type":"null"}]}
         }),
     );
-    schemas["ProxyDiagnostics"] = object(
+    schemas["ProxyDiagnosticsMapping"] = object(
         &[
             "path",
             "label",
@@ -242,6 +242,41 @@ fn diagnostics_schemas(schemas: &mut Value) {
             "p2p":{"anyOf":[reference("P2pDiagnostics"),{"type":"null"}]},
             "bandwidth":object(&["supported","limits"],json!({"supported":{"type":"boolean"},"limits":reference("MappingBandwidth")}))
         }),
+    );
+    // 保留旧的单条映射 schema 名称，兼容已生成的管理端类型。
+    schemas["ProxyDiagnostics"] = reference("ProxyDiagnosticsMapping");
+    schemas["ProxyDiagnosticsEndpoint"] = object(
+        &[
+            "id",
+            "name",
+            "address",
+            "enabled",
+            "status",
+            "active_listeners",
+            "active_connections",
+            "bytes_up",
+            "bytes_down",
+            "capabilities",
+            "routes",
+            "reason",
+            "traffic_reported",
+        ],
+        json!({
+            "id":{"type":"string"},"name":{"type":"string"},"address":{"type":"string"},
+            "enabled":{"type":"boolean"},"status":{"type":"string"},
+            "active_listeners":{"type":"integer","minimum":0},"active_connections":{"type":"integer","minimum":0},
+            "bytes_up":nullable("string"),"bytes_down":nullable("string"),
+            "capabilities":{"type":"array","items":{"type":"string"}},"reason":{"type":"string"},
+            "routes":{"type":"array","items":object(&["id","label","host","kind","enabled"],json!({
+                "id":{"type":"string"},"label":{"type":"string"},"host":{"type":"string"},
+                "kind":{"type":"string"},"enabled":{"type":"boolean"}
+            }))},
+            "traffic_reported":{"type":"boolean"}
+        }),
+    );
+    schemas["ProxyDiagnosticsSnapshot"] = object(
+        &["mappings", "endpoints"],
+        json!({"mappings":array("ProxyDiagnosticsMapping"),"endpoints":array("ProxyDiagnosticsEndpoint")}),
     );
     schemas["ProxyLinkDiagnostics"] = object(
         &[

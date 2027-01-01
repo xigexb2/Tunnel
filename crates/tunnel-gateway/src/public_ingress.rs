@@ -253,6 +253,8 @@ impl PublicIngress {
                     target: None,
                     security_rule: None,
                     public_route: true,
+                    endpoint_id: None,
+                    endpoint_path: None,
                     can_limit: true,
                 },
                 rule.map(|index| format!("index:{index}")),

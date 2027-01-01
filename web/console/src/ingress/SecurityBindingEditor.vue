@@ -5,12 +5,12 @@ import { api, type Client, type Mapping } from '../api'
 import { mappingInput } from '../operations/mapping-fields'
 import { useConsole } from '../store'
 import { updateMapping } from '../useConsoleState/helpers'
-import { bindClientSecurity, bindSecurity, getSecurity, type SecurityGroup, type SecurityResources } from './api'
+import { bindClientSecurity, bindEndpointSecurity, bindSecurity, getSecurity, type SecurityGroup, type SecurityResources } from './api'
 import { bindPublicGroups, publicRoutePathPrefix } from './public-api'
 import SecurityScopeFields from './SecurityScopeFields.vue'
 
 const props = defineProps<{
-  resource: 'client' | 'mapping' | 'public'
+  resource: 'client' | 'mapping' | 'endpoint' | 'public'
   id: string
   canBind: boolean
   canConfigure?: boolean
@@ -59,7 +59,9 @@ async function readBindings() {
   const path = props.resource === 'public' ? publicRoutePathPrefix + props.id : props.id
   const rows = props.resource === 'client'
     ? result.client_bindings?.filter(item => item.client_id === props.id)
-    : result.bindings?.filter(item => item.path === path)
+    : props.resource === 'endpoint'
+      ? result.endpoint_bindings?.filter(item => item.endpoint_id === props.id)
+      : result.bindings?.filter(item => item.path === path)
   if (!rows) throw new Error('未能读取完整的安全组绑定，请刷新后重试')
   groups.value = result.groups
   const order = new Map(groups.value.map(group => [group.id, group.global_order]))
@@ -92,6 +94,7 @@ async function save() {
     const bindings = selectedIds.value.map((group_id, bind_order) => ({ group_id, bind_order }))
     if (bindings.length > 256) throw new Error('最多可绑定 256 个安全组')
     if (props.resource === 'client') await bindClientSecurity(props.id, bindings, signal)
+    else if (props.resource === 'endpoint') await bindEndpointSecurity(props.id, bindings, signal)
     else if (props.resource === 'public') await bindPublicGroups(props.id, bindings, signal)
     else await bindSecurity(props.id, bindings, signal)
     submitted = true
@@ -175,7 +178,7 @@ onBeforeUnmount(() => request.abort())
     <a-spin v-if="loading" aria-label="读取安全组绑定" />
     <a-button v-else-if="!ready" @click="load">重新读取</a-button>
     <template v-else>
-      <a-form v-if="resource !== 'public'" layout="vertical" :model="{ applyGlobal, applyClient }" @finish="saveSettings">
+      <a-form v-if="resource === 'client' || resource === 'mapping'" layout="vertical" :model="{ applyGlobal, applyClient }" @finish="saveSettings">
         <SecurityScopeFields :mapping="resource === 'mapping'" v-model:apply-global="applyGlobal" v-model:apply-client="applyClient" :disabled="locked || !canConfigure" />
         <a-alert v-if="forcedGlobal" type="info" show-icon message="当前存在强制全局安全组，关闭开关仅忽略普通全局安全组。" />
         <a-button v-if="canConfigure && settingsChanged" type="primary" :loading="saving === 'scope'" :disabled="locked" html-type="submit" aria-label="保存应用范围">保存</a-button>

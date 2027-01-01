@@ -1,6 +1,6 @@
 import { api } from '../../api'
 
-export type ConfigurationKind = 'mapping' | 'visitor' | 'device_runtime' | 'native_group' | 'public_route'
+export type ConfigurationKind = 'mapping' | 'visitor' | 'device_runtime' | 'native_group' | 'public_route' | 'endpoint'
 export type ConfigurationPhase = 'persisted' | 'dispatched' | 'prepared' | 'committed' | 'applied'
   | 'platform_applied' | 'failed' | 'superseded'
 
@@ -9,6 +9,7 @@ export type ConfigurationFilters = {
   keyword_codes?: string
   kind?: ConfigurationKind
   resource?: string
+  endpoint?: string
   device?: string
   operation_id?: string
   phase?: ConfigurationPhase

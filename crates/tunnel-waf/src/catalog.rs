@@ -33,6 +33,7 @@ pub struct WafRule {
 pub enum WafScope {
     Global,
     Client(String),
+    Endpoint(String),
     Mapping(String),
     Management,
 }
@@ -191,6 +192,31 @@ impl WafCatalog {
         mapping: &str,
         override_value: Option<bool>,
     ) -> Option<RuleSet> {
+        self.route_rules_with_endpoint(provider, mapping, None, override_value)
+    }
+
+    /// 计算包含 Endpoint 入口层的业务规则文本。
+    pub fn route_rules_with_endpoint(
+        &self,
+        provider: &str,
+        mapping: &str,
+        endpoint: Option<&str>,
+        override_value: Option<bool>,
+    ) -> Option<RuleSet> {
+        self.route_rules_with_endpoints(provider, mapping, endpoint.into_iter(), override_value)
+    }
+
+    /// 计算包含多个 Endpoint 入口层的业务规则文本。
+    pub fn route_rules_with_endpoints<'a, I>(
+        &self,
+        provider: &str,
+        mapping: &str,
+        endpoints: I,
+        override_value: Option<bool>,
+    ) -> Option<RuleSet>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
         if !self.route_enabled(provider, mapping, override_value) {
             return None;
         }
@@ -201,6 +227,12 @@ impl WafCatalog {
         }
         if client_enabled {
             scopes.push(WafScope::Client(provider.to_owned()));
+        }
+        for endpoint in endpoints {
+            if endpoint.is_empty() {
+                continue;
+            }
+            scopes.push(WafScope::Endpoint(endpoint.to_owned()));
         }
         scopes.push(WafScope::Mapping(mapping.to_owned()));
         Some(self.named_rules(scopes))
@@ -370,7 +402,7 @@ fn valid_id(value: &str) -> bool {
 
 fn validate_scope(scope: &WafScope) -> Result<()> {
     match scope {
-        WafScope::Client(value) | WafScope::Mapping(value) => {
+        WafScope::Client(value) | WafScope::Endpoint(value) | WafScope::Mapping(value) => {
             ensure!(valid_id(value), "WAF 作用域标识无效");
         }
         WafScope::Global | WafScope::Management => {}

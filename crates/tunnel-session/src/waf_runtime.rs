@@ -156,7 +156,12 @@ fn route_snapshot(state: &State, route: &PublicRoute) -> (u64, WafMode, Limits, 
             (
                 catalog.mode,
                 catalog.limits.clone(),
-                catalog.route_rules(&route.config.provider, &route.id, route.config.waf_enabled),
+                catalog.route_rules_with_endpoints(
+                    &route.config.provider,
+                    &route.id,
+                    route.config.ingress_endpoints.iter().map(String::as_str),
+                    route.config.waf_enabled,
+                ),
             )
         };
         let after = state.waf_revision.load(Ordering::Acquire);

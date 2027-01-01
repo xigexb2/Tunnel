@@ -143,6 +143,7 @@ pub(super) fn register(document: &mut Value) {
         ],
         json!({
             "name":{"type":"string"},"event_type":{"type":"string","enum":["device_offline","certificate_expiry","job_failed",
+                "endpoint_offline","endpoint_heartbeat_timeout","endpoint_certificate_expiry","endpoint_ingress_apply_failed","endpoint_ingress_lease_expired","endpoint_waf_blocked","endpoint_security_blocked","endpoint_direct_fallback",
                 "client_cpu_usage","client_memory_usage","client_disk_usage",
                 "gateway_certificate_expiry","public_domain_certificate_expiry","gateway_rotation_failed","database_unavailable","mapping_apply_failed","p2p_fallback",
                 "route_quota_threshold","native_target_unhealthy","public_target_unhealthy","flow_collection_delayed","gateway_access_failure_rate",

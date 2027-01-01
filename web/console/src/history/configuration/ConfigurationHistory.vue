@@ -8,6 +8,7 @@ import ConfigurationTimeline from './ConfigurationTimeline.vue'
 import { ApiError } from '../../api'
 import { loadConfigurationHistory, type ConfigurationEvent, type ConfigurationFilters, type ConfigurationPage } from './api'
 import { configurationAction, configurationKeywordCodes, configurationKind, configurationKinds, configurationPhase, configurationPhases, configurationResult } from './labels'
+import { getEndpoints } from '../../endpoints/api'
 
 const props = defineProps<{
   initialFilters?: ConfigurationFilters
@@ -21,13 +22,22 @@ const error = ref('')
 const loading = ref(false)
 const selected = ref<ConfigurationEvent>()
 const formId = useId()
+const endpointOptions = ref<{ label: string; value: string }[]>([])
 let pending: AbortController | undefined
+
+void getEndpoints().then(response => {
+  endpointOptions.value = response.endpoints.map(endpoint => ({
+    label: `${endpoint.name}（${endpoint.status === 'online' ? '在线' : '离线'}）`,
+    value: endpoint.id,
+  }))
+}).catch(() => undefined)
 
 function resourceLabel(row: ConfigurationEvent) {
   return row.resource_name || '未知资源'
 }
 
 function clientLabel(row: ConfigurationEvent) {
+  if (row.kind === 'endpoint') return row.resource_name || row.resource || '未知端点'
   return row.device_name || (row.device ? '未知客户端' : '—')
 }
 
@@ -76,6 +86,10 @@ onUnmounted(() => pending?.abort())
       <a-form-item v-if="!lockedFilters?.kind" label="资源类型" :html-for="formId + '-kind'">
         <a-select :id="formId + '-kind'" v-model:value="filters.kind" :options="configurationKinds" placeholder="全部资源类型" allow-clear />
       </a-form-item>
+      <a-form-item v-if="!lockedFilters?.resource" label="Endpoint" :html-for="formId + '-endpoint'">
+        <a-select :id="formId + '-endpoint'" v-model:value="filters.endpoint" :options="endpointOptions"
+          placeholder="全部 Endpoint" allow-clear show-search option-filter-prop="label" />
+      </a-form-item>
       <a-form-item label="阶段" :html-for="formId + '-phase'">
         <a-select :id="formId + '-phase'" v-model:value="filters.phase" :options="configurationPhases" placeholder="全部阶段" allow-clear />
       </a-form-item>
@@ -87,6 +101,7 @@ onUnmounted(() => pending?.abort())
     </a-form>
     <div v-if="filters.resource || filters.device || filters.operation_id" class="history-scope">
       <a-tag v-if="filters.resource">资源筛选已锁定</a-tag>
+      <a-tag v-if="filters.endpoint">Endpoint 筛选已锁定</a-tag>
       <a-tag v-if="filters.device">客户端筛选已锁定</a-tag>
       <a-tag v-if="filters.operation_id">操作时间线已锁定</a-tag>
     </div>
@@ -99,7 +114,7 @@ onUnmounted(() => pending?.abort())
           <vxe-column field="owner" title="归属" min-width="82" />
           <vxe-column title="资源类型" min-width="98"><template #default="{ row }">{{ configurationKind(row.kind) }}</template></vxe-column>
           <vxe-column title="资源" min-width="160"><template #default="{ row }">{{ resourceLabel(row) }}</template></vxe-column>
-          <vxe-column title="客户端" min-width="140"><template #default="{ row }">{{ clientLabel(row) }}</template></vxe-column>
+          <vxe-column :title="'客户端/端点'" min-width="140"><template #default="{ row }">{{ clientLabel(row) }}</template></vxe-column>
           <vxe-column title="动作" min-width="74"><template #default="{ row }">{{ configurationAction(row.action) }}</template></vxe-column>
           <vxe-column title="版本" field="revision" min-width="70" />
           <vxe-column title="阶段" min-width="128"><template #default="{ row }">
@@ -119,7 +134,7 @@ onUnmounted(() => pending?.abort())
         </div>
         <dl class="history-record-fields">
           <div class="history-record-full"><dt>资源</dt><dd>{{ resourceLabel(row) }}</dd></div>
-          <div v-if="row.device && row.device !== lockedFilters?.device" class="history-record-full"><dt>客户端</dt><dd>{{ clientLabel(row) }}</dd></div>
+          <div v-if="row.device || row.kind === 'endpoint'" class="history-record-full"><dt>客户端/端点</dt><dd>{{ clientLabel(row) }}</dd></div>
           <div><dt>发生时间</dt><dd><HistoryTimestamp :value="row.at" /></dd></div>
           <div><dt>归属</dt><dd>{{ row.owner }}</dd></div>
           <div><dt>版本</dt><dd>{{ row.revision }}</dd></div>

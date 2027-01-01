@@ -139,6 +139,8 @@ impl ActiveLinks {
             visitor: metadata.visitor,
             target: metadata.target,
             public_route: metadata.public_route,
+            endpoint_id: metadata.endpoint_id,
+            endpoint_path: metadata.endpoint_path,
             happened_at_ms: now,
             started_at_ms: now,
             established_at_ms: None,
@@ -311,6 +313,8 @@ impl Entry {
             bandwidth: *self.bandwidth_change.borrow(),
             can_limit: metadata.can_limit,
             public_route: metadata.public_route,
+            endpoint_id: metadata.endpoint_id.clone(),
+            endpoint_path: metadata.endpoint_path.clone(),
             closing: *self.close.borrow(),
         }
     }

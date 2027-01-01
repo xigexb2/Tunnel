@@ -167,6 +167,43 @@ pub(super) async fn validate_scope(
                 }
             }
         }
+        event
+            if matches!(
+                event,
+                "endpoint_offline"
+                    | "endpoint_heartbeat_timeout"
+                    | "endpoint_certificate_expiry"
+                    | "endpoint_ingress_apply_failed"
+                    | "endpoint_ingress_lease_expired"
+                    | "endpoint_waf_blocked"
+                    | "endpoint_security_blocked"
+                    | "endpoint_direct_fallback"
+            ) =>
+        {
+            if !tunnel_authorization::allows(
+                &account.role,
+                account.must_change,
+                Permission::Accounts,
+            ) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "当前角色不能配置 Endpoint 告警",
+                ));
+            }
+            if let Some(id) = resource {
+                validate_id(id)?;
+                let exists = state
+                    .db
+                    .endpoint_nodes()
+                    .await
+                    .map_err(store_error)?
+                    .into_iter()
+                    .any(|endpoint| endpoint.id == id);
+                if !exists {
+                    return Err(bad_request("Endpoint 不存在"));
+                }
+            }
+        }
         "public_domain_certificate_expiry" => {
             if let Some(id) = resource {
                 let domains = state

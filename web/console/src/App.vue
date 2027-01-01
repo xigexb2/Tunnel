@@ -14,6 +14,7 @@ import { useConsoleBrand } from './brand/useConsoleBrand'
 import ConsoleIcon from './layout/ConsoleIcon.vue'
 import ConsoleShell from './layout/ConsoleShell.vue'
 import ClientList from './clients/ClientList.vue'
+import EndpointList from './endpoints/EndpointList.vue'
 import ClientKeyDialog from './clients/ClientKeyDialog.vue'
 import DnsCredentials from './clients/DnsCredentials.vue'
 import DdnsManagement from './clients/DdnsManagement.vue'
@@ -229,6 +230,7 @@ const { appearance, loading: appearanceLoading, setAppearance, loadAppearance } 
               <a-button type="primary" @click="openDevice">添加客户端</a-button>
             </template>
           </ClientList>
+          <EndpointList v-else-if="panel === 'endpoints'" />
           <DnsCredentials v-else-if="panel === 'dnsCredentials'" :can-configure="state.can('clients.configure')" />
           <DdnsManagement v-else-if="panel === 'ddns'" :devices="state.devices" :can-configure="state.can('clients.configure')" />
           <ProxyDiagnostics v-else-if="panel === 'diagnostics'" :devices="nativeClients" :can-configure="state.can('diagnostics.run')" />

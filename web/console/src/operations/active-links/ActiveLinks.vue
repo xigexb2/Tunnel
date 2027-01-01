@@ -179,6 +179,12 @@ onBeforeUnmount(() => {
           <div class="active-link-meta">{{ row.provider ? deviceLabel(row.provider) : '—' }}</div>
         </template>
       </vxe-column>
+      <vxe-column v-if="!compact" title="入口端点" min-width="130" class-name="wrap-table-cell">
+        <template #default="{ row }">
+          <div>{{ row.endpoint_id || '服务器入口' }}</div>
+          <div class="active-link-meta">{{ row.endpoint_path || (row.endpoint_id ? '未上报入口地址' : '—') }}</div>
+        </template>
+      </vxe-column>
       <vxe-column v-if="!compact" title="持续时间" min-width="112">
         <template #default="{ row }">{{ formatDuration(Math.max(0, time - row.started_at_ms)) }}</template>
       </vxe-column>

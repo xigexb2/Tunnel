@@ -16,6 +16,13 @@ pub(super) struct Gateway {
     observed_routes: usize,
     upload_bytes: String,
     download_bytes: String,
+    endpoint_total: usize,
+    endpoint_online: usize,
+    endpoint_offline: usize,
+    endpoint_disabled: usize,
+    endpoint_upload_bytes: String,
+    endpoint_download_bytes: String,
+    endpoint_traffic_available: bool,
 }
 
 impl From<&RuntimeMetrics> for Gateway {
@@ -29,6 +36,13 @@ impl From<&RuntimeMetrics> for Gateway {
             observed_routes: metrics.observed_routes,
             upload_bytes: metrics.upload_bytes.to_string(),
             download_bytes: metrics.download_bytes.to_string(),
+            endpoint_total: metrics.endpoint_total,
+            endpoint_online: metrics.endpoint_online,
+            endpoint_offline: metrics.endpoint_offline,
+            endpoint_disabled: metrics.endpoint_disabled,
+            endpoint_upload_bytes: metrics.endpoint_upload_bytes.to_string(),
+            endpoint_download_bytes: metrics.endpoint_download_bytes.to_string(),
+            endpoint_traffic_available: metrics.endpoint_traffic_available,
         }
     }
 }

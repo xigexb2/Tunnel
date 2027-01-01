@@ -21,6 +21,13 @@ export type RuntimeSample = {
     observed_routes: number
     upload_bytes: string
     download_bytes: string
+    endpoint_total: number
+    endpoint_online: number
+    endpoint_offline: number
+    endpoint_disabled: number
+    endpoint_upload_bytes: string
+    endpoint_download_bytes: string
+    endpoint_traffic_available: boolean
   }
   throughput: {
     upload_bytes_per_second: number | null

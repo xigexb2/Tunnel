@@ -51,6 +51,27 @@ export type ProxyDiagnostic = {
   } | null
 }
 
+export type EndpointDiagnostic = {
+  id: string
+  name: string
+  address: string
+  enabled: boolean
+  status: string
+  active_listeners: number
+  active_connections: number
+  bytes_up: string | null
+  bytes_down: string | null
+  capabilities: string[]
+  routes: Array<{ id: string; label: string; host: string; kind: string; enabled: boolean }>
+  reason: string
+  traffic_reported: boolean
+}
+
+export type ProxyDiagnosticsSnapshot = {
+  mappings: ProxyDiagnostic[]
+  endpoints: EndpointDiagnostic[]
+}
+
 const mappingVisitors = (path: string) => `/mapping-visitors/${encodeURIComponent(path)}`
 
 export const listVisitors = (path: string, signal?: AbortSignal) =>
@@ -59,4 +80,11 @@ export const saveVisitor = (path: string, device: string, draft: VisitorDraft, s
   api<{ enabled: boolean }>(`${mappingVisitors(path)}/${encodeURIComponent(device)}`, 'PUT', draft, signal)
 export const removeVisitor = (path: string, device: string, signal?: AbortSignal) =>
   api<{ deleted: boolean }>(`${mappingVisitors(path)}/${encodeURIComponent(device)}`, 'DELETE', undefined, signal)
-export const loadDiagnostics = () => api<ProxyDiagnostic[]>('/proxy-diagnostics')
+export const loadDiagnostics = async (): Promise<ProxyDiagnosticsSnapshot> => {
+  const result = await api<ProxyDiagnosticsSnapshot | ProxyDiagnostic[]>('/proxy-diagnostics')
+  // 兼容旧服务端，避免前端升级期间诊断页面整体不可用。
+  return Array.isArray(result) ? { mappings: result, endpoints: [] } : {
+    mappings: result.mappings ?? [],
+    endpoints: result.endpoints ?? [],
+  }
+}

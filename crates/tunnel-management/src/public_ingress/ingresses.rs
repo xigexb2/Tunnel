@@ -103,7 +103,7 @@ async fn ports(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let ports: Vec<_> =
-        web_ports::candidates(&state, &native, &endpoints, &account.username, None, false)
+        web_ports::candidates(&state, &native, &endpoints, &account.username, &[], false)
             .await?
             .into_iter()
             .map(|item| item.port)

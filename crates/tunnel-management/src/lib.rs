@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 //! 组装管理 API 与控制台静态资源，管理授权使用 HttpOnly 会话
 
@@ -40,6 +41,7 @@ mod console_static;
 pub use client_ip::ClientIp;
 pub use console_static::ConsoleAsset;
 mod download_proxy;
+mod endpoints;
 mod events;
 mod firewall;
 #[path = "client_registry/frp_proxies.rs"]
@@ -136,6 +138,7 @@ pub fn router(
         .merge(backup::router())
         .merge(geox::router())
         .merge(download_proxy::router())
+        .merge(endpoints::router())
         .merge(compat_clients::router())
         .merge(client_deployment::router())
         .merge(mqtt_deployment::resources::router())
@@ -243,6 +246,9 @@ async fn audit_write_request(
     if !should_audit {
         return next.run(request).await;
     }
+    // Endpoint 成功操作由专用事件记录，失败请求仍保留统一审计，避免丢失拒绝原因。
+    let endpoint_operation = path == "/api/v1/endpoints"
+        || (path.starts_with("/api/v1/endpoints/") && !path.ends_with("/security-group"));
     let actor = accounts::session_account(&state, request.headers())
         .await
         .ok()
@@ -261,13 +267,15 @@ async fn audit_write_request(
     } else {
         "failed"
     };
-    state.history.operation_with_source(
-        actor.as_deref().unwrap_or(""),
-        &path,
-        action,
-        reason,
-        source,
-    );
+    if !endpoint_operation || !response.status().is_success() {
+        state.history.operation_with_source(
+            actor.as_deref().unwrap_or(""),
+            &path,
+            action,
+            reason,
+            source,
+        );
+    }
     response
 }
 
@@ -330,8 +338,27 @@ async fn status(
         .iter()
         .filter_map(|device| controls.get(&device.id)?.work_latency.latest())
         .min_by_key(|sample| sample.age());
+    let endpoint_connections = controls
+        .values()
+        .filter(|control| {
+            control
+                .profile
+                .as_deref()
+                .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint)
+        })
+        .count();
     drop(controls);
     let traffic = state.traffic(&account.username).await;
+    // Endpoint 注册表是全局入口资源，在线状态只依据已认证的 Endpoint 控制连接。
+    // 当前 Endpoint 数据面尚未接入独立计量，因此明确返回不可用和零值，避免把服务端中继流量重复归入 Endpoint。
+    let endpoint_nodes = state.db.endpoint_nodes().await.map_err(failure)?;
+    let endpoint_total = endpoint_nodes.len();
+    let endpoint_disabled = endpoint_nodes.iter().filter(|node| !node.enabled).count();
+    let endpoint_online =
+        endpoint_connections.min(endpoint_total.saturating_sub(endpoint_disabled));
+    let endpoint_offline = endpoint_total
+        .saturating_sub(endpoint_disabled)
+        .saturating_sub(endpoint_online);
     let route_metrics: serde_json::Map<String, Value> = state
         .route_metrics(&account.username)
         .await
@@ -371,5 +398,14 @@ async fn status(
         "udp_active": traffic.udp_active.load(Ordering::Relaxed),
         "datagrams_up": traffic.datagrams_up.load(Ordering::Relaxed).to_string(),
         "datagrams_down": traffic.datagrams_down.load(Ordering::Relaxed).to_string(),
+        "endpoint": {
+            "total": endpoint_total,
+            "online": endpoint_online,
+            "offline": endpoint_offline,
+            "disabled": endpoint_disabled,
+            "upload": "0",
+            "download": "0",
+            "traffic_available": false,
+        },
     })))
 }

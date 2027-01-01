@@ -3,8 +3,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { ApiError, type Client } from '../api'
-import { formatCount, formatLatency } from '../display/quantities'
-import { loadDiagnostics, type P2pProbeStage, type ProxyDiagnostic } from './api'
+import { formatBytes, formatCount, formatLatency } from '../display/quantities'
+import { loadDiagnostics, type EndpointDiagnostic, type P2pProbeStage, type ProxyDiagnostic } from './api'
 import { describeRate, type DirectionRates, type ByteRate } from './bandwidth-fields'
 import LinkDiagnostics from './LinkDiagnostics.vue'
 import { relayLabels } from './mapping-fields'
@@ -14,6 +14,7 @@ type DiagnosticWithLimits = ProxyDiagnostic & { bandwidth?: { supported: boolean
 
 const props = defineProps<{ devices: Client[]; canConfigure: boolean }>()
 const rows = ref<DiagnosticWithLimits[]>()
+const endpointRows = ref<EndpointDiagnostic[]>([])
 const filter = ref('')
 const ingress = ref<'all' | 'native' | 'visitor'>('all')
 const status = ref<'all' | 'attention' | 'active' | 'disabled'>('all')
@@ -71,7 +72,17 @@ const states: Record<string, { label: string; color: string; next: string }> = {
     next: '从实际访问网络连接该业务入口，确认外部端口发布、访问授权和内网服务。',
   },
 }
+const endpointStates: Record<string, { label: string; color: string }> = {
+  online: { label: '在线', color: 'green' },
+  offline: { label: '离线', color: 'orange' },
+  disabled: { label: '已停用', color: 'default' },
+  missing: { label: '登记缺失', color: 'red' },
+}
 const diagnosticState = (state: string) => Object.hasOwn(states, state) ? states[state] : undefined
+const endpointState = (state: string) => Object.hasOwn(endpointStates, state) ? endpointStates[state] : undefined
+function endpointRouteNames(endpoint: EndpointDiagnostic) {
+  return endpoint.routes.map(route => route.label || route.host).join('、')
+}
 const p2pFailures: Record<string, string> = {
   capacity: '直连并发达到上限',
   visitor_control: '访问端控制连接或直连凭据不可用',
@@ -137,7 +148,8 @@ async function refresh() {
   try {
     const result = await loadDiagnostics()
     if (disposed) return
-    rows.value = result
+    rows.value = result.mappings
+    endpointRows.value = result.endpoints
     checked.value = Date.now()
     if (detailPath.value && !detail.value) detailPath.value = undefined
   } catch (reason) {
@@ -171,11 +183,48 @@ onUnmounted(() => { disposed = true })
     <p class="diagnostics-summary" role="status">
       <template v-if="rows">
         {{ filtered ? `匹配 ${total} / ${rows.length} 条` : `${rows.length} 条映射` }}
-        · {{ countAttention }} 条待排查 · {{ error ? '上次更新' : '更新于' }} {{ checkedTime }}
+        · {{ endpointRows.length }} 个入口端点 · {{ countAttention }} 条待排查 · {{ error ? '上次更新' : '更新于' }} {{ checkedTime }}
       </template>
       <template v-else>原生端口和访问端业务 WSS 映射</template>
     </p>
     <a-alert v-if="error" :message="error" :description="rows ? '下方保留上次载入的记录。' : undefined" type="error" show-icon />
+    <section v-if="endpointRows.length" class="endpoint-diagnostics" aria-labelledby="endpoint-diagnostics-title">
+      <div class="endpoint-heading">
+        <div>
+          <h3 id="endpoint-diagnostics-title">入口端点诊断</h3>
+          <p class="hint">仅显示当前账号公网路由引用的端点。流量未上报时显示“暂无上报”，不会把缺失数据当成零流量。</p>
+        </div>
+      </div>
+      <business-table :data="endpointRows" stripe :row-config="{ keyField: 'id' }">
+        <vxe-column title="端点" min-width="170" class-name="wrap-table-cell">
+          <template #default="{ row }">
+            <div>{{ row.name }}</div>
+            <code class="hint">{{ row.address }}</code>
+          </template>
+        </vxe-column>
+        <vxe-column title="连接状态" min-width="120">
+          <template #default="{ row }">
+            <a-tag :color="endpointState(row.status)?.color">{{ endpointState(row.status)?.label ?? row.status }}</a-tag>
+            <div class="hint">{{ row.reason }}</div>
+          </template>
+        </vxe-column>
+        <vxe-column title="监听 / 连接" min-width="120" align="right">
+          <template #default="{ row }">{{ formatCount(row.active_listeners) }} / {{ formatCount(row.active_connections) }}</template>
+        </vxe-column>
+        <vxe-column title="关联公网业务" min-width="170" class-name="wrap-table-cell">
+          <template #default="{ row }">
+            <span v-if="row.routes.length">{{ endpointRouteNames(row) }}</span>
+            <span v-else class="hint">暂无关联业务</span>
+          </template>
+        </vxe-column>
+        <vxe-column title="上行 / 下行" min-width="130" align="right">
+          <template #default="{ row }">
+            <span v-if="row.traffic_reported">{{ formatBytes(row.bytes_up) }} / {{ formatBytes(row.bytes_down) }}</span>
+            <span v-else class="hint">暂无上报</span>
+          </template>
+        </vxe-column>
+      </business-table>
+    </section>
     <business-table :data="visibleRows" :loading="busy" stripe :row-config="{ keyField: 'path' }" :empty-text="emptyText" :first-row="((page) - 1) * (pageSize)">
       <vxe-column title="映射 / 业务入口" min-width="175" class-name="wrap-table-cell">
         <template #default="{ row }">
@@ -289,5 +338,9 @@ onUnmounted(() => { disposed = true })
 .diagnostics-summary { margin: 10px 0 8px; color: var(--console-muted); }
 .diagnostics-panel .ant-alert { margin: 8px 0; }
 .next-step { margin: 10px 0 12px; }
+.endpoint-diagnostics { margin: 14px 0 18px; padding: 14px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); }
+.endpoint-heading { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.endpoint-heading h3 { margin: 0; font-size: 15px; }
+.endpoint-heading p { margin: 4px 0 0; }
 :deep(.ant-descriptions-item-content) { overflow-wrap: anywhere; }
 </style>

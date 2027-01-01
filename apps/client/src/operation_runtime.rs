@@ -139,6 +139,7 @@ pub(super) async fn run(
                         config: runtime,
                         applied: acknowledgements,
                         logs: logs.clone(),
+                        ingress: None,
                     },
                     phase,
                     prepared.take(),

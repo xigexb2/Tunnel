@@ -2,7 +2,7 @@ import type { ConfigurationEvent, ConfigurationKind, ConfigurationPhase } from '
 import { matchesKeyword } from '../../lists/useListPage'
 
 const kinds: Record<ConfigurationKind, string> = {
-  mapping: '映射', visitor: '访问授权', device_runtime: '客户端扩展配置', native_group: '原生负载组', public_route: '公网路由',
+  mapping: '映射', visitor: '访问授权', device_runtime: '客户端扩展配置', native_group: '原生负载组', public_route: '公网路由', endpoint: 'Endpoint 入口节点',
 }
 
 export const configurationKinds = Object.entries(kinds).map(([value, label]) => ({ value, label }))
@@ -26,9 +26,10 @@ export function configurationPhase(phase: string) {
 export const configurationPhases = Object.entries(phases).map(([value, phase]) => ({ value, label: phase.text }))
 
 const actions: Record<string, string> = {
-  create: '新建', update: '更新', delete: '删除', publish: '发布', replace: '替换',
+  create: '新建', update: '更新', delete: '删除', drain: '排空', publish: '发布', replace: '替换',
   enable: '启用', disable: '停用', save: '保存', grant: '授权', revoke: '撤销', apply: '应用', configure: '配置',
   clear: '清除',
+  security_group_bind: '绑定 Endpoint 安全组', security_group_clear: '清除 Endpoint 安全组',
 }
 
 const results: Record<string, string> = {

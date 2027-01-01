@@ -28,6 +28,14 @@ pub struct SecurityClientBinding {
     pub bind_order: i64,
 }
 
+/// Endpoint 与安全组的关联。
+#[derive(Serialize)]
+pub struct SecurityEndpointBinding {
+    pub endpoint_id: String,
+    pub group_id: String,
+    pub bind_order: i64,
+}
+
 /// 业务或客户端绑定的有序安全组项。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SecurityBindingSpec {
@@ -130,6 +138,59 @@ impl Database {
                 sqlx::query(sqlx::AssertSqlSafe(&*insert))
                     .bind(owner)
                     .bind(client_id)
+                    .bind(&item.group_id)
+                    .bind(item.bind_order)
+                    .execute(connection)
+                    .await?;
+            });
+        }
+        tx.commit().await?;
+        Ok(BindingChange::Applied(None))
+    }
+
+    /// 原子替换一个 Endpoint 的全部安全组绑定。
+    pub async fn replace_security_endpoint_bindings(
+        &self,
+        owner: &str,
+        endpoint_id: &str,
+        groups: &[SecurityBindingSpec],
+    ) -> Result<BindingChange> {
+        let mut tx = self.begin_native_security_write(owner).await?;
+        let endpoint = self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=? AND enabled=1");
+        let exists = native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*endpoint))
+                .bind(endpoint_id)
+                .fetch_optional(connection)
+                .await?
+                .is_some()
+        });
+        if !exists {
+            return Ok(BindingChange::GroupMissing);
+        }
+        for item in groups {
+            if self
+                .read_security_group_global(&mut tx, &item.group_id)
+                .await?
+                .is_none()
+            {
+                return Ok(BindingChange::GroupMissing);
+            }
+        }
+        let delete = self
+            .sql("DELETE FROM ingress_security_endpoint_bindings WHERE owner=? AND endpoint_id=?");
+        native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*delete))
+                .bind(owner)
+                .bind(endpoint_id)
+                .execute(connection)
+                .await?;
+        });
+        for item in groups {
+            let insert = self.sql("INSERT INTO ingress_security_endpoint_bindings(owner,endpoint_id,group_id,bind_order) VALUES(?,?,?,?)");
+            native_transaction!(&mut tx, connection, {
+                sqlx::query(sqlx::AssertSqlSafe(&*insert))
+                    .bind(owner)
+                    .bind(endpoint_id)
                     .bind(&item.group_id)
                     .bind(item.bind_order)
                     .execute(connection)
@@ -259,6 +320,29 @@ impl Database {
         }))
     }
 
+    /// 列出账号下 Endpoint 的安全组绑定。
+    pub async fn security_endpoint_bindings(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<SecurityEndpointBinding>> {
+        let statement = self.sql("SELECT b.endpoint_id,b.group_id,b.bind_order FROM ingress_security_endpoint_bindings b JOIN ingress_security_groups g ON g.id=b.group_id WHERE b.owner=? ORDER BY b.endpoint_id,g.global_order,b.bind_order,b.group_id");
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(owner)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    Ok(SecurityEndpointBinding {
+                        endpoint_id: row.try_get_unchecked("endpoint_id")?,
+                        group_id: row.try_get_unchecked("group_id")?,
+                        bind_order: row.try_get_unchecked("bind_order")?,
+                    })
+                })
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
     /// 返回客户端承载的全部穿透业务路径，供客户端安全组变更时刷新运行中的监听。
     pub async fn security_client_paths(&self, owner: &str, client_id: &str) -> Result<Vec<String>> {
         let statement = self.sql(
@@ -284,6 +368,24 @@ impl Database {
                     } else {
                         Ok(path)
                     }
+                })
+                .collect::<sqlx::Result<_>>()?
+        }))
+    }
+
+    /// 返回 Endpoint 承载的公网路由路径，供安全组变更后刷新入口策略。
+    pub async fn security_endpoint_paths(&self, endpoint_id: &str) -> Result<Vec<String>> {
+        let statement =
+            self.sql("SELECT id FROM public_routes WHERE ingress_endpoint=? ORDER BY id");
+        Ok(native_read!(self, pool, {
+            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+                .bind(endpoint_id)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    row.try_get_unchecked::<String, _>("id")
+                        .map(|id| format!("{}{id}", crate::PublicRoute::RUNTIME_PREFIX))
                 })
                 .collect::<sqlx::Result<_>>()?
         }))

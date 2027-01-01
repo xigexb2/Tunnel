@@ -208,6 +208,8 @@ impl P2pIngress {
             security_rule: negotiation.security_rule.clone(),
             can_limit: provider.link_bandwidth,
             public_route: false,
+            endpoint_id: None,
+            endpoint_path: None,
         });
         active.as_ref().map(ActiveLink::establish);
         tracing::info!(access_id = %id, "XTCP 直连已提交");
