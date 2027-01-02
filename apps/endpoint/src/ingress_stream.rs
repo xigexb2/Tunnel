@@ -25,7 +25,12 @@ use tunnel_transport as wire;
 
 use crate::security;
 
-pub(super) fn build_tls(security: Option<&endpoint_ingress::RouteSecurity>) -> Result<TlsAcceptor> {
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) fn build_server_config(
+    security: Option<&endpoint_ingress::RouteSecurity>,
+    alpn: &[u8],
+) -> Result<ServerConfig> {
     let security = security.context("TLS 入口缺少安全材料")?;
     let cert = security
         .certificate_pem
@@ -52,9 +57,16 @@ pub(super) fn build_tls(security: Option<&endpoint_ingress::RouteSecurity>) -> R
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .context("Endpoint 证书与私钥不匹配")?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![alpn.to_vec()];
     config.send_tls13_tickets = 0;
-    Ok(TlsAcceptor::from(Arc::new(config)))
+    Ok(config)
+}
+
+pub(super) fn build_tls(security: Option<&endpoint_ingress::RouteSecurity>) -> Result<TlsAcceptor> {
+    Ok(TlsAcceptor::from(Arc::new(build_server_config(
+        security,
+        b"http/1.1",
+    )?)))
 }
 
 pub(super) async fn serve_connection(
@@ -70,9 +82,9 @@ pub(super) async fn serve_connection(
     stream.set_nodelay(true).ok();
     let incoming: Box<dyn AsyncReadWrite> = match tls {
         Some(acceptor) => Box::new(
-            acceptor
-                .accept(stream)
+            timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
                 .await
+                .context("Endpoint TLS 握手超时")?
                 .context("Endpoint TLS 握手失败")?,
         ),
         None => Box::new(stream),
@@ -177,9 +189,8 @@ fn visitor_kind(kind: Kind) -> tunnel_protocol::managed_visitors::Kind {
         Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss => {
             tunnel_protocol::managed_visitors::Kind::Tcp
         }
-        Kind::Udp | Kind::TlsUdp | Kind::Http3 | Kind::Quic => {
-            tunnel_protocol::managed_visitors::Kind::Udp
-        }
+        Kind::Udp | Kind::TlsUdp => tunnel_protocol::managed_visitors::Kind::Udp,
+        Kind::Http3 | Kind::Quic => tunnel_protocol::managed_visitors::Kind::Tcp,
     }
 }
 

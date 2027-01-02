@@ -286,6 +286,63 @@ impl State {
             .last_path()
             .map(|path| matches!(path, P2pPath::Relay))
     }
+
+    /// 将数据库中的 Endpoint 登记信息叠加当前认证控制连接和入口租约。
+    /// 存储层只负责登记数据，运行态状态由会话层统一提供，避免管理台把
+    /// 在线 Endpoint 永远显示为离线。
+    pub async fn endpoint_runtime_nodes(
+        &self,
+        mut nodes: Vec<tunnel_storage::EndpointNode>,
+    ) -> Vec<tunnel_storage::EndpointNode> {
+        let controls = self.controls.lock().await;
+        let runtime = nodes
+            .iter()
+            .filter_map(|node| {
+                let control = controls.get(&node.id)?;
+                let endpoint = control
+                    .profile
+                    .as_deref()
+                    .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint);
+                endpoint.then_some((
+                    node.id.clone(),
+                    (
+                        control.snapshots.is_some(),
+                        control.p2p,
+                        control.proxy_protocol,
+                        control.udp_session,
+                    ),
+                ))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        drop(controls);
+        for node in &mut nodes {
+            let Some((config_snapshot, p2p, proxy_protocol, udp_session)) =
+                runtime.get(&node.id).copied()
+            else {
+                continue;
+            };
+            if !node.enabled {
+                continue;
+            }
+            node.status = "online";
+            let statuses = self.endpoint_port_status.snapshot(&node.id).await;
+            node.active_listeners = statuses
+                .values()
+                .filter(|usage| matches!(usage, tunnel_protocol::endpoint_port_status::Usage::Used))
+                .count() as u32;
+            node.active_connections = self.active_links.count_endpoint(&node.id) as u32;
+            node.capabilities = [
+                (config_snapshot, "config_snapshot"),
+                (p2p, "p2p"),
+                (proxy_protocol, "proxy_protocol"),
+                (udp_session, "udp_session"),
+            ]
+            .into_iter()
+            .filter_map(|(enabled, name)| enabled.then_some(name.to_owned()))
+            .collect();
+        }
+        nodes
+    }
 }
 
 pub struct RouteMetrics {

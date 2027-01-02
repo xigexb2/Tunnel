@@ -10,7 +10,7 @@ use tokio::{
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::endpoint_ingress::{Kind, Route};
 
-use super::{ingress_stream, ingress_udp};
+use super::{ingress_http3, ingress_stream, ingress_udp};
 use crate::security;
 
 const MAX_CONNECTIONS: usize = 4096;
@@ -22,20 +22,35 @@ pub(super) struct ListenerHandle {
 }
 
 impl ListenerHandle {
+    pub(super) fn from_parts(
+        id: uuid::Uuid,
+        stop: tokio::sync::oneshot::Sender<()>,
+        task: JoinHandle<()>,
+    ) -> Self {
+        Self {
+            id,
+            stop: Some(stop),
+            task: Some(task),
+        }
+    }
+
     pub(super) async fn bind(
         route: Route,
         grant: uuid::Uuid,
         gateway_endpoint: String,
         identity: watch::Receiver<Arc<ActiveIdentity>>,
     ) -> Result<Self> {
-        // 当前 Endpoint 数据面只实现原生 UDP 数据报和 TCP/TLS/HTTP/WS 字节流。
-        // TLS-UDP、HTTP/3、QUIC 需要 DTLS/QUIC/H3 握手与请求语义，不能降级为
-        // 裸 UDP，否则会绕过协议层安全校验并把错误状态报告成已使用。
-        if matches!(route.kind, Kind::TlsUdp | Kind::Http3 | Kind::Quic) {
-            anyhow::bail!(
-                "Endpoint {:?} 入口尚未启用真实协议监听，拒绝降级为裸 UDP",
-                route.kind
-            );
+        // HTTP/3 和 QUIC 使用独立的 QUIC 监听器，不能把握手包当成裸 UDP。
+        // TLS-UDP 需要 DTLS 记录层，仓库没有可复用的 DTLS 实现，必须明确拒绝。
+        if matches!(route.kind, Kind::Http3 | Kind::Quic) {
+            return if route.kind == Kind::Http3 {
+                ingress_http3::bind(route, grant, gateway_endpoint, identity).await
+            } else {
+                ingress_quic::bind(route, grant, gateway_endpoint, identity).await
+            };
+        }
+        if route.kind == Kind::TlsUdp {
+            anyhow::bail!("Endpoint TLS-UDP 需要 DTLS 记录层，当前配置不支持");
         }
         if ingress_udp::is_datagram(route.kind) {
             let listener = tokio::net::UdpSocket::bind(route.listen)

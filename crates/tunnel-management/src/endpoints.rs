@@ -78,8 +78,13 @@ async fn credentials(
 
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
+    let nodes = state
+        .db
+        .endpoint_nodes_for_owner(&account.username)
+        .await
+        .map_err(failure)?;
     Ok(Json(
-        json!({ "endpoints": state.db.endpoint_nodes_for_owner(&account.username).await.map_err(failure)? }),
+        json!({ "endpoints": state.endpoint_runtime_nodes(nodes).await }),
     ))
 }
 

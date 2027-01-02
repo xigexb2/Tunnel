@@ -37,6 +37,7 @@ async fn diagnostics(
         state.db.endpoint_nodes(),
     )
     .map_err(failure)?;
+    let endpoint_nodes = state.endpoint_runtime_nodes(endpoint_nodes).await;
     mappings.extend(native_mappings);
     let metrics: HashMap<_, _> = state.route_metrics(owner).await.into_iter().collect();
     let providers: HashMap<_, _> = {

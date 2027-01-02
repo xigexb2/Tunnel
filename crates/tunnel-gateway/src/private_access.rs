@@ -198,9 +198,9 @@ fn endpoint_transport(kind: tunnel_protocol::endpoint_ingress::Kind) -> Kind {
         | tunnel_protocol::endpoint_ingress::Kind::Ws
         | tunnel_protocol::endpoint_ingress::Kind::Wss => Kind::Tcp,
         tunnel_protocol::endpoint_ingress::Kind::Udp
-        | tunnel_protocol::endpoint_ingress::Kind::TlsUdp
-        | tunnel_protocol::endpoint_ingress::Kind::Http3
-        | tunnel_protocol::endpoint_ingress::Kind::Quic => Kind::Udp,
+        | tunnel_protocol::endpoint_ingress::Kind::TlsUdp => Kind::Udp,
+        tunnel_protocol::endpoint_ingress::Kind::Http3
+        | tunnel_protocol::endpoint_ingress::Kind::Quic => Kind::Tcp,
     }
 }
 

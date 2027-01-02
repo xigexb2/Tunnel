@@ -72,6 +72,16 @@ pub struct ActiveLink {
 }
 
 impl ActiveLinks {
+    /// 统计当前承担指定 Endpoint 入口的活动链路数量。
+    pub fn count_endpoint(&self, endpoint_id: &str) -> usize {
+        let registry = lock(&self.registry);
+        registry
+            .entries
+            .values()
+            .filter(|entry| entry.metadata.endpoint_id.as_deref() == Some(endpoint_id))
+            .count()
+    }
+
     /// 容量满时让调用方继续转发，待已登记连接退出后自动恢复记录新连接
     pub fn register(&self, metadata: ActiveLinkMetadata) -> Option<ActiveLink> {
         let id = Uuid::new_v4();

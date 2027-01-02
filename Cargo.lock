@@ -1393,8 +1393,13 @@ name = "endpoint"
 version = "0.0.10"
 dependencies = [
  "anyhow",
+ "bytes",
  "clap",
+ "h3",
+ "h3-quinn",
  "httparse",
+ "hyper",
+ "quinn",
  "rustls",
  "rustls-pemfile",
  "tokio",

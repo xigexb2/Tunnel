@@ -108,6 +108,9 @@ impl EndpointSecurity {
             ensure!(read != 0, "Endpoint HTTP 请求体提前结束");
             bytes.extend_from_slice(&chunk[..read]);
         }
+        // 一个底层读取可能同时带出后续请求。只把本次已检查的首个请求
+        // 回放给业务通道，不能把未经过 WAF 的流水线字节一起放行。
+        bytes.truncate(body_end);
         let body = &bytes[header_end..body_end];
         let protocol = "HTTP/1.1";
         let remote_addr = peer.ip().to_string();
@@ -154,7 +157,10 @@ impl EndpointSecurity {
 }
 
 pub(crate) fn is_http_kind(kind: Kind) -> bool {
-    matches!(kind, Kind::Http | Kind::Https | Kind::Ws | Kind::Wss)
+    matches!(
+        kind,
+        Kind::Http | Kind::Https | Kind::Http3 | Kind::Ws | Kind::Wss
+    )
 }
 
 /// 校验入口要求的 Host 和 WebSocket 握手字段。

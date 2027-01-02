@@ -10,8 +10,12 @@ use tunnel_protocol::{
         Entry as PortEntry, Protocol as PortProtocol, Report as PortReport, Usage as PortUsage,
     },
 };
+#[path = "ingress_http3.rs"]
+mod ingress_http3;
 #[path = "ingress_listener.rs"]
 mod ingress_listener;
+#[path = "ingress_quic.rs"]
+mod ingress_quic;
 #[path = "ingress_stream.rs"]
 mod ingress_stream;
 #[path = "ingress_udp.rs"]
