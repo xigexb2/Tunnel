@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { useConsole } from '../store'
-import { updateEndpoint, type EndpointDraft, type EndpointNode } from './api'
+import { getEndpointCredentials, updateEndpoint, type EndpointCredentialStatus, type EndpointDraft, type EndpointNode } from './api'
 
 const SecurityBindingEditor = defineAsyncComponent(() => import('../ingress/SecurityBindingEditor.vue'))
 const EndpointWafControl = defineAsyncComponent(() => import('./EndpointWafControl.vue'))
@@ -22,6 +22,9 @@ const securitySaving = ref(false)
 const securityDirty = ref(false)
 const wafSaving = ref(false)
 const draft = ref<EndpointDraft>({ name: props.endpoint.name, address: props.endpoint.address, enabled: props.endpoint.enabled })
+const credentials = ref<EndpointCredentialStatus>()
+const credentialsLoading = ref(false)
+const credentialsError = ref('')
 const initialDraft = JSON.stringify(draft.value)
 const dirty = computed(() => JSON.stringify(draft.value) !== initialDraft)
 const canReadHistory = computed(() => state.can('page.configurationHistory'))
@@ -57,6 +60,20 @@ function openActivity() {
   window.location.hash = '#/console/activity'
   emit('close')
 }
+
+async function loadCredentials() {
+  credentialsLoading.value = true
+  credentialsError.value = ''
+  try {
+    credentials.value = await getEndpointCredentials(props.endpoint.id)
+  } catch (error) {
+    credentialsError.value = error instanceof Error ? error.message : '身份材料状态加载失败'
+  } finally {
+    credentialsLoading.value = false
+  }
+}
+
+onMounted(() => { void loadCredentials() })
 </script>
 
 <template>
@@ -90,16 +107,22 @@ function openActivity() {
         <EndpointWafControl :endpoint-id="endpoint.id" :can-manage="canManage" :disabled="saving" @saving="wafSaving = $event" />
       </a-tab-pane>
       <a-tab-pane key="key" tab="Endpoint 密钥" :disabled="saving">
-        <a-alert type="warning" show-icon message="密钥由 Endpoint 部署材料持有" description="服务端当前只保存 Endpoint 登记和控制面地址，不回显、上传或生成可下载的私钥。请在 Endpoint 主机上使用 endpoint-key 和 root.pem 完成首次领证。" />
-        <a-descriptions class="credential-status" bordered :column="1" size="small">
-          <a-descriptions-item label="登记状态">{{ endpoint.enabled ? '已登记' : '已停用' }}</a-descriptions-item>
-          <a-descriptions-item label="密钥回显">不可用，避免在管理台暴露长期凭据</a-descriptions-item>
-          <a-descriptions-item label="密钥轮换">待 Endpoint 身份绑定控制面后启用</a-descriptions-item>
-        </a-descriptions>
+        <a-spin :spinning="credentialsLoading">
+          <a-alert type="warning" show-icon message="密钥由 Endpoint 部署材料持有" description="服务端当前只保存 Endpoint 登记和控制面地址，不回显、上传或生成可下载的私钥。请在 Endpoint 主机上使用 endpoint-key 和 root.pem 完成首次领证。" />
+          <a-alert v-if="credentialsError" class="credential-status" type="error" show-icon :message="credentialsError" />
+          <a-descriptions v-if="credentials" class="credential-status" bordered :column="1" size="small">
+            <a-descriptions-item label="登记密钥">{{ credentials.registration_key.available ? '由服务端受控提供' : '部署材料提供，服务端不保存' }}</a-descriptions-item>
+            <a-descriptions-item label="密钥回显">{{ credentials.download_allowed ? '允许按权限下载' : '不可用，避免暴露长期凭据' }}</a-descriptions-item>
+            <a-descriptions-item label="密钥轮换">{{ credentials.rotation_allowed ? '可操作' : '待 Endpoint 身份绑定控制面后启用' }}</a-descriptions-item>
+            <a-descriptions-item label="原因">{{ credentials.reason }}</a-descriptions-item>
+          </a-descriptions>
+        </a-spin>
       </a-tab-pane>
       <a-tab-pane key="deployment" tab="配置与证书" :disabled="saving">
-        <a-alert type="info" show-icon message="Endpoint 证书在节点本地轮换" description="Endpoint 使用 PQC root.pem 申请服务端签发的设备证书，证书链、候选密钥和传输口令保存在 Endpoint 数据目录。管理台不提供明文证书包下载。" />
-        <div class="material-list"><div><b>根 CA</b><span>部署时提供 root.pem</span></div><div><b>设备证书</b><span>{{ endpoint.status === 'online' ? '由在线控制会话使用，证书内容不回显' : '等待 Endpoint 在线领证' }}</span></div><div><b>配置同步</b><span>在线后由服务端控制会话下发</span></div></div>
+        <a-spin :spinning="credentialsLoading">
+          <a-alert type="info" show-icon message="Endpoint 证书在节点本地轮换" description="Endpoint 使用 PQC root.pem 申请服务端签发的设备证书，证书链、候选密钥和传输口令保存在 Endpoint 数据目录。管理台不提供明文证书包下载。" />
+          <div class="material-list"><div><b>根 CA</b><span>{{ credentials?.root_ca.available ? '已登记，可按权限使用' : '部署时提供 root.pem，服务端不保存' }}</span></div><div><b>设备证书</b><span>{{ credentials?.certificate.available ? '由在线控制会话使用，证书内容不回显' : (endpoint.status === 'online' ? '等待身份材料上报' : '等待 Endpoint 在线领证') }}</span></div><div><b>配置同步</b><span>在线后由服务端控制会话下发</span></div></div>
+        </a-spin>
       </a-tab-pane>
       <a-tab-pane key="security" tab="安全组" :disabled="saving">
         <SecurityBindingEditor :id="endpoint.id" resource="endpoint" :can-bind="canManage" :can-configure="false"
