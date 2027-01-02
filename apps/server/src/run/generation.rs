@@ -257,7 +257,7 @@ pub(super) async fn run(
         quic_relay.port(),
         kcp_relay.port(),
     );
-    let port_probe = admin::PortPoolProbe::default();
+    let port_probe = admin::PortPoolProbe::with_remote(state.endpoint_port_status.clone());
     let management_router = admin::router(state.clone(), native.clone(), ASSETS, PATHS)
         .layer(axum::Extension(admin::backup::BackupExtension(
             backup.service(state.clone()),

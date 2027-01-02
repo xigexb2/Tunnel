@@ -68,3 +68,34 @@ impl Report {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, Protocol, Report, Usage};
+
+    #[test]
+    fn rejects_duplicate_port_protocol() {
+        let report = Report {
+            revision: "1".into(),
+            lease_seconds: 30,
+            entries: vec![
+                Entry { port: 8080, protocol: Protocol::Tcp, usage: Usage::Used },
+                Entry { port: 8080, protocol: Protocol::Tcp, usage: Usage::Occupied },
+            ],
+        };
+        assert!(report.validate().is_err());
+    }
+
+    #[test]
+    fn accepts_distinct_protocols_on_same_port() {
+        let report = Report {
+            revision: "1".into(),
+            lease_seconds: 30,
+            entries: vec![
+                Entry { port: 8080, protocol: Protocol::Tcp, usage: Usage::Used },
+                Entry { port: 8080, protocol: Protocol::Udp, usage: Usage::Available },
+            ],
+        };
+        assert!(report.validate().is_ok());
+    }
+}

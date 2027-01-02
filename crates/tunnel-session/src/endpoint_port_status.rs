@@ -103,3 +103,31 @@ impl EndpointPortStatusCache {
             .map(|lease| lease.revision.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> Report {
+        Report {
+            revision: "r1".into(),
+            lease_seconds: 30,
+            entries: vec![tunnel_protocol::endpoint_port_status::Entry {
+                port: 9651,
+                protocol: Protocol::Tcp,
+                usage: Usage::Used,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn records_and_clears_generation_snapshot() {
+        let cache = EndpointPortStatusCache::default();
+        let generation = Uuid::new_v4();
+        cache.record("endpoint-a", generation, &report()).await.unwrap();
+        let snapshot = cache.snapshot("endpoint-a").await;
+        assert_eq!(snapshot.get(&(9651, Protocol::Tcp)), Some(&Usage::Used));
+        cache.clear_generation("endpoint-a", generation).await;
+        assert!(cache.snapshot("endpoint-a").await.is_empty());
+    }
+}

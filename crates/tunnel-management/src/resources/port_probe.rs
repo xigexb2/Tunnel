@@ -111,20 +111,6 @@ impl Probe {
                 remote.get(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Udp)),
                 entry.udp_allocated,
             );
-            let tcp_usage = if remote.contains_key(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Tcp)) {
-                tcp_usage
-            } else if entry.tcp_allocated {
-                Usage::Allocated
-            } else {
-                Usage::Available
-            };
-            let udp_usage = if remote.contains_key(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Udp)) {
-                udp_usage
-            } else if entry.udp_allocated {
-                Usage::Allocated
-            } else {
-                Usage::Available
-            };
             return Ok(CheckedEntry {
                 entry,
                 usage: summarize([tcp_usage, udp_usage]),
