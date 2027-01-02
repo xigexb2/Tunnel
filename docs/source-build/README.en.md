@@ -160,7 +160,13 @@ Use the following command for the client runtime image.
 docker buildx build --file deploy/Dockerfile --target client --platform linux/amd64,linux/arm64 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnelc:v0.0.10 --push .
 ```
 
-Both commands use private base images and private destination tags. The `deploy/Dockerfile` accepts `CONSOLE_BUILDER_IMAGE`, `SERVER_BUILDER_IMAGE`, and `CLIENT_BUILDER_IMAGE` build arguments for enterprise-owned frontend, server, and client builder images. They never push to Docker Hub. Verify that Buildx uses real multi-architecture nodes before building. Do not emulate a missing architecture with QEMU.
+Use the following command for the Endpoint runtime image.
+
+```sh
+docker buildx build --file deploy/Dockerfile --target endpoint --platform linux/amd64,linux/arm64 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnela:v0.0.10 --push .
+```
+
+All three commands use private base images and private destination tags. The `deploy/Dockerfile` accepts `CONSOLE_BUILDER_IMAGE`, `SERVER_BUILDER_IMAGE`, and `CLIENT_BUILDER_IMAGE` build arguments for enterprise-owned frontend, server, and client builder images. The Endpoint build stage reuses `CLIENT_BUILDER_IMAGE`. They never push to Docker Hub. Verify that Buildx uses real multi-architecture nodes before building. Do not emulate a missing architecture with QEMU.
 
 ## 11. Common failures
 

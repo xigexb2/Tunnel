@@ -160,7 +160,13 @@ docker buildx build --file deploy/Dockerfile --target server --platform linux/am
 docker buildx build --file deploy/Dockerfile --target client --platform linux/amd64,linux/arm64 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnelc:v0.0.10 --push .
 ```
 
-这两条命令都只使用私服基础镜像和私服目标标签，不推送 Docker Hub。`deploy/Dockerfile` 支持通过 `CONSOLE_BUILDER_IMAGE`、`SERVER_BUILDER_IMAGE` 和 `CLIENT_BUILDER_IMAGE` 三个 `--build-arg` 替换为企业自建的前端、服务端或客户端构建镜像。构建前应确认 Buildx 使用真实的多架构节点，不能以 QEMU 模拟缺少的架构。
+Endpoint 运行镜像使用下面命令。
+
+```sh
+docker buildx build --file deploy/Dockerfile --target endpoint --platform linux/amd64,linux/arm64 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --tag mirrors.sweetsbyte.com/docker-public-local/xigexb/xigexb-tunnela:v0.0.10 --push .
+```
+
+这三条命令都只使用私服基础镜像和私服目标标签，不推送 Docker Hub。`deploy/Dockerfile` 支持通过 `CONSOLE_BUILDER_IMAGE`、`SERVER_BUILDER_IMAGE` 和 `CLIENT_BUILDER_IMAGE` 三个 `--build-arg` 替换企业自建的前端、服务端和客户端构建镜像。Endpoint 构建阶段复用 `CLIENT_BUILDER_IMAGE`。构建前应确认 Buildx 使用真实的多架构节点，不能以 QEMU 模拟缺少的架构。
 
 ## 11. 常见失败原因
 
