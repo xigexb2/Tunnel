@@ -90,6 +90,8 @@ pub struct ActiveLinkFilter<'a> {
     pub path: Option<&'a str>,
     /// 只查看承担指定公网入口的 Endpoint 会话。
     pub endpoint_id: Option<&'a str>,
+    /// 只查看数据面确认的 Endpoint 直连或中继会话。
+    pub route_mode: Option<EndpointRouteMode>,
     pub client: Option<&'a str>,
     pub provider: Option<&'a str>,
     pub visitor: Option<&'a str>,
@@ -103,6 +105,8 @@ impl Default for ActiveLinkFilter<'_> {
     fn default() -> Self {
         Self {
             path: None,
+            endpoint_id: None,
+            route_mode: None,
             client: None,
             provider: None,
             visitor: None,

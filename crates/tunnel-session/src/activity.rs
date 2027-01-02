@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{net::SocketAddr, sync::Arc};
 use uuid::Uuid;
 
-use crate::{ActiveLinkKind, RelayProtocol};
+use crate::{ActiveLinkKind, EndpointRouteMode, RelayProtocol};
 
 /// 连接活动所处阶段。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -12,6 +12,8 @@ use crate::{ActiveLinkKind, RelayProtocol};
 pub enum ActivityPhase {
     Opened,
     Established,
+    /// 数据面确认了 Endpoint 到客户端的实际路径。
+    RouteSelected,
     Blocked,
     Closed,
 }
@@ -34,6 +36,8 @@ pub struct ActivityEvent {
     pub endpoint_id: Option<String>,
     /// Endpoint 上实际承载的监听地址或路径。
     pub endpoint_path: Option<String>,
+    /// Endpoint 到客户端的实际路径，仅由数据面协商完成后上报。
+    pub route_mode: Option<EndpointRouteMode>,
     pub happened_at_ms: i64,
     pub started_at_ms: i64,
     pub established_at_ms: Option<i64>,

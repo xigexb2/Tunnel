@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::mpsc;
-use tunnel_session::{ActivityEvent, ActivityPhase, ActivityRecorder};
+use tunnel_session::{ActivityEvent, ActivityPhase, ActivityRecorder, EndpointRouteMode};
 use tunnel_storage::{
     Database, SecurityRule,
     activity::{ActivityCreate, ActivityFinish},
@@ -70,6 +70,18 @@ async fn persist(
             let _ = db
                 .establish_activity(&id, event.established_at_ms.unwrap_or(event.happened_at_ms))
                 .await?;
+        }
+        ActivityPhase::RouteSelected => {
+            // 只接受活动链路自身经过 Endpoint 身份校验后提交的路径确认，
+            // 不根据入口编号或历史字段推断直连状态。
+            monitor.route_selected(&event);
+            if let Some(mode) = event.route_mode {
+                let mode = match mode {
+                    EndpointRouteMode::EndpointDirect => "endpoint_direct",
+                    EndpointRouteMode::ServerRelay => "server_relay",
+                };
+                let _ = db.set_activity_route_mode(&id, mode).await?;
+            }
         }
         ActivityPhase::Blocked => {
             let group = db
@@ -185,6 +197,12 @@ fn create(
         endpoint_id: event.endpoint_id.clone().unwrap_or_default(),
         endpoint_label: String::new(),
         endpoint_path: event.endpoint_path.clone().unwrap_or_default(),
+        route_mode: event
+            .route_mode
+            .map_or_else(String::new, |mode| match mode {
+                EndpointRouteMode::EndpointDirect => "endpoint_direct".to_owned(),
+                EndpointRouteMode::ServerRelay => "server_relay".to_owned(),
+            }),
         provider: event.provider.clone().unwrap_or_default(),
         provider_label: String::new(),
         visitor: event.visitor.clone().unwrap_or_default(),

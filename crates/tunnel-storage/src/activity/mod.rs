@@ -75,9 +75,20 @@ impl Database {
             "活动日志编号无效"
         );
         ensure!(input.started_at > 0, "活动日志开始时间无效");
+        ensure!(
+            matches!(
+                input.route_mode.as_str(),
+                "" | "endpoint_direct" | "server_relay"
+            ),
+            "活动日志 Endpoint 路径状态无效"
+        );
+        ensure!(
+            !input.endpoint_id.is_empty() || input.route_mode.is_empty(),
+            "服务器入口不能带 Endpoint 路径状态"
+        );
         let sql = self.sql("INSERT INTO connection_activity
-            (id,owner,mapping_path,mapping_label,mapping_kind,transport,public_route,provider,provider_label,visitor,visitor_label,target,source_ip,source_port,source_address,ip_country,ip_region,ip_isp,ip_asn,security_group_id,security_group_name,security_action,security_rule_index,security_rule_cidr,security_rule_action,security_protocol,security_port_start,security_port_end,started_at,established_at,disconnected_at,duration_ms,bytes_up,bytes_down,datagrams_up,datagrams_down,status,close_reason,endpoint_id,endpoint_label,endpoint_path)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,NULL,0,0,0,0,0,?,?,?,?,?)");
+            (id,owner,mapping_path,mapping_label,mapping_kind,transport,public_route,provider,provider_label,visitor,visitor_label,target,source_ip,source_port,source_address,ip_country,ip_region,ip_isp,ip_asn,security_group_id,security_group_name,security_action,security_rule_index,security_rule_cidr,security_rule_action,security_protocol,security_port_start,security_port_end,started_at,established_at,disconnected_at,duration_ms,bytes_up,bytes_down,datagrams_up,datagrams_down,status,close_reason,endpoint_id,endpoint_label,endpoint_path,route_mode)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,NULL,0,0,0,0,0,?,?,?,?,?,?)");
         native_write!(self, Lane::Traffic, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*sql))
                 .bind(&input.id)
@@ -115,6 +126,7 @@ impl Database {
                 .bind(&input.endpoint_id)
                 .bind(&input.endpoint_label)
                 .bind(&input.endpoint_path)
+                .bind(&input.route_mode)
                 .execute(connection)
                 .await?;
             Ok(())
@@ -171,6 +183,27 @@ impl Database {
         })
     }
 
+    /// 记录数据面确认的 Endpoint 到客户端路径，禁止覆盖首次确认结果。
+    pub async fn set_activity_route_mode(&self, id: &str, route_mode: &str) -> Result<bool> {
+        ensure!(
+            matches!(route_mode, "endpoint_direct" | "server_relay"),
+            "活动链路路径状态无效"
+        );
+        let sql = self.sql(
+            "UPDATE connection_activity SET route_mode=? \
+             WHERE id=? AND endpoint_id<>'' AND route_mode=''",
+        );
+        native_write!(self, Lane::Traffic, connection, {
+            Ok(sqlx::query(sqlx::AssertSqlSafe(&*sql))
+                .bind(route_mode)
+                .bind(id)
+                .execute(connection)
+                .await?
+                .rows_affected()
+                == 1)
+        })
+    }
+
     /// 按字段读取活动日志，CIDR 匹配在 Rust 中完成以保持三种数据库行为一致。
     pub async fn activity_logs(
         &self,
@@ -191,6 +224,7 @@ impl Database {
             ("owner", filter.owner.as_deref()),
             ("mapping_path", filter.mapping_path.as_deref()),
             ("endpoint_id", filter.endpoint_id.as_deref()),
+            ("route_mode", filter.route_mode.as_deref()),
             ("source_ip", filter.source_ip.as_deref()),
             ("security_action", filter.security_action.as_deref()),
             ("status", filter.status.as_deref()),

@@ -115,6 +115,7 @@ impl ActiveLink {
             public_route: entry.metadata.public_route,
             endpoint_id: entry.metadata.endpoint_id.clone(),
             endpoint_path: entry.metadata.endpoint_path.clone(),
+            route_mode: self.endpoint_route(),
             happened_at_ms: now,
             started_at_ms: entry.started_at_ms,
             established_at_ms: (phase == ActivityPhase::Established)

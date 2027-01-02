@@ -157,6 +157,12 @@ pub(super) fn register(document: &mut Value) {
             false,
             json!({"type":"string","maxLength":36,"description":"入口 Endpoint 编号，留空表示服务器入口和所有 Endpoint"}),
         ),
+        parameter(
+            "route_mode",
+            "query",
+            false,
+            json!({"type":"string","enum":["endpoint_direct","server_relay","unreported"],"description":"Endpoint 到客户端的实际路径。unreported 表示尚未收到可信路径回执"}),
+        ),
         parameter("security_group_id", "query", false, uuid_schema()),
         parameter(
             "page",
@@ -306,12 +312,13 @@ pub(super) fn register(document: &mut Value) {
             "owner",
             "mapping_path",
             "endpoint_id",
+            "route_mode",
             "source_ip",
             "started_at",
             "status",
         ],
         json!({
-            "id":uuid_schema(),"owner":{"type":"string"},"mapping_path":{"type":"string"},"mapping_label":{"type":"string"},"mapping_kind":{"type":"string"},"transport":{"type":"string"},"public_route":{"type":"string"},"endpoint_id":{"type":"string"},"endpoint_label":{"type":"string"},"endpoint_path":{"type":"string"},"provider":{"type":"string"},"provider_label":{"type":"string"},"visitor":{"type":"string"},"visitor_label":{"type":"string"},"target":{"type":"string"},"source_ip":{"type":"string"},"source_port":{"type":"integer"},"source_address":{"type":"string"},"ip_country":{"type":"string"},"ip_region":{"type":"string"},"ip_isp":{"type":"string"},"ip_asn":{"type":"string"},"security_group_id":{"type":"string"},"security_group_name":{"type":"string"},"security_action":{"type":"string","enum":["allow","deny"]},"security_rule_index":{"type":"integer"},"security_rule_cidr":{"type":"string"},"security_rule_action":{"type":"string"},"security_protocol":{"type":"string"},"security_port_start":{"type":"integer"},"security_port_end":{"type":"integer"},"started_at":{"type":"integer","format":"int64"},"established_at":{"type":["integer","null"],"format":"int64"},"disconnected_at":{"type":["integer","null"],"format":"int64"},"duration_ms":{"type":"integer","minimum":0},"bytes_up":{"type":"integer","minimum":0},"bytes_down":{"type":"integer","minimum":0},"datagrams_up":{"type":"integer","minimum":0},"datagrams_down":{"type":"integer","minimum":0},"status":{"type":"string"},"close_reason":{"type":"string"}
+            "id":uuid_schema(),"owner":{"type":"string"},"mapping_path":{"type":"string"},"mapping_label":{"type":"string"},"mapping_kind":{"type":"string"},"transport":{"type":"string"},"public_route":{"type":"string"},"endpoint_id":{"type":"string"},"endpoint_label":{"type":"string"},"endpoint_path":{"type":"string"},"route_mode":{"type":"string","enum":["endpoint_direct","server_relay",""]},"provider":{"type":"string"},"provider_label":{"type":"string"},"visitor":{"type":"string"},"visitor_label":{"type":"string"},"target":{"type":"string"},"source_ip":{"type":"string"},"source_port":{"type":"integer"},"source_address":{"type":"string"},"ip_country":{"type":"string"},"ip_region":{"type":"string"},"ip_isp":{"type":"string"},"ip_asn":{"type":"string"},"security_group_id":{"type":"string"},"security_group_name":{"type":"string"},"security_action":{"type":"string","enum":["allow","deny"]},"security_rule_index":{"type":"integer"},"security_rule_cidr":{"type":"string"},"security_rule_action":{"type":"string"},"security_protocol":{"type":"string"},"security_port_start":{"type":"integer"},"security_port_end":{"type":"integer"},"started_at":{"type":"integer","format":"int64"},"established_at":{"type":["integer","null"],"format":"int64"},"disconnected_at":{"type":["integer","null"],"format":"int64"},"duration_ms":{"type":"integer","minimum":0},"bytes_up":{"type":"integer","minimum":0},"bytes_down":{"type":"integer","minimum":0},"datagrams_up":{"type":"integer","minimum":0},"datagrams_down":{"type":"integer","minimum":0},"status":{"type":"string"},"close_reason":{"type":"string"}
         }),
     );
     schemas["ActivityPage"] = object(

@@ -22,7 +22,8 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 use tunnel_authorization::Permission;
 use tunnel_protocol::bandwidth::DeviceBandwidthLimits;
 use tunnel_session::{
-    ActiveLinkFilter, ActiveLinkKind, ActiveLinkSnapshot, ActiveLinkUpdate, State, history::now_ms,
+    ActiveLinkFilter, ActiveLinkKind, ActiveLinkSnapshot, ActiveLinkUpdate, EndpointRouteMode,
+    State, history::now_ms,
 };
 use uuid::Uuid;
 
@@ -42,6 +43,7 @@ struct Filters {
     keyword: String,
     path: Option<String>,
     endpoint_id: Option<String>,
+    route_mode: Option<String>,
     client: Option<String>,
     provider: Option<String>,
     visitor: Option<String>,
@@ -93,6 +95,10 @@ fn page_json(
         || filters.endpoint_id.as_deref().is_some_and(|value| {
             value.is_empty() || value.len() > 36 || Uuid::parse_str(value).is_err()
         })
+        || filters
+            .route_mode
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "endpoint_direct" | "server_relay"))
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "活动链路筛选条件无效"));
     }
@@ -102,6 +108,11 @@ fn page_json(
         ActiveLinkFilter {
             path: filters.path.as_deref(),
             endpoint_id: filters.endpoint_id.as_deref(),
+            route_mode: filters.route_mode.as_deref().and_then(|value| match value {
+                "endpoint_direct" => Some(EndpointRouteMode::EndpointDirect),
+                "server_relay" => Some(EndpointRouteMode::ServerRelay),
+                _ => None,
+            }),
             client: filters.client.as_deref(),
             provider: filters.provider.as_deref(),
             visitor: filters.visitor.as_deref(),

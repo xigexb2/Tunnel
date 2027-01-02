@@ -46,6 +46,7 @@ struct ActivityQuery {
     status: Option<String>,
     mapping_path: Option<String>,
     endpoint_id: Option<String>,
+    route_mode: Option<String>,
     security_group_id: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
@@ -98,12 +99,22 @@ impl ActivityQuery {
         {
             return Err(ApiError(StatusCode::BAD_REQUEST, "Endpoint 编号无效"));
         }
+        let route_mode = self
+            .route_mode
+            .as_deref()
+            .map(|value| match value {
+                "endpoint_direct" | "server_relay" => Ok(value.to_owned()),
+                "unreported" => Ok(String::new()),
+                _ => Err(ApiError(StatusCode::BAD_REQUEST, "Endpoint 路径状态无效")),
+            })
+            .transpose()?;
         Ok((
             ActivityFilter {
                 owner: owner.map(str::to_owned),
                 id: None,
                 mapping_path: self.mapping_path.clone(),
                 endpoint_id: self.endpoint_id.clone(),
+                route_mode,
                 source_ip,
                 source_cidr: cidr,
                 security_action: self.security_action.clone(),

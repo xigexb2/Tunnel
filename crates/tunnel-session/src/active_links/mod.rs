@@ -143,6 +143,7 @@ impl ActiveLinks {
             public_route: metadata.public_route,
             endpoint_id: metadata.endpoint_id,
             endpoint_path: metadata.endpoint_path,
+            route_mode: None,
             happened_at_ms: now,
             started_at_ms: now,
             established_at_ms: None,
@@ -253,12 +254,48 @@ impl ActiveLink {
     ///
     /// 入口登记时不能猜测直连或中继。只有 Endpoint 控制面完成路径协商后，
     /// 才允许调用方写入该字段，因此旧链路保持为空是安全的默认值。
-    pub fn set_endpoint_route(&self, mode: EndpointRouteMode) {
-        *self
+    pub fn set_endpoint_route(&self, mode: EndpointRouteMode) -> bool {
+        // 只有已由服务端授权并登记了 Endpoint 入口的链路才能写入路径。
+        // 服务器入口链路的 endpoint_id 为空，拒绝任何外部声明，避免把
+        // 普通中继伪装成客户端直连 Endpoint。
+        if self
+            .entry
+            .metadata
+            .endpoint_id
+            .as_deref()
+            .is_none_or(str::is_empty)
+            || self
+                .entry
+                .metadata
+                .endpoint_path
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
+            return false;
+        }
+        let mut route = self
             .entry
             .route_mode
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mode);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *route {
+            Some(current) => current == mode,
+            None => {
+                *route = Some(mode);
+                drop(route);
+                // 路径确认必须进入同一活动记录流，历史日志才能与当前会话一致。
+                self.emit(ActivityPhase::RouteSelected, None);
+                true
+            }
+        }
+    }
+
+    pub(crate) fn endpoint_route(&self) -> Option<EndpointRouteMode> {
+        self.entry
+            .route_mode
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_owned()
     }
 }
 
@@ -287,6 +324,13 @@ impl Entry {
             && filter
                 .endpoint_id
                 .is_none_or(|endpoint| metadata.endpoint_id.as_deref() == Some(endpoint))
+            && filter.route_mode.is_none_or(|mode| {
+                self.route_mode
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    == Some(&mode)
+            })
             && filter.client.is_none_or(|client| {
                 metadata.provider.as_deref() == Some(client)
                     || metadata.visitor.as_deref() == Some(client)

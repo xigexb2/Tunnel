@@ -36,6 +36,12 @@ pub(super) fn register(document: &mut Value) {
             json!({"type":"string","format":"uuid","description":"仅返回指定 Endpoint 承担的活动链路"}),
         ),
         parameter(
+            "route_mode",
+            "query",
+            false,
+            json!({"type":"string","enum":["endpoint_direct","server_relay"],"description":"仅返回已确认直连或服务端中继的 Endpoint 链路"}),
+        ),
+        parameter(
             "client",
             "query",
             false,

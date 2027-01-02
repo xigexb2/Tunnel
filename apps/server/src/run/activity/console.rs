@@ -141,6 +141,22 @@ impl Monitor {
             status = "success", outcome = "allow");
     }
 
+    /// 记录数据面确认的 Endpoint 路径，便于区分直连和服务端中继。
+    pub fn route_selected(&mut self, event: &ActivityEvent) {
+        let mode = event.route_mode.map_or("unreported", |value| match value {
+            tunnel_session::EndpointRouteMode::EndpointDirect => "endpoint_direct",
+            tunnel_session::EndpointRouteMode::ServerRelay => "server_relay",
+        });
+        tracing::info!(target: "tunnel_audit::gateway",
+            audit_event = "tunnel.route", connection_id = %event.id,
+            actor_type = "client", actor_id = %event.visitor.as_deref().unwrap_or(""),
+            client_id = %event.provider.as_deref().unwrap_or(""),
+            endpoint_id = %event.endpoint_id.as_deref().unwrap_or(""),
+            endpoint_path = %event.endpoint_path.as_deref().unwrap_or(""),
+            mapping_path = %event.path, operation = "tunnel.route.select",
+            route_mode = %mode, status = "selected", outcome = "success");
+    }
+
     pub fn close(&mut self, event: &ActivityEvent) {
         let context = self.pending.remove(&event.id);
         let peer = event.peer;

@@ -39,7 +39,7 @@ mod snapshot;
 mod work;
 pub use active_links::{
     ActiveLink, ActiveLinkFilter, ActiveLinkKind, ActiveLinkMetadata, ActiveLinkPage,
-    ActiveLinkSnapshot, ActiveLinkUpdate, ActiveLinks,
+    ActiveLinkSnapshot, ActiveLinkUpdate, ActiveLinks, EndpointRouteMode,
 };
 pub use activity::{ActivityEvent, ActivityPhase, ActivityRecorder, NoopActivityRecorder};
 pub use client_protocols::{ClientProtocol, ClientProtocols};
