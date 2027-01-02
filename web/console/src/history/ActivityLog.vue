@@ -6,6 +6,7 @@ import { listPageSizes } from '../lists/useListPage'
 import { byteDisplayUnit, byteParts, formatDuration } from '../display/quantities'
 import { ApiError } from '../api'
 import { getEndpoints } from '../endpoints/api'
+import { linkKinds } from '../operations/active-links/presentation'
 import {
   activityDateTime, loadActivity, type ActivityPage, type ActivityQuery, type ActivityRow,
   type ActivitySecurityAction, type ActivityStatus,
@@ -15,7 +16,7 @@ const initialSecurityGroupId = new URL(window.location.href).searchParams.get('s
 const filters = reactive({
   sourceIp: '', cidr: '', from: '', until: '',
   securityAction: undefined as ActivitySecurityAction | undefined,
-  status: undefined as ActivityStatus | undefined, mappingPath: '', endpointId: new URL(window.location.href).searchParams.get('endpoint_id') ?? '',
+  status: undefined as ActivityStatus | undefined, mappingPath: '', endpointId: new URL(window.location.href).searchParams.get('endpoint_id') ?? undefined,
   routeMode: undefined as ActivityQuery['route_mode'],
 })
 const actions = [
@@ -61,7 +62,7 @@ function query(): ActivityQuery {
     from: epochStart(filters.from), until: epochEnd(filters.until),
     security_action: filters.securityAction, status: filters.status,
     mapping_path: filters.mappingPath.trim() || undefined,
-    endpoint_id: filters.endpointId.trim() || undefined,
+    endpoint_id: filters.endpointId?.trim() || undefined,
     route_mode: filters.routeMode,
     security_group_id: initialSecurityGroupId,
   }
@@ -88,6 +89,15 @@ function routeModeLabel(value: ActivityRow['route_mode'], endpointId?: string | 
 }
 function mappingLabel(row: ActivityRow) {
   return row.mapping_label || '未命名业务'
+}
+
+// 活动记录中的业务类型与承载协议分开显示，避免将经 QUIC 直连的 UDP 标成 QUIC 业务。
+const kindLabels = new Map(linkKinds.map(kind => [kind.value.replaceAll('_', ''), kind.label]))
+function protocolLabel(row: ActivityRow) {
+  const key = row.mapping_kind?.toLowerCase().replaceAll('_', '')
+  const kind = key && (kindLabels.get(key) ?? row.mapping_kind)
+  const transport = row.transport?.toUpperCase()
+  return [kind, transport && `${transport} 传输`].filter(Boolean).join(' · ') || '—'
 }
 
 async function load(target = 0, submitted = query()) {
@@ -118,7 +128,7 @@ function resize(size: number) {
   void load(0, query())
 }
 function reset() {
-  Object.assign(filters, { sourceIp: '', cidr: '', from: '', until: '', securityAction: undefined, status: undefined, mappingPath: '', endpointId: '', routeMode: undefined })
+  Object.assign(filters, { sourceIp: '', cidr: '', from: '', until: '', securityAction: undefined, status: undefined, mappingPath: '', endpointId: undefined, routeMode: undefined })
   search()
 }
 onMounted(() => {
@@ -151,7 +161,13 @@ onUnmounted(() => lifetime.abort())
     <business-table :data="rows" :loading="loading" stripe :row-config="{ keyField: 'id' }" empty-text="暂无连接活动日志" custom-selection>
       <vxe-column title="发起时间" min-width="168"><template #default="{ row }">{{ activityDateTime(row.started_at) }}</template></vxe-column>
       <vxe-column title="来源" min-width="156" class-name="wrap-table-cell"><template #default="{ row }"><div>{{ row.source_ip }}<span v-if="row.source_port">:{{ row.source_port }}</span></div><div class="muted">{{ display(row.ip_country) }} · {{ display(row.ip_isp) }}</div></template></vxe-column>
-      <vxe-column title="穿透业务" min-width="150" class-name="wrap-table-cell"><template #default="{ row }"><div>{{ mappingLabel(row) }}</div><div class="muted">{{ display(row.transport) }} · {{ display(row.target) }}</div></template></vxe-column>
+      <vxe-column title="穿透业务" min-width="188" class-name="wrap-table-cell">
+        <template #default="{ row }">
+          <div>{{ mappingLabel(row) }}</div>
+          <div class="muted">{{ protocolLabel(row) }}</div>
+          <div v-if="row.target" class="muted">{{ row.target }}</div>
+        </template>
+      </vxe-column>
       <vxe-column title="入口端点" min-width="140" class-name="wrap-table-cell"><template #default="{ row }"><div>{{ row.endpoint_label || (row.endpoint_id ? row.endpoint_id : '服务器入口') }}</div><div class="muted">{{ row.endpoint_path || (row.endpoint_id ? '未上报入口地址' : '—') }}</div></template></vxe-column>
       <vxe-column title="客户端路径" min-width="150" class-name="wrap-table-cell"><template #default="{ row }"><div>{{ row.provider_label || row.provider || '—' }} → {{ row.visitor_label || row.visitor || '—' }}</div><div class="muted">{{ routeModeLabel(row.route_mode, row.endpoint_id) }}</div></template></vxe-column>
       <vxe-column title="安全组" min-width="112"><template #default="{ row }"><a-tag :color="row.security_action === 'deny' ? 'red' : 'green'">{{ actionLabel(row.security_action) }}</a-tag><div class="muted">{{ display(row.security_group_name) }}</div></template></vxe-column>
@@ -169,6 +185,7 @@ onUnmounted(() => lifetime.abort())
         <a-descriptions-item label="提供端 / 访问端">{{ display(displayed.provider_label || displayed.provider) }} / {{ display(displayed.visitor_label || displayed.visitor) }}</a-descriptions-item>
         <a-descriptions-item label="入口端点">{{ displayed.endpoint_label || displayed.endpoint_id || '服务器入口' }}<span v-if="displayed.endpoint_path"> · {{ displayed.endpoint_path }}</span></a-descriptions-item>
         <a-descriptions-item label="客户端路径">{{ displayed.provider_label || displayed.provider || '—' }} → {{ displayed.visitor_label || displayed.visitor || '—' }} · {{ routeModeLabel(displayed.route_mode, displayed.endpoint_id) }}</a-descriptions-item>
+        <a-descriptions-item label="业务类型与传输">{{ protocolLabel(displayed) }}</a-descriptions-item>
         <a-descriptions-item label="目标">{{ display(displayed.target) }}</a-descriptions-item>
         <a-descriptions-item label="安全组规则">{{ display(displayed.security_rule_cidr) }} · {{ actionLabel(displayed.security_rule_action) }} · {{ display(displayed.security_protocol) }}<span v-if="displayed.security_port_start"> · 端口 {{ displayed.security_port_start }}<template v-if="displayed.security_port_end && displayed.security_port_end !== displayed.security_port_start">-{{ displayed.security_port_end }}</template></span><span v-if="displayed.security_rule_index != null"> · 第 {{ displayed.security_rule_index + 1 }} 条</span></a-descriptions-item>
         <a-descriptions-item label="发起时间">{{ activityDateTime(displayed.started_at) }}</a-descriptions-item>

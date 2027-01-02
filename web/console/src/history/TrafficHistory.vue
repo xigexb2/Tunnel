@@ -150,7 +150,7 @@ function query(): ReportQuery | null {
     order: filters.order,
     owner: filters.owner,
     device: showDevices.value ? filters.device : undefined,
-    resource: resourceFilter.value ? filters.resource.trim() || undefined : undefined,
+    resource: resourceFilter.value ? filters.resource?.trim() || undefined : undefined,
     keyword: filters.keyword.trim() || undefined,
     from,
     until,
