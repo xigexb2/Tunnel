@@ -55,6 +55,13 @@ def static_checks() -> None:
         ):
             require(path, fragment)
 
+    # Endpoint 入口执行 WAF，必须从带目标架构 libxml2 的服务端工具链构建，
+    # 同时强制静态链接，避免 scratch 运行镜像缺少动态库。
+    require("deploy/Dockerfile", "FROM server-toolchain AS endpoint-build")
+    require("deploy/Dockerfile", "export TUNNEL_LIBXML2_LIB_DIR=/usr/lib")
+    require("deploy/release/builder_targets.py", 'image_role = "server" if role == "endpoint" else role')
+    require("deploy/release/build_native.py", 'export TUNNEL_LIBXML2_LIB_DIR={libxml2}')
+
     require("deploy/Dockerfile", "SERVER_ARM64_BUILDER_IMAGE")
     require("deploy/Dockerfile", "rustup target add aarch64-unknown-linux-musl")
     require("deploy/Dockerfile", "aarch64-musl-linker.py")

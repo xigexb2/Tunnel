@@ -168,6 +168,11 @@ def _compile(
             'test -s "$SDKROOT/usr/lib/libSystem.tbd"',
             "/opt/tunnel/bin/check-macos-sdk",
         ])
+    if role == "endpoint" and args.os == "linux":
+        # Endpoint 启用本地 WAF，显式指定目标架构静态 libxml2，避免链接到
+        # 构建容器中的动态库而在 scratch 运行镜像启动失败。
+        libxml2 = "/opt/libxml2-arm64/lib" if args.arch == "arm64" else "/usr/lib"
+        steps.insert(0, f"export TUNNEL_LIBXML2_LIB_DIR={libxml2}")
     if role == "server":
         mounts += _mount(bundle, "/console.json", readonly=True)
         steps.extend(["mkdir -p web/console/dist-embed", "cp /console.json web/console/dist-embed/"])

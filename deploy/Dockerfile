@@ -144,11 +144,12 @@ RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM}-${CLIEN
         install -Dm0755 target/container/client /out/client; \
     fi
 
-# Endpoint 与客户端共用无 WAF 的 PQC 工具链，使用相同的真实目标架构交叉构建。
-FROM client-toolchain AS endpoint-build
+# Endpoint 执行本地 WAF，需要服务端工具链提供目标架构 libxml2 静态库。
+# 工具链只提供编译依赖，最终阶段仍只复制 Endpoint 二进制。
+FROM server-toolchain AS endpoint-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
-ARG CLIENT_BUILDER_IMAGE
+ARG SERVER_BUILDER_IMAGE
 WORKDIR /build
 COPY rust-toolchain.toml ./
 COPY Cargo.toml Cargo.lock ./
@@ -156,9 +157,17 @@ COPY apps/ apps/
 COPY crates/ crates/
 COPY third_party/h3/ third_party/h3/
 COPY third_party/modsecurity-rs/ third_party/modsecurity-rs/
-RUN --mount=type=cache,id=tunnel-endpoint-cargo-registry-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=tunnel-endpoint-cargo-git-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=tunnel-endpoint-target-${TARGETPLATFORM}-${CLIENT_BUILDER_IMAGE},target=/build/target,sharing=locked \
+RUN --mount=type=cache,id=tunnel-endpoint-cargo-registry-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=tunnel-endpoint-cargo-git-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=tunnel-endpoint-target-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/build/target,sharing=locked \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        cp /opt/libxml2-arm64/lib/libxml2.a /usr/lib/libxml2.a && \
+        rm -rf /usr/include/libxml2 && \
+        cp -a /opt/libxml2-arm64/include/libxml2 /usr/include/libxml2 && \
+        install -d /usr/lib/pkgconfig && \
+        cp /opt/libxml2-arm64/lib/pkgconfig/libxml-2.0.pc /usr/lib/pkgconfig/libxml-2.0.pc; \
+    fi && \
+    export TUNNEL_LIBXML2_LIB_DIR=/usr/lib && \
     if [ "$TARGETARCH" = "arm64" ]; then \
         rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' && \
         cargo build --profile container --locked --package endpoint --target aarch64-unknown-linux-musl && \

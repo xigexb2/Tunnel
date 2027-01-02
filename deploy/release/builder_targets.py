@@ -286,7 +286,8 @@ def record_versions(versions: dict[str, str]) -> None:
 
 
 BASE_IMAGES = tuple(Builder(role) for role in ("console", "client", "server", "packager"))
-# Endpoint 复用 Client 构建镜像，避免为相同工具链重复生成镜像。
+# Endpoint 启用本地 WAF，需要带 libxml2 的服务端构建工具链。
+# 这里只复用服务端原生依赖，不会把服务端程序编译进 Endpoint。
 NATIVE_IMAGES = tuple(Builder(*target) for target in NATIVE_TARGETS if target[0] != "endpoint")
 
 
@@ -296,8 +297,8 @@ def native_builder(
     """只允许正式发布清单中的角色、系统和架构组合。"""
     if (role, os_name, arch) not in NATIVE_TARGETS:
         raise ValueError(f"不支持的构建目标 {role}/{os_name}/{arch}")
-    # Endpoint 与 Client 共享同一套无 libxml2 的 PQC 工具链，仍单独编译和输出 endpoint 程序。
-    image_role = "client" if role == "endpoint" else role
+    # Endpoint 的本地 WAF 依赖 libxml2，必须使用服务端工具链中的目标架构静态库。
+    image_role = "server" if role == "endpoint" else role
     return Builder(image_role, os_name, arch).for_build(local=local, preview=preview)
 
 
