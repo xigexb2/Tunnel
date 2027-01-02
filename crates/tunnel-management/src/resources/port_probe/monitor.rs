@@ -7,14 +7,33 @@ use tokio::{
     time::{self, Instant, MissedTickBehavior},
 };
 use tunnel_gateway::{NativeIngress, PublicEndpoints};
+use tunnel_protocol::endpoint_port_status::{Protocol, Usage as RemoteUsage};
 use tunnel_session::State;
 use tunnel_storage::PortPoolEntry;
 
 pub(crate) const INTERVAL_SECONDS: u64 = 45;
 const MAX_SAMPLE_AGE: Duration = Duration::from_secs(INTERVAL_SECONDS * 2);
 
-#[derive(Clone, Default)]
-pub struct PortPoolProbe(Arc<RwLock<HashMap<(Option<String>, u16), Sample>>>);
+#[derive(Clone)]
+pub struct PortPoolProbe {
+    samples: Arc<RwLock<HashMap<(Option<String>, u16), Sample>>>,
+    remote: tunnel_session::EndpointPortStatusCache,
+}
+
+impl Default for PortPoolProbe {
+    fn default() -> Self {
+        Self::with_remote(tunnel_session::EndpointPortStatusCache::default())
+    }
+}
+
+impl PortPoolProbe {
+    pub fn with_remote(remote: tunnel_session::EndpointPortStatusCache) -> Self {
+        Self {
+            samples: Arc::new(RwLock::new(HashMap::new())),
+            remote,
+        }
+    }
+}
 
 struct Sample {
     measured: Instant,
@@ -76,12 +95,13 @@ impl PortPoolProbe {
         let _probe = PROBE_GATE.lock().await;
         let mut entries = state.db.port_pool_entries().await?;
         merge_compat_usage(&mut entries, &native.compat_port_occupation());
+        let remote = self.remote_snapshot(&entries).await;
         let checked = Probe::snapshot(native, endpoints)
             .await
-            .check_entries(entries)
+            .check_entries(entries, &remote)
             .await?;
         let measured = Instant::now();
-        *self.0.write().await = checked
+        *self.samples.write().await = checked
             .iter()
             .map(|entry| {
                 (
@@ -100,6 +120,7 @@ impl PortPoolProbe {
         mut entries: Vec<PortPoolEntry>,
     ) -> io::Result<Vec<CheckedEntry>> {
         merge_compat_usage(&mut entries, &native.compat_port_occupation());
+        let remote = self.remote_snapshot(&entries).await;
         let mut checked = Vec::with_capacity(entries.len());
         let misses = self.read_samples(entries, &mut checked).await;
         if misses.is_empty() {
@@ -111,7 +132,7 @@ impl PortPoolProbe {
         if !misses.is_empty() {
             let measured = Probe::snapshot(native, endpoints)
                 .await
-                .check_entries(misses)
+                .check_entries(misses, &remote)
                 .await?;
             self.remember(&measured).await;
             checked.extend(measured);
@@ -126,7 +147,7 @@ impl PortPoolProbe {
         checked: &mut Vec<CheckedEntry>,
     ) -> Vec<PortPoolEntry> {
         let mut misses = Vec::new();
-        let samples = self.0.read().await;
+        let samples = self.samples.read().await;
         for entry in entries {
             match samples
                 .get(&(entry.endpoint_id.clone(), entry.port))
@@ -141,7 +162,7 @@ impl PortPoolProbe {
 
     pub(in crate::resources) async fn remember(&self, checked: &[CheckedEntry]) {
         let measured = Instant::now();
-        self.0.write().await.extend(checked.iter().map(|entry| {
+        self.samples.write().await.extend(checked.iter().map(|entry| {
             (
                 (entry.entry.endpoint_id.clone(), entry.entry.port),
                 Sample::record(entry, measured),
@@ -150,7 +171,26 @@ impl PortPoolProbe {
     }
 
     pub(in crate::resources) async fn invalidate(&self, ports: &[u16]) {
-        let mut samples = self.0.write().await;
+        let mut samples = self.samples.write().await;
         samples.retain(|(_, port), _| !ports.contains(port));
+    }
+
+    async fn remote_snapshot(
+        &self,
+        entries: &[PortPoolEntry],
+    ) -> HashMap<(String, u16, Protocol), RemoteUsage> {
+        let mut result = HashMap::new();
+        let mut endpoint_ids = entries
+            .iter()
+            .filter_map(|entry| entry.endpoint_id.clone())
+            .collect::<Vec<_>>();
+        endpoint_ids.sort_unstable();
+        endpoint_ids.dedup();
+        for endpoint_id in endpoint_ids {
+            for ((port, protocol), usage) in self.remote.snapshot(&endpoint_id).await {
+                result.insert((endpoint_id.clone(), port, protocol), usage);
+            }
+        }
+        result
     }
 }

@@ -16,6 +16,7 @@ pub mod device_logs;
 pub mod device_profile;
 pub mod device_resources;
 pub mod endpoint_ingress;
+pub mod endpoint_port_status;
 pub mod frame;
 pub mod http_headers;
 pub mod managed_visitors;
@@ -158,6 +159,10 @@ pub enum Request {
     },
     EndpointIngressApplied {
         applied: endpoint_ingress::Applied,
+    },
+    /// Endpoint 在认证控制连接上报本地端口协议状态。
+    EndpointPortStatus {
+        report: endpoint_port_status::Report,
     },
     DeviceRuntimeApplied {
         session: Uuid,

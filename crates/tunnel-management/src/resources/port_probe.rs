@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tunnel_gateway::{ListenerProbe, NativeIngress, PublicEndpoints};
-use tunnel_protocol::Kind;
+use tunnel_protocol::{Kind, endpoint_port_status::{Protocol as RemoteProtocol, Usage as RemoteUsage}};
 use tunnel_storage::{PortPoolEntry, PublicKind};
 
 mod monitor;
@@ -96,14 +96,31 @@ impl Probe {
         }
     }
 
-    pub(super) fn check(&self, entry: PortPoolEntry) -> io::Result<CheckedEntry> {
+    pub(super) fn check(
+        &self,
+        entry: PortPoolEntry,
+        remote: &HashMap<(String, u16, RemoteProtocol), RemoteUsage>,
+    ) -> io::Result<CheckedEntry> {
         if entry.endpoint_id.is_some() {
-            let tcp_usage = if entry.tcp_allocated {
+            let endpoint_id = entry.endpoint_id.as_deref().unwrap_or_default();
+            let tcp_usage = remote_usage(
+                remote.get(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Tcp)),
+                entry.tcp_allocated,
+            );
+            let udp_usage = remote_usage(
+                remote.get(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Udp)),
+                entry.udp_allocated,
+            );
+            let tcp_usage = if remote.contains_key(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Tcp)) {
+                tcp_usage
+            } else if entry.tcp_allocated {
                 Usage::Allocated
             } else {
                 Usage::Available
             };
-            let udp_usage = if entry.udp_allocated {
+            let udp_usage = if remote.contains_key(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Udp)) {
+                udp_usage
+            } else if entry.udp_allocated {
                 Usage::Allocated
             } else {
                 Usage::Available
@@ -157,15 +174,27 @@ impl Probe {
     pub(super) async fn check_entries(
         self,
         entries: Vec<PortPoolEntry>,
+        remote: &HashMap<(String, u16, RemoteProtocol), RemoteUsage>,
     ) -> io::Result<Vec<CheckedEntry>> {
         let mut checked = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
             if index != 0 && index % 128 == 0 {
                 tokio::task::yield_now().await;
             }
-            checked.push(self.check(entry)?);
+            checked.push(self.check(entry, remote)?);
         }
         Ok(checked)
+    }
+}
+
+fn remote_usage(value: Option<&RemoteUsage>, allocated: bool) -> Usage {
+    match value {
+        Some(RemoteUsage::Used) => Usage::Used,
+        Some(RemoteUsage::Occupied) => Usage::Occupied,
+        Some(RemoteUsage::Allocated) => Usage::Allocated,
+        Some(RemoteUsage::Available) if allocated => Usage::Allocated,
+        Some(RemoteUsage::Available) | None if allocated => Usage::Allocated,
+        Some(RemoteUsage::Available) | None => Usage::Available,
     }
 }
 

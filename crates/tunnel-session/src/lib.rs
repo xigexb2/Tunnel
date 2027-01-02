@@ -23,6 +23,7 @@ mod client_protocols;
 mod compat_online;
 mod control_health;
 mod device_uses;
+mod endpoint_port_status;
 pub mod frp_proxies;
 pub mod history;
 mod managed_visitors;
@@ -46,6 +47,7 @@ pub use client_protocols::{ClientProtocol, ClientProtocols};
 pub use compat_online::{CompatOnline, CompatOnlineGuard};
 pub use control_health::{ControlHeartbeat, DevicePresence};
 pub use device_uses::{DeviceDrain, DeviceUse};
+pub use endpoint_port_status::EndpointPortStatusCache;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
 pub use route_lifecycle::{RouteUse, VisitorRoute};
 pub use route_quota::RouteQuota;
@@ -102,6 +104,8 @@ pub struct State {
     pub relay_ticket_timeout: std::time::Duration,
     pub work_metrics: metrics::WorkMetrics,
     pub controls: Mutex<HashMap<String, Control>>,
+    /// 已认证 Endpoint 的端口状态租约缓存。
+    pub endpoint_port_status: EndpointPortStatusCache,
     pub client_protocols: ClientProtocols,
     /// 已认证且控制连接仍然存活的兼容客户端。
     pub compat_online: CompatOnline,
@@ -155,6 +159,7 @@ impl State {
             relay_ticket_timeout: std::time::Duration::from_secs(8),
             work_metrics: metrics::WorkMetrics::default(),
             controls: Mutex::default(),
+            endpoint_port_status: EndpointPortStatusCache::default(),
             client_protocols: ClientProtocols::default(),
             compat_online: CompatOnline::new(Arc::clone(&control_health)),
             frp_proxies: Default::default(),
@@ -304,6 +309,10 @@ pub struct LoginSession {
 pub struct Traffic {
     pub bytes_up: AtomicU64,
     pub bytes_down: AtomicU64,
+    /// 进程生命周期内累计上行字节，不参与历史采集交换。
+    pub lifetime_bytes_up: AtomicU64,
+    /// 进程生命周期内累计下行字节，不参与历史采集交换。
+    pub lifetime_bytes_down: AtomicU64,
     pub udp_active: AtomicU64,
     pub datagrams_up: AtomicU64,
     pub datagrams_down: AtomicU64,
@@ -314,6 +323,25 @@ pub struct Traffic {
 }
 
 impl Traffic {
+    /// 记录一段已经通过安全策略的业务数据，同时保留当前采样值和累计值。
+    pub fn record_bytes(&self, len: usize, upload: bool, udp: bool) {
+        let (bytes, lifetime, datagrams) = if upload {
+            (&self.bytes_up, &self.lifetime_bytes_up, &self.datagrams_up)
+        } else {
+            (
+                &self.bytes_down,
+                &self.lifetime_bytes_down,
+                &self.datagrams_down,
+            )
+        };
+        let amount = len as u64;
+        bytes.fetch_add(amount, Ordering::Relaxed);
+        lifetime.fetch_add(amount, Ordering::Relaxed);
+        if udp {
+            datagrams.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// 记录已建立连接，并在返回的守卫释放时减少活跃计数
     pub fn track_session(&self) -> ActiveSession<'_> {
         self.established.fetch_add(1, Ordering::Relaxed);

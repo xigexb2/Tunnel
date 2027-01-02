@@ -56,6 +56,7 @@ impl WireMessage for Request {
             Self::DdnsObservation { .. } => 0x28,
             Self::DdnsClientUpdateResult { .. } => 0x29,
             Self::EndpointIngressApplied { .. } => 0x2a,
+            Self::EndpointPortStatus { .. } => 0x2b,
         }
     }
 }
