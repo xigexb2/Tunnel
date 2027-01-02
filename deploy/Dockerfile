@@ -97,7 +97,9 @@ FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-toolchain
 ARG TARGETARCH
 COPY deploy/build/aarch64-musl-linker.py /usr/local/bin/aarch64-musl-linker.py
 RUN if [ "$TARGETARCH" = "arm64" ]; then \
-        apk add --no-cache zig python3 && \
+        if ! command -v zig >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then \
+            apk add --no-cache zig python3; \
+        fi && \
         rustup target add aarch64-unknown-linux-musl && \
         find /usr/local/rustup/toolchains -path '*/gcc-ld/ld.lld' -type f \
             -exec ln -sf {} /usr/local/bin/tunnel-ld.lld \; && \
