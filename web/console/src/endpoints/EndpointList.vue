@@ -13,7 +13,8 @@ const draft = ref<EndpointDraft>({ name: '', address: '', enabled: true })
 const initialDraft = ref('')
 const keyword = ref(''); const statusFilter = ref<'all' | 'online' | 'offline' | 'draining' | 'disabled'>('all')
 const state = useConsole()
-const canManageSecurity = computed(() => state.account?.role === 'admin' && (state.can('endpoints.manage') || state.can('security.manage')))
+// 后端按 endpoints.manage 或 security.manage 授权，前端保持同一权限判断，避免把自定义角色错误限制为管理员。
+const canManageSecurity = computed(() => state.can('endpoints.manage') || state.can('security.manage'))
 const filteredRows = computed(() => {
   const query = keyword.value.trim().toLowerCase()
   return rows.value.filter(row => {
