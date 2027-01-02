@@ -1,32 +1,27 @@
 //! Endpoint 公网入口配置接收器。
 
 use anyhow::{Context, Result, ensure};
-use rustls::{ServerConfig, version::TLS13};
-use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpStream},
-    sync::{mpsc, watch},
-    task::{JoinHandle, JoinSet},
-    time::timeout,
-};
-use tokio_rustls::TlsAcceptor;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::{mpsc, watch};
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{
-    Request,
     endpoint_ingress::{self, Applied, AppliedStatus, Config, Kind, Route},
+    endpoint_port_status::{
+        Entry as PortEntry, Protocol as PortProtocol, Report as PortReport, Usage as PortUsage,
+    },
 };
-use tunnel_transport as wire;
-
-const MAX_CONNECTIONS: usize = 4096;
+mod ingress_listener;
+mod ingress_stream;
+mod ingress_udp;
 
 pub(crate) async fn run(
     mut configs: mpsc::Receiver<Config>,
     applied: mpsc::Sender<Applied>,
+    status: Option<mpsc::Sender<PortReport>>,
     gateway_endpoint: String,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
 ) -> Result<()> {
-    let mut manager = Manager::new(gateway_endpoint, identity);
+    let mut manager = Manager::new(gateway_endpoint, identity, status);
     loop {
         let expiration = manager.expiration();
         let config = tokio::select! {
@@ -34,8 +29,15 @@ pub(crate) async fn run(
             _ = async {
                 if let Some(deadline) = expiration { tokio::time::sleep_until(deadline).await; }
             }, if expiration.is_some() => {
-                if let Some((grant, revision)) = manager.expire().await {
-                    let _ = applied.send(Applied { grant, revision, status: AppliedStatus::Rejected, reason: Some("lease_expired".into()) }).await;
+                if let Some((grant, revision, sequence, digest)) = manager.expire().await {
+                    let _ = applied.send(Applied {
+                        grant,
+                        revision,
+                        sequence,
+                        digest,
+                        status: AppliedStatus::Rejected,
+                        reason: Some("lease_expired".into()),
+                    }).await;
                 }
                 continue;
             }
@@ -53,6 +55,8 @@ pub(crate) async fn run(
             .send(Applied {
                 grant: config.grant,
                 revision: config.revision,
+                sequence: config.sequence,
+                digest: config.digest.clone(),
                 status,
                 reason,
             })
@@ -68,49 +72,107 @@ pub(crate) async fn run(
 
 struct Manager {
     generation: u64,
-    listeners: HashMap<uuid::Uuid, ListenerHandle>,
-    lease: Option<(tokio::time::Instant, uuid::Uuid, String)>,
+    listeners: HashMap<uuid::Uuid, ingress_listener::ListenerHandle>,
+    lease: Option<(tokio::time::Instant, uuid::Uuid, String, u64, String)>,
+    last_sequence: u64,
+    last_digest: String,
     gateway_endpoint: String,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
+    status: Option<mpsc::Sender<PortReport>>,
 }
 
 impl Manager {
-    fn new(gateway_endpoint: String, identity: watch::Receiver<Arc<ActiveIdentity>>) -> Self {
+    fn new(
+        gateway_endpoint: String,
+        identity: watch::Receiver<Arc<ActiveIdentity>>,
+        status: Option<mpsc::Sender<PortReport>>,
+    ) -> Self {
         Self {
             generation: 0,
             listeners: HashMap::new(),
             lease: None,
+            last_sequence: 0,
+            last_digest: String::new(),
             gateway_endpoint,
             identity,
+            status,
         }
     }
 
     async fn apply(&mut self, config: Config) -> Result<()> {
         config.validate().context("校验 Endpoint 入口配置")?;
         ensure!(
-            config.routes.len() <= MAX_CONNECTIONS,
+            config.routes.len() <= endpoint_ingress::MAX_ROUTES,
             "Endpoint 入口连接预算超限"
         );
-        // 服务端尚未把 Endpoint 登记、授权租约和入口快照接成闭环时，禁止伪成功。
-        ensure!(config.routes.is_empty(), "Endpoint 公网入口数据面尚未启用");
+        if self.last_sequence != 0 {
+            ensure!(config.sequence != 0, "Endpoint 入口配置缺少单调序号");
+        }
+        if config.sequence != 0 {
+            ensure!(
+                config.sequence >= self.last_sequence,
+                "Endpoint 入口配置序号倒退"
+            );
+            if config.sequence == self.last_sequence {
+                ensure!(
+                    config.digest == self.last_digest,
+                    "Endpoint 入口配置序号与摘要不匹配"
+                );
+                if self
+                    .lease
+                    .as_ref()
+                    .is_some_and(|lease| lease.1 == config.grant)
+                {
+                    self.lease = Some((
+                        lease_deadline(&config),
+                        config.grant,
+                        config.revision,
+                        config.sequence,
+                        config.digest,
+                    ));
+                    return Ok(());
+                }
+                ensure!(
+                    self.lease.is_none(),
+                    "Endpoint 入口配置序号重复但授权编号不一致"
+                );
+            }
+        }
         let grant = config.grant;
         let revision = config.revision.clone();
+        let sequence = config.sequence;
+        let digest = config.digest.clone();
         let mut candidate = HashMap::with_capacity(config.routes.len());
-        for route in config.routes {
-            ensure!(
-                matches!(
-                    route.kind,
-                    Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss
-                ),
-                "Endpoint 当前仅支持 TCP、TLS、HTTP、HTTPS、WS 和 WSS 入口"
-            );
-            let handle = ListenerHandle::bind(
+        let mut entries = Vec::with_capacity(config.routes.len());
+        for route in config.routes.iter().cloned() {
+            let route_status = PortEntry {
+                port: route.listen.port(),
+                protocol: port_protocol(route.kind),
+                usage: PortUsage::Used,
+            };
+            let handle = match ingress_listener::ListenerHandle::bind(
                 route,
                 grant,
                 self.gateway_endpoint.clone(),
                 self.identity.clone(),
             )
-            .await?;
+            .await
+            {
+                Ok(handle) => handle,
+                Err(error) => {
+                    self.send_status(
+                        &config.revision,
+                        config.lease_seconds,
+                        vec![PortEntry {
+                            usage: PortUsage::Occupied,
+                            ..route_status
+                        }],
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+            entries.push(route_status);
             ensure!(
                 candidate.insert(handle.id, handle).is_none(),
                 "Endpoint 入口编号重复"
@@ -122,10 +184,18 @@ impl Manager {
             listener.stop().await;
         }
         self.lease = Some((
-            tokio::time::Instant::now() + Duration::from_secs(u64::from(config.lease_seconds)),
+            lease_deadline(&config),
             grant,
             revision,
+            sequence,
+            digest.clone(),
         ));
+        if sequence != 0 {
+            self.last_sequence = sequence;
+            self.last_digest = digest;
+        }
+        self.send_status(&config.revision, config.lease_seconds, entries)
+            .await;
         tracing::info!(generation = self.generation, "Endpoint 入口监听已原子替换");
         Ok(())
     }
@@ -134,212 +204,57 @@ impl Manager {
         self.lease.as_ref().map(|lease| lease.0)
     }
 
-    async fn expire(&mut self) -> Option<(uuid::Uuid, String)> {
-        let (_, grant, revision) = self.lease.take()?;
+    async fn expire(&mut self) -> Option<(uuid::Uuid, String, u64, String)> {
+        let (_, grant, revision, sequence, digest) = self.lease.take()?;
         for listener in std::mem::take(&mut self.listeners).into_values() {
             listener.stop().await;
         }
+        self.send_status(&revision, 1, Vec::new()).await;
         tracing::info!(%grant, %revision, "Endpoint 入口租约已过期并撤销监听");
-        Some((grant, revision))
+        Some((grant, revision, sequence, digest))
     }
 
     async fn stop(&mut self) {
+        let revision = self.lease.as_ref().map(|lease| lease.2.clone());
+        if let Some(revision) = revision {
+            self.send_status(&revision, 1, Vec::new()).await;
+        }
         self.lease = None;
         for listener in std::mem::take(&mut self.listeners).into_values() {
             listener.stop().await;
         }
     }
-}
 
-struct ListenerHandle {
-    id: uuid::Uuid,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    task: Option<JoinHandle<()>>,
-}
-
-impl ListenerHandle {
-    async fn bind(
-        route: Route,
-        grant: uuid::Uuid,
-        gateway_endpoint: String,
-        identity: watch::Receiver<Arc<ActiveIdentity>>,
-    ) -> Result<Self> {
-        let listener = TcpListener::bind(route.listen)
-            .await
-            .with_context(|| format!("绑定 Endpoint 入口 {}", route.listen))?;
-        let tls = match route.kind {
-            Kind::Tls | Kind::Https | Kind::Wss => Some(build_tls(route.security.as_ref())?),
-            Kind::Tcp | Kind::Http | Kind::Ws => None,
-            _ => anyhow::bail!("Endpoint 当前尚未启用该入口协议"),
+    async fn send_status(&self, revision: &str, lease_seconds: u8, entries: Vec<PortEntry>) {
+        let Some(sender) = &self.status else { return };
+        let report = PortReport {
+            revision: revision.to_owned(),
+            lease_seconds: lease_seconds.max(1),
+            entries,
         };
-        let rules = route
-            .security
-            .as_ref()
-            .map(|security| security.security_rules.clone())
-            .unwrap_or_default();
-        let (stop, mut stopped) = tokio::sync::oneshot::channel();
-        let id = route.id;
-        let task = tokio::spawn(async move {
-            let mut jobs = JoinSet::new();
-            loop {
-                tokio::select! {
-                    _ = &mut stopped => break,
-                    accepted = listener.accept() => {
-                        let Ok((stream, peer)) = accepted else { break };
-                        if !allowed_source(peer.ip(), &rules) || jobs.len() >= MAX_CONNECTIONS { continue; }
-                        let route = route.clone(); let tls = tls.clone(); let endpoint = gateway_endpoint.clone(); let id = identity.clone();
-                        jobs.spawn(async move {
-                            if let Err(error) = serve_connection(stream, tls, route, grant, endpoint, id).await {
-                                tracing::debug!(%peer, %error, "Endpoint 入口连接结束");
-                            }
-                        });
-                    }
-                    Some(_) = jobs.join_next() => {}
-                }
-            }
-            jobs.abort_all();
-            while jobs.join_next().await.is_some() {}
-        });
-        Ok(Self {
-            id,
-            stop: Some(stop),
-            task: Some(task),
-        })
-    }
-
-    async fn stop(mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
+        if let Err(error) = sender.send(report).await {
+            tracing::debug!(%error, "Endpoint 端口状态接收端已关闭");
         }
     }
 }
 
-impl Drop for ListenerHandle {
-    fn drop(&mut self) {
-        // 原子替换过程中任一监听绑定失败时，候选句柄会提前析构。
-        // 必须同时停止监听任务，避免遗留端口、任务和连接预算。
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+fn port_protocol(kind: Kind) -> PortProtocol {
+    match kind {
+        Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss => {
+            PortProtocol::Tcp
         }
-        if let Some(task) = &self.task {
-            task.abort();
-        }
+        Kind::Udp | Kind::TlsUdp | Kind::Http3 | Kind::Quic => PortProtocol::Udp,
     }
 }
 
-fn build_tls(security: Option<&endpoint_ingress::RouteSecurity>) -> Result<TlsAcceptor> {
-    let security = security.context("TLS 入口缺少安全材料")?;
-    let cert = security
-        .certificate_pem
-        .as_deref()
-        .context("TLS 入口缺少证书")?;
-    let key = security
-        .private_key_pem
-        .as_deref()
-        .context("TLS 入口缺少私钥")?;
-    let mut certs = Vec::new();
-    for item in rustls_pemfile::read_all(&mut cert.as_bytes()) {
-        let rustls_pemfile::Item::X509Certificate(cert) = item.context("解析 Endpoint 证书")?
-        else {
-            anyhow::bail!("证书材料只能包含 X509 证书");
-        };
-        certs.push(cert);
-    }
-    ensure!(!certs.is_empty(), "Endpoint 证书链为空");
-    let key = rustls_pemfile::private_key(&mut key.as_bytes())
-        .context("解析 Endpoint 私钥")?
-        .context("Endpoint 私钥为空")?;
-    let mut config = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
-        .with_protocol_versions(&[&TLS13])?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("Endpoint 证书与私钥不匹配")?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    config.send_tls13_tickets = 0;
-    Ok(TlsAcceptor::from(Arc::new(config)))
-}
-
-async fn serve_connection(
-    stream: TcpStream,
-    tls: Option<TlsAcceptor>,
-    route: Route,
-    grant: uuid::Uuid,
-    endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
-) -> Result<()> {
-    stream.set_nodelay(true).ok();
-    let incoming: Box<dyn AsyncReadWrite> = match tls {
-        Some(acceptor) => Box::new(
-            acceptor
-                .accept(stream)
-                .await
-                .context("Endpoint TLS 握手失败")?,
-        ),
-        None => Box::new(stream),
+fn lease_deadline(config: &Config) -> tokio::time::Instant {
+    let seconds = if config.expires_at > 0 {
+        let now = tunnel_pki::now();
+        config.expires_at.saturating_sub(now).max(1) as u64
+    } else {
+        u64::from(config.lease_seconds)
     };
-    let id = identity.borrow().clone();
-    let request = Request::VisitManaged {
-        grant,
-        kind: tunnel_protocol::managed_visitors::Kind::Tcp,
-    };
-    let mut socket = timeout(
-        Duration::from_secs(5),
-        wire::connect_visitor(&endpoint, &route.target_path, &id.tls, false, &request),
-    )
-    .await
-    .context("连接服务端访问通道超时")??;
-    wire::send(&mut socket, &request).await?;
-    match wire::receive(&mut socket).await? {
-        tunnel_protocol::Response::Ready => {}
-        tunnel_protocol::Response::Error { message } => {
-            anyhow::bail!("服务端拒绝 Endpoint 入口: {message}")
-        }
-        _ => anyhow::bail!("服务端未确认 Endpoint 入口连接"),
-    }
-    let (rd, wr) = tokio::io::split(incoming);
-    wire::stream_bridge_metered(socket, rd, wr, |_| {}, |_| {}).await
-}
-
-trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncReadWrite for T {}
-
-fn allowed_source(address: IpAddr, rules: &[endpoint_ingress::SecurityRule]) -> bool {
-    rules.is_empty()
-        || rules
-            .iter()
-            .find(|rule| cidr_contains(&rule.cidr, address))
-            .is_some_and(|rule| rule.action == endpoint_ingress::SecurityAction::Allow)
-}
-
-fn cidr_contains(cidr: &str, address: IpAddr) -> bool {
-    let Some((network, prefix)) = cidr.split_once('/') else {
-        return false;
-    };
-    let (Ok(network), Ok(prefix)) = (network.parse::<IpAddr>(), prefix.parse::<u8>()) else {
-        return false;
-    };
-    match (network, address) {
-        (IpAddr::V4(network), IpAddr::V4(address)) if prefix <= 32 => {
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - prefix)
-            };
-            u32::from(network) & mask == u32::from(address) & mask
-        }
-        (IpAddr::V6(network), IpAddr::V6(address)) if prefix <= 128 => {
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - prefix)
-            };
-            u128::from(network) & mask == u128::from(address) & mask
-        }
-        _ => false,
-    }
+    tokio::time::Instant::now() + Duration::from_secs(seconds)
 }
 
 fn classify(error: &anyhow::Error) -> AppliedStatus {
