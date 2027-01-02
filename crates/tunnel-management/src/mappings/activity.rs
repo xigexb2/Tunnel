@@ -41,6 +41,7 @@ struct Filters {
     #[serde(default)]
     keyword: String,
     path: Option<String>,
+    endpoint_id: Option<String>,
     client: Option<String>,
     provider: Option<String>,
     visitor: Option<String>,
@@ -89,6 +90,9 @@ fn page_json(
             .visitor
             .as_deref()
             .is_some_and(|value| value.len() > 128)
+        || filters.endpoint_id.as_deref().is_some_and(|value| {
+            value.is_empty() || value.len() > 36 || Uuid::parse_str(value).is_err()
+        })
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "活动链路筛选条件无效"));
     }
@@ -97,6 +101,7 @@ fn page_json(
         owner,
         ActiveLinkFilter {
             path: filters.path.as_deref(),
+            endpoint_id: filters.endpoint_id.as_deref(),
             client: filters.client.as_deref(),
             provider: filters.provider.as_deref(),
             visitor: filters.visitor.as_deref(),

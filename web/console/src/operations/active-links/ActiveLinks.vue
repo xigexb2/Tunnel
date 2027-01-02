@@ -11,7 +11,7 @@ import ActiveLinkDetails from './ActiveLinkDetails.vue'
 import { listActiveLinks, type ActiveLink } from './api'
 import { isPublicLink, linkKind, linkKinds, linkSpeed, type LinkSample, type LinkSpeed } from './presentation'
 
-const props = defineProps<{ mappings: Mapping[]; deviceLabel: (id: string) => string; path?: string; client?: string; provider?: string; visitor?: string }>()
+const props = defineProps<{ mappings: Mapping[]; deviceLabel: (id: string) => string; path?: string; endpoint?: string; client?: string; provider?: string; visitor?: string }>()
 const state = useConsole()
 const compact = useCompactContent()
 const list = ref<ActiveLink[]>([])
@@ -52,7 +52,7 @@ async function load(force = false) {
   if (force || !list.value.length) loading.value = true
   try {
     const result = await listActiveLinks({ page: page.value, page_size: size.value, keyword: keyword.value, kind: kind.value,
-      path: props.path, client: props.client, provider: props.provider, visitor: props.visitor }, signal)
+      path: props.path, endpoint_id: props.endpoint, client: props.client, provider: props.provider, visitor: props.visitor }, signal)
     if (signal.aborted) return
     const last = Math.max(1, Math.ceil(result.total / size.value))
     if (page.value > last) {
@@ -86,6 +86,7 @@ function queryString() {
   if (keyword.value) query.set('keyword', keyword.value)
   if (kind.value) query.set('kind', kind.value)
   if (props.path) query.set('path', props.path)
+  if (props.endpoint) query.set('endpoint_id', props.endpoint)
   if (props.client) query.set('client', props.client)
   if (props.provider) query.set('provider', props.provider)
   if (props.visitor) query.set('visitor', props.visitor)

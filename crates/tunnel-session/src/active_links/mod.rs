@@ -246,7 +246,9 @@ impl ActiveLinks {
         });
         true
     }
+}
 
+impl ActiveLink {
     /// 写入经数据面确认的 Endpoint 路径。
     ///
     /// 入口登记时不能猜测直连或中继。只有 Endpoint 控制面完成路径协商后，
@@ -282,6 +284,9 @@ impl Entry {
         };
         visible
             && filter.path.is_none_or(|path| metadata.path == path)
+            && filter
+                .endpoint_id
+                .is_none_or(|endpoint| metadata.endpoint_id.as_deref() == Some(endpoint))
             && filter.client.is_none_or(|client| {
                 metadata.provider.as_deref() == Some(client)
                     || metadata.visitor.as_deref() == Some(client)

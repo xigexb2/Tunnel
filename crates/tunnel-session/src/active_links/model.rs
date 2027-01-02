@@ -88,6 +88,8 @@ pub struct ActiveLinkSnapshot {
 /// 先按账号隔离，再按页面选定的映射路径、类型和搜索词过滤
 pub struct ActiveLinkFilter<'a> {
     pub path: Option<&'a str>,
+    /// 只查看承担指定公网入口的 Endpoint 会话。
+    pub endpoint_id: Option<&'a str>,
     pub client: Option<&'a str>,
     pub provider: Option<&'a str>,
     pub visitor: Option<&'a str>,
