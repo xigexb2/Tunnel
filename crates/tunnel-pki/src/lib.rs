@@ -297,6 +297,16 @@ pub fn device_certificate_expires_at(pem: &str) -> Result<i64> {
     Ok(certificate.validity().not_after.timestamp())
 }
 
+/// 返回设备证书链中直接签发叶证书的 Tunnel CA 指纹。
+///
+/// 设备证书轮换时，服务端需要区分仍由当前签发者签出的证书和旧材料代次，
+/// 不能因为登记 key 仍相同就无限复用旧证书。
+pub fn device_certificate_issuer_fingerprint(pem: &str) -> Result<String> {
+    let chain = pqc_certificates(pem)?;
+    let issuer = chain.get(1).context("设备证书链缺少 Tunnel CA")?;
+    Ok(fingerprint(issuer.as_ref()))
+}
+
 /// 比较两张设备叶证书的主体。调用方须独立验证候选证书链和网关授权。
 pub fn same_device_certificate_subject(previous: &str, candidate: &str) -> Result<bool> {
     let previous = pqc_certificates(previous)?;

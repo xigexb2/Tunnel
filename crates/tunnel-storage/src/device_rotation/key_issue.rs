@@ -106,7 +106,14 @@ impl Database {
         let initial = {
             let mut tx = self.begin_native_write().await?;
             let (state, existing) = self
-                .prepare_key_issue(&mut tx, &device, &digest, &key_digest, refresh_only)
+                .prepare_key_issue(
+                    &mut tx,
+                    &device,
+                    &digest,
+                    &key_digest,
+                    refresh_only,
+                    issuer.fingerprint(),
+                )
                 .await?;
             tx.commit().await?;
             if let Some(existing) = existing {
@@ -115,6 +122,7 @@ impl Database {
             state
         };
 
+        let issuer_fingerprint = issuer.fingerprint().to_owned();
         let issuer = issuer.clone();
         let subject = device.clone();
         let (issued, _signing_permit) = run_key_issue_blocking(signing_permit, move || {
@@ -126,7 +134,14 @@ impl Database {
         let guard = commit_gate.await;
         let mut tx = self.begin_native_write().await?;
         let (state, existing) = self
-            .prepare_key_issue(&mut tx, &device, &digest, &key_digest, refresh_only)
+            .prepare_key_issue(
+                &mut tx,
+                &device,
+                &digest,
+                &key_digest,
+                refresh_only,
+                &issuer_fingerprint,
+            )
             .await?;
         if let Some(existing) = existing {
             tx.commit().await?;
@@ -172,6 +187,7 @@ impl Database {
         digest: &str,
         key_digest: &str,
         refresh_only: bool,
+        issuer_fingerprint: &str,
     ) -> Result<(KeyIssueState, Option<Issued>)> {
         self.lock_device(tx, device).await?;
         self.ensure_device_usable(tx, device).await?;
@@ -220,11 +236,17 @@ impl Database {
             .transpose()?
         });
         let issued = if let Some((fingerprint, issued)) = stored {
-            let current = identity
-                .as_ref()
-                .is_some_and(|id| id.fingerprint == fingerprint && id.expires_at > now);
+            // 证书代次随 Tunnel CA 变化时，刷新请求不得继续复用旧叶证书。
+            // 解析失败也按旧证书处理，后续由合法登记 key 触发重新申领，
+            // 不能把损坏的历史证书当作当前身份返回。
+            let current_issuer = pki::device_certificate_issuer_fingerprint(&issued.chain)
+                .is_ok_and(|value| value == issuer_fingerprint);
+            let current = identity.as_ref().is_some_and(|id| {
+                id.fingerprint == fingerprint && id.expires_at > now && current_issuer
+            });
             let candidate = active.and_then(|op| op.candidate_fingerprint.as_deref())
-                == Some(fingerprint.as_str());
+                == Some(fingerprint.as_str())
+                && current_issuer;
             if (!current && !candidate) || issued.expires <= now {
                 // 旧公钥只能触发换钥提示，重放旧申请不得覆盖活动设备。
                 if refresh_only {

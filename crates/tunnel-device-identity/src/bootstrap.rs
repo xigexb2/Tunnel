@@ -123,14 +123,13 @@ impl Config {
         &self,
         active: &ActiveIdentity,
     ) -> Result<Option<ActiveIdentity>> {
-        self.refresh_or_reenroll(active, false).await
+        self.refresh_or_reenroll(active).await
     }
 
-    /// 仅在受信任的签发端明确拒绝本机证书时允许重新登记，连接故障仍走原退避路径。
+    /// 受信任签发端明确拒绝当前证书时，凭已校验的登记 key 和根 CA 重新登记。
     pub async fn refresh_or_reenroll(
         &self,
         active: &ActiveIdentity,
-        allow_reenrollment: bool,
     ) -> Result<Option<ActiveIdentity>> {
         check_client_key(&self.client_key)?;
         let store = IdentityStore::lock(&self.directory)?;
@@ -177,7 +176,7 @@ impl Config {
         }
         let mut stored = stored.context("设备身份文件已丢失")?;
         let updated = match self.refresh_stored(&mut stored).await {
-            Err(error) if allow_reenrollment && error.is::<RefreshRejected>() => {
+            Err(error) if error.is::<RefreshRejected>() => {
                 let IdentitySource::EnrollmentRoot(root) = &self.source else {
                     return Err(error);
                 };
