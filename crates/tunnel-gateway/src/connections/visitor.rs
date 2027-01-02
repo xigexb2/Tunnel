@@ -150,12 +150,14 @@ pub(super) async fn dispatch(
             // 只有已登记的 Endpoint 才能转发其本地观察到的公网来源地址。
             // 普通客户端即使伪造 VisitManagedSource，也必须继续使用认证
             // 传输层的来源地址，避免绕过服务端安全组和审计归属。
-            let source =
-                if request.peer.is_some() && state.db.endpoint_is_enabled(&device.id).await? {
-                    request.peer.unwrap_or(source)
-                } else {
-                    source
-                };
+            let endpoint = state.db.endpoint_is_enabled(&device.id).await?;
+            let source = if endpoint {
+                request.peer.unwrap_or(source)
+            } else {
+                // 普通客户端不能把伪造的 VisitManagedSource 写入活动会话或审计记录。
+                request.peer = None;
+                source
+            };
             let kind = request.kind;
             let options = VisitOptions {
                 request,
