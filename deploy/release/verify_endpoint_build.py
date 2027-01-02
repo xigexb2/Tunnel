@@ -59,6 +59,7 @@ def static_checks() -> None:
     require("deploy/Dockerfile", "rustup target add aarch64-unknown-linux-musl")
     require("deploy/Dockerfile", "aarch64-musl-linker.py")
     require("deploy/build/aarch64-musl-linker.py", 'os.execvp("zig"')
+    require("deploy/Dockerfile.dockerignore", "!deploy/build/aarch64-musl-linker.py")
 
     require("deploy/release/release_checks.py", "ROLES = (\"server\", \"client\", \"endpoint\")")
     require("deploy/release/release_checks.py", "def native_template(root: Path, role: str) -> Path:")
