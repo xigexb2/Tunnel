@@ -171,6 +171,9 @@ impl Config {
             encoded.len() <= crate::MAX_FRAME.saturating_sub(CONFIG_FRAME_HEADROOM),
             "Endpoint 入口配置超过单帧大小限制"
         );
+        // Endpoint 上一个地址只能由一个底层传输监听器占用。HTTP、WS、TLS
+        // 等 TCP 类入口不能仅按业务枚举值去重，否则服务端会下发互相
+        // 冲突的快照，Endpoint 只能在应用阶段返回 Occupied。
         let mut listeners = HashSet::with_capacity(self.routes.len());
         for route in &self.routes {
             ensure!(!route.id.is_nil(), "Endpoint 入口编号无效");
@@ -187,7 +190,7 @@ impl Config {
             crate::validate_path(&route.path)?;
             crate::validate_path(&route.target_path)?;
             ensure!(
-                listeners.insert((route.listen, route.kind)),
+                listeners.insert((route.listen, listener_transport(route.kind))),
                 "Endpoint 入口监听重复"
             );
             ensure!(
@@ -245,6 +248,13 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+fn listener_transport(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss => "tcp",
+        Kind::Udp | Kind::TlsUdp | Kind::Http3 | Kind::Quic => "udp",
     }
 }
 
