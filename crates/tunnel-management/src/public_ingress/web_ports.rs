@@ -144,7 +144,7 @@ pub(super) async fn validate(
     let disable_only = previous.is_some_and(|before| config.is_disable_only(before));
     if !state
         .db
-        .endpoint_nodes_enabled(&config.ingress_endpoints)
+        .endpoint_nodes_enabled_for_owner(owner, &config.ingress_endpoints)
         .await
         .map_err(failure)?
     {

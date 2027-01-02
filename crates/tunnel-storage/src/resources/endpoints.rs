@@ -397,4 +397,32 @@ impl Database {
             .iter()
             .all(|id| rows.iter().any(|row| row.id == *id && row.enabled)))
     }
+
+    /// 校验指定账号拥有的入口节点均已登记且处于启用状态。
+    pub async fn endpoint_nodes_enabled_for_owner(
+        &self,
+        owner: &str,
+        ids: &[String],
+    ) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        native_read!(self, pool, {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*self.sql(
+                "SELECT n.id,n.enabled FROM ingress_endpoint_nodes n JOIN client_owners o ON o.client_id=n.id WHERE o.owner=?",
+            )))
+            .bind(owner)
+            .fetch_all(pool)
+            .await?;
+            Ok(ids.iter().all(|id| {
+                rows.iter().any(|row| {
+                    row.try_get::<String, _>("id")
+                        .is_ok_and(|value| value == *id)
+                        && row
+                            .try_get::<i64, _>("enabled")
+                            .is_ok_and(|enabled| enabled != 0)
+                })
+            }))
+        })
+    }
 }

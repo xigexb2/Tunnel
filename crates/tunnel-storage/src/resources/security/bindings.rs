@@ -158,10 +158,14 @@ impl Database {
     ) -> Result<BindingChange> {
         let mut tx = self.begin_native_security_write(owner).await?;
         // 停用节点仍允许清除绑定，否则删除保护会让停用 Endpoint 无法解除引用。
-        let endpoint = self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=?");
+        let endpoint = self.sql(
+            "SELECT 1 FROM ingress_endpoint_nodes n JOIN client_owners o ON o.client_id=n.id \
+             WHERE n.id=? AND o.owner=?",
+        );
         let exists = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*endpoint))
                 .bind(endpoint_id)
+                .bind(owner)
                 .fetch_optional(connection)
                 .await?
                 .is_some()
