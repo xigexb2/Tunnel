@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! 设备只处理经过网关认证的工作命令和管理端下发的业务配置。
 
-use std::{future::Future, time::Duration};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tunnel_device_identity::ActiveIdentity;
 use uuid::Uuid;
@@ -35,29 +35,29 @@ pub use service::{
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};
 use visitor::{VisitRoute, VisitorListener};
 
-/// Endpoint 入口优先尝试经过服务端签发租约的 P2P 直连，协商失败时复用
-/// 已接受的业务流回到 Server 中继。只有 QUIC 握手和租约提交成功才会
-/// 进入直连桥接，避免把失败尝试伪装成 EndpointDirect 活跃会话。
-#[allow(clippy::too_many_arguments)]
-pub async fn endpoint_direct_or_relay<I, F, Fut>(
+/// 端点仅在签名租约生效且双方确认路径后取得一次性转发通道。
+pub struct EndpointDirect(p2p::Direct);
+
+impl EndpointDirect {
+    /// 业务流交给直连后不可再用中继重放。数据报以两字节大端长度分帧。
+    pub async fn bridge(self, io: impl tunnel_transport::Io + 'static) -> anyhow::Result<()> {
+        self.0.bridge_ingress(io).await
+    }
+}
+
+/// 业务首包在协商期间由调用方持有。未得到通道时仍可无损交给中继。
+pub async fn endpoint_direct(
     gateway_endpoint: &str,
     identity: &ActiveIdentity,
     path: &str,
     grant: Uuid,
     peer: std::net::SocketAddr,
-    io: I,
-    budget: Duration,
-    fallback: F,
-) -> anyhow::Result<()>
-where
-    I: tunnel_transport::Io + 'static,
-    F: FnOnce(I) -> Fut,
-    Fut: Future<Output = anyhow::Result<()>>,
-{
+    transport: tunnel_protocol::Kind,
+) -> Option<EndpointDirect> {
     // 访问者连接器会按服务端地址协商原生 TLS、WSS 或 QUIC，不能仅按
     // URL 字符串前缀关闭直连，否则常规 HTTPS 控制入口永远只能中继。
-    if identity.tls.uses_upstream_proxy() || budget.is_zero() {
-        return fallback(io).await;
+    if identity.tls.uses_upstream_proxy() {
+        return None;
     }
     match p2p::endpoint_visit(
         gateway_endpoint,
@@ -65,14 +65,15 @@ where
         path,
         grant,
         peer,
-        budget,
+        Duration::from_secs(2),
+        transport == tunnel_protocol::Kind::Udp,
     )
     .await
     {
-        Ok(direct) => direct.bridge_ingress(io).await,
+        Ok(direct) => Some(EndpointDirect(direct)),
         Err(error) => {
             tracing::info!(%error, path, %peer, gateway = gateway_endpoint, operation = "endpoint.direct", status = "relay_fallback", "Endpoint 直连协商失败，回退服务端中继");
-            fallback(io).await
+            None
         }
     }
 }

@@ -218,6 +218,11 @@ pub enum Request {
     P2pLinkBandwidthApplied {
         sequence: u64,
     },
+    /// 端点为当前公网来源申请单个 UDP 直连会话。
+    P2pVisitEndpointUdp {
+        grant: Uuid,
+        peer: SocketAddr,
+    },
 }
 
 /// 网关下发的控制结果、工作票据和会话状态通知
@@ -342,5 +347,10 @@ pub enum Response {
     P2pTrafficReplayExpired,
     Error {
         message: String,
+    },
+    /// 仅由网关向该路由已授权的提供端发起 UDP 直连。
+    OpenP2pUdp {
+        access_id: Uuid,
+        target: SocketAddr,
     },
 }

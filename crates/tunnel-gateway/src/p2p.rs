@@ -1,4 +1,4 @@
-//! 在认证入口协调 XTCP，服务端不接触直连应用数据
+//! 在认证入口协调 XTCP 和端点 UDP 直连，服务端不接触直连应用数据。
 
 mod candidates;
 mod fallback;
@@ -30,6 +30,7 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::Instant,
 };
+use tunnel_protocol::{Kind, managed_visitors};
 use tunnel_session::{P2pFailedAttempt, P2pFailure, State, Traffic};
 use uuid::Uuid;
 
@@ -65,6 +66,7 @@ struct Negotiation<'a> {
     metrics: &'a Traffic,
     owner: &'a str,
     wire_path: &'a str,
+    transport: Kind,
     origin: Option<EndpointOrigin>,
     security_rule: Option<String>,
     report_traffic: bool,
@@ -81,7 +83,6 @@ struct Negotiation<'a> {
 }
 
 pub(super) struct VisitCapabilities {
-    pub(super) ingress_peer: Option<SocketAddr>,
     pub(super) report_traffic: bool,
     pub(super) replay_traffic: bool,
     pub(super) select_path: bool,
@@ -158,14 +159,17 @@ impl P2pIngress {
         (state, hooks): (&State, &crate::ServerHooks),
         mut visitor: Peer,
         path: &str,
-        grant: Uuid,
+        request: VisitRequest,
         capabilities: VisitCapabilities,
     ) -> Result<()> {
-        let request = VisitRequest {
-            kind: tunnel_protocol::managed_visitors::Kind::Xtcp,
-            grant,
-            peer: capabilities.ingress_peer,
-        };
+        ensure!(
+            matches!(
+                request.kind,
+                managed_visitors::Kind::Xtcp | managed_visitors::Kind::Udp
+            ),
+            "不支持该访问者直连协议"
+        );
+        let transport = request.transport();
         let guard = state.mapping_gate.read().await;
         let VisitAuthorization {
             mapping,
@@ -184,12 +188,25 @@ impl P2pIngress {
         .await?
         {
             Ok(route) => route,
-            Err(message) => return reject(&mut visitor.socket, message).await,
+            Err(message) => {
+                drop(guard);
+                return reject(&mut visitor.socket, message).await;
+            }
         };
         if let Some(expires) = grant_expiry {
             visitor.expires = visitor.expires.min(expires);
         }
         let origin = managed_life.endpoint();
+        // 普通 UDP 访问者授权仅限中继，直连必须命中本代端点专属授权和 UDP 目标。
+        if transport == Kind::Udp
+            && (origin.is_none()
+                || mapping.kind != "udp"
+                || !capabilities.report_traffic
+                || !capabilities.select_path)
+        {
+            drop(guard);
+            return reject(&mut visitor.socket, "端点 UDP 直连未获授权或协商能力不完整").await;
+        }
         if origin.is_some()
             && (mapping.proxy_protocol.is_some()
                 || mapping.target.parse::<SocketAddr>().is_err()
@@ -246,6 +263,7 @@ impl P2pIngress {
             metrics: &metrics,
             owner: &owner,
             wire_path: path,
+            transport,
             origin,
             security_rule,
             report_traffic: capabilities.report_traffic,

@@ -157,17 +157,19 @@ impl Target {
         let id = self.identity.borrow().clone();
         // 复用连接的新请求读取最新授权。一次请求的直连尝试和中继回退使用同一份授权。
         let grant = *self.grant.borrow();
-        tunnel_client_runtime::endpoint_direct_or_relay(
+        let direct = tunnel_client_runtime::endpoint_direct(
             &self.endpoint,
             &id,
             &self.path,
             grant,
             self.peer,
-            incoming,
-            Duration::from_millis(2000),
-            |incoming| self.relay(incoming, &id, grant),
+            tunnel_protocol::Kind::Tcp,
         )
-        .await
+        .await;
+        match direct {
+            Some(direct) => direct.bridge(incoming).await,
+            None => self.relay(incoming, &id, grant).await,
+        }
     }
 
     async fn relay(

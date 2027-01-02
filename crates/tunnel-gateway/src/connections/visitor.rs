@@ -120,36 +120,17 @@ pub(super) async fn dispatch(
         p2p,
         hooks,
     } = session;
-    match request {
-        Request::P2pVisitManaged {
+    let request = match request {
+        Request::P2pVisitManaged { grant, peer, .. } => VisitRequest {
+            kind: Kind::Xtcp,
             grant,
-            peer: ingress_peer,
-            ..
-        } => {
-            let peer = p2p::Peer::authenticated(
-                socket,
-                device,
-                fingerprint,
-                (expires, source, local_port),
-                &capabilities,
-            );
-            // 将直连协商的状态独立分配，普通中继不占用相同的调试栈空间。
-            Box::pin(p2p.visitor(
-                (&state, hooks),
-                peer,
-                &path,
-                grant,
-                p2p::VisitCapabilities {
-                    ingress_peer,
-                    report_traffic: capabilities.p2p_traffic,
-                    replay_traffic: capabilities.p2p_traffic_replay,
-                    select_path: capabilities.p2p_path_selection,
-                    prewarm: capabilities.p2p_prewarm,
-                    attempt: capabilities.p2p_attempt,
-                },
-            ))
-            .await
-        }
+            peer,
+        },
+        Request::P2pVisitEndpointUdp { grant, peer } => VisitRequest {
+            kind: Kind::Udp,
+            grant,
+            peer: Some(peer),
+        },
         request @ (Request::VisitManaged { .. } | Request::VisitManagedSource { .. }) => {
             let request = VisitRequest::from_wire(request).context("访问者请求格式无效")?;
             let kind = request.kind;
@@ -169,8 +150,30 @@ pub(super) async fn dispatch(
                 p2p_backoff: capabilities.p2p_backoff.filter(|_| kind == Kind::Xtcp),
                 expected: None,
             };
-            Box::pin(visit(state, socket, device, &path, options)).await
+            return Box::pin(visit(state, socket, device, &path, options)).await;
         }
         _ => bail!("请求与访问者入口不匹配"),
-    }
+    };
+    let peer = p2p::Peer::authenticated(
+        socket,
+        device,
+        fingerprint,
+        (expires, source, local_port),
+        &capabilities,
+    );
+    // 将直连协商的状态独立分配，普通中继不占用相同的调试栈空间。
+    Box::pin(p2p.visitor(
+        (&state, hooks),
+        peer,
+        &path,
+        request,
+        p2p::VisitCapabilities {
+            report_traffic: capabilities.p2p_traffic,
+            replay_traffic: capabilities.p2p_traffic_replay,
+            select_path: capabilities.p2p_path_selection,
+            prewarm: capabilities.p2p_prewarm,
+            attempt: capabilities.p2p_attempt,
+        },
+    ))
+    .await
 }

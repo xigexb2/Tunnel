@@ -57,6 +57,7 @@ impl WireMessage for Request {
             Self::DdnsClientUpdateResult { .. } => 0x29,
             Self::EndpointIngressApplied { .. } => 0x2a,
             Self::EndpointPortStatus { .. } => 0x2b,
+            Self::P2pVisitEndpointUdp { .. } => 0x2c,
         }
     }
 }
@@ -100,6 +101,7 @@ impl WireMessage for Response {
             Self::P2pLinkBandwidth { .. } => 0x62,
             Self::EndpointIngressConfig { .. } => 0x63,
             Self::EndpointIngressPart { .. } => 0x64,
+            Self::OpenP2pUdp { .. } => 0x65,
         }
     }
 }

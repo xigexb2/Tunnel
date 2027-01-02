@@ -3,6 +3,7 @@
 use anyhow::{Result, bail};
 use std::{collections::HashMap, io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::UdpSocket,
     sync::{mpsc, oneshot, watch},
     task::{Id, JoinSet},
@@ -26,6 +27,7 @@ const QUEUE_DEPTH: usize = 16;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// 限制单条 UDP 会话持有转发资源的最长时间。
 const MAX_SESSION_DURATION: Duration = Duration::from_secs(300);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// HTTP/3 和 QUIC 由独立协议栈处理，仅原生 UDP 使用数据报帧。
 pub(super) fn is_datagram(kind: Kind) -> bool {
@@ -136,6 +138,18 @@ async fn forward(
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
     let id = identity.borrow().clone();
+    if let Some(direct) = tunnel_client_runtime::endpoint_direct(
+        gateway_endpoint,
+        &id,
+        &route.target_path,
+        grant,
+        peer,
+        tunnel_protocol::Kind::Udp,
+    )
+    .await
+    {
+        return forward_direct(direct, listener, peer, first, queue).await;
+    }
     // 每个 UDP 业务会话固定对应一个来源地址。把来源地址带到服务端，
     // 使服务端安全组不会错误地使用 Endpoint 控制连接地址判定。
     let request = Request::VisitManagedSource {
@@ -185,4 +199,57 @@ async fn forward(
     })
     .await
     .map_err(|_| anyhow::anyhow!("Endpoint UDP 会话达到最大持续时间"))?
+}
+
+/// 首包和后续数据报使用同一条已激活的直连，双向分别保留报文边界。
+async fn forward_direct(
+    direct: tunnel_client_runtime::EndpointDirect,
+    listener: Arc<UdpSocket>,
+    peer: SocketAddr,
+    first: Vec<u8>,
+    mut queue: mpsc::Receiver<Vec<u8>>,
+) -> Result<()> {
+    let (pipe, bridge) = tokio::io::duplex(32 * 1024);
+    let (mut input, mut output) = tokio::io::split(pipe);
+    let (activity, mut updates) = watch::channel(());
+    let upload = async {
+        let mut packet = Some(first);
+        while let Some(raw) = packet {
+            let Frame::Datagram(payload) = Frame::decode(&raw)? else {
+                bail!("Endpoint UDP 上行帧类型错误");
+            };
+            output.write_u16(u16::try_from(payload.len())?).await?;
+            output.write_all(payload).await?;
+            activity.send_replace(());
+            packet = queue.recv().await;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let download = async {
+        let mut data = vec![0; MAX_UDP];
+        loop {
+            let len = usize::from(input.read_u16().await?);
+            let Some(payload) = data.get_mut(..len) else {
+                bail!("Endpoint UDP 直连回包超长");
+            };
+            input.read_exact(payload).await?;
+            listener.send_to(payload, peer).await?;
+            activity.send_replace(());
+        }
+    };
+    let idle =
+        async { while matches!(timeout(IDLE_TIMEOUT, updates.changed()).await, Ok(Ok(()))) {} };
+    let bridge = direct.bridge(bridge);
+    tokio::pin!(bridge);
+    tokio::select! {
+        result = &mut bridge => return result,
+        result = upload => result?,
+        result = download => return result,
+        () = idle => (),
+        () = tokio::time::sleep(MAX_SESSION_DURATION) => (),
+    }
+    // 正常回收时先发送 FIN，给两端留出有界的末次流量结算时间。
+    output.shutdown().await?;
+    timeout(Duration::from_secs(4), bridge).await??;
+    Ok(())
 }

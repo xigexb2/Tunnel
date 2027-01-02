@@ -47,11 +47,56 @@ impl Counts {
 pub(super) struct Meter<'a, T> {
     stream: &'a mut T,
     written: &'a AtomicU64,
+    datagrams: Option<PayloadCounter>,
+}
+
+/// 每个方向各自跟踪半个长度头和未完成的报文，末段写入成功才计入业务字节。
+#[derive(Default)]
+struct PayloadCounter {
+    high: Option<u8>,
+    length: usize,
+    remaining: usize,
+}
+
+impl PayloadCounter {
+    /// 按实际成功写入的片段推进，处理拆分的长度头、空包以及一次写入多帧。
+    fn consume(&mut self, mut bytes: &[u8]) -> usize {
+        let mut completed = 0;
+        while !bytes.is_empty() {
+            if self.remaining == 0 {
+                let byte = bytes[0];
+                bytes = &bytes[1..];
+                let Some(high) = self.high.take() else {
+                    self.high = Some(byte);
+                    continue;
+                };
+                self.length = usize::from(u16::from_be_bytes([high, byte]));
+                self.remaining = self.length;
+            }
+            let count = bytes.len().min(self.remaining);
+            self.remaining -= count;
+            bytes = &bytes[count..];
+            if self.remaining == 0 && self.length <= tunnel_protocol::frame::MAX_UDP {
+                completed += self.length;
+            }
+        }
+        completed
+    }
 }
 
 impl<'a, T> Meter<'a, T> {
+    /// 复用会话只承载 TCP 流，沿用逐字节计量。
     pub(super) fn new(stream: &'a mut T, written: &'a AtomicU64) -> Self {
-        Self { stream, written }
+        Self::direct(stream, written, false)
+    }
+
+    /// 根据已确认的业务协议选择流量口径，UDP 不计长度头。
+    pub(super) fn direct(stream: &'a mut T, written: &'a AtomicU64, datagram: bool) -> Self {
+        Self {
+            stream,
+            written,
+            datagrams: datagram.then(PayloadCounter::default),
+        }
     }
 }
 
@@ -73,7 +118,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Meter<'_, T> {
     ) -> Poll<io::Result<usize>> {
         let result = Pin::new(&mut *self.stream).poll_write(cx, buffer);
         if let Poll::Ready(Ok(len)) = result {
-            self.written.fetch_add(len as u64, Ordering::Relaxed);
+            let payload = self
+                .datagrams
+                .as_mut()
+                .map_or(len, |frames| frames.consume(&buffer[..len]));
+            if payload != 0 {
+                self.written.fetch_add(payload as u64, Ordering::Relaxed);
+            }
         }
         result
     }

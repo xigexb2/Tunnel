@@ -2,6 +2,7 @@
 
 mod backoff;
 mod bandwidth;
+mod datagrams;
 mod environment;
 mod handshake;
 mod identity;
@@ -56,17 +57,27 @@ pub(super) struct Direct {
     report: bool,
     replay: bool,
     select_path: bool,
+    pub(super) datagram: bool,
+    pub(super) activated: bool,
     bandwidth: Option<tunnel_protocol::p2p::BandwidthPolicy>,
     pub(super) connection: Option<(quinn::Connection, &'static str)>,
 }
 
+enum Provider {
+    Tcp(TcpStream),
+    Udp(datagrams::Stream),
+    Reuse,
+}
+
+/// 在确认业务就绪前连接授权目标。每个 UDP 访问者使用独立的单流会话。
 pub(super) async fn provide(
     config: &Config,
     identity: &ActiveIdentity,
     id: Uuid,
     target: SocketAddr,
+    datagram: bool,
 ) -> Result<()> {
-    let (direct, tcp) = timeout(NEGOTIATION_BUDGET, async {
+    let (mut direct, provider) = timeout(NEGOTIATION_BUDGET, async {
         let mut control = wire::connect(&config.endpoint, CONTROL, &identity.tls).await?;
         wire::send(
             &mut control,
@@ -80,6 +91,7 @@ pub(super) async fn provide(
             probe::exchange(&mut control, &identity.trust, identity, None, Audience::Provider)
                 .await?;
         ensure!(exchange.id == id, "直连访问标识不匹配");
+        ensure!(!datagram || !exchange.reuse, "UDP 直连禁止预热或复用");
         let raw = exchange.udp.into_std()?;
         let endpoint = Endpoint::new(
             EndpointConfig::default(),
@@ -94,23 +106,25 @@ pub(super) async fn provide(
         };
         drop(punch);
         endpoint.set_server_config(None);
-        let tcp = if exchange.reuse {
-            None
+        let provider = if datagram {
+            Provider::Udp(datagrams::Stream::connect(target).await?)
+        } else if exchange.reuse {
+            Provider::Reuse
         } else {
             let tcp = TcpStream::connect(target).await.context("直连目标拨号失败")?;
             wire::tune_tcp(&tcp);
-            Some(tcp)
+            Provider::Tcp(tcp)
         };
         tx.write_all(&[STREAM_READY]).await?;
         let mut direct = commit(endpoint, control, tx, rx, (id, true, false, exchange.lease)).await?;
         direct.bandwidth = exchange.bandwidth;
+        direct.datagram = datagram;
         let source = exchange.peer.observed_by(connection.remote_address());
         direct.connection = exchange.reuse.then_some((connection, source));
-        Ok::<_, anyhow::Error>((direct, tcp))
+        Ok::<_, anyhow::Error>((direct, provider))
     })
     .await
-    .context("XTCP 提供端协商超时")??;
-    let mut direct = direct;
+    .context("提供端直连协商超时")??;
     let provider_report = if direct.replay {
         direct.replay = false;
         report_queue::grant(&mut direct.control)
@@ -119,13 +133,18 @@ pub(super) async fn provide(
     } else {
         None
     };
-    match tcp {
-        Some(tcp) => {
+    match provider {
+        Provider::Tcp(tcp) => {
             direct
                 .bridge_with_report(tcp, None, provider_report, None)
                 .await
         }
-        None => reusable::provide(direct, target, provider_report).await,
+        Provider::Udp(udp) => {
+            direct
+                .bridge_with_report(udp, None, provider_report, None)
+                .await
+        }
+        Provider::Reuse => reusable::provide(direct, target, provider_report).await,
     }
 }
 
@@ -170,6 +189,8 @@ async fn commit(
         report,
         replay,
         select_path,
+        datagram: false,
+        activated: false,
         bandwidth: None,
         connection: None,
     })
@@ -216,6 +237,8 @@ impl Direct {
             report,
             replay,
             select_path,
+            datagram,
+            activated,
             bandwidth,
             connection: _,
         } = self;
@@ -264,23 +287,23 @@ impl Direct {
                         // 访问端收到服务器提交后才允许提供端转发目标的业务字节。
                         if provider {
                             ensure!(stream.read_u8().await? == STREAM_ACTIVATE, "XTCP 直连未激活");
-                        } else {
+                        } else if !activated {
                             stream.write_u8(STREAM_ACTIVATE).await?;
                         }
                         Ok::<_, anyhow::Error>(())
                     }).await??;
-                    tracing::info!(%access_id, "XTCP 已使用 QUIC 直连");
+                    tracing::info!(%access_id, protocol = if datagram { "udp" } else { "tcp" }, "已使用 QUIC 直连");
                     if provider && report {
                         bandwidth::bridge(
-                            &mut traffic::Meter::new(&mut tcp, &counters.up),
-                            &mut traffic::Meter::new(&mut stream, &counters.down),
+                            &mut traffic::Meter::direct(&mut tcp, &counters.up, datagram),
+                            &mut traffic::Meter::direct(&mut stream, &counters.down, datagram),
                             bandwidth,
                             link.as_ref(),
                         ).await?;
                     } else if report {
                         copy_bidirectional(
-                            &mut traffic::Meter::new(&mut tcp, &counters.down),
-                            &mut traffic::Meter::new(&mut stream, &counters.up),
+                            &mut traffic::Meter::direct(&mut tcp, &counters.down, datagram),
+                            &mut traffic::Meter::direct(&mut stream, &counters.up, datagram),
                         ).await?;
                     } else {
                         bandwidth::bridge(&mut tcp, &mut stream, bandwidth, link.as_ref()).await?;

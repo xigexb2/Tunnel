@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use tokio::{sync::oneshot, time::timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::{
-    Response,
+    Kind, Response,
     p2p::{NEGOTIATION_BUDGET, SESSION_SECONDS},
     relay_protocol::RelayProtocol,
 };
@@ -32,6 +32,8 @@ impl P2pIngress {
         negotiation.phase = P2pFailure::ProviderControl;
         let confirmed = crate::control::mapping_assignments::ready(state, &mapping).await?;
         let endpoint_visitor = negotiation.origin.is_some();
+        let udp = negotiation.transport == Kind::Udp;
+        let target = mapping.target.parse()?;
         let (wait, visitor_identity, provider_identity, provider_credential) = {
             let controls = state.controls.lock().await;
             let visitor_control = controls
@@ -49,7 +51,9 @@ impl P2pIngress {
             let provider = controls
                 .get(&mapping.provider)
                 .filter(|control| {
-                    control.p2p && crate::control::mapping_assignments::current(control, confirmed)
+                    control.p2p
+                        && (!udp || control.udp_session)
+                        && crate::control::mapping_assignments::current(control, confirmed)
                 })
                 .context("提供端未上线或不支持直连")?;
             let visitor_identity = ControlIdentity {
@@ -72,12 +76,19 @@ impl P2pIngress {
                     ready,
                 },
             );
+            let command = match negotiation.transport {
+                Kind::Tcp => Response::OpenP2p {
+                    access_id: id,
+                    target,
+                },
+                Kind::Udp => Response::OpenP2pUdp {
+                    access_id: id,
+                    target,
+                },
+            };
             provider
                 .commands
-                .try_send(Response::OpenP2p {
-                    access_id: id,
-                    target: mapping.target.parse()?,
-                })
+                .try_send(command)
                 .context("提供端控制队列繁忙")?;
             (
                 wait,
@@ -207,12 +218,23 @@ impl P2pIngress {
             negotiation.report_traffic,
             (&mapping.path, bandwidth),
         );
-        let reporting = if endpoint_visitor {
+        let account = if endpoint_visitor {
+            Some(state.traffic(negotiation.owner).await)
+        } else {
+            None
+        };
+        // 运行概览按账号汇总活跃 UDP 会话，业务活跃数已由直连守卫维护。
+        let _active_udp = account
+            .as_ref()
+            .filter(|_| udp)
+            .map(|account| account.track_udp());
+        let reporting = if let Some(account) = &account {
             reporting
                 .with_endpoint(
                     state,
                     &visitor.device.id,
                     provider_credential,
+                    account.clone(),
                     negotiation.metrics,
                 )
                 .await
@@ -222,7 +244,10 @@ impl P2pIngress {
         let active = state.active_links.register(ActiveLinkMetadata {
             owner: negotiation.owner.to_owned(),
             path: mapping.path.clone(),
-            kind: ActiveLinkKind::XtcpDirect,
+            kind: match negotiation.transport {
+                Kind::Tcp => ActiveLinkKind::XtcpDirect,
+                Kind::Udp => ActiveLinkKind::NativeUdp,
+            },
             transport: Some(RelayProtocol::Quic),
             peer: Some(
                 negotiation
@@ -248,7 +273,8 @@ impl P2pIngress {
         tracing::info!(
             access_id = %id, visitor = %peers[0].device, provider = %mapping.provider,
             peer = %negotiation.origin.map_or(peer_address, |origin| origin.peer),
-            route = %mapping.label, "XTCP 直连已建立"
+            route = %mapping.label, protocol = negotiation.transport.name(),
+            target = %target, "直连已建立"
         );
         traffic::run(
             state,

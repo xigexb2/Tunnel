@@ -78,11 +78,12 @@ impl<'a> Report<'a> {
         state: &State,
         id: &'a str,
         credential: i64,
+        account: Arc<Traffic>,
         route: &'a Traffic,
     ) -> Self {
         self.endpoint = Some(EndpointCounters {
             id,
-            account: state.traffic(self.transfer.owner).await,
+            account,
             route,
             attribution: state
                 .history

@@ -163,6 +163,7 @@ pub(super) async fn serve_negotiated(
             .await
         }
         request @ (Request::P2pVisitManaged { .. }
+        | Request::P2pVisitEndpointUdp { .. }
         | Request::VisitManaged { .. }
         | Request::VisitManagedSource { .. })
             if !matches!(path.as_str(), CONTROL | RELAY) =>

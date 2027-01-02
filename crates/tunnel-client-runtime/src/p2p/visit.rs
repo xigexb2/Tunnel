@@ -3,7 +3,10 @@
 use super::{Direct, STREAM_READY, STREAM_REQUEST, commit, endpoint, handshake, probe};
 use anyhow::{Context, Result, ensure};
 use std::{net::SocketAddr, time::Duration};
-use tokio::{io::AsyncReadExt, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::timeout,
+};
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{Request, p2p::lease::Audience};
 use tunnel_transport as wire;
@@ -17,6 +20,7 @@ pub(crate) async fn endpoint_visit(
     grant: Uuid,
     peer: SocketAddr,
     budget: Duration,
+    datagram: bool,
 ) -> Result<Direct> {
     negotiate_visit(
         gateway_endpoint,
@@ -24,14 +28,14 @@ pub(crate) async fn endpoint_visit(
         path,
         grant,
         (None, budget),
-        Mode::Endpoint(peer),
+        Mode::Endpoint(peer, datagram),
     )
     .await
 }
 
 enum Mode<'a> {
     Client,
-    Endpoint(SocketAddr),
+    Endpoint(SocketAddr, bool),
     Prewarm(Option<&'a str>),
 }
 
@@ -81,10 +85,11 @@ async fn negotiate_visit(
     (attempt, budget): (Option<&str>, Duration),
     mode: Mode<'_>,
 ) -> Result<Direct> {
+    let datagram = matches!(mode, Mode::Endpoint(_, true));
     let (prewarm, primary_source, peer) = match mode {
         Mode::Client => (false, None, None),
         Mode::Prewarm(source) => (true, source, None),
-        Mode::Endpoint(peer) => (false, None, Some(peer)),
+        Mode::Endpoint(peer, _) => (false, None, Some(peer)),
     };
     timeout(budget, async {
         let (mut control, report) = if prewarm {
@@ -92,10 +97,13 @@ async fn negotiate_visit(
         } else {
             wire::connect_p2p_visit(gateway_endpoint, path, &identity.tls, attempt).await?
         };
-        let request = Request::P2pVisitManaged {
-            grant,
-            trust: Vec::new(),
-            peer,
+        let request = match mode {
+            Mode::Endpoint(peer, true) => Request::P2pVisitEndpointUdp { grant, peer },
+            _ => Request::P2pVisitManaged {
+                grant,
+                trust: Vec::new(),
+                peer,
+            },
         };
         wire::send(&mut control, &request).await?;
         let exchange =
@@ -139,6 +147,21 @@ async fn negotiate_visit(
         )
         .await?;
         direct.connection = exchange.reuse.then_some((connection, source));
+        if peer.is_some() {
+            // 入口流仍由调用方持有。路径选择、报告确认和激活都成功后才能交出首包。
+            if direct.select_path {
+                wire::send(&mut direct.control, &Request::P2pDirectSelected).await?;
+                direct.select_path = false;
+            }
+            if direct.replay {
+                super::report_queue::grant(&mut direct.control).await?;
+                direct.replay = false;
+            }
+            direct.lease.guard().check()?;
+            direct.stream.write_u8(super::STREAM_ACTIVATE).await?;
+            direct.activated = true;
+            direct.datagram = datagram;
+        }
         Ok(direct)
     })
     .await

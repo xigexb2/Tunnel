@@ -113,19 +113,27 @@ pub(super) fn dispatch(response: Response, context: Context<'_>) -> Result<()> {
                 (protocol, work.compression),
             )
         }
-        Response::OpenP2p { access_id, target } => {
+        Response::OpenP2p { access_id, target } | Response::OpenP2pUdp { access_id, target } => {
+            let datagram = matches!(response, Response::OpenP2pUdp { .. });
             if p2p_enabled
+                && !access_id.is_nil()
                 && tunnel_protocol::validate_target(target).is_ok()
                 && let Ok(permit) = slots.clone().try_acquire_owned()
             {
                 let (config, id) = (config.clone(), id.clone());
                 jobs.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = p2p::provide(&config, &id, access_id, target).await {
+                    if let Err(error) =
+                        p2p::provide(&config, &id, access_id, target, datagram).await
+                    {
                         audit::failure(
                             actor,
-                            &config.endpoint,
-                            "p2p.provide",
+                            &target.to_string(),
+                            if datagram {
+                                "p2p.provide.udp"
+                            } else {
+                                "p2p.provide"
+                            },
                             "failure",
                             &format!("access_id={access_id} error={error:#}"),
                         );
