@@ -25,10 +25,13 @@ const draft = ref<EndpointDraft>({ name: props.endpoint.name, address: props.end
 const credentials = ref<EndpointCredentialStatus>()
 const credentialsLoading = ref(false)
 const credentialsError = ref('')
-const initialDraft = JSON.stringify(draft.value)
-const dirty = computed(() => JSON.stringify(draft.value) !== initialDraft)
+const initialDraft = ref(JSON.stringify(draft.value))
+const dirty = computed(() => JSON.stringify(draft.value) !== initialDraft.value)
 const canReadHistory = computed(() => state.can('page.configurationHistory'))
-const canReadActivity = computed(() => state.can('page.activity') || state.can('page.operations'))
+// 活动连接接口按映射页面授权，使用与后端 active-links 路由一致的权限判断。
+const canReadActivity = computed(() => state.can('page.mappings') || state.can('page.public'))
+// Endpoint WAF 接口沿用客户端 WAF 的管理员限制，避免普通角色看到必然返回 403 的开关。
+const canManageWaf = computed(() => state.account?.role === 'admin' && state.can('security.manage'))
 
 function statusLabel(endpoint: EndpointNode) {
   if (!endpoint.enabled) return '已停用'
@@ -47,6 +50,8 @@ async function save() {
   saving.value = true
   try {
     const endpoint = await updateEndpoint(props.endpoint.id, { name, address, enabled: draft.value.enabled })
+    draft.value = { name: endpoint.name, address: endpoint.address, enabled: endpoint.enabled }
+    initialDraft.value = JSON.stringify(draft.value)
     message.success('Endpoint 配置已保存')
     emit('changed', endpoint)
   } catch (error) {
@@ -104,7 +109,7 @@ onMounted(() => { void loadCredentials() })
           <a-form-item label="接入开关" extra="关闭后拒绝新的端口组和公网业务绑定。"><a-switch v-model:checked="draft.enabled" :disabled="!canManage" /></a-form-item>
           <a-button v-if="canManage" type="primary" :loading="saving" :disabled="!dirty" @click="save">保存管理配置</a-button>
         </a-form>
-        <EndpointWafControl :endpoint-id="endpoint.id" :can-manage="canManage" :disabled="saving" @saving="wafSaving = $event" />
+        <EndpointWafControl v-if="canManageWaf" :endpoint-id="endpoint.id" :can-manage="canManageWaf" :disabled="saving" @saving="wafSaving = $event" />
       </a-tab-pane>
       <a-tab-pane key="key" tab="Endpoint 密钥" :disabled="saving">
         <a-spin :spinning="credentialsLoading">
@@ -130,7 +135,7 @@ onMounted(() => { void loadCredentials() })
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话" :disabled="saving">
         <a-alert type="info" show-icon message="Endpoint 入口会话" description="活动列表会显示已上报的入口端点和客户端连接。客户端直连 Endpoint 或服务端中继的路径标识，必须由真实数据面上报后才会显示。" />
-        <ActiveLinks v-if="canReadActivity" :mappings="state.mappings" :device-label="id => state.devices.find(device => device.id === id)?.label ?? id" />
+        <ActiveLinks v-if="canReadActivity" :mappings="state.mappings" :device-label="id => state.devices.find(device => device.id === id)?.label ?? id" :endpoint="endpoint.id" />
         <a-empty v-else description="当前账号没有查看活动会话的权限" />
       </a-tab-pane>
       <a-tab-pane key="certificate" tab="证书轮换" :disabled="saving">
