@@ -31,12 +31,18 @@ impl P2pIngress {
         let _cleanup = Access { ingress: self, id };
         negotiation.phase = P2pFailure::ProviderControl;
         let confirmed = crate::control::mapping_assignments::ready(state, &mapping).await?;
+        // Endpoint 控制会话不领取客户端工作票据，因此 `Control.managed` 为假。
+        // 入口访问已经由 Endpoint 专用 grant 授权，这里只允许已登记且启用的
+        // Endpoint 进入 P2P 信令，不能让普通非托管设备借此旁路控制面。
+        let endpoint_visitor = state.db.endpoint_is_enabled(&visitor.device.id).await?;
         let (wait, visitor_identity, provider_identity) = {
             let controls = state.controls.lock().await;
             let visitor_control = controls
                 .get(&visitor.device.id)
                 .filter(|control| {
-                    control.certificate == visitor.certificate && control.p2p && control.managed
+                    control.certificate == visitor.certificate
+                        && control.p2p
+                        && (control.managed || endpoint_visitor)
                 })
                 .context("访问者控制连接不支持直连或证书已更新")?;
             negotiation.phase = P2pFailure::ProviderControl;
@@ -129,7 +135,7 @@ impl P2pIngress {
             let authority = self
                 .authority
                 .as_ref()
-                .filter(|_| visitor.managed && provider.managed)
+                .filter(|_| (visitor.managed || endpoint_visitor) && provider.managed)
                 .context("XTCP 直连要求网关签发双向证书")?;
             let limit = visitor
                 .expires
@@ -195,7 +201,8 @@ impl P2pIngress {
             &mapping.provider,
             negotiation.report_traffic,
             (&mapping.path, bandwidth),
-        );
+        )
+        .with_endpoint(endpoint_visitor.then_some(visitor.device.id.as_str()));
         let active = state.active_links.register(ActiveLinkMetadata {
             owner: negotiation.owner.to_owned(),
             path: mapping.path.clone(),
@@ -208,10 +215,16 @@ impl P2pIngress {
             security_rule: negotiation.security_rule.clone(),
             can_limit: provider.link_bandwidth,
             public_route: false,
-            endpoint_id: None,
-            endpoint_path: None,
+            endpoint_id: endpoint_visitor.then(|| visitor.device.id.clone()),
+            endpoint_path: endpoint_visitor.then(|| mapping.path.clone()),
         });
-        active.as_ref().map(ActiveLink::establish);
+        active.as_ref().map(|active| {
+            ActiveLink::establish(active);
+            if endpoint_visitor {
+                let _ =
+                    active.set_endpoint_route(tunnel_session::EndpointRouteMode::EndpointDirect);
+            }
+        });
         tracing::info!(access_id = %id, "XTCP 直连已提交");
         traffic::run(
             state,

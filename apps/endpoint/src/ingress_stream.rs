@@ -2,9 +2,15 @@
 
 use anyhow::{Context, Result, ensure};
 use rustls::{ServerConfig, version::TLS13};
-use std::{sync::Arc, time::Duration};
+use std::{
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context as PollContext, Poll},
+    time::Duration,
+};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpStream,
     sync::watch,
     time::timeout,
@@ -72,9 +78,32 @@ pub(super) async fn serve_connection(
         None => Box::new(stream),
     };
     let id = identity.borrow().clone();
-    // 原始 TCP 和 TLS 入口在读取任何业务字节前尝试 P2P，失败时交回
-    // 同一个已接受流，由 ServerRelay 继续承载，避免连接级数据丢失。
-    if matches!(route.kind, Kind::Tcp | Kind::Tls) {
+    // HTTP/WSS 先完成本地 Host/WAF 校验，再把已读取的请求前缀封装回流，
+    // 这样直连失败回退时不会丢失任何已经检查过的业务字节。
+    let incoming = if security::is_http_kind(route.kind) {
+        let mut incoming = incoming;
+        let prefix = if security.has_waf() {
+            security
+                .inspect_http(&mut incoming, peer, route.listen)
+                .await?
+        } else {
+            security::read_http_prefix(&mut incoming, security::MAX_HTTP_HEADERS, 0).await?
+        };
+        security::validate_http_route(&prefix, &route.host, route.kind)?;
+        Box::new(PrefixedIo {
+            prefix,
+            offset: 0,
+            inner: incoming,
+        }) as Box<dyn AsyncReadWrite>
+    } else {
+        incoming
+    };
+    // 所有 TCP 类 Endpoint 入口均先尝试 P2P。Server 仅在握手、签名租约
+    // 和目标客户端授权全部通过后提交直连，否则沿用同一流量回退中继。
+    if matches!(
+        route.kind,
+        Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss
+    ) {
         let fallback_route = route.clone();
         let fallback_endpoint = endpoint.clone();
         let fallback_identity = id.clone();
@@ -95,37 +124,24 @@ pub(super) async fn serve_connection(
                     fallback_endpoint,
                     fallback_identity,
                     fallback_security,
-                    false,
                 ))
             },
         )
         .await;
     }
-    relay_to_server(incoming, peer, route, grant, endpoint, id, security, true).await
+    relay_to_server(incoming, peer, route, grant, endpoint, id, security).await
 }
 
 async fn relay_to_server(
     incoming: Box<dyn AsyncReadWrite>,
-    peer: std::net::SocketAddr,
+    _peer: std::net::SocketAddr,
     route: Route,
     grant: uuid::Uuid,
     endpoint: String,
     identity: Arc<ActiveIdentity>,
-    security: security::EndpointSecurity,
-    inspect_http: bool,
+    _security: security::EndpointSecurity,
 ) -> Result<()> {
     let (mut rd, mut wr) = tokio::io::split(incoming);
-    let prefix = if inspect_http && security::is_http_kind(route.kind) {
-        let prefix = if security.has_waf() {
-            security.inspect_http(&mut rd, peer, route.listen).await?
-        } else {
-            security::read_http_prefix(&mut rd, security::MAX_HTTP_HEADERS, 0).await?
-        };
-        security::validate_http_route(&prefix, &route.host, route.kind)?;
-        prefix
-    } else {
-        Vec::new()
-    };
     let request = Request::VisitManaged {
         grant,
         kind: visitor_kind(route.kind),
@@ -150,9 +166,6 @@ async fn relay_to_server(
         }
         _ => anyhow::bail!("服务端未确认 Endpoint 入口连接"),
     }
-    if !prefix.is_empty() {
-        socket.write_all(&prefix).await?;
-    }
     wire::stream_bridge_metered(socket, rd, wr, |_| {}, |_| {}).await
 }
 
@@ -164,6 +177,48 @@ fn visitor_kind(kind: Kind) -> tunnel_protocol::managed_visitors::Kind {
         Kind::Udp | Kind::TlsUdp | Kind::Http3 | Kind::Quic => {
             tunnel_protocol::managed_visitors::Kind::Udp
         }
+    }
+}
+
+/// 将已经通过 WAF/Host 校验的请求前缀重新放回双工流。
+struct PrefixedIo {
+    prefix: Vec<u8>,
+    offset: usize,
+    inner: Box<dyn AsyncReadWrite>,
+}
+
+impl AsyncRead for PrefixedIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut PollContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.offset < self.prefix.len() {
+            let length = (self.prefix.len() - self.offset).min(buffer.remaining());
+            buffer.put_slice(&self.prefix[self.offset..self.offset + length]);
+            self.offset += length;
+            Poll::Ready(Ok(()))
+        } else {
+            Pin::new(&mut *self.inner).poll_read(cx, buffer)
+        }
+    }
+}
+
+impl AsyncWrite for PrefixedIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut PollContext<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.get_mut().inner).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.get_mut().inner).poll_shutdown(cx)
     }
 }
 

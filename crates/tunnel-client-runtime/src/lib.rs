@@ -52,11 +52,9 @@ where
     F: FnOnce(I) -> Fut,
     Fut: Future<Output = anyhow::Result<()>>,
 {
-    // HTTP、WSS 等中间层会改变 P2P 信令承载，沿用已认证中继。
-    if gateway_endpoint.starts_with("http")
-        || identity.tls.uses_upstream_proxy()
-        || budget.is_zero()
-    {
+    // 访问者连接器会按服务端地址协商原生 TLS、WSS 或 QUIC，不能仅按
+    // URL 字符串前缀关闭直连，否则常规 HTTPS 控制入口永远只能中继。
+    if identity.tls.uses_upstream_proxy() || budget.is_zero() {
         return fallback(io).await;
     }
     match p2p::visit(
