@@ -216,6 +216,8 @@ pub(crate) async fn control(
                             grant: config.grant,
                             revision: config.revision,
                             status: tunnel_protocol::endpoint_ingress::AppliedStatus::Rejected,
+                            sequence: config.sequence,
+                            digest: config.digest.clone(),
                             reason: Some("endpoint_ingress_manager_stopped".into()),
                         };
                         wire::send(&mut socket, &Request::EndpointIngressApplied { applied })
@@ -226,6 +228,8 @@ pub(crate) async fn control(
                         grant: config.grant,
                         revision: config.revision,
                         status: tunnel_protocol::endpoint_ingress::AppliedStatus::Unsupported,
+                        sequence: config.sequence,
+                        digest: config.digest.clone(),
                         reason: Some("endpoint_ingress_runtime_not_enabled".into()),
                     };
                     wire::send(&mut socket, &Request::EndpointIngressApplied { applied }).await?;
