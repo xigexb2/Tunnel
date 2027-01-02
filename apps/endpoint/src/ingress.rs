@@ -76,6 +76,7 @@ struct Manager {
     lease: Option<(tokio::time::Instant, uuid::Uuid, String, u64, String)>,
     last_sequence: u64,
     last_digest: String,
+    last_status: Vec<PortEntry>,
     gateway_endpoint: String,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     status: Option<mpsc::Sender<PortReport>>,
@@ -93,6 +94,7 @@ impl Manager {
             lease: None,
             last_sequence: 0,
             last_digest: String::new(),
+            last_status: Vec::new(),
             gateway_endpoint,
             identity,
             status,
@@ -130,6 +132,12 @@ impl Manager {
                         config.sequence,
                         config.digest,
                     ));
+                    self.send_status(
+                        &config.revision,
+                        config.lease_seconds,
+                        self.last_status.clone(),
+                    )
+                    .await;
                     return Ok(());
                 }
                 ensure!(
@@ -194,6 +202,7 @@ impl Manager {
             self.last_sequence = sequence;
             self.last_digest = digest;
         }
+        self.last_status = entries.clone();
         self.send_status(&config.revision, config.lease_seconds, entries)
             .await;
         tracing::info!(generation = self.generation, "Endpoint 入口监听已原子替换");
