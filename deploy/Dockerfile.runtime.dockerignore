@@ -1,6 +1,7 @@
 *
 !server
 !client
+!endpoint
 !deploy
 deploy/*
 !deploy/client
