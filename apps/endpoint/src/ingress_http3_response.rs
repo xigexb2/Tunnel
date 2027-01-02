@@ -138,24 +138,27 @@ fn chunked_end(body: &[u8]) -> Result<Option<usize>> {
             .trim();
         let size = usize::from_str_radix(size, 16).context("分块响应长度无效")?;
         offset = line_end + 2;
+        if size == 0 {
+            loop {
+                if offset + 2 > body.len() {
+                    return Ok(None);
+                }
+                if &body[offset..offset + 2] == b"\r\n" {
+                    return Ok(Some(offset + 2));
+                }
+                let Some(trailer_end) = body[offset..].windows(2).position(|pair| pair == b"\r\n")
+                else {
+                    return Ok(None);
+                };
+                offset += trailer_end + 2;
+            }
+        }
         let end = offset.saturating_add(size).saturating_add(2);
         if end > body.len() {
             return Ok(None);
         }
         ensure!(&body[offset + size..end] == b"\r\n", "分块响应缺少结束符");
         offset = end;
-        if size == 0 {
-            loop {
-                let Some(trailer_end) = body[offset..].windows(2).position(|pair| pair == b"\r\n")
-                else {
-                    return Ok(None);
-                };
-                offset += trailer_end + 2;
-                if trailer_end == 0 {
-                    return Ok(Some(offset));
-                }
-            }
-        }
     }
 }
 
