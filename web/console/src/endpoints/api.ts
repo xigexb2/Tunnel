@@ -17,7 +17,7 @@ export type EndpointDraft = { name: string; address: string; enabled: boolean }
 export type EndpointCredentialStatus = {
   endpoint_id: string
   registration_key: { available: boolean; source: string; managed: boolean }
-  certificate: { available: boolean; source: string; managed: boolean }
+  certificate: { available: boolean; source: string; managed: boolean; generation: number; expires_at: number | null; revoked: boolean }
   root_ca: { available: boolean; source: string; managed: boolean }
   download_allowed: boolean
   rotation_allowed: boolean

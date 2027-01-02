@@ -36,6 +36,7 @@ pub(super) fn router() -> Router<Arc<State>> {
 /// 因此接口只返回材料来源和可用性，避免管理台把不可执行的下载操作伪装成成功。
 async fn credentials(
     AppState(state): AppState<Arc<State>>,
+    Extension(permissions): Extension<crate::role_permissions::RolePermissions>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
@@ -53,6 +54,25 @@ async fn credentials(
         .endpoint_credentials_available(&account.username, &id)
         .await
         .map_err(failure)?;
+    let identity = state
+        .db
+        .device_rotation(&account.username, &id)
+        .await
+        .map_err(crate::client_registry::rotation::error)?;
+    let valid = identity.revocation.is_none()
+        && identity
+            .expires_at
+            .is_some_and(|expiry| expiry > tunnel_pki::now());
+    let rotation_allowed = valid
+        && crate::role_permissions::authorize(
+            &permissions,
+            &state,
+            &headers,
+            "/api/v1/clients/{id}/rotate",
+            &axum::http::Method::POST,
+        )
+        .await
+        .is_ok();
     Ok(Json(json!({
         "endpoint_id": id,
         "registration_key": {
@@ -61,7 +81,10 @@ async fn credentials(
             "managed": managed
         },
         "certificate": {
-            "available": false,
+            "available": valid,
+            "generation": identity.generation,
+            "expires_at": identity.expires_at,
+            "revoked": identity.revocation.is_some(),
             "source": "endpoint_local_data",
             "managed": false
         },
@@ -71,8 +94,8 @@ async fn credentials(
             "managed": false
         },
         "download_allowed": false,
-        "rotation_allowed": false,
-        "reason": if managed { "登记密钥已由服务端加密保存，创建响应仅返回一次明文；证书和 root.pem 仍只在 Endpoint 本地保存" } else { "Endpoint 登记表缺少设备密钥，请删除后重新注册" }
+        "rotation_allowed": rotation_allowed,
+        "reason": if managed { "有权限的账号可在端点密钥页查看和复制登记密钥。设备私钥保留在端点本地。" } else { "Endpoint 登记表缺少设备密钥，请删除后重新注册" }
     })))
 }
 

@@ -14,14 +14,14 @@ import {
   type DeviceOperation, type DeviceRotation, type RotationAction,
 } from './api'
 
-const props = defineProps<{ devices: Client[]; initialDevice?: string; canConfigure: boolean; fixedDevice?: boolean }>()
+const props = defineProps<{ devices: Pick<Client, 'id' | 'label' | 'online'>[]; initialDevice?: string; canConfigure: boolean; fixedDevice?: boolean }>()
 const emit = defineEmits<{ saving: [value: boolean] }>()
 const current = ref(props.initialDevice ?? props.devices[0]?.id)
 const info = ref<DeviceRotation>()
 const picked = computed(() => props.devices.find(device => device.id === current.value))
 const options = computed(() => props.devices.map(device => ({ label: device.label, value: device.id })))
 const sourceLabels: Record<DeviceOperation['source'], string> = {
-  manual: '手动', automatic: '自动', device_key: '客户端密钥',
+  manual: '手动', automatic: '自动', device_key: '设备密钥',
 }
 const keyword = ref('')
 const source = ref('')
@@ -67,10 +67,10 @@ const dirty = computed(() => {
   const { initial } = dialog.value
   return draft.enabled !== initial.enabled || renewalLead.value !== initial.seconds
 })
-const title = computed(() => dialog.value?.mode === 'policy' ? '设置客户端证书自动轮换'
+const title = computed(() => dialog.value?.mode === 'policy' ? '设置设备证书自动轮换'
   : dialog.value?.mode === 'cancel' ? '取消轮换？'
     : dialog.value?.mode === 'retry' ? '重试轮换？'
-      : dialog.value?.mode === 'revoke' ? '紧急吊销客户端证书和密钥' : '轮换客户端证书和私钥？')
+      : dialog.value?.mode === 'revoke' ? '紧急吊销设备证书和密钥' : '轮换设备证书和私钥？')
 const submitDisabled = computed(() => Boolean(issue.value)
   || (dialog.value?.mode === 'policy' && renewalLead.value == null)
   || (dialog.value?.mode === 'start' && expired.value))
@@ -82,10 +82,10 @@ let disposed = false
 const devicePath = (id: string) => '/clients/' + encodeURIComponent(id)
 
 function deviceErrorLabel(error: string) {
-  if (error === '设备未在截止前领取证书') return '客户端未在截止前领取证书，请确认客户端在线后重试。'
-  if (error === '候选证书到期，设备未确认') return '新证书已过期，请确认客户端在线后重新发起轮换。'
-  if (error === '设备尚未用候选证书重新连接') return '等待客户端使用新证书重新连接。'
-  return '客户端证书轮换未完成，请查看客户端的连接和证书状态。'
+  if (error === '设备未在截止前领取证书') return '设备未在截止前领取证书，请确认设备在线后重试。'
+  if (error === '候选证书到期，设备未确认') return '新证书已过期，请确认设备在线后重新发起轮换。'
+  if (error === '设备尚未用候选证书重新连接') return '等待设备使用新证书重新连接。'
+  return '设备证书轮换未完成，请查看设备的连接和证书状态。'
 }
 
 async function load(showBusy = true) {
@@ -103,7 +103,7 @@ async function load(showBusy = true) {
     }
   } catch (error) {
     if (activeRequest === request && current.value === id) {
-      issue.value = error instanceof Error ? error.message : '无法读取客户端证书状态'
+      issue.value = error instanceof Error ? error.message : '无法读取设备证书状态'
     }
   } finally {
     if (activeRequest === request) stopReading()
@@ -174,12 +174,12 @@ async function submit(verification?: Verification) {
         device_id: id, enabled: draft.enabled, interval_seconds: lead, expected_version: draft.version,
       }, writes.signal)
       writes.signal.throwIfAborted()
-      message.success('客户端证书自动轮换设置已保存')
+      message.success('设备证书自动轮换设置已保存')
     } else if (selected.mode === 'revoke') {
       if (!verification) return
       await credentialApi(path + '/revoke', 'POST', verification, writes.signal)
       writes.signal.throwIfAborted()
-      message.success('客户端证书和密钥已吊销')
+      message.success('设备证书和密钥已吊销')
     } else {
       const result = selected.mode === 'start'
         ? await api<{ operation_id: string }>('/rotation-operations', 'POST', {
@@ -197,7 +197,7 @@ async function submit(verification?: Verification) {
   } catch (error) {
     if (writes.signal.aborted) return
     formError.value = error instanceof ApiError && error.status === 409
-      ? '客户端证书或轮换设置已变更。请关闭窗口，查看最新状态后再试。'
+      ? '设备证书或轮换设置已变更。请关闭窗口，查看最新状态后再试。'
       : error instanceof Error ? error.message : '证书操作未完成，请重试。'
   } finally {
     busy.value = false
@@ -225,7 +225,7 @@ onUnmounted(() => {
   <div class="rotation-stack">
     <section class="table-panel" :aria-busy="loading">
       <div class="section-bar">
-        <a-select v-if="!fixedDevice" v-model:value="current" aria-label="选择客户端" placeholder="选择客户端" :options="options" :disabled="busy"
+        <a-select v-if="!fixedDevice" v-model:value="current" aria-label="选择设备" placeholder="选择设备" :options="options" :disabled="busy"
           class="device-select" show-search option-filter-prop="label" />
         <a-space wrap>
           <a-button :loading="loading" :disabled="!current || busy" @click="load()">刷新</a-button>
@@ -236,11 +236,11 @@ onUnmounted(() => {
         </a-space>
       </div>
       <a-alert v-if="issue" :message="issue" type="error" show-icon />
-      <a-alert v-if="info?.revocation" :message="'客户端证书已吊销 · ' + rotationTime(info.revocation.revoked_at)"
-        description="该客户端的全部证书和密钥均已失效。请添加新的客户端接入。" type="warning" show-icon />
-      <a-alert v-else-if="expired" message="客户端证书已过期"
-        description="证书过期后客户端无法连接。可在下方查看最近的轮换记录。" type="warning" show-icon />
-      <p v-if="!devices.length">添加客户端后可查看它的证书和轮换记录。</p>
+      <a-alert v-if="info?.revocation" :message="'设备证书已吊销 · ' + rotationTime(info.revocation.revoked_at)"
+        description="该设备的全部证书和密钥均已失效。请添加新的设备接入。" type="warning" show-icon />
+      <a-alert v-else-if="expired" message="设备证书已过期"
+        description="证书过期后设备无法连接。可在下方查看最近的轮换记录。" type="warning" show-icon />
+      <p v-if="!devices.length">添加设备后可查看它的证书和轮换记录。</p>
       <a-spin v-if="!info && loading" />
       <a-descriptions v-if="info" :column="{ xs: 1, sm: 2 }" size="small" bordered>
         <a-descriptions-item label="当前证书版本">{{ info.generation || '尚未签发' }}</a-descriptions-item>
@@ -248,7 +248,7 @@ onUnmounted(() => {
         <a-descriptions-item label="控制连接">{{ !info.revocation && picked?.online ? '在线' : '离线' }}</a-descriptions-item>
         <a-descriptions-item label="自动轮换">{{ automaticPolicy }}</a-descriptions-item>
         <a-descriptions-item label="下次轮换时间">
-          {{ info.next_at ? rotationTime(info.next_at) + '，客户端需在线' : '—' }}
+          {{ info.next_at ? rotationTime(info.next_at) + '，设备需在线' : '—' }}
         </a-descriptions-item>
         <a-descriptions-item label="上次完成时间">{{ rotationTime(lastSuccess) }}</a-descriptions-item>
         <a-descriptions-item label="证书指纹"><code>{{ info.fingerprint || '—' }}</code></a-descriptions-item>
@@ -281,7 +281,7 @@ onUnmounted(() => {
     <IdentityConfirmationDialog v-if="canConfigure && dialog?.mode === 'revoke'"
       :title="title" confirm-text="吊销证书和密钥" :busy="busy" :error="formError" danger
       @confirm="submit" @cancel="closeDialog()">
-      <p>将立即断开客户端「{{ picked?.label }}」的连接，并永久吊销全部证书和密钥。</p>
+      <p>将立即断开设备「{{ picked?.label }}」的连接，并永久吊销全部证书和密钥。</p>
     </IdentityConfirmationDialog>
     <BusinessDrawer v-else-if="canConfigure && dialog" :modal="fixedDevice"
       :title="title" :description="picked?.label" :width="520" :busy="busy" :dirty="dirty"
@@ -297,7 +297,7 @@ onUnmounted(() => {
           <a-input-number :id="leadField" v-model:value="draft.lead" :min="1" :max="23" :precision="4" :step="0.5" :disabled="busy" />
         </a-form-item>
       </a-form>
-      <p v-else-if="dialog?.mode === 'start'">客户端会生成新私钥并申请新证书，轮换时控制连接可能会重连。离线客户端需要在轮换期限内上线。</p>
+      <p v-else-if="dialog?.mode === 'start'">设备会生成新私钥并申请新证书，轮换时控制连接可能会重连。离线设备需要在轮换期限内上线。</p>
       <p v-else-if="dialog?.mode === 'cancel'">将停止该轮换操作，当前证书保持有效。</p>
       <p v-else>服务端会核对当前证书版本和轮换期限，再重试。</p>
       <template #footer="{ requestClose }">

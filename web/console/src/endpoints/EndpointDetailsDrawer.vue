@@ -6,6 +6,8 @@ import { useConsole } from '../store'
 import { getEndpointCredentials, updateEndpoint, type EndpointCredentialStatus, type EndpointDraft, type EndpointNode } from './api'
 import EndpointKeyPanel from './EndpointKeyPanel.vue'
 
+const DeviceRotation = defineAsyncComponent(() => import('../rotation/DeviceRotation.vue'))
+const DeviceLogs = defineAsyncComponent(() => import('../history/device-logs/DeviceLogs.vue'))
 const SecurityBindingEditor = defineAsyncComponent(() => import('../ingress/SecurityBindingEditor.vue'))
 const EndpointWafControl = defineAsyncComponent(() => import('./EndpointWafControl.vue'))
 const ConfigurationHistory = defineAsyncComponent(() => import('../history/configuration/ConfigurationHistory.vue'))
@@ -63,10 +65,18 @@ async function save() {
   }
 }
 
-function openActivity() {
-  window.location.hash = '#/console/activity'
-  emit('close')
-}
+const canReadLogs = computed(() => state.can('clients.logs'))
+const canRotate = computed(() => state.can('page.rotation'))
+const device = computed(() => ({
+  id: props.endpoint.id, label: props.endpoint.name, online: props.endpoint.status === 'online',
+}))
+const certificateStatus = computed(() => {
+  const cert = credentials.value?.certificate
+  if (!cert) return '尚未读取'
+  if (cert.revoked) return '已吊销'
+  if (!cert.generation) return '尚未签发'
+  return '第 ' + cert.generation + ' 代 · ' + (cert.available ? '有效' : '已过期')
+})
 
 async function loadCredentials() {
   credentialsLoading.value = true
@@ -119,7 +129,13 @@ onMounted(() => { void loadCredentials() })
       <a-tab-pane key="deployment" tab="配置与证书" :disabled="saving">
         <a-spin :spinning="credentialsLoading">
           <a-alert type="info" show-icon message="Endpoint 证书在节点本地轮换" description="Endpoint 使用 PQC root.pem 申请服务端签发的设备证书，证书链、候选密钥和传输口令保存在 Endpoint 数据目录。管理台不提供明文证书包下载。" />
-          <div class="material-list"><div><b>根 CA</b><span>{{ credentials?.root_ca.available ? '已登记，可按权限使用' : '部署时提供 root.pem，服务端不保存' }}</span></div><div><b>设备证书</b><span>{{ credentials?.certificate.available ? '由在线控制会话使用，证书内容不回显' : (endpoint.status === 'online' ? '等待身份材料上报' : '等待 Endpoint 在线领证') }}</span></div><div><b>配置同步</b><span>在线后由服务端控制会话下发</span></div></div>
+          <a-alert v-if="credentialsError" type="error" show-icon :message="credentialsError" />
+          <div class="material-list">
+            <div><b>根 CA</b><span>部署时提供服务端签发体系对应的 root.pem</span></div>
+            <div><b>设备证书</b><span>{{ certificateStatus }}</span></div>
+            <div><b>配置同步</b><span>{{ device.online ? '已建立控制连接' : '重连后同步最新配置' }}</span></div>
+          </div>
+          <a-button :loading="credentialsLoading" @click="loadCredentials">刷新证书状态</a-button>
         </a-spin>
       </a-tab-pane>
       <a-tab-pane key="security" tab="安全组" :disabled="saving">
@@ -127,16 +143,16 @@ onMounted(() => { void loadCredentials() })
           @saving="securitySaving = $event" @dirty="securityDirty = $event" />
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话" :disabled="saving">
-        <a-alert type="info" show-icon message="Endpoint 入口会话" description="活动列表会显示已上报的入口端点和客户端连接。客户端直连 Endpoint 或服务端中继的路径标识，必须由真实数据面上报后才会显示。" />
+        <a-alert type="info" show-icon message="Endpoint 入口会话" description="查看当前端点上的客户端直连与服务端中继会话。" />
         <ActiveLinks v-if="canReadActivity" :mappings="state.mappings" :device-label="id => state.devices.find(device => device.id === id)?.label ?? id" :endpoint="endpoint.id" />
         <a-empty v-else description="当前账号没有查看活动会话的权限" />
       </a-tab-pane>
-      <a-tab-pane key="certificate" tab="证书轮换" :disabled="saving">
-          <a-alert type="warning" show-icon message="证书由 Endpoint 本地轮换" description="Endpoint 登记编号已与设备证书接入身份绑定。证书轮换仍由 Endpoint 使用登记密钥和 root.pem 发起，管理台不回显私钥或证书内容。" />
+      <a-tab-pane v-if="canRotate" key="certificate" tab="证书轮换" :disabled="saving && tab !== 'certificate'">
+        <DeviceRotation v-if="tab === 'certificate'" :devices="[device]" :initial-device="endpoint.id" fixed-device
+          :can-configure="canManage && state.can('rotation.manage')" @saving="saving = $event" />
       </a-tab-pane>
-      <a-tab-pane key="logs" tab="Endpoint 日志" :disabled="saving">
-        <a-alert type="info" show-icon message="日志由 Endpoint 本地采集" description="Endpoint 日志不会在服务端伪造。控制会话接通设备日志上报后，日志查询入口会在此显示。" />
-        <a-button v-if="canReadActivity" @click="openActivity">查看连接活动</a-button>
+      <a-tab-pane v-if="canReadLogs" key="logs" tab="端点日志" :disabled="saving">
+        <DeviceLogs v-if="tab === 'logs'" :device="device" />
       </a-tab-pane>
       <a-tab-pane v-if="canReadHistory" key="history" tab="配置记录" :disabled="saving">
         <ConfigurationHistory :locked-filters="{ endpoint: endpoint.id }" />

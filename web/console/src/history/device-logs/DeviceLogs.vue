@@ -10,7 +10,7 @@ import { dateTime } from '../api'
 import DeviceLogDetail from './DeviceLogDetail.vue'
 import { deviceLiveLogs, deviceLogHistory, downloadDeviceLogs, type DeviceLog, type DeviceLogHistory, type DeviceLogPage, type LogCursor } from './api'
 
-const props = defineProps<{ device: Client }>()
+const props = defineProps<{ device: Pick<Client, 'id'> }>()
 const compact = useCompactContent()
 const liveRows = ref<DeviceLog[]>([])
 const history = ref<DeviceLogHistory>()
@@ -37,10 +37,10 @@ const levels: Record<string, { text: string; color?: string }> = {
 const levelOptions = [{ value: '', label: '全部级别' }, ...Object.entries(levels).map(([value, item]) => ({ value, label: item.text }))]
 const events: Record<string, string> = {
   control_connected: '已连接服务端', control_disconnected: '与服务端的连接已断开',
-  runtime_applied: '客户端扩展配置已生效', runtime_apply_failed: '客户端扩展配置应用失败',
-  visitor_config_rejected: '客户端拒绝应用访问配置', identity_rotated: '客户端证书已轮换',
-  identity_rotation_failed: '客户端证书轮换失败', work_relay_failed: '工作中继失败',
-  work_target_unavailable: '无法连接目标服务', log_records_dropped: '客户端日志缓冲区已满',
+  runtime_applied: '设备扩展配置已生效', runtime_apply_failed: '设备扩展配置应用失败',
+  visitor_config_rejected: '设备拒绝应用访问配置', identity_rotated: '设备证书已轮换',
+  identity_rotation_failed: '设备证书轮换失败', work_relay_failed: '工作中继失败',
+  work_target_unavailable: '无法连接目标服务', log_records_dropped: '设备日志缓冲区已满',
 }
 
 function eventLabel(event: string) {
@@ -80,7 +80,7 @@ async function loadHistory(index = history.value?.page ?? 1, size = history.valu
       history.value = undefined
       detail.value = undefined
     }
-    error.value = reason instanceof ApiError ? reason.message : '读取客户端日志失败'
+    error.value = reason instanceof ApiError ? reason.message : '读取设备日志失败'
   } finally {
     if (request === active) busy.value = false
   }
@@ -144,7 +144,7 @@ async function followStream(signal: AbortSignal) {
     if (signal.aborted) return
     try {
       await readEvents(path, latestSeen === undefined ? undefined : String(latestSeen), signal, (event, cursor, data) => {
-        if (event === 'access_changed') throw new ApiError(403, '客户端日志访问权限已变更')
+        if (event === 'access_changed') throw new ApiError(403, '设备日志访问权限已变更')
         if (event !== 'logs' && event !== 'log_snapshot' && event !== 'log_reset') return
         error.value = ''
         retry = 1_000
@@ -161,7 +161,7 @@ async function followStream(signal: AbortSignal) {
         applyLivePage(page, after !== undefined)
       } catch (fallback) {
         if (signal.aborted || rejectLiveAccess(fallback)) return
-        error.value = fallback instanceof Error ? fallback.message : '读取客户端日志失败'
+        error.value = fallback instanceof Error ? fallback.message : '读取设备日志失败'
       }
     }
     if (signal.aborted) return
@@ -189,7 +189,7 @@ async function download() {
   try {
     await downloadDeviceLogs(props.device.id, downloadScope.signal)
   } catch (reason) {
-    if (!downloadScope.signal.aborted) downloadError.value = reason instanceof ApiError ? reason.message : '客户端日志下载失败'
+    if (!downloadScope.signal.aborted) downloadError.value = reason instanceof ApiError ? reason.message : '设备日志下载失败'
   } finally { downloading.value = false }
 }
 
@@ -202,7 +202,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section aria-label="客户端日志">
+  <section aria-label="设备日志">
     <div class="device-log-toolbar">
       <a-space wrap>
         <label for="device-log-follow">实时跟随</label>
@@ -213,17 +213,17 @@ onUnmounted(() => {
     </div>
     <div class="device-log-filters">
       <a-input-search v-model:value="keyword" :placeholder="following ? '搜索实时记录' : '搜索全部保留日志'"
-        aria-label="搜索客户端日志" :maxlength="128" allow-clear @search="search" />
+        aria-label="搜索设备日志" :maxlength="128" allow-clear @search="search" />
       <a-select :value="level" :options="levelOptions" aria-label="日志级别" @update:value="filterLevel" />
     </div>
     <a-alert v-if="error || downloadError" class="device-log-error" type="error" :message="error || downloadError" show-icon />
     <a-space v-if="retainedDropped || prunedDuringFollow" direction="vertical" class="device-log-error" role="status">
-      <span v-if="retainedDropped">客户端有 {{ retainedDropped.toLocaleString('zh-CN') }} 条日志未能上报。</span>
+      <span v-if="retainedDropped">设备有 {{ retainedDropped.toLocaleString('zh-CN') }} 条日志未能上报。</span>
       <span v-if="prunedDuringFollow">实时跟随期间，{{ prunedDuringFollow.toLocaleString('zh-CN') }} 条未读记录已超出网关保留范围。</span>
     </a-space>
-    <div aria-label="客户端日志列表" :aria-busy="busy && !following">
+    <div aria-label="设备日志列表" :aria-busy="busy && !following">
       <business-table :data="visibleRows" :loading="busy && !following" :row-config="{ keyField: 'cursor' }"
-        stripe custom-selection empty-text="暂无匹配的客户端日志" :first-row="(page - 1) * pageSize">
+        stripe custom-selection empty-text="暂无匹配的设备日志" :first-row="(page - 1) * pageSize">
         <vxe-column title="事件" min-width="150">
           <template #default="{ row }">
             <a-button type="link" class="device-log-event" aria-haspopup="dialog" @click="detail = row">
