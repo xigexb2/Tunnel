@@ -162,12 +162,15 @@ impl PortPoolProbe {
 
     pub(in crate::resources) async fn remember(&self, checked: &[CheckedEntry]) {
         let measured = Instant::now();
-        self.samples.write().await.extend(checked.iter().map(|entry| {
-            (
-                (entry.entry.endpoint_id.clone(), entry.entry.port),
-                Sample::record(entry, measured),
-            )
-        }));
+        self.samples
+            .write()
+            .await
+            .extend(checked.iter().map(|entry| {
+                (
+                    (entry.entry.endpoint_id.clone(), entry.entry.port),
+                    Sample::record(entry, measured),
+                )
+            }));
     }
 
     pub(in crate::resources) async fn invalidate(&self, ports: &[u16]) {

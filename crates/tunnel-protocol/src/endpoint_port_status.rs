@@ -79,8 +79,16 @@ mod tests {
             revision: "1".into(),
             lease_seconds: 30,
             entries: vec![
-                Entry { port: 8080, protocol: Protocol::Tcp, usage: Usage::Used },
-                Entry { port: 8080, protocol: Protocol::Tcp, usage: Usage::Occupied },
+                Entry {
+                    port: 8080,
+                    protocol: Protocol::Tcp,
+                    usage: Usage::Used,
+                },
+                Entry {
+                    port: 8080,
+                    protocol: Protocol::Tcp,
+                    usage: Usage::Occupied,
+                },
             ],
         };
         assert!(report.validate().is_err());
@@ -92,8 +100,16 @@ mod tests {
             revision: "1".into(),
             lease_seconds: 30,
             entries: vec![
-                Entry { port: 8080, protocol: Protocol::Tcp, usage: Usage::Used },
-                Entry { port: 8080, protocol: Protocol::Udp, usage: Usage::Available },
+                Entry {
+                    port: 8080,
+                    protocol: Protocol::Tcp,
+                    usage: Usage::Used,
+                },
+                Entry {
+                    port: 8080,
+                    protocol: Protocol::Udp,
+                    usage: Usage::Available,
+                },
             ],
         };
         assert!(report.validate().is_ok());

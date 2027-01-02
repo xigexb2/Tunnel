@@ -8,7 +8,10 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tunnel_gateway::{ListenerProbe, NativeIngress, PublicEndpoints};
-use tunnel_protocol::{Kind, endpoint_port_status::{Protocol as RemoteProtocol, Usage as RemoteUsage}};
+use tunnel_protocol::{
+    Kind,
+    endpoint_port_status::{Protocol as RemoteProtocol, Usage as RemoteUsage},
+};
 use tunnel_storage::{PortPoolEntry, PublicKind};
 
 mod monitor;

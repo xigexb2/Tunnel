@@ -124,7 +124,10 @@ mod tests {
     async fn records_and_clears_generation_snapshot() {
         let cache = EndpointPortStatusCache::default();
         let generation = Uuid::new_v4();
-        cache.record("endpoint-a", generation, &report()).await.unwrap();
+        cache
+            .record("endpoint-a", generation, &report())
+            .await
+            .unwrap();
         let snapshot = cache.snapshot("endpoint-a").await;
         assert_eq!(snapshot.get(&(9651, Protocol::Tcp)), Some(&Usage::Used));
         cache.clear_generation("endpoint-a", generation).await;
