@@ -149,6 +149,11 @@ impl PortPoolProbe {
         let mut misses = Vec::new();
         let samples = self.samples.read().await;
         for entry in entries {
+            // Endpoint 状态由短租约上报，不能复用服务端本地探测缓存。
+            if entry.endpoint_id.is_some() {
+                misses.push(entry);
+                continue;
+            }
             match samples
                 .get(&(entry.endpoint_id.clone(), entry.port))
                 .filter(|sample| sample.matches(&entry))
