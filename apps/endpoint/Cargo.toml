@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+httparse = "1.10.1"
 tokio.workspace = true
 tracing.workspace = true
 tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }
@@ -21,4 +22,5 @@ rustls.workspace = true
 rustls-pemfile.workspace = true
 tokio-rustls.workspace = true
 tunnel-pki = { path = "../../crates/tunnel-pki" }
+tunnel-waf = { path = "../../crates/tunnel-waf" }
 uuid.workspace = true

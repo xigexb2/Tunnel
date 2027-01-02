@@ -8,6 +8,7 @@ use clap::Parser;
 mod config;
 mod ingress;
 mod runtime;
+mod security;
 
 #[tokio::main]
 async fn main() -> Result<()> {
