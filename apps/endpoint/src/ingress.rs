@@ -173,20 +173,27 @@ impl Manager {
                 Err(error) => {
                     // 只有真实 bind 失败才报告 Occupied。协议未支持、证书无效或策略
                     // 拒绝不能伪装成端口被占用，否则服务端会错误阻塞资源 CRUD。
-                    if matches!(classify(&error), AppliedStatus::Occupied) {
-                        self.send_status(
-                            &config.revision,
-                            config.lease_seconds,
-                            vec![PortEntry {
-                                usage: PortUsage::Occupied,
-                                ..route_status
-                            }],
-                        )
-                        .await;
-                    } else {
-                        self.send_status(&config.revision, config.lease_seconds, Vec::new())
-                            .await;
+                    // 候选监听尚未提交。配置失败时必须撤销旧监听，不能继续提供
+                    // 已被服务端撤销或变更的业务入口。只有真实 bind 失败才报告
+                    // Occupied，协议不支持、证书无效或策略拒绝统一报告空快照。
+                    for listener in std::mem::take(&mut self.listeners).into_values() {
+                        listener.stop().await;
                     }
+                    self.lease = None;
+                    self.last_status = if matches!(classify(&error), AppliedStatus::Occupied) {
+                        vec![PortEntry {
+                            usage: PortUsage::Occupied,
+                            ..route_status
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    self.send_status(
+                        &config.revision,
+                        config.lease_seconds,
+                        self.last_status.clone(),
+                    )
+                    .await;
                     return Err(error);
                 }
             };
