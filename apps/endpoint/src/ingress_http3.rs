@@ -3,17 +3,13 @@
 use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes};
 use h3::server::RequestResolver;
-use hyper::{
-    Response,
-    body::Body,
-    header::{HeaderName, HeaderValue},
-};
+use hyper::body::Body;
 use quinn::{Endpoint, TransportConfig, crypto::rustls::QuicServerConfig};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{oneshot, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
     time::timeout,
 };
 use tunnel_device_identity::ActiveIdentity;
@@ -23,7 +19,9 @@ use tunnel_protocol::{
 };
 use tunnel_transport as wire;
 
-use super::{ingress_listener::ListenerHandle, ingress_stream, security};
+use super::{ingress_listener::ListenerHandle, ingress_stream};
+mod response;
+use crate::security;
 
 type Incoming = RequestResolver<h3_quinn::Connection, Bytes>;
 const MAX_CONNECTIONS: usize = 256;
@@ -42,7 +40,7 @@ pub(super) async fn bind(
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     let mut transport = TransportConfig::default();
     transport
-        .max_concurrent_bidi_streams(MAX_REQUESTS.into())
+        .max_concurrent_bidi_streams((MAX_REQUESTS as u16).into())
         .max_concurrent_uni_streams(16_u8.into())
         .max_idle_timeout(Some(Duration::from_secs(60).try_into()?))
         .datagram_receive_buffer_size(None);
@@ -166,7 +164,7 @@ async fn handle_request(
     let raw = request_bytes(&request, &mut body_stream).await?;
     let checked = inspect_request(raw, peer, route.listen, &route, &endpoint_security).await?;
     let response = forward_bytes(checked, peer, route, grant, gateway_endpoint, identity).await?;
-    write_response(&mut reply, &response).await
+    response::write(&mut reply, &response).await
 }
 
 async fn request_bytes(
@@ -200,17 +198,17 @@ async fn request_bytes(
         result.extend_from_slice(value.as_bytes());
         result.extend_from_slice(b"\r\n");
     }
-    let mut body = Vec::new();
+    let mut body_bytes = Vec::new();
     while let Some(mut chunk) = body.recv_data().await? {
         let length = chunk.remaining();
         ensure!(
-            body.len().saturating_add(length) <= MAX_BODY,
+            body_bytes.len().saturating_add(length) <= MAX_BODY,
             "HTTP/3 请求体过大"
         );
-        body.extend_from_slice(chunk.copy_to_bytes(length).as_ref());
+        body_bytes.extend_from_slice(chunk.copy_to_bytes(length).as_ref());
     }
-    result.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
-    result.extend_from_slice(&body);
+    result.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body_bytes.len()).as_bytes());
+    result.extend_from_slice(&body_bytes);
     Ok(result)
 }
 
@@ -252,9 +250,48 @@ async fn forward_bytes(
     ));
     client.write_all(&raw).await?;
     client.shutdown().await?;
-    let mut response = Vec::new();
-    client.read_to_end(&mut response).await?;
+    let response = response::read(&mut client).await?;
     bridge_task.await??;
+    Ok(response)
+}
+
+async fn read_response(client: &mut tokio::io::DuplexStream) -> Result<Vec<u8>> {
+    let mut response = Vec::with_capacity(16 * 1024);
+    let mut chunk = [0_u8; 16 * 1024];
+    let head_end = loop {
+        let read = timeout(Duration::from_secs(15), client.read(&mut chunk)).await??;
+        ensure!(read != 0, "Server HTTP 响应为空");
+        response.extend_from_slice(&chunk[..read]);
+        ensure!(response.len() <= 64 * 1024, "Server HTTP 响应头过大");
+        if let Some(end) = response.windows(4).position(|value| value == b"\r\n\r\n") {
+            break end + 4;
+        }
+    };
+    let mut fields = [httparse::EMPTY_HEADER; 128];
+    let mut parsed = httparse::Response::new(&mut fields);
+    let parsed_end = match parsed.parse(&response[..head_end])? {
+        httparse::Status::Complete(end) => end,
+        httparse::Status::Partial => anyhow::bail!("Server HTTP 响应头不完整"),
+    };
+    let content_length = parsed.headers.iter().find_map(|field| {
+        field
+            .name
+            .eq_ignore_ascii_case("content-length")
+            .then(|| std::str::from_utf8(field.value).ok()?.parse::<usize>().ok())
+            .flatten()
+    });
+    if let Some(length) = content_length {
+        let total = parsed_end.saturating_add(length);
+        ensure!(total <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
+        while response.len() < total {
+            let read = timeout(Duration::from_secs(15), client.read(&mut chunk)).await??;
+            ensure!(read != 0, "Server HTTP 响应体提前结束");
+            response.extend_from_slice(&chunk[..read]);
+        }
+        response.truncate(total);
+    } else {
+        timeout(Duration::from_secs(15), client.read_to_end(&mut response)).await??;
+    }
     Ok(response)
 }
 
@@ -267,7 +304,10 @@ async fn bridge_to_server(
     identity: watch::Receiver<Arc<ActiveIdentity>>,
 ) -> Result<()> {
     let id = identity.borrow().clone();
-    let request = Request::VisitManagedSource {
+    let fallback_endpoint = endpoint.clone();
+    let fallback_route = route.clone();
+    let fallback_id = id.clone();
+    let fallback_request = Request::VisitManagedSource {
         grant,
         kind: tunnel_protocol::managed_visitors::Kind::Tcp,
         peer,
@@ -279,7 +319,15 @@ async fn bridge_to_server(
         grant,
         Box::new(stream),
         Duration::from_millis(2000),
-        move |stream| Box::pin(relay(stream, endpoint, route, id, request)),
+        move |stream| {
+            Box::pin(relay(
+                stream,
+                fallback_endpoint,
+                fallback_route,
+                fallback_id,
+                fallback_request,
+            ))
+        },
     )
     .await
 }

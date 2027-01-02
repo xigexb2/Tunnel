@@ -1,11 +1,11 @@
 //! Endpoint QUIC 入口。每条 QUIC 双向流对应一条受授权的 TCP 业务流。
 
 use anyhow::{Context, Result};
-use quinn::{Endpoint, EndpointConfig, TransportConfig, crypto::rustls::QuicServerConfig};
+use quinn::{Endpoint, TransportConfig, crypto::rustls::QuicServerConfig};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{oneshot, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
     time::timeout,
 };
 use tunnel_device_identity::ActiveIdentity;
@@ -15,7 +15,8 @@ use tunnel_protocol::{
 };
 use tunnel_transport::QuicStream;
 
-use super::{ingress_listener::ListenerHandle, ingress_stream, security};
+use super::{ingress_listener::ListenerHandle, ingress_stream};
+use crate::security;
 
 const MAX_CONNECTIONS: usize = 512;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -129,7 +130,10 @@ async fn serve_connection(
         .context("Endpoint QUIC 未收到业务流")?;
     let stream = Box::new(QuicStream::new(send, recv)) as Box<dyn tunnel_transport::Io>;
     let id = identity.borrow().clone();
-    let request = Request::VisitManagedSource {
+    let fallback_endpoint = gateway_endpoint.clone();
+    let fallback_route = route.clone();
+    let fallback_id = id.clone();
+    let fallback_request = Request::VisitManagedSource {
         grant,
         kind: tunnel_protocol::managed_visitors::Kind::Tcp,
         peer,
@@ -148,16 +152,16 @@ async fn serve_connection(
                 let mut socket = timeout(
                     Duration::from_secs(5),
                     tunnel_transport::connect_visitor(
-                        &gateway_endpoint,
-                        &route.target_path,
-                        &id.tls,
+                        &fallback_endpoint,
+                        &fallback_route.target_path,
+                        &fallback_id.tls,
                         false,
-                        &request,
+                        &fallback_request,
                     ),
                 )
                 .await
                 .context("Endpoint QUIC 中继连接超时")??;
-                tunnel_transport::send(&mut socket, &request).await?;
+                tunnel_transport::send(&mut socket, &fallback_request).await?;
                 match tunnel_transport::receive(&mut socket).await? {
                     tunnel_protocol::Response::Ready => {}
                     tunnel_protocol::Response::Error { message } => {

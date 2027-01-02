@@ -10,7 +10,7 @@ use tokio::{
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::endpoint_ingress::{Kind, Route};
 
-use super::{ingress_http3, ingress_stream, ingress_udp};
+use super::{ingress_http3, ingress_quic, ingress_stream, ingress_udp};
 use crate::security;
 
 const MAX_CONNECTIONS: usize = 4096;

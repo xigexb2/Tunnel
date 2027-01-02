@@ -321,7 +321,12 @@ impl State {
             else {
                 continue;
             };
-            if !node.enabled {
+            if !node.enabled
+                || !matches!(
+                    self.device_presence(&node.id).await,
+                    DevicePresence::Connected(_)
+                )
+            {
                 continue;
             }
             node.status = "online";

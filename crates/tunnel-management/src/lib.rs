@@ -341,22 +341,12 @@ async fn status(
         .iter()
         .filter_map(|device| controls.get(&device.id)?.work_latency.latest())
         .min_by_key(|sample| sample.age());
-    // 当前注册表 ID 尚未由服务端下发给 Endpoint 设备之外的控制连接映射。
-    // 因此只有控制连接 key 与登记 ID 精确相同且节点已启用时才计为在线，
-    // 避免任意自声明 profile 污染运行概览。
+    drop(controls);
+    let endpoint_nodes = state.endpoint_runtime_nodes(endpoint_nodes).await;
     let endpoint_online = endpoint_nodes
         .iter()
-        .filter(|node| {
-            node.enabled
-                && controls.get(&node.id).is_some_and(|control| {
-                    control
-                        .profile
-                        .as_deref()
-                        .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint)
-                })
-        })
+        .filter(|node| node.status == "online")
         .count();
-    drop(controls);
     let traffic = state.traffic(&account.username).await;
     // Endpoint 注册表是全局入口资源，在线状态只依据已认证的 Endpoint 控制连接。
     // 当前 Endpoint 数据面尚未接入独立计量，因此明确返回不可用和零值，避免把服务端中继流量重复归入 Endpoint。
@@ -365,6 +355,7 @@ async fn status(
     let endpoint_offline = endpoint_total
         .saturating_sub(endpoint_disabled)
         .saturating_sub(endpoint_online);
+    let runtime_metrics = state.runtime_metrics().await;
     let route_metrics: serde_json::Map<String, Value> = state
         .route_metrics(&account.username)
         .await
@@ -409,9 +400,9 @@ async fn status(
             "online": endpoint_online,
             "offline": endpoint_offline,
             "disabled": endpoint_disabled,
-            "upload": "0",
-            "download": "0",
-            "traffic_available": false,
+            "upload": runtime_metrics.endpoint_upload_bytes.to_string(),
+            "download": runtime_metrics.endpoint_download_bytes.to_string(),
+            "traffic_available": runtime_metrics.endpoint_traffic_available,
         },
     })))
 }
