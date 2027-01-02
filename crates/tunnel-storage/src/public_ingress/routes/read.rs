@@ -118,8 +118,10 @@ impl Database {
                 for row in &rows {
                     after = row.try_get_unchecked("id")?;
                     let settings: String = row.try_get_unchecked("settings")?;
-                    let config = super::settings::decode(&settings)
+                    let mut config = super::settings::decode(&settings)
                         .with_context(|| format!("业务路由 {after} 配置无效"))?;
+                    // 入口节点列表是持久化字段，兼容字段只在运行时恢复首个入口。
+                    config.ingress_endpoint = config.ingress_endpoints.first().cloned();
                     let provider: Option<String> = row.try_get_unchecked("provider")?;
                     crate::mappings::provider::validate_public(&config)
                         .with_context(|| format!("业务路由 {after} 的目标配置无效"))?;
