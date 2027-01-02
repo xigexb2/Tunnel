@@ -21,7 +21,51 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/endpoints", get(list).post(create))
         .route("/api/v1/endpoints/{id}", patch(update).delete(remove))
+        .route("/api/v1/endpoints/{id}/credentials", get(credentials))
         .route("/api/v1/endpoints/{id}/drain", post(drain))
+}
+
+/// 返回 Endpoint 身份材料的受控状态，不把私钥或根证书复制到服务端。
+///
+/// Endpoint 登记表在完成设备身份绑定前不能复用客户端的密钥和证书下载接口，
+/// 因此接口只返回材料来源和可用性，避免管理台把不可执行的下载操作伪装成成功。
+async fn credentials(
+    AppState(state): AppState<Arc<State>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api {
+    auth(&state, &headers, Permission::Accounts).await?;
+    let exists = state
+        .db
+        .endpoint_nodes()
+        .await
+        .map_err(failure)?
+        .into_iter()
+        .any(|endpoint| endpoint.id == id);
+    if !exists {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
+    }
+    Ok(Json(json!({
+        "endpoint_id": id,
+        "registration_key": {
+            "available": false,
+            "source": "deployment",
+            "managed": false
+        },
+        "certificate": {
+            "available": false,
+            "source": "endpoint_local_data",
+            "managed": false
+        },
+        "root_ca": {
+            "available": false,
+            "source": "deployment",
+            "managed": false
+        },
+        "download_allowed": false,
+        "rotation_allowed": false,
+        "reason": "Endpoint 登记表尚未绑定设备身份，服务端不保存或导出 Endpoint 私钥、证书和 root.pem"
+    })))
 }
 
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
