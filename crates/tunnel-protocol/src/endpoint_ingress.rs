@@ -166,7 +166,7 @@ impl Config {
             );
         }
         ensure!(self.routes.len() <= MAX_ROUTES, "Endpoint 入口数量超限");
-        let encoded = rmp_serde::to_vec_named(self)?;
+        let encoded = crate::binary::encode(self)?;
         ensure!(
             encoded.len() <= crate::MAX_FRAME.saturating_sub(CONFIG_FRAME_HEADROOM),
             "Endpoint 入口配置超过单帧大小限制"
