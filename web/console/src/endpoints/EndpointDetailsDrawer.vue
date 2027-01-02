@@ -113,7 +113,7 @@ onMounted(() => { void loadCredentials() })
         </a-form>
         <EndpointWafControl v-if="canManageWaf" :endpoint-id="endpoint.id" :can-manage="canManageWaf" :disabled="saving" @saving="wafSaving = $event" />
       </a-tab-pane>
-      <a-tab-pane key="key" tab="Endpoint 密钥" :disabled="saving">
+      <a-tab-pane v-if="canManage" key="key" tab="Endpoint 密钥" :disabled="saving">
         <EndpointKeyPanel :endpoint="endpoint" :editable="canManage" />
       </a-tab-pane>
       <a-tab-pane key="deployment" tab="配置与证书" :disabled="saving">
