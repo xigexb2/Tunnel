@@ -164,10 +164,8 @@ pub(crate) async fn reveal(
     let _guard = state.mapping_gate.read().await;
     let path = matched
         .as_ref()
-        .map_or(KEY_PATH, |matched| {
-            (matched.as_str() == ENDPOINT_KEY_PATH).then_some(ENDPOINT_KEY_PATH)
-        })
-        .unwrap_or(KEY_PATH);
+        .filter(|matched| matched.as_str() == ENDPOINT_KEY_PATH)
+        .map_or(KEY_PATH, |_| ENDPOINT_KEY_PATH);
     if path == ENDPOINT_KEY_PATH
         && !state
             .db
@@ -269,10 +267,8 @@ pub(crate) async fn replace(
     write_guard(&headers)?;
     let path = matched
         .as_ref()
-        .map_or(KEY_PATH, |matched| {
-            (matched.as_str() == ENDPOINT_KEY_PATH).then_some(ENDPOINT_KEY_PATH)
-        })
-        .unwrap_or(KEY_PATH);
+        .filter(|matched| matched.as_str() == ENDPOINT_KEY_PATH)
+        .map_or(KEY_PATH, |_| ENDPOINT_KEY_PATH);
     if path == ENDPOINT_KEY_PATH
         && !state
             .db
