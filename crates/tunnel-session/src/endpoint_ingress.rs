@@ -15,6 +15,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct EndpointIngressRoute {
     pub owner: String,
+    pub port: u16,
     pub mapping: Mapping,
     pub expires_at: i64,
     /// 入口协议类型，和端点下发的路由绑定，防止跨协议复用授权。
@@ -32,6 +33,10 @@ struct Lease {
     digest: String,
     expires_at: i64,
     routes: HashMap<String, EndpointIngressRoute>,
+    last_status: Option<(
+        tunnel_protocol::endpoint_ingress::AppliedStatus,
+        Option<String>,
+    )>,
 }
 
 /// 仅保存当前已认证控制代次的入口授权，重连或换代时原子替换。
@@ -52,7 +57,14 @@ impl EndpointIngressLeases {
         expires_at: i64,
         routes: impl IntoIterator<Item = (String, EndpointIngressRoute)>,
     ) {
-        self.leases.lock().await.insert(
+        let mut leases = self.leases.lock().await;
+        let last_status = leases
+            .get_mut(endpoint)
+            .filter(|old| {
+                old.generation == generation && old.grant == grant && old.revision == revision
+            })
+            .and_then(|old| old.last_status.take());
+        leases.insert(
             endpoint.to_owned(),
             Lease {
                 generation,
@@ -62,26 +74,32 @@ impl EndpointIngressLeases {
                 digest,
                 expires_at,
                 routes: routes.into_iter().collect(),
+                last_status,
             },
         );
     }
 
     /// 仅接受当前控制代次和当前快照产生的回执，旧连接回执直接丢弃。
-    pub async fn accepts_applied(
+    pub async fn record_applied(
         &self,
         endpoint: &str,
         generation: Uuid,
         applied: &Applied,
-    ) -> bool {
-        let leases = self.leases.lock().await;
-        leases.get(endpoint).is_some_and(|lease| {
+    ) -> Option<bool> {
+        let mut leases = self.leases.lock().await;
+        let lease = leases.get_mut(endpoint).filter(|lease| {
             lease.generation == generation
                 && lease.grant == applied.grant
                 && lease.revision == applied.revision
-                && (applied.sequence == 0 || applied.sequence == lease.sequence)
-                && (applied.digest.is_empty() || applied.digest == lease.digest)
+                && applied.sequence == lease.sequence
+                && applied.digest == lease.digest
                 && lease.expires_at > tunnel_pki::now()
-        })
+        })?;
+        // 正常续租不重复生成审计记录，状态变化或新配置仍须留痕。
+        let status = (applied.status, applied.reason.clone());
+        let changed = lease.last_status.as_ref() != Some(&status);
+        lease.last_status = Some(status);
+        Some(changed)
     }
 
     /// 端口状态必须来自当前控制代次和当前入口快照，避免旧租约伪造 Used/Occupied。
@@ -89,13 +107,37 @@ impl EndpointIngressLeases {
         &self,
         endpoint: &str,
         generation: Uuid,
-        report: &PortStatusReport,
+        report: &mut PortStatusReport,
     ) -> bool {
         let leases = self.leases.lock().await;
-        leases.get(endpoint).is_some_and(|lease| {
-            lease.generation == generation
-                && lease.revision == report.revision
-                && lease.expires_at > tunnel_pki::now()
+        let Some(lease) = leases.get(endpoint) else {
+            return false;
+        };
+        let remaining = lease.expires_at.saturating_sub(tunnel_pki::now());
+        if lease.generation != generation
+            || lease.revision != report.revision
+            || lease.sequence != report.sequence
+            || lease.digest != report.digest
+            || remaining <= 0
+            || report.validate().is_err()
+        {
+            return false;
+        }
+        report.lease_seconds = report.lease_seconds.min(remaining.min(255) as u8);
+        report.entries.iter().all(|entry| {
+            use tunnel_protocol::endpoint_port_status::{Protocol, Usage};
+            let transport = match entry.protocol {
+                Protocol::Tcp => "tcp",
+                Protocol::Udp => "udp",
+            };
+            matches!(entry.usage, Usage::Used | Usage::Occupied)
+                && lease.routes.values().any(|route| {
+                    route.port == entry.port
+                        && route.kinds.iter().any(|kind| {
+                            tunnel_protocol::endpoint_ingress::listener_transport(*kind)
+                                == transport
+                        })
+                })
         })
     }
 
@@ -145,28 +187,30 @@ mod tests {
                 grant,
                 "revision-a".into(),
                 1,
-                "digest-a".into(),
+                "a".repeat(64),
                 tunnel_pki::now() + 30,
                 std::iter::empty::<(String, EndpointIngressRoute)>(),
             )
             .await;
-        let report = Report {
+        let mut report = Report {
+            sequence: 1,
+            digest: "a".repeat(64),
             revision: "revision-a".into(),
             lease_seconds: 30,
             entries: Vec::new(),
         };
         assert!(
             leases
-                .accepts_port_status(endpoint, generation, &report)
+                .accepts_port_status(endpoint, generation, &mut report)
                 .await
         );
-        let wrong = Report {
+        let mut wrong = Report {
             revision: "revision-b".into(),
             ..report
         };
         assert!(
             !leases
-                .accepts_port_status(endpoint, generation, &wrong)
+                .accepts_port_status(endpoint, generation, &mut wrong)
                 .await
         );
     }

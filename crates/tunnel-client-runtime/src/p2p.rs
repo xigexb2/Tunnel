@@ -12,6 +12,8 @@ mod reporting;
 pub(super) mod reusable;
 mod stun;
 mod traffic;
+mod visit;
+pub(super) use visit::{endpoint_visit, prewarm, visit};
 
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
@@ -19,6 +21,7 @@ use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, UdpSocket},
+    sync::oneshot,
     time::timeout,
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
@@ -55,108 +58,6 @@ pub(super) struct Direct {
     select_path: bool,
     bandwidth: Option<tunnel_protocol::p2p::BandwidthPolicy>,
     pub(super) connection: Option<(quinn::Connection, &'static str)>,
-}
-
-pub(super) async fn visit(
-    gateway_endpoint: &str,
-    (identity, root): (&ActiveIdentity, &str),
-    path: &str,
-    grant: Uuid,
-    attempt: Option<&str>,
-    budget: Duration,
-) -> Result<Direct> {
-    negotiate_visit(
-        gateway_endpoint,
-        (identity, root),
-        path,
-        grant,
-        (attempt, budget),
-        false,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn prewarm(
-    gateway_endpoint: &str,
-    (identity, root): (&ActiveIdentity, &str),
-    path: &str,
-    grant: Uuid,
-    budget: Duration,
-    primary_source: Option<&str>,
-) -> Result<Direct> {
-    negotiate_visit(
-        gateway_endpoint,
-        (identity, root),
-        path,
-        grant,
-        (None, budget),
-        true,
-        primary_source,
-    )
-    .await
-}
-
-async fn negotiate_visit(
-    gateway_endpoint: &str,
-    (identity, root): (&ActiveIdentity, &str),
-    path: &str,
-    grant: Uuid,
-    (attempt, budget): (Option<&str>, Duration),
-    prewarm: bool,
-    primary_source: Option<&str>,
-) -> Result<Direct> {
-    timeout(budget, async {
-        let (mut control, report) = if prewarm {
-            wire::connect_p2p_prewarm(gateway_endpoint, path, &identity.tls).await?
-        } else {
-            wire::connect_p2p_visit(gateway_endpoint, path, &identity.tls, attempt).await?
-        };
-        let request = Request::P2pVisitManaged {
-            grant,
-            trust: Vec::new(),
-        };
-        wire::send(&mut control, &request).await?;
-        let exchange =
-            probe::exchange(&mut control, root, identity, Some(path), Audience::Visitor).await?;
-        ensure!(
-            !prewarm || exchange.reuse,
-            "对端未确认无业务拨号的 XTCP 预热"
-        );
-        let mut endpoint = endpoint(exchange.udp, None)?;
-        endpoint.set_default_client_config(exchange.identity.client(exchange.trust)?);
-        let connection = handshake::connect(
-            &endpoint,
-            &exchange.peer,
-            exchange.pin.as_deref(),
-            primary_source,
-        )
-        .await?;
-        let source = exchange.peer.observed_by(connection.remote_address());
-        tracing::debug!(
-            candidate = %source,
-            managed = exchange.pin.is_some(),
-            "XTCP 已选中候选地址"
-        );
-        let (mut tx, mut rx) = connection.open_bi().await?;
-        tx.write_all(&[STREAM_REQUEST]).await?;
-        ensure!(
-            rx.read_u8().await? == STREAM_READY,
-            "直连提供端未确认目标就绪"
-        );
-        let mut direct = commit(
-            endpoint,
-            control,
-            tx,
-            rx,
-            (exchange.id, false, report, exchange.lease),
-        )
-        .await?;
-        direct.connection = exchange.reuse.then_some((connection, source));
-        Ok(direct)
-    })
-    .await
-    .context("XTCP 访问协商超时")?
 }
 
 pub(super) async fn provide(
@@ -219,7 +120,11 @@ pub(super) async fn provide(
         None
     };
     match tcp {
-        Some(tcp) => direct.bridge_with_report(tcp, None, provider_report).await,
+        Some(tcp) => {
+            direct
+                .bridge_with_report(tcp, None, provider_report, None)
+                .await
+        }
         None => reusable::provide(direct, target, provider_report).await,
     }
 }
@@ -272,18 +177,22 @@ async fn commit(
 
 impl Direct {
     pub(super) async fn bridge(self, tcp: TcpStream, config: Option<&Config>) -> Result<()> {
-        self.bridge_io(tcp, config).await
+        self.bridge_with_report(tcp, config, None, None).await
     }
 
-    /// 将任意双工业务流接入已经提交的 QUIC 直连。
-    ///
-    /// Endpoint 的 TLS 卸载流不是 `TcpStream`，因此直连桥接必须复用
-    /// `AsyncRead + AsyncWrite`，同时保持原生客户端 TCP 调用路径不变。
-    pub(super) async fn bridge_io<I>(self, io: I, config: Option<&Config>) -> Result<()>
+    /// HTTP 响应完成时上层会释放驱动。此时立即停止业务复制，仍允许控制连接限时结算。
+    pub(super) async fn bridge_ingress<I>(self, io: I) -> Result<()>
     where
-        I: AsyncRead + AsyncWrite + Unpin + Send,
+        I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        self.bridge_with_report(io, config, None).await
+        let (scope, cancelled) = oneshot::channel();
+        let result = tokio::spawn(async move {
+            self.bridge_with_report(io, None, None, Some(cancelled))
+                .await
+        })
+        .await;
+        drop(scope);
+        result.context("端点直连任务异常终止")?
     }
 
     async fn bridge_with_report<I>(
@@ -291,6 +200,7 @@ impl Direct {
         mut tcp: I,
         config: Option<&Config>,
         mut local_report: Option<reporting::Context<'_>>,
+        mut ingress: Option<oneshot::Receiver<()>>,
     ) -> Result<()>
     where
         I: AsyncRead + AsyncWrite + Unpin + Send,
@@ -338,6 +248,13 @@ impl Direct {
             tokio::pin!(signal);
             tokio::select! {
                 biased;
+                () = async {
+                    if let Some(cancelled) = &mut ingress {
+                        let _ = cancelled.await;
+                    } else {
+                        std::future::pending().await
+                    }
+                } => Ok(()),
                 result = &mut signal => result,
                 () = reporting::checkpoint(local_report.as_ref(), &counters) => unreachable!(),
                 result = async {
@@ -374,8 +291,11 @@ impl Direct {
         }
         .await;
         let counts = counters.snapshot();
+        if ingress.is_some() {
+            drop(tcp);
+        }
         let queued = reporting::persist(local_report.as_ref(), counts, result.is_ok()).await;
-        if result.is_ok() && report {
+        if report && (result.is_ok() || (ingress.is_some() && counts != (0, 0))) {
             match traffic::finish(&mut control, counts).await {
                 Ok(()) => report_queue::acknowledge(queued).await,
                 Err(error) => tracing::debug!(%error, "XTCP 末次流量未确认"),

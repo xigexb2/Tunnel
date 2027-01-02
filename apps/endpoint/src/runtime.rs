@@ -14,6 +14,7 @@ use tunnel_protocol::device_profile::ENDPOINT_ROLE;
 /// 初始化 Endpoint 身份并持续接收服务端下发的入口租约。
 pub async fn run(
     config: IdentityConfig,
+    gateway: crate::config::Gateway,
     relay: Option<forward::RelayOptions>,
     mqtt: Option<forward::MqttOptions>,
 ) -> Result<()> {
@@ -39,10 +40,10 @@ pub async fn run(
         ingress_configs,
         ingress_applied,
         Some(port_status),
-        config.endpoint.clone(),
+        gateway,
         identity.subscribe(),
     ));
-    let (logs, archive) = forward::DeviceLogCapture::open(log_directory.join("endpoint.log"));
+    let (logs, archive) = forward::DeviceLogCapture::open(log_directory);
     let profile = tunnel_transport::local_device_profile_with_role(Some(ENDPOINT_ROLE)).await;
     let service = forward::serve_monitored_with_profile(
         config,

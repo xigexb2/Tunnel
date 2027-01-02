@@ -14,6 +14,7 @@ pub(super) async fn select(
     (primary, request): (&VisitAuthorization, &VisitRequest),
 ) -> Result<Option<VisitAuthorization>> {
     if request.kind != Kind::Xtcp
+        || primary.managed_life.endpoint().is_some()
         || state
             .route_quota(&primary.owner, &primary.mapping.path)
             .await

@@ -20,18 +20,21 @@ struct SocketState {
     pollers: Vec<Weak<Poller>>,
 }
 
+/// QUIC 驱动和监听租约共享的套接字，允许撤销时立即归还端口
 #[derive(Debug)]
-pub(super) struct ReleasableSocket(RwLock<SocketState>);
+pub struct ReleasableSocket(RwLock<SocketState>);
 
 impl ReleasableSocket {
-    pub(super) fn new(socket: Arc<dyn AsyncUdpSocket>) -> Arc<Self> {
+    /// 接管运行时套接字，调用方不应另行保留底层套接字的强引用
+    pub fn new(socket: Arc<dyn AsyncUdpSocket>) -> Arc<Self> {
         Arc::new(Self(RwLock::new(SocketState {
             socket: Some(socket),
             pollers: Vec::new(),
         })))
     }
 
-    pub(super) fn release(&self) {
+    /// 同步撤销所有可写轮询器及套接字，允许重复调用
+    pub fn release(&self) {
         let Ok(mut state) = self.0.write() else {
             return;
         };
@@ -112,5 +115,5 @@ impl UdpPoller for ReleasablePoller {
 }
 
 fn released() -> io::Error {
-    io::Error::new(io::ErrorKind::NotConnected, "HTTP/3 UDP 入口已释放")
+    io::Error::new(io::ErrorKind::NotConnected, "QUIC UDP 入口已释放")
 }

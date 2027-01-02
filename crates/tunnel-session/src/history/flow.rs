@@ -1,4 +1,4 @@
-//! 有界扫描中继计数器，同一份样本生成各维度时间桶。
+//! 有界扫描业务计数器，按传输路径区分总量和资源归属。
 
 use super::{FlowKey, History, now_ms};
 use anyhow::Result;
@@ -54,6 +54,7 @@ impl FlowCollection {
                 .counters
                 .read()
                 .await
+                .active
                 .last_key_value()
                 .map(|(device, _)| device.clone());
             if let Some(through) = through {
@@ -76,7 +77,7 @@ impl FlowCollection {
             scan.after.as_ref().map_or(Unbounded, Excluded),
             Included(&scan.through),
         );
-        let mut page = counters.range::<FlowKey, _>(bounds);
+        let mut page = counters.active.range::<FlowKey, _>(bounds);
         let mut collected = Vec::new();
         let mut unused = Vec::new();
         let mut last = None;
@@ -99,7 +100,13 @@ impl FlowCollection {
         let finished = page.next().is_none();
         scan.after = last.cloned();
         for key in unused {
-            counters.remove(&key);
+            if let Some(traffic) = counters.active.remove(&key)
+                && !key.endpoint.is_empty()
+            {
+                // 在同一把写锁下转存，避免概览恰好在回收时读取到下降或重复的累计值。
+                let total = counters.retired_endpoints.entry(key.endpoint).or_default();
+                super::add_endpoint_total(total, &traffic);
+            }
         }
         drop(counters);
 
@@ -107,18 +114,23 @@ impl FlowCollection {
             let mut samples = BTreeMap::<(String, String), Sample>::new();
             let mut attributed = BTreeMap::<(String, String, String), Sample>::new();
             for (key, sample) in collected {
-                samples
-                    .entry((key.owner.clone(), String::new()))
-                    .or_default()
-                    .add(sample);
-                samples
-                    .entry((key.owner.clone(), key.device.clone()))
-                    .or_default()
-                    .add(sample);
+                if !key.direct {
+                    samples
+                        .entry((key.owner.clone(), String::new()))
+                        .or_default()
+                        .add(sample);
+                    samples
+                        .entry((key.owner.clone(), key.device.clone()))
+                        .or_default()
+                        .add(sample);
+                    attributed
+                        .entry((key.owner.clone(), "node".to_owned(), "local".to_owned()))
+                        .or_default()
+                        .add(sample);
+                }
                 for (dimension, resource) in [
                     ("credential", format!("{}/{}", key.device, key.credential)),
                     ("mapping", key.mapping.clone()),
-                    ("node", "local".to_owned()),
                 ] {
                     attributed
                         .entry((key.owner.clone(), dimension.to_owned(), resource))

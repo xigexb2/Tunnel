@@ -165,7 +165,11 @@ impl PublicRouteConfig {
 
     /// TLS 由平台终止时必须有有效证书；HTTPS 透传由业务目标自行完成握手。
     pub fn requires_certificate(&self) -> bool {
-        self.web_tls || self.web_http3 || self.kind == PublicKind::Wss
+        use tunnel_protocol::endpoint_ingress::Kind;
+        self.web_tls
+            || self.web_http3
+            || self.kind == PublicKind::Wss
+            || matches!(self.endpoint_protocol, Some(Kind::Tls | Kind::Quic))
     }
 }
 

@@ -85,50 +85,8 @@ impl Kind {
     }
 }
 
-/// 私有业务种类与中继数据帧的承载类型彼此独立。
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum PrivateKind {
-    Stcp,
-    Sudp,
-    Xtcp,
-}
-
-impl PrivateKind {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Stcp => "stcp",
-            Self::Sudp => "sudp",
-            Self::Xtcp => "xtcp",
-        }
-    }
-
-    /// 仅识别协议规定的小写模式名称，未知名称返回 `None`
-    pub const fn from_name(name: &str) -> Option<Self> {
-        match name.as_bytes() {
-            b"stcp" => Some(Self::Stcp),
-            b"sudp" => Some(Self::Sudp),
-            b"xtcp" => Some(Self::Xtcp),
-            _ => None,
-        }
-    }
-
-    /// 返回访问端对业务提供的承载类型，XTCP 对业务提供 TCP 字节流
-    pub const fn transport(self) -> Kind {
-        match self {
-            Self::Stcp | Self::Xtcp => Kind::Tcp,
-            Self::Sudp => Kind::Udp,
-        }
-    }
-}
-
-/// 检查 32 字节访问密钥对应的 Base64URL 长度与字符集，身份认证由调用方完成
-pub fn valid_private_secret(secret: &str) -> bool {
-    secret.len() == 43
-        && secret
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
+mod private_kind;
+pub use private_kind::{PrivateKind, valid_private_secret};
 
 /// 客户端发往网关的信令，路由角色、消息阶段与权限由连接处理程序验证
 #[derive(Deserialize, Serialize)]
@@ -207,6 +165,9 @@ pub enum Request {
     },
     P2pVisitManaged {
         grant: Uuid,
+        /// 仅已授权的入口节点可以携带真实访问者来源。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer: Option<SocketAddr>,
         #[serde(with = "binary::byte_vec")]
         trust: Vec<u8>,
     },
@@ -275,6 +236,9 @@ pub enum Response {
     },
     ReserveVisitorListener {
         reservation: managed_visitors::ListenerReservation,
+    },
+    EndpointIngressPart {
+        part: endpoint_ingress::transfer::Part,
     },
     EndpointIngressConfig {
         config: endpoint_ingress::Config,

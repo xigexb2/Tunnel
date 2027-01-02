@@ -14,7 +14,7 @@ use tunnel_protocol::{
     p2p::{NEGOTIATION_BUDGET, SESSION_SECONDS},
     relay_protocol::RelayProtocol,
 };
-use tunnel_session::{ActiveLink, ActiveLinkKind, ActiveLinkMetadata, P2pFailure, State};
+use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, P2pFailure, State};
 use tunnel_storage::Mapping;
 use uuid::Uuid;
 
@@ -31,18 +31,18 @@ impl P2pIngress {
         let _cleanup = Access { ingress: self, id };
         negotiation.phase = P2pFailure::ProviderControl;
         let confirmed = crate::control::mapping_assignments::ready(state, &mapping).await?;
-        // Endpoint 控制会话不领取客户端工作票据，因此 `Control.managed` 为假。
-        // 入口访问已经由 Endpoint 专用 grant 授权，这里只允许已登记且启用的
-        // Endpoint 进入 P2P 信令，不能让普通非托管设备借此旁路控制面。
-        let endpoint_visitor = state.db.endpoint_is_enabled(&visitor.device.id).await?;
-        let (wait, visitor_identity, provider_identity) = {
+        let endpoint_visitor = negotiation.origin.is_some();
+        let (wait, visitor_identity, provider_identity, provider_credential) = {
             let controls = state.controls.lock().await;
             let visitor_control = controls
                 .get(&visitor.device.id)
                 .filter(|control| {
                     control.certificate == visitor.certificate
                         && control.p2p
-                        && (control.managed || endpoint_visitor)
+                        && !control.commands.is_closed()
+                        && negotiation.origin.map_or(control.managed, |origin| {
+                            !control.managed && control.generation == origin.generation
+                        })
                 })
                 .context("访问者控制连接不支持直连或证书已更新")?;
             negotiation.phase = P2pFailure::ProviderControl;
@@ -79,7 +79,12 @@ impl P2pIngress {
                     target: mapping.target.parse()?,
                 })
                 .context("提供端控制队列繁忙")?;
-            (wait, visitor_identity, provider_identity)
+            (
+                wait,
+                visitor_identity,
+                provider_identity,
+                provider.identity_generation,
+            )
         };
         let (mut provider, bandwidth, limit, mut lease, peer_address) = timeout(NEGOTIATION_BUDGET, async {
             negotiation.phase = P2pFailure::ProbeSignal;
@@ -135,7 +140,7 @@ impl P2pIngress {
             let authority = self
                 .authority
                 .as_ref()
-                .filter(|_| (visitor.managed || endpoint_visitor) && provider.managed)
+                .filter(|_| visitor.managed && provider.managed)
                 .context("XTCP 直连要求网关签发双向证书")?;
             let limit = visitor
                 .expires
@@ -154,8 +159,8 @@ impl P2pIngress {
             let lease_scope = lease::PendingScope {
                 signer,
                 owner: negotiation.owner,
-                path: &mapping.path,
-                revision: mapping.applied_revision.unwrap_or(0),
+                path: negotiation.wire_path,
+                revision: negotiation.origin.map_or(mapping.applied_revision.unwrap_or(0), |origin| origin.revision),
                 peers: &peers,
             };
             let lease = managed::pair(
@@ -201,31 +206,50 @@ impl P2pIngress {
             &mapping.provider,
             negotiation.report_traffic,
             (&mapping.path, bandwidth),
-        )
-        .with_endpoint(endpoint_visitor.then_some(visitor.device.id.as_str()));
+        );
+        let reporting = if endpoint_visitor {
+            reporting
+                .with_endpoint(
+                    state,
+                    &visitor.device.id,
+                    provider_credential,
+                    negotiation.metrics,
+                )
+                .await
+        } else {
+            reporting
+        };
         let active = state.active_links.register(ActiveLinkMetadata {
             owner: negotiation.owner.to_owned(),
             path: mapping.path.clone(),
             kind: ActiveLinkKind::XtcpDirect,
             transport: Some(RelayProtocol::Quic),
-            peer: Some(peer_address),
+            peer: Some(
+                negotiation
+                    .origin
+                    .map_or(peer_address, |origin| origin.peer),
+            ),
             provider: Some(mapping.provider.clone()),
             visitor: Some(peers[0].device.clone()),
             target: Some(mapping.target.clone()),
             security_rule: negotiation.security_rule.clone(),
             can_limit: provider.link_bandwidth,
-            public_route: false,
+            public_route: endpoint_visitor,
             endpoint_id: endpoint_visitor.then(|| visitor.device.id.clone()),
             endpoint_path: endpoint_visitor.then(|| mapping.path.clone()),
         });
-        active.as_ref().map(|active| {
-            ActiveLink::establish(active);
+        if let Some(active) = &active {
             if endpoint_visitor {
                 let _ =
                     active.set_endpoint_route(tunnel_session::EndpointRouteMode::EndpointDirect);
             }
-        });
-        tracing::info!(access_id = %id, "XTCP 直连已提交");
+            active.establish();
+        }
+        tracing::info!(
+            access_id = %id, visitor = %peers[0].device, provider = %mapping.provider,
+            peer = %negotiation.origin.map_or(peer_address, |origin| origin.peer),
+            route = %mapping.label, "XTCP 直连已建立"
+        );
         traffic::run(
             state,
             &mut visitor.socket,

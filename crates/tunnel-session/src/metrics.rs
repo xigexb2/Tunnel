@@ -143,7 +143,8 @@ impl State {
                 for route in by_path.values() {
                     metrics.active_sessions = metrics
                         .active_sessions
-                        .saturating_add(route.traffic.active.load(Ordering::Relaxed));
+                        .saturating_add(route.traffic.active.load(Ordering::Relaxed))
+                        .saturating_add(route.traffic.p2p.snapshot().active);
                 }
             }
         }

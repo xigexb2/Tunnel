@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::collections::HashSet;
+use tunnel_protocol::endpoint_port_status::Protocol;
 
 macro_rules! route_row {
     ($driver_row:ty, $text:ident) => {
@@ -118,10 +119,8 @@ impl Database {
                 for row in &rows {
                     after = row.try_get_unchecked("id")?;
                     let settings: String = row.try_get_unchecked("settings")?;
-                    let mut config = super::settings::decode(&settings)
+                    let config = super::settings::decode(&settings)
                         .with_context(|| format!("业务路由 {after} 配置无效"))?;
-                    // 入口节点列表是持久化字段，兼容字段只在运行时恢复首个入口。
-                    config.ingress_endpoint = config.ingress_endpoints.first().cloned();
                     let provider: Option<String> = row.try_get_unchecked("provider")?;
                     crate::mappings::provider::validate_public(&config)
                         .with_context(|| format!("业务路由 {after} 的目标配置无效"))?;
@@ -139,9 +138,11 @@ impl Database {
                         "业务路由 {after} 的匹配键与当前规则不一致，已保留原始数据"
                     );
                     let port = config.listener_port().map(i64::from);
+                    let protocols = config.listener_protocols();
                     ensure!(
-                        port == row.try_get::<Option<i64>, _>("tcp")?
-                            && port.filter(|_| config.web_http3)
+                        port.filter(|_| protocols.contains(&Protocol::Tcp))
+                            == row.try_get::<Option<i64>, _>("tcp")?
+                            && port.filter(|_| protocols.contains(&Protocol::Udp))
                                 == row.try_get::<Option<i64>, _>("udp")?,
                         "业务路由 {after} 的端口记录不完整或格式不受支持，已保留原始数据"
                     );
@@ -156,9 +157,15 @@ impl Database {
 
     /// 管理台批量核对账号下仍有授权的已启用路由，不能以共享端口已监听代替授权。
     pub async fn permitted_public_route_ids(&self, owner: &str) -> Result<HashSet<String>> {
+        // 端口组变更归属后，旧路由即使仍启用，也不能继续接收监听和证书授权。
+        let selected = match self.backend {
+            Backend::Sqlite => "json_extract(r.settings,'$.ingress_endpoints')",
+            Backend::Postgres => "CAST(r.settings AS jsonb)->>'ingress_endpoints'",
+            Backend::Mysql => "JSON_UNQUOTE(JSON_EXTRACT(r.settings,'$.ingress_endpoints'))",
+        };
         let statement = format!(
-            "SELECT r.id FROM public_routes r
-             JOIN public_web_ports p ON p.route_id=r.id AND p.protocol='tcp'
+            "SELECT r.id,g.endpoint_id,{selected} AS selected FROM public_routes r
+             JOIN public_web_ports p ON p.route_id=r.id
              JOIN ingress_port_pool pool ON pool.port=p.port
              JOIN ingress_port_groups g ON g.id=pool.group_id
              WHERE r.owner=? AND r.enabled=1 AND {}",
@@ -166,13 +173,23 @@ impl Database {
         );
         let statement = self.adapt_sql(&statement);
         Ok(native_read!(self, pool, {
-            sqlx::query(sqlx::AssertSqlSafe(&*statement))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(owner)
                 .fetch_all(pool)
-                .await?
-                .into_iter()
-                .map(|row| row.try_get_unchecked("id"))
-                .collect::<sqlx::Result<_>>()?
+                .await?;
+            let mut permitted = HashSet::new();
+            for row in rows {
+                let assigned =
+                    crate::resources::decode_endpoint_ids(row.try_get_unchecked("endpoint_id")?);
+                let requested =
+                    crate::resources::decode_endpoint_ids(row.try_get_unchecked("selected")?);
+                if assigned.is_empty() == requested.is_empty()
+                    && requested.iter().all(|id| assigned.contains(id))
+                {
+                    permitted.insert(row.try_get_unchecked::<String, _>("id")?);
+                }
+            }
+            permitted
         }))
     }
 
@@ -196,7 +213,7 @@ impl Database {
              JOIN ingress_port_pool pool ON pool.port=p.port
              JOIN ingress_port_groups g ON g.id=pool.group_id
              LEFT JOIN public_web_ports q ON q.route_id=p.route_id AND q.protocol='udp'
-             WHERE p.protocol='tcp' AND r.enabled=1 AND {endpoint_free} AND {}
+             WHERE p.protocol='tcp' AND r.enabled=1 AND g.endpoint_id IS NULL AND {endpoint_free} AND {}
              GROUP BY p.port,r.kind ORDER BY p.port,r.kind",
             self.route_grant_condition()
         );

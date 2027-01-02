@@ -39,6 +39,8 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub revision: String,
+    pub sequence: u64,
+    pub digest: String,
     pub lease_seconds: u8,
     pub entries: Vec<Entry>,
 }
@@ -56,6 +58,12 @@ impl Report {
         ensure!(
             self.entries.len() <= MAX_ENTRIES,
             "Endpoint 端口状态数量超限"
+        );
+        ensure!(
+            self.sequence > 0
+                && self.digest.len() == 64
+                && self.digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Endpoint 端口状态快照无效"
         );
         let mut keys = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
@@ -77,6 +85,8 @@ mod tests {
     fn rejects_duplicate_port_protocol() {
         let report = Report {
             revision: "1".into(),
+            sequence: 1,
+            digest: "a".repeat(64),
             lease_seconds: 30,
             entries: vec![
                 Entry {
@@ -98,6 +108,8 @@ mod tests {
     fn accepts_distinct_protocols_on_same_port() {
         let report = Report {
             revision: "1".into(),
+            sequence: 1,
+            digest: "a".repeat(64),
             lease_seconds: 30,
             entries: vec![
                 Entry {

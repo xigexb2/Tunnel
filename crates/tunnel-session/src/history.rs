@@ -26,11 +26,29 @@ struct FlowKey {
     mapping: String,
     /// 公网入口所属端点，空值表示服务端或未指定入口。
     endpoint: String,
+    /// 直连的账号和客户端时间桶由直连流水结算，此处只采集资源归属。
+    direct: bool,
+}
+
+#[derive(Default)]
+struct FlowCounters {
+    active: BTreeMap<FlowKey, Arc<Traffic>>,
+    /// 已回收计数器的累计值只保留端点维度，不保留过期凭据或已删除业务的明细。
+    retired_endpoints: BTreeMap<String, (u64, u64)>,
+}
+
+fn add_endpoint_total(total: &mut (u64, u64), traffic: &Traffic) {
+    total.0 = total
+        .0
+        .saturating_add(traffic.lifetime_bytes_up.load(Ordering::Relaxed));
+    total.1 = total
+        .1
+        .saturating_add(traffic.lifetime_bytes_down.load(Ordering::Relaxed));
 }
 
 #[derive(Default)]
 pub struct History {
-    counters: RwLock<BTreeMap<FlowKey, Arc<Traffic>>>,
+    counters: RwLock<FlowCounters>,
     events: Mutex<VecDeque<AuditRow>>,
     pub jobs: tokio::sync::Mutex<()>,
     pub flow: tokio::sync::Mutex<FlowCollection>,
@@ -64,17 +82,48 @@ impl History {
         mapping: &str,
         endpoint: Option<&str>,
     ) -> Arc<Traffic> {
-        let key = FlowKey {
+        self.counter(FlowKey {
             owner: owner.to_owned(),
             device: device.to_owned(),
             credential,
             mapping: mapping.to_owned(),
             endpoint: endpoint.unwrap_or_default().to_owned(),
-        };
-        if let Some(traffic) = self.counters.read().await.get(&key) {
+            direct: false,
+        })
+        .await
+    }
+
+    /// 直连只汇总映射、提供端凭据和端点，不能计入服务端的中继流量。
+    pub async fn direct_traffic_at(
+        &self,
+        owner: &str,
+        device: &str,
+        credential: i64,
+        mapping: &str,
+        endpoint: &str,
+    ) -> Arc<Traffic> {
+        self.counter(FlowKey {
+            owner: owner.to_owned(),
+            device: device.to_owned(),
+            credential,
+            mapping: mapping.to_owned(),
+            endpoint: endpoint.to_owned(),
+            direct: true,
+        })
+        .await
+    }
+
+    async fn counter(&self, key: FlowKey) -> Arc<Traffic> {
+        if let Some(traffic) = self.counters.read().await.active.get(&key) {
             return traffic.clone();
         }
-        self.counters.write().await.entry(key).or_default().clone()
+        self.counters
+            .write()
+            .await
+            .active
+            .entry(key)
+            .or_default()
+            .clone()
     }
 
     /// 返回当前进程中按 Endpoint 归属的真实数据面累计字节。
@@ -84,16 +133,15 @@ impl History {
     /// 或异常输入污染运行概览。
     pub async fn endpoint_traffic_snapshot(&self) -> Vec<(String, u64, u64)> {
         let counters = self.counters.read().await;
-        counters
-            .iter()
-            .filter(|(key, _)| !key.endpoint.is_empty())
-            .map(|(key, traffic)| {
-                (
-                    key.endpoint.clone(),
-                    traffic.lifetime_bytes_up.load(Ordering::Relaxed),
-                    traffic.lifetime_bytes_down.load(Ordering::Relaxed),
-                )
-            })
+        let mut totals = counters.retired_endpoints.clone();
+        for (key, traffic) in &counters.active {
+            if !key.endpoint.is_empty() {
+                add_endpoint_total(totals.entry(key.endpoint.clone()).or_default(), traffic);
+            }
+        }
+        totals
+            .into_iter()
+            .map(|(id, (up, down))| (id, up, down))
             .collect()
     }
 

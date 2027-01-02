@@ -1,31 +1,46 @@
-//! Endpoint 字节流入口。TLS 入口只协商 HTTP/1.1，避免未解析的 HTTP/2 绕过安全链。
+//! Endpoint 字节流入口。将公网 TLS 和设备间的 PQC 认证域隔离。
 
 use anyhow::{Context, Result, ensure};
-use rustls::{ServerConfig, version::TLS13};
-use std::{
-    io,
-    pin::Pin,
-    sync::Arc,
-    task::{Context as PollContext, Poll},
-    time::Duration,
+use rustls::{
+    ServerConfig,
+    client::verify_server_name,
+    crypto::aws_lc_rs,
+    pki_types::ServerName,
+    server::{ClientHello, ParsedCertificate, ResolvesServerCert},
+    sign::CertifiedKey,
+    version::TLS13,
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpStream,
-    sync::watch,
-    time::timeout,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{net::TcpStream, sync::watch, time::timeout};
 use tokio_rustls::TlsAcceptor;
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{
     Request,
-    endpoint_ingress::{self, Kind, Route},
+    endpoint_ingress::{self, Route},
+    managed_visitors::Kind,
 };
 use tunnel_transport as wire;
 
 use crate::security;
 
+#[path = "ingress_http1.rs"]
+mod http1;
+pub(super) use http1::{Check, Payload, forward_http};
+
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 只为证书 SAN 覆盖的业务域名提供握手，额外的路由约束由各协议入口校验。
+#[derive(Debug)]
+struct BusinessCertificate(Arc<CertifiedKey>);
+
+impl ResolvesServerCert for BusinessCertificate {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let name = ServerName::try_from(hello.server_name()?).ok()?;
+        let leaf = ParsedCertificate::try_from(self.0.end_entity_cert().ok()?).ok()?;
+        verify_server_name(&leaf, &name).ok()?;
+        Some(self.0.clone())
+    }
+}
 
 pub(super) fn build_server_config(
     security: Option<&endpoint_ingress::RouteSecurity>,
@@ -52,11 +67,21 @@ pub(super) fn build_server_config(
     let key = rustls_pemfile::private_key(&mut key.as_bytes())
         .context("解析 Endpoint 私钥")?
         .context("Endpoint 私钥为空")?;
-    let mut config = ServerConfig::builder_with_provider(tunnel_pki::pqc_provider())
+    // 与网关的公网业务证书保持一致，设备证书和设备协商仍由独立的 PQC 配置负责。
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        aws_lc_rs::kx_group::X25519,
+        aws_lc_rs::kx_group::SECP256R1,
+        aws_lc_rs::kx_group::SECP384R1,
+    ];
+    let certificate = CertifiedKey::from_der(certs, key, &provider).context("加载业务私钥失败")?;
+    certificate
+        .keys_match()
+        .context("Endpoint 证书与私钥不匹配")?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&TLS13])?
         .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("Endpoint 证书与私钥不匹配")?;
+        .with_cert_resolver(Arc::new(BusinessCertificate(Arc::new(certificate))));
     config.alpn_protocols = vec![alpn.to_vec()];
     config.send_tls13_tickets = 0;
     Ok(config)
@@ -71,170 +96,107 @@ pub(super) fn build_tls(security: Option<&endpoint_ingress::RouteSecurity>) -> R
 
 pub(super) async fn serve_connection(
     stream: TcpStream,
-    peer: std::net::SocketAddr,
+    peer: SocketAddr,
     tls: Option<TlsAcceptor>,
     route: Route,
-    grant: uuid::Uuid,
+    grant: watch::Receiver<uuid::Uuid>,
     endpoint: String,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     security: security::EndpointSecurity,
 ) -> Result<()> {
     stream.set_nodelay(true).ok();
-    let incoming: Box<dyn AsyncReadWrite> = match tls {
-        Some(acceptor) => Box::new(
-            timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+    let local = stream.local_addr()?;
+    let incoming: Box<dyn wire::Io> = match tls {
+        Some(acceptor) => {
+            let tls = timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
                 .await
                 .context("Endpoint TLS 握手超时")?
-                .context("Endpoint TLS 握手失败")?,
-        ),
+                .context("Endpoint TLS 握手失败")?;
+            let name = tls.get_ref().1.server_name().context("业务 TLS 缺少 SNI")?;
+            ensure!(
+                name.trim_end_matches('.')
+                    .eq_ignore_ascii_case(route.host.trim_end_matches('.')),
+                "业务 TLS 的 SNI 与入口主机不匹配"
+            );
+            Box::new(tls)
+        }
         None => Box::new(stream),
     };
-    let id = identity.borrow().clone();
-    // HTTP/WSS 先完成本地 Host/WAF 校验，再把已读取的请求前缀封装回流，
-    // 这样直连失败回退时不会丢失任何已经检查过的业务字节。
-    let incoming = if security::is_http_kind(route.kind) {
-        let mut incoming = incoming;
-        let prefix = if security.has_waf() {
-            security
-                .inspect_http(&mut incoming, peer, route.listen)
-                .await?
-        } else {
-            security::read_http_prefix(&mut incoming, security::MAX_HTTP_HEADERS, 0).await?
+    let target = Arc::new(Target {
+        peer,
+        path: route.target_path,
+        grant,
+        endpoint,
+        identity,
+    });
+    if security::is_http_kind(route.kind) {
+        let service = http1::Service {
+            local,
+            host: route.host,
+            prefix: route.path,
+            kind: route.kind,
+            security,
+            target,
         };
-        security::validate_http_route(&prefix, &route.host, route.kind)?;
-        Box::new(PrefixedIo {
-            prefix,
-            offset: 0,
-            inner: incoming,
-        }) as Box<dyn AsyncReadWrite>
-    } else {
-        incoming
-    };
-    // 所有 TCP 类 Endpoint 入口均先尝试 P2P。Server 仅在握手、签名租约
-    // 和目标客户端授权全部通过后提交直连，否则沿用同一流量回退中继。
-    if matches!(
-        route.kind,
-        Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss
-    ) {
-        let fallback_route = route.clone();
-        let fallback_endpoint = endpoint.clone();
-        let fallback_identity = id.clone();
-        let fallback_security = security.clone();
-        return tunnel_client_runtime::endpoint_direct_or_relay(
-            &endpoint,
+        return service.serve(incoming).await;
+    }
+    target.bridge(incoming).await
+}
+
+/// 连接上下文只保留访问授权和身份观察器。HTTP 每次请求使用当前设备证书。
+pub(super) struct Target {
+    pub(super) peer: SocketAddr,
+    pub(super) path: String,
+    pub(super) grant: watch::Receiver<uuid::Uuid>,
+    pub(super) endpoint: String,
+    pub(super) identity: watch::Receiver<Arc<ActiveIdentity>>,
+}
+
+impl Target {
+    pub(super) async fn bridge(self: Arc<Self>, incoming: Box<dyn wire::Io>) -> Result<()> {
+        let id = self.identity.borrow().clone();
+        // 复用连接的新请求读取最新授权。一次请求的直连尝试和中继回退使用同一份授权。
+        let grant = *self.grant.borrow();
+        tunnel_client_runtime::endpoint_direct_or_relay(
+            &self.endpoint,
             &id,
-            &route.target_path,
+            &self.path,
             grant,
+            self.peer,
             incoming,
             Duration::from_millis(2000),
-            move |incoming| {
-                Box::pin(relay_to_server(
-                    incoming,
-                    peer,
-                    fallback_route,
-                    grant,
-                    fallback_endpoint,
-                    fallback_identity,
-                    fallback_security,
-                ))
-            },
+            |incoming| self.relay(incoming, &id, grant),
         )
-        .await;
+        .await
     }
-    relay_to_server(incoming, peer, route, grant, endpoint, id, security).await
-}
 
-async fn relay_to_server(
-    incoming: Box<dyn AsyncReadWrite>,
-    peer: std::net::SocketAddr,
-    route: Route,
-    grant: uuid::Uuid,
-    endpoint: String,
-    identity: Arc<ActiveIdentity>,
-    _security: security::EndpointSecurity,
-) -> Result<()> {
-    let (rd, wr) = tokio::io::split(incoming);
-    // Endpoint 已经在本地完成安全组和 WAF 检查，仍需把真实公网来源地址
-    // 传给服务端，让服务端四层安全组、审计和活动会话使用同一来源。
-    let request = Request::VisitManagedSource {
-        grant,
-        kind: visitor_kind(route.kind),
-        peer,
-    };
-    let mut socket = timeout(
-        Duration::from_secs(5),
-        wire::connect_visitor(
-            &endpoint,
-            &route.target_path,
-            &identity.tls,
-            false,
-            &request,
-        ),
-    )
-    .await
-    .context("连接服务端访问通道超时")??;
-    wire::send(&mut socket, &request).await?;
-    match wire::receive(&mut socket).await? {
-        tunnel_protocol::Response::Ready => {}
-        tunnel_protocol::Response::Error { message } => {
-            anyhow::bail!("服务端拒绝 Endpoint 入口: {message}")
-        }
-        _ => anyhow::bail!("服务端未确认 Endpoint 入口连接"),
-    }
-    wire::stream_bridge_metered(socket, rd, wr, |_| {}, |_| {}).await
-}
-
-fn visitor_kind(kind: Kind) -> tunnel_protocol::managed_visitors::Kind {
-    match kind {
-        Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss => {
-            tunnel_protocol::managed_visitors::Kind::Tcp
-        }
-        Kind::Udp | Kind::TlsUdp => tunnel_protocol::managed_visitors::Kind::Udp,
-        Kind::Http3 | Kind::Quic => tunnel_protocol::managed_visitors::Kind::Tcp,
+    async fn relay(
+        &self,
+        incoming: Box<dyn wire::Io>,
+        id: &ActiveIdentity,
+        grant: uuid::Uuid,
+    ) -> Result<()> {
+        let request = Request::VisitManagedSource {
+            grant,
+            kind: Kind::Tcp,
+            peer: self.peer,
+        };
+        // 拨号、凭据提交和 Ready 等待共享同一预算，成功后不限制业务流寿命。
+        let socket = timeout(Duration::from_secs(10), async {
+            let mut socket =
+                wire::connect_visitor(&self.endpoint, &self.path, &id.tls, false, &request).await?;
+            wire::send(&mut socket, &request).await?;
+            match wire::receive(&mut socket).await? {
+                tunnel_protocol::Response::Ready => Ok(socket),
+                tunnel_protocol::Response::Error { message } => {
+                    anyhow::bail!("服务端拒绝 Endpoint 入口: {message}")
+                }
+                _ => anyhow::bail!("服务端未确认 Endpoint 入口连接"),
+            }
+        })
+        .await
+        .context("Endpoint 中继握手超时")??;
+        let (rd, wr) = tokio::io::split(incoming);
+        wire::stream_bridge_metered(socket, rd, wr, |_| {}, |_| {}).await
     }
 }
-
-/// 将已经通过 WAF/Host 校验的请求前缀重新放回双工流。
-struct PrefixedIo {
-    prefix: Vec<u8>,
-    offset: usize,
-    inner: Box<dyn AsyncReadWrite>,
-}
-
-impl AsyncRead for PrefixedIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut PollContext<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.offset < self.prefix.len() {
-            let length = (self.prefix.len() - self.offset).min(buffer.remaining());
-            buffer.put_slice(&self.prefix[self.offset..self.offset + length]);
-            self.offset += length;
-            Poll::Ready(Ok(()))
-        } else {
-            Pin::new(&mut *self.inner).poll_read(cx, buffer)
-        }
-    }
-}
-
-impl AsyncWrite for PrefixedIo {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut PollContext<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.get_mut().inner).poll_write(cx, bytes)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut PollContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().inner).poll_shutdown(cx)
-    }
-}
-
-trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncReadWrite for T {}

@@ -38,11 +38,13 @@ use visitor::{VisitRoute, VisitorListener};
 /// Endpoint 入口优先尝试经过服务端签发租约的 P2P 直连，协商失败时复用
 /// 已接受的业务流回到 Server 中继。只有 QUIC 握手和租约提交成功才会
 /// 进入直连桥接，避免把失败尝试伪装成 EndpointDirect 活跃会话。
+#[allow(clippy::too_many_arguments)]
 pub async fn endpoint_direct_or_relay<I, F, Fut>(
     gateway_endpoint: &str,
     identity: &ActiveIdentity,
     path: &str,
     grant: Uuid,
+    peer: std::net::SocketAddr,
     io: I,
     budget: Duration,
     fallback: F,
@@ -57,19 +59,19 @@ where
     if identity.tls.uses_upstream_proxy() || budget.is_zero() {
         return fallback(io).await;
     }
-    match p2p::visit(
+    match p2p::endpoint_visit(
         gateway_endpoint,
         (identity, &identity.trust),
         path,
         grant,
-        None,
+        peer,
         budget,
     )
     .await
     {
-        Ok(direct) => direct.bridge_io(io, None).await,
+        Ok(direct) => direct.bridge_ingress(io).await,
         Err(error) => {
-            tracing::debug!(%error, path, "Endpoint P2P 直连协商失败，回退服务端中继");
+            tracing::info!(%error, path, %peer, gateway = gateway_endpoint, operation = "endpoint.direct", status = "relay_fallback", "Endpoint 直连协商失败，回退服务端中继");
             fallback(io).await
         }
     }

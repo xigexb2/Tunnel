@@ -17,7 +17,7 @@ pub const MAX_WAF_POLICY_BYTES: usize = 128 * 1024;
 pub const MAX_SECURITY_RULES: usize = 128;
 pub const CONFIG_SCHEMA: &str = "endpoint-ingress/v1";
 pub const MAX_LEASE_SECONDS: u64 = 60;
-const CONFIG_FRAME_HEADROOM: usize = 64;
+pub mod transfer;
 
 /// Endpoint 本地入口协议。暂未实现的协议必须在 ACK 中明确拒绝。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -35,40 +35,8 @@ pub enum Kind {
     Quic,
 }
 
-/// 经过服务端策略编译后下发的安全组规则快照。
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SecurityRule {
-    pub action: SecurityAction,
-    pub cidr: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port_start: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port_end: Option<u16>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SecurityAction {
-    Allow,
-    Deny,
-}
-
-/// Endpoint 入口所需的最小 TLS/WAF 材料。私钥只允许出现在认证控制帧中。
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RouteSecurity {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub certificate_pem: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_key_pem: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waf_policy: Option<String>,
-    #[serde(default)]
-    pub security_rules: Vec<SecurityRule>,
-}
+mod security;
+pub use security::{IngressWafPolicy, RouteSecurity, SecurityAction, SecurityRule};
 
 /// 一条 Endpoint 公网入口租约。目标客户端由服务端签发授权路径标识。
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -94,6 +62,8 @@ pub struct Config {
     pub revision: String,
     pub lease_seconds: u8,
     pub routes: Vec<Route>,
+    /// 实际监听的业务访问端口，主机沿用设备控制入口。
+    pub gateway_port: u16,
     /// 同一 Endpoint 的单调配置序号，零表示旧协议帧。
     #[serde(default)]
     pub sequence: u64,
@@ -139,11 +109,12 @@ impl Config {
             (1..=MAX_LEASE_SECONDS).contains(&u64::from(self.lease_seconds)),
             "Endpoint 入口租约无效"
         );
-        if self.sequence != 0
-            || self.issued_at != 0
-            || self.expires_at != 0
-            || !self.digest.is_empty()
+        ensure!(self.gateway_port != 0, "Endpoint 访问网关端口无效");
         {
+            ensure!(
+                self.expires_at == self.issued_at.saturating_add(i64::from(self.lease_seconds)),
+                "Endpoint 入口配置租约不一致"
+            );
             ensure!(self.sequence > 0, "Endpoint 入口配置序号无效");
             ensure!(self.issued_at > 0, "Endpoint 入口配置签发时间无效");
             ensure!(
@@ -170,11 +141,6 @@ impl Config {
             );
         }
         ensure!(self.routes.len() <= MAX_ROUTES, "Endpoint 入口数量超限");
-        let encoded = crate::binary::encode(self)?;
-        ensure!(
-            encoded.len() <= crate::MAX_FRAME.saturating_sub(CONFIG_FRAME_HEADROOM),
-            "Endpoint 入口配置超过单帧大小限制"
-        );
         // Endpoint 上一个地址只能由一个底层传输监听器占用。HTTP、WS、TLS
         // 等 TCP 类入口不能仅按业务枚举值去重，否则服务端会下发互相
         // 冲突的快照，Endpoint 只能在应用阶段返回 Occupied。
@@ -182,7 +148,15 @@ impl Config {
         for route in &self.routes {
             ensure!(!route.id.is_nil(), "Endpoint 入口编号无效");
             ensure!(
-                !route.path.is_empty() && route.path.len() <= MAX_TEXT_BYTES,
+                route.path.starts_with('/')
+                    && route.path.len() <= 128
+                    && !route.path.contains("//")
+                    && route.path.split('/').all(|part| {
+                        !matches!(part, "." | "..")
+                            && part.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b)
+                            })
+                    }),
                 "Endpoint 入口路径无效"
             );
             ensure!(
@@ -191,7 +165,6 @@ impl Config {
                     && !matches!(route.listen.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast()),
                 "Endpoint 入口监听地址无效"
             );
-            crate::validate_path(&route.path)?;
             crate::validate_path(&route.target_path)?;
             ensure!(
                 listeners.insert((route.listen, listener_transport(route.kind))),
@@ -234,7 +207,10 @@ impl Config {
                     );
                 }
                 if let Some(value) = &security.waf_policy {
-                    ensure!(value.len() <= MAX_WAF_POLICY_BYTES, "Endpoint WAF 策略过大");
+                    ensure!(
+                        value.seclang.len() <= MAX_WAF_POLICY_BYTES,
+                        "Endpoint WAF 策略过大"
+                    );
                 }
                 for rule in &security.security_rules {
                     if let Some(start) = rule.port_start {
@@ -253,7 +229,7 @@ impl Config {
             }
             if matches!(
                 route.kind,
-                Kind::Tls | Kind::TlsUdp | Kind::Https | Kind::Wss | Kind::Http3
+                Kind::Tls | Kind::TlsUdp | Kind::Https | Kind::Wss | Kind::Http3 | Kind::Quic
             ) {
                 let security = route
                     .security
@@ -269,7 +245,7 @@ impl Config {
     }
 }
 
-fn listener_transport(kind: Kind) -> &'static str {
+pub fn listener_transport(kind: Kind) -> &'static str {
     match kind {
         Kind::Tcp | Kind::Tls | Kind::Http | Kind::Https | Kind::Ws | Kind::Wss => "tcp",
         Kind::Udp | Kind::TlsUdp | Kind::Http3 | Kind::Quic => "udp",
@@ -333,6 +309,7 @@ mod tests {
             revision: "revision-1".into(),
             lease_seconds: 60,
             routes: Vec::new(),
+            gateway_port: 9653,
             sequence: 0,
             issued_at: 0,
             expires_at: 0,

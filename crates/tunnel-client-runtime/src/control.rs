@@ -1,10 +1,9 @@
 //! 控制连接消息的处理与客户端工作任务调度。
 
 use crate::{
-    DeviceExtensionsChannel, audit, ddns, device_resources, managed_visitors, mqtt, p2p,
-    relay_pool, snapshot,
+    DeviceExtensionsChannel, audit, ddns, device_resources, managed_visitors, relay_pool, snapshot,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use std::{future::pending, sync::Arc, time::Duration};
 use tokio::{
@@ -13,15 +12,12 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval, timeout_at},
 };
 use tunnel_device_identity::{ActiveIdentity, Config};
-use tunnel_protocol::{
-    IO_TIMEOUT_SECS, Kind, Request, Response, ddns::Assignment, device_logs::Event,
-};
+use tunnel_protocol::{IO_TIMEOUT_SECS, Request, Response, ddns::Assignment, device_logs::Event};
 use tunnel_transport as wire;
 
-use super::{
-    service::{PreparedControl, rotate_identity},
-    work::{Endpoint, ProxyTcp, RelayWork, WorkTarget, work},
-};
+use super::service::{PreparedControl, rotate_identity};
+
+mod commands;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn control(
@@ -55,20 +51,21 @@ pub(crate) async fn control(
     let mut visitors = bridge
         .is_none()
         .then(|| managed_visitors::ManagedVisitors::new(config, observed_identity));
+    // 控制连接换证或断线时只释放借用，保留入口管理器和回执队列供下次连接使用。
     let (mut ingress_config, mut ingress_applied, mut ingress_status) = extensions
         .ingress
-        .take()
+        .as_mut()
         .map_or((None, None, None), |channel| {
             (
-                Some(channel.config),
-                Some(channel.applied),
-                Some(channel.status),
+                Some(&channel.config),
+                Some(&mut channel.applied),
+                Some(&mut channel.status),
             )
         });
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
     let mut snapshots = snapshot::LocalSnapshots::default();
-    let target_trust = id.trust.clone();
+    let mut assembly = tunnel_protocol::endpoint_ingress::transfer::Assembly::default();
     let mut last_runtime = None;
     let mut last_visitor_applied = true;
     let mut ddns_assignments: Vec<Assignment> = Vec::new();
@@ -183,11 +180,18 @@ pub(crate) async fn control(
                 continue;
             }
         };
-        let mut revision = None;
-        let mut target_authority = None;
-        let mut target_settings = None;
-        let mut source = None;
-        let (ticket, target, action, (protocol, compression)) = match response {
+        let response = match response {
+            Response::EndpointIngressPart { part } if ingress_config.is_some() => {
+                let Some(config) = assembly.push(part)? else {
+                    continue;
+                };
+                Response::EndpointIngressConfig { config }
+            }
+            Response::EndpointIngressPart { .. } => anyhow::bail!("普通客户端禁止接收入口材料"),
+            _ if assembly.in_progress() => anyhow::bail!("Endpoint 入口快照传输中断"),
+            response => response,
+        };
+        match response {
             Response::DeviceLogPoll => {
                 if let Some(batch) = extensions.logs.batch() {
                     wire::send(&mut socket, &batch).await?;
@@ -310,154 +314,21 @@ pub(crate) async fn control(
                 traffic.received();
                 continue;
             }
-            Response::Open {
-                ticket,
-                target,
-                kind: Kind::Tcp,
-            } => (ticket, target, RelayWork::Tcp(None), (None, None)),
-            Response::OpenProxyTcp {
-                ticket,
-                target,
-                version,
-                source,
-                destination,
-            } => (
-                ticket,
-                target,
-                RelayWork::Tcp(Some(ProxyTcp {
-                    version,
-                    source,
-                    destination,
-                })),
-                (None, None),
-            ),
-            Response::OpenDatagrams { ticket, target } => {
-                (ticket, target, RelayWork::Udp { proxy: None }, (None, None))
-            }
-            Response::OpenProxyUdp {
-                ticket,
-                target,
-                source,
-                destination,
-            } => (
-                ticket,
-                target,
-                RelayWork::Udp {
-                    proxy: Some((source, destination)),
-                },
-                (None, None),
-            ),
-            Response::OpenRelay { protocol, work } => {
-                target_authority = work.target_authority;
-                target_settings = work.target_settings;
-                source = work.source;
-                (
-                    work.ticket,
-                    work.target,
-                    work.mode.into(),
-                    (Some(protocol), work.compression),
-                )
-            }
-            Response::OpenVersioned {
-                protocol,
-                work,
-                revision: issued,
-            } => {
-                if issued.revision < 0 || issued.generation.is_nil() {
-                    bail!("工作票据配置版本无效");
-                }
-                revision = Some(issued);
-                target_authority = work.target_authority;
-                target_settings = work.target_settings;
-                source = work.source;
-                (
-                    work.ticket,
-                    work.target,
-                    work.mode.into(),
-                    (protocol, work.compression),
-                )
-            }
-            Response::OpenP2p { access_id, target } => {
-                if p2p_enabled
-                    && tunnel_protocol::validate_target(target).is_ok()
-                    && let Ok(permit) = slots.clone().try_acquire_owned()
-                {
-                    let (config, id) = (config.clone(), id.clone());
-                    jobs.spawn(async move {
-                        let _permit = permit;
-                        if let Err(error) = p2p::provide(&config, &id, access_id, target).await {
-                            audit::failure(
-                                actor,
-                                &config.endpoint,
-                                "p2p.provide",
-                                "failure",
-                                &format!("access_id={access_id} error={error:#}"),
-                            );
-                        }
-                    });
-                }
-                continue;
-            }
-            _ => bail!("控制响应无效"),
-        };
-        let Ok(endpoint) = Endpoint::new(target, target_authority) else {
-            audit::failure(
-                actor,
-                &config.endpoint,
-                "work.target.validate",
-                "rejected",
-                "reason=invalid_target",
-            );
-            continue;
-        };
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
-            traffic.busy();
-            continue;
-        };
-        let relay = relay_pool
-            .as_ref()
-            .and_then(|pool| pool.access(protocol, compression));
-        let bridge = bridge_handle.clone();
-        if relay.is_none() && bridge.is_none() {
-            extensions.logs.record(Event::WorkRelayFailed);
-            audit::failure(
-                actor,
-                &config.endpoint,
-                "work.relay.select",
-                "failure",
-                &format!("protocol={protocol:?} compression={compression:?} reason=unavailable"),
-            );
-            continue;
-        }
-        traffic.dispatched();
-        let logs = extensions.logs.clone();
-        let trust = target_trust.clone();
-        jobs.spawn(async move {
-            let _permit = permit;
-            let binding = tunnel_protocol::snapshot::WorkBinding { ticket, revision };
-            let location = endpoint.authority().to_owned();
-            let target = WorkTarget {
-                endpoint,
-                settings: target_settings,
-                trust,
-                source,
-            };
-            let connect = async {
-                if let Some(bridge) = bridge {
-                    mqtt::work(&bridge, protocol, compression).await
-                } else {
-                    relay.context("没有可用的直连工作中继")?.take().await
-                }
-            };
-            if let Err(error) = work(connect, binding, target, action, &logs).await {
-                audit::failure(
+            command => commands::dispatch(
+                command,
+                commands::Context {
                     actor,
-                    &location,
-                    "work.connect",
-                    "failure",
-                    &format!("error={error:#}"),
-                );
-            }
-        });
+                    config,
+                    id,
+                    slots,
+                    jobs,
+                    relay_pool: relay_pool.as_ref(),
+                    bridge_handle: bridge_handle.as_ref(),
+                    p2p_enabled,
+                    traffic: &mut traffic,
+                    logs: &extensions.logs,
+                },
+            )?,
+        }
     }
 }

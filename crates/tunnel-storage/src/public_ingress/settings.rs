@@ -22,6 +22,12 @@ pub(crate) fn encode(config: &PublicRouteConfig) -> Result<String> {
 }
 
 pub(crate) fn decode(settings: &str) -> Result<PublicRouteConfig> {
+    let mut config = decode_fields(settings)?;
+    config.ingress_endpoint = config.ingress_endpoints.first().cloned();
+    Ok(config)
+}
+
+fn decode_fields(settings: &str) -> Result<PublicRouteConfig> {
     let original = match serde_json::from_str(settings) {
         Ok(config) => return Ok(config),
         Err(error) => error,

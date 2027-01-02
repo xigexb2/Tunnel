@@ -130,7 +130,8 @@ macro_rules! read_driver {
 }
 
 macro_rules! pool_entry {
-    ($row:ident, $text:ident) => {
+    ($row:ident, $text:ident) => {{
+        let ids = crate::resources::decode_endpoint_ids($row.try_get_unchecked("endpoint_id")?);
         PoolEntry {
             view: PortPoolEntry {
                 port: port_number($row.try_get("port")?)?,
@@ -138,15 +139,15 @@ macro_rules! pool_entry {
                 group_name: $text!($row, "group_name"),
                 enabled: $row.try_get::<i64, _>("enabled")? != 0,
                 group_enabled: $row.try_get::<i64, _>("group_enabled")? != 0,
-                endpoint_id: $row.try_get("endpoint_id")?,
-                endpoint_ids: crate::resources::decode_endpoint_ids($row.try_get("endpoint_id")?),
+                endpoint_id: ids.first().cloned(),
+                endpoint_ids: ids,
                 tcp_allocated: false,
                 udp_allocated: false,
             },
             scope: PortScope::parse(&$text!($row, "scope"))?,
             assignee: $text!($row, "assignee"),
         }
-    };
+    }};
 }
 
 impl Database {

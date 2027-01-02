@@ -1,5 +1,7 @@
 //! 业务路由共享端口池，独占映射与共享入口在同一个写事务中互斥。
 
+mod endpoint;
+
 use super::{PublicKind, PublicRoute, PublicRouteConfig};
 use crate::{
     Backend, Database, PortScope,
@@ -94,7 +96,10 @@ impl Database {
     ) -> Result<Vec<PublicRoute>> {
         let statement = self.sql(
             "SELECT r.id,r.owner,r.revision,r.settings,r.password_hash FROM public_routes r
-             JOIN public_web_ports w ON w.route_id=r.id AND w.protocol='tcp'
+             JOIN public_web_ports w ON w.route_id=r.id
+                AND (w.protocol='tcp' OR NOT EXISTS (
+                    SELECT 1 FROM public_web_ports t WHERE t.route_id=r.id AND t.protocol='tcp'
+                ))
              JOIN ingress_port_pool p ON p.port=w.port
              WHERE r.id>? AND r.enabled=1 AND (?='' OR p.group_id=?) ORDER BY r.id LIMIT 128",
         );
@@ -107,82 +112,6 @@ impl Database {
                 .fetch_all(pool)
                 .await?
         }))
-    }
-
-    pub async fn available_web_ports(
-        &self,
-        owner: &str,
-        ingress_endpoints: &[String],
-    ) -> Result<Vec<(u16, bool)>> {
-        if ingress_endpoints.is_empty() {
-            return self.available_web_ports_for_endpoint(owner, None).await;
-        }
-        let mut common = self
-            .available_web_ports_for_endpoint(owner, Some(&ingress_endpoints[0]))
-            .await?;
-        for endpoint in &ingress_endpoints[1..] {
-            let next = self
-                .available_web_ports_for_endpoint(owner, Some(endpoint))
-                .await?;
-            common.retain(|row| {
-                next.iter()
-                    .any(|candidate| candidate.0 == row.0 && (!row.1 || candidate.1))
-            });
-        }
-        Ok(common)
-    }
-
-    async fn available_web_ports_for_endpoint(
-        &self,
-        owner: &str,
-        ingress_endpoint: Option<&str>,
-    ) -> Result<Vec<(u16, bool)>> {
-        let statement = self.sql(
-            "SELECT p.port, CASE WHEN EXISTS (
-                SELECT 1 FROM native_port_claims n WHERE n.port=p.port AND n.kind='udp'
-             ) THEN 0 ELSE 1 END AS http3
-             FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id
-            WHERE p.enabled=1 AND g.enabled=1
-                AND ((? IS NULL AND COALESCE(g.endpoint_id,'') = '')
-                     OR (? IS NOT NULL AND (g.endpoint_id=? OR g.endpoint_id LIKE ? ESCAPE '!')))
-                AND (g.scope='global' OR (g.scope='account' AND g.assignee=?)
-                OR EXISTS (SELECT 1 FROM public_web_port_grants w WHERE w.port=p.port AND w.owner=?)
-                OR (g.scope='provider' AND EXISTS (
-                    SELECT 1 FROM client_owners o WHERE o.client_id=g.assignee AND o.owner=?
-                )))
-                AND NOT EXISTS (
-                    SELECT 1 FROM native_port_claims n WHERE n.port=p.port AND n.kind='tcp'
-                )
-             ORDER BY p.port",
-        );
-        let endpoint_pattern = ingress_endpoint.map(|endpoint| {
-            format!(
-                "%\"{}\"%",
-                endpoint
-                    .replace('!', "!!")
-                    .replace('%', "!%")
-                    .replace('_', "!_")
-            )
-        });
-        native_read!(self, pool, {
-            sqlx::query(sqlx::AssertSqlSafe(&*statement))
-                .bind(ingress_endpoint)
-                .bind(ingress_endpoint)
-                .bind(ingress_endpoint)
-                .bind(endpoint_pattern)
-                .bind(owner)
-                .bind(owner)
-                .bind(owner)
-                .fetch_all(pool)
-                .await?
-                .into_iter()
-                .map(|row| {
-                    let port = row.try_get::<i64, _>("port")?;
-                    let http3 = row.try_get_unchecked::<i32, _>("http3")? != 0;
-                    Ok((u16::try_from(port)?, http3))
-                })
-                .collect()
-        })
     }
 
     /// 入口运行校验和编辑表单按同一份授权判定，额外账号同样受端口及端口组启停约束。
@@ -279,7 +208,8 @@ impl Database {
         let existing_reference = !config.enabled
             && previous.is_some_and(|old| {
                 old.config.listener_port() == Some(port)
-                    && old.config.web_http3 == config.web_http3
+                    && old.config.listener_protocols() == config.listener_protocols()
+                    && old.config.ingress_endpoints == config.ingress_endpoints
                     && old.config.members().eq(config.members())
             });
         ensure!(
@@ -290,10 +220,13 @@ impl Database {
             return Ok(());
         }
         ensure!(enabled, "该业务监听端口已停用");
-        if config.ingress_endpoints.is_empty() && config.ingress_endpoint.is_none() {
-            self.check_tls_share(tx, port, config, previous.map_or("", |old| &old.id))
-                .await?;
+        let except = previous.map_or("", |old| &old.id);
+        if !config.ingress_endpoints.is_empty() {
+            return self
+                .check_endpoint_listeners(tx, owner, config, except)
+                .await;
         }
+        self.check_tls_share(tx, port, config, except).await?;
         let occupied = self.sql(match self.backend {
             Backend::Sqlite => {
                 "SELECT port FROM native_port_claims WHERE port=? AND (kind='tcp' OR ?=1) LIMIT 1"
@@ -311,7 +244,7 @@ impl Database {
                 .is_some()
         });
         ensure!(
-            !config.ingress_endpoints.is_empty() || config.ingress_endpoint.is_some() || !in_use,
+            !in_use,
             PublicRouteConflict("监听端口的 TCP 或 HTTP/3 所需 UDP 已被原生映射占用")
         );
         Ok(())
@@ -383,14 +316,16 @@ impl Database {
         if let Some(port) = config.listener_port() {
             let insert =
                 self.sql("INSERT INTO public_web_ports(route_id,protocol,port) VALUES(?,?,?)");
-            for protocol in ["tcp", "udp"]
-                .iter()
-                .take(1 + usize::from(config.web_http3))
-            {
+            for protocol in config.listener_protocols() {
+                use tunnel_protocol::endpoint_port_status::Protocol;
+                let name = match protocol {
+                    Protocol::Tcp => "tcp",
+                    Protocol::Udp => "udp",
+                };
                 native_transaction!(tx, connection, {
                     sqlx::query(sqlx::AssertSqlSafe(&*insert))
                         .bind(route)
-                        .bind(*protocol)
+                        .bind(name)
                         .bind(i64::from(port))
                         .execute(connection)
                         .await?;

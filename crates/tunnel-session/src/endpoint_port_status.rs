@@ -41,6 +41,15 @@ impl EndpointPortStatusCache {
             .retain(|key, lease| key.endpoint_id != endpoint_id || lease.generation == generation);
     }
 
+    /// 业务授权变化后立即撤销原状态，不影响刚接管的新控制连接。
+    pub async fn invalidate(&self, endpoint_id: &str, generation: Uuid) {
+        self.0
+            .write()
+            .await
+            .statuses
+            .retain(|key, lease| key.endpoint_id != endpoint_id || lease.generation != generation);
+    }
+
     /// 仅由已认证 Endpoint 控制连接写入状态，空报告会撤销该连接的旧快照。
     pub async fn record(
         &self,
@@ -100,7 +109,7 @@ impl EndpointPortStatusCache {
             .filter_map(|(key, lease)| {
                 (key.endpoint_id == endpoint_id
                     && active_generation.is_none_or(|generation| lease.generation == generation)
-                    && lease.expires_at >= now)
+                    && lease.expires_at > now)
                     .then_some(((key.port, key.protocol), lease.usage))
             })
             .collect()
@@ -149,6 +158,8 @@ mod tests {
     fn report() -> Report {
         Report {
             revision: "r1".into(),
+            sequence: 1,
+            digest: "a".repeat(64),
             lease_seconds: 30,
             entries: vec![tunnel_protocol::endpoint_port_status::Entry {
                 port: 9651,

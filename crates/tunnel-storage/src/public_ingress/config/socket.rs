@@ -44,6 +44,7 @@ impl PublicRouteConfig {
             port: Some(port),
             listen_port: None,
             ingress_endpoints: Vec::new(),
+            endpoint_protocol: None,
             ingress_endpoint: None,
             web_tls: false,
             web_http3: false,

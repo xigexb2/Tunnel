@@ -18,14 +18,17 @@ use tunnel_transport as wire;
 
 use crate::security::EndpointSecurity;
 
+/// 每个 UDP 入口允许的并发来源总数。
 const MAX_PEERS: usize = 256;
+/// 单一来源的待发送数据报上限。
 const QUEUE_DEPTH: usize = 16;
+/// 业务中继连接与授权确认的总超时。
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// 限制单条 UDP 会话持有转发资源的最长时间。
 const MAX_SESSION_DURATION: Duration = Duration::from_secs(300);
 
+/// HTTP/3 和 QUIC 由独立协议栈处理，仅原生 UDP 使用数据报帧。
 pub(super) fn is_datagram(kind: Kind) -> bool {
-    // 仅原生 UDP 使用数据报帧。TLS-UDP、HTTP/3、QUIC 由监听器明确拒绝，
-    // 防止把握手数据误当作业务数据转发。
     matches!(kind, Kind::Udp)
 }
 
@@ -34,10 +37,11 @@ struct Peer {
     queue: mpsc::Sender<Vec<u8>>,
 }
 
+/// 按来源复用已授权会话，新会话从监听的授权通道读取最新编号。
 pub(super) async fn serve(
     listener: UdpSocket,
     route: Route,
-    grant: uuid::Uuid,
+    grant: watch::Receiver<uuid::Uuid>,
     gateway_endpoint: String,
     identity: watch::Receiver<Arc<ActiveIdentity>>,
     security: EndpointSecurity,
@@ -46,7 +50,8 @@ pub(super) async fn serve(
     let listener = Arc::new(listener);
     let mut peers = HashMap::<SocketAddr, Peer>::new();
     let mut tasks = JoinSet::new();
-    let mut buffer = vec![0; MAX_UDP];
+    // 先接收完整数据报再判定上限，避免截断后把原始超长报文误作有效载荷。
+    let mut buffer = vec![0; u16::MAX as usize];
     loop {
         tokio::select! {
             biased;
@@ -89,7 +94,7 @@ pub(super) async fn serve(
                     }
                     peers.remove(&peer);
                 }
-                if peers.len() >= MAX_PEERS {
+                if tasks.len() >= MAX_PEERS {
                     continue;
                 }
                 let (queue, recv) = mpsc::channel(QUEUE_DEPTH);
@@ -97,6 +102,7 @@ pub(super) async fn serve(
                 let identity = identity.clone();
                 let listener = listener.clone();
                 let endpoint = gateway_endpoint.clone();
+                let grant = *grant.borrow();
                 let task = tasks.spawn(async move {
                     if let Err(error) = forward(
                         listener,
@@ -118,6 +124,7 @@ pub(super) async fn serve(
     }
 }
 
+/// 完成网关授权后双向传输数据报，任一方向结束时释放另一方向。
 async fn forward(
     listener: Arc<UdpSocket>,
     route: &Route,
@@ -136,23 +143,23 @@ async fn forward(
         kind: tunnel_protocol::managed_visitors::Kind::Udp,
         peer,
     };
-    let mut socket = timeout(
-        DIAL_TIMEOUT,
-        wire::connect_visitor(
+    let socket = timeout(DIAL_TIMEOUT, async {
+        let mut socket = wire::connect_visitor(
             gateway_endpoint,
             &route.target_path,
             &id.tls,
             true,
             &request,
-        ),
-    )
+        )
+        .await?;
+        wire::send(&mut socket, &request).await?;
+        match wire::receive(&mut socket).await? {
+            Response::ReadyDatagrams => Ok::<_, anyhow::Error>(socket),
+            Response::Error { message } => bail!("服务端拒绝 Endpoint UDP 入口: {message}"),
+            _ => bail!("服务端未确认 Endpoint UDP 会话就绪"),
+        }
+    })
     .await??;
-    wire::send(&mut socket, &request).await?;
-    match wire::receive(&mut socket).await? {
-        Response::ReadyDatagrams => {}
-        Response::Error { message } => bail!("服务端拒绝 Endpoint UDP 入口: {message}"),
-        _ => bail!("服务端未确认 Endpoint UDP 会话就绪"),
-    }
     let (mut output, mut input) = wire::split(socket);
     wire::write_data(&mut output, first).await?;
     let upload = async {

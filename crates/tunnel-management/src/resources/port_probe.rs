@@ -99,10 +99,6 @@ impl Probe {
         }
     }
 
-    pub(super) fn check(&self, entry: PortPoolEntry) -> io::Result<CheckedEntry> {
-        self.check_remote(entry, &HashMap::new())
-    }
-
     pub(super) fn check_remote(
         &self,
         entry: PortPoolEntry,

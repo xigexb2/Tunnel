@@ -99,6 +99,7 @@ impl WireMessage for Response {
             Self::ReserveVisitorListener { .. } => 0x61,
             Self::P2pLinkBandwidth { .. } => 0x62,
             Self::EndpointIngressConfig { .. } => 0x63,
+            Self::EndpointIngressPart { .. } => 0x64,
         }
     }
 }

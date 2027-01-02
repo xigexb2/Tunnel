@@ -16,18 +16,6 @@ use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
-fn endpoint_scope(config: &PublicRouteConfig) -> Vec<String> {
-    if config.ingress_endpoints.is_empty() {
-        config.ingress_endpoint.iter().cloned().collect()
-    } else {
-        config.ingress_endpoints.clone()
-    }
-}
-
-fn uses_endpoint_ingress(config: &PublicRouteConfig) -> bool {
-    !endpoint_scope(config).is_empty()
-}
-
 mod certificate_resources;
 pub(crate) mod configuration;
 mod domains;
@@ -35,7 +23,7 @@ pub(super) use domains::registered_domain;
 mod ingresses;
 mod status;
 pub(super) mod web_ports;
-use configuration::{register_route, require_listener_port};
+use configuration::{register_route, require_listener_port, requires_revocation};
 use status::routes;
 
 pub(super) fn router() -> Router<Arc<State>> {
@@ -127,7 +115,10 @@ async fn create_route(
         input.config.members().map(|(id, _)| id),
     )
     .await?;
-    let reservation = (!uses_endpoint_ingress(&input.config))
+    let reservation = input
+        .config
+        .ingress_endpoints
+        .is_empty()
         .then(|| {
             endpoints
                 .reserve_route(&input.config)
@@ -214,7 +205,10 @@ async fn update_route(
         )
         .await?;
     }
-    let reservation = (!uses_endpoint_ingress(&input.config))
+    let reservation = input
+        .config
+        .ingress_endpoints
+        .is_empty()
         .then(|| {
             endpoints
                 .reserve_route(&input.config)
@@ -245,7 +239,7 @@ async fn update_route(
             && (!updated.config.enabled
                 || old.config.kind != updated.config.kind
                 || old.config.listen_port != updated.config.listen_port
-                || endpoint_scope(&old.config) != endpoint_scope(&updated.config)
+                || old.config.ingress_endpoints != updated.config.ingress_endpoints
                 || old.config.web_http3 != updated.config.web_http3)
         {
             endpoints.close_unused(&state.db).await
@@ -267,28 +261,6 @@ async fn update_route(
         Ok(configuration::response(change))
     })
     .await
-}
-
-fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
-    let (before, after) = (&previous.config, &current.config);
-    // 标识、权限或成员改变时撤销存量流。单目标地址和改写头更新允许旧连接排空。
-    !after.enabled
-        || before.host != after.host
-        || before.kind != after.kind
-        || before.path != after.path
-        || before.listen_port != after.listen_port
-        || endpoint_scope(before) != endpoint_scope(after)
-        || before.web_tls != after.web_tls
-        || before.web_http3 != after.web_http3
-        || before.username != after.username
-        || before.route_user != after.route_user
-        || before.provider != after.provider
-        || before.backends != after.backends
-        || (!after.backends.is_empty() && before.target != after.target)
-        || before.force_https != after.force_https
-        || before.connect_passthrough != after.connect_passthrough
-        || before.proxy_protocol != after.proxy_protocol
-        || previous.password_hash != current.password_hash
 }
 
 async fn delete_route(

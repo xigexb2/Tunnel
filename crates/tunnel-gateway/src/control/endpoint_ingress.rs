@@ -1,8 +1,9 @@
 //! Endpoint 公网入口快照构建与控制连接派发。
 
+use super::endpoint_security::route_security;
 use anyhow::{Context, Result, ensure};
 use std::{collections::HashMap, net::SocketAddr};
-use tunnel_protocol::endpoint_ingress::{Config, Kind, Route, RouteSecurity};
+use tunnel_protocol::endpoint_ingress::{Config, Kind, Route};
 use tunnel_session::{EndpointIngressRoute, State};
 use tunnel_storage::{Mapping, PublicKind, PublicRoute, SERVER_PROVIDER, WebOrigin};
 use tunnel_transport::{self as wire, Socket};
@@ -36,29 +37,44 @@ impl Dispatcher {
         endpoint: &str,
         generation: Uuid,
     ) -> Result<()> {
-        let routes = state.db.public_routes(owner).await?;
-        let (mut config, mut grants) =
-            build_snapshot(state, endpoint, self.grant, routes.clone()).await?;
+        let mut routes = state.db.public_routes(owner).await?;
+        let permitted = state.db.permitted_public_route_ids(owner).await?;
+        routes.retain(|route| permitted.contains(&route.id));
+        routes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        let (mut config, grants) = build_snapshot(state, endpoint, self.grant, routes).await?;
         // 授权编号不参与内容比较。业务路由变化时轮换 grant，使旧入口访问票据立即失效。
-        let mut signature = config.clone();
-        signature.grant = Uuid::nil();
-        let content_digest = signature.compute_digest()?;
+        let content_digest = config.revision.clone();
         let now = tunnel_pki::now();
         let changed = self.last_content_digest.as_deref() != Some(content_digest.as_str());
-        let renew = now.saturating_add(10) >= self.last_expires_at;
+        // 短租约在三分之一处续租，为网络延迟与设备时钟偏差保留余量。
+        let renew = now.saturating_add(21) >= self.last_expires_at;
         if !changed && !renew {
             return Ok(());
         }
         if changed && self.last_content_digest.is_some() {
             self.grant = Uuid::new_v4();
-            (config, grants) = build_snapshot(state, endpoint, self.grant, routes).await?;
+            config.grant = self.grant;
         }
         let sequence = self.sequence.saturating_add(1).max(1);
         config.seal(sequence, now)?;
         config.validate().context("Endpoint 入口快照校验失败")?;
+        let transfer = config.transfer()?;
+        if changed {
+            state
+                .endpoint_port_status
+                .invalidate(endpoint, generation)
+                .await;
+        }
         self.sequence = config.sequence;
         self.last_content_digest = Some(content_digest);
         self.last_expires_at = config.expires_at;
+        let controls = state.controls.lock().await;
+        ensure!(
+            controls
+                .get(endpoint)
+                .is_some_and(|c| c.generation == generation),
+            "端点控制连接已更换"
+        );
         state
             .endpoint_ingress
             .replace(
@@ -72,6 +88,24 @@ impl Dispatcher {
                 grants,
             )
             .await;
+        drop(controls);
+        if let Some(data) = transfer {
+            use tunnel_protocol::endpoint_ingress::transfer::{PART_BYTES, Part};
+            for (index, chunk) in data.chunks(PART_BYTES).enumerate() {
+                let part = Part {
+                    sequence,
+                    total: data.len(),
+                    offset: index * PART_BYTES,
+                    data: chunk.to_vec(),
+                };
+                wire::send(
+                    socket,
+                    &tunnel_protocol::Response::EndpointIngressPart { part },
+                )
+                .await?;
+            }
+            return Ok(());
+        }
         wire::send(
             socket,
             &tunnel_protocol::Response::EndpointIngressConfig { config },
@@ -99,8 +133,12 @@ async fn build_snapshot(
         let Some(port) = config.listener_port() else {
             continue;
         };
+        if let Err(error) = config.validate_endpoint() {
+            tracing::warn!(endpoint, route = %route.id, %error, "入口配置无法安全执行，已撤销该业务");
+            continue;
+        }
         let mapping = public_mapping(&route)?;
-        let target_path = route.runtime_path();
+        let target_path = format!("/endpoint/{}", route.id);
         let base_id = Uuid::parse_str(&route.id)
             .with_context(|| format!("公网路由编号不是 UUID: {}", route.id))?;
         let kinds = endpoint_kinds(config);
@@ -129,7 +167,7 @@ async fn build_snapshot(
             };
             output.push(Route {
                 id,
-                path: target_path.clone(),
+                path: config.path.clone(),
                 listen: SocketAddr::from(([0, 0, 0, 0], port)),
                 host: config.host.clone(),
                 kind,
@@ -147,6 +185,7 @@ async fn build_snapshot(
             target_path.clone(),
             EndpointIngressRoute {
                 owner: route.owner.clone(),
+                port,
                 mapping,
                 expires_at: tunnel_pki::now().saturating_add(i64::from(LEASE_SECONDS)),
                 kinds: applied_kinds,
@@ -161,6 +200,7 @@ async fn build_snapshot(
             revision: snapshot_revision(endpoint, &output)?,
             lease_seconds: LEASE_SECONDS,
             routes: output,
+            gateway_port: state.visitor_gateway_port,
             sequence: 0,
             issued_at: 0,
             expires_at: 0,
@@ -171,6 +211,9 @@ async fn build_snapshot(
 }
 
 fn endpoint_kinds(config: &tunnel_storage::PublicRouteConfig) -> Vec<Kind> {
+    if let Some(kind) = config.endpoint_protocol {
+        return vec![kind];
+    }
     match config.kind {
         PublicKind::Http if config.web_tls && config.web_http3 => vec![Kind::Https, Kind::Http3],
         PublicKind::Http if config.web_tls => vec![Kind::Https],
@@ -189,97 +232,26 @@ fn snapshot_revision(endpoint: &str, routes: &[Route]) -> Result<String> {
     Ok(tunnel_pki::fingerprint(&bytes))
 }
 
-async fn route_security(
-    state: &State,
-    route: &PublicRoute,
-    endpoint: &str,
-    kind: Kind,
-) -> Result<Option<RouteSecurity>> {
-    let needs_certificate = matches!(kind, Kind::Tls | Kind::Https | Kind::Wss | Kind::Http3);
-    let certificate = if needs_certificate {
-        let domain = state
-            .db
-            .public_domain(&route.config.host)
-            .await?
-            .with_context(|| format!("公网域名未登记: {}", route.config.host))?;
-        let certificate = domain
-            .certificate
-            .with_context(|| format!("公网域名未配置证书: {}", route.config.host))?;
-        ensure!(
-            certificate.expires_at > tunnel_pki::now(),
-            "公网业务证书已过期"
-        );
-        let material = state
-            .db
-            .domain_certificate_material(&domain.host, &domain.owner, &certificate.fingerprint)
-            .await?
-            .with_context(|| format!("公网域名证书材料不可用: {}", route.config.host))?;
-        let cipher = state
-            .domain_key_cipher
-            .as_ref()
-            .context("服务端未配置公网证书私钥解密密钥")?
-            .clone();
-        let owner = domain.owner;
-        let host = domain.host;
-        let fingerprint = certificate.fingerprint;
-        let certificate_pem = material.certificate_pem.clone();
-        let sealed_key = material.sealed_key;
-        let key = tokio::task::spawn_blocking(move || {
-            let key = cipher.open_domain_key(&owner, &host, &fingerprint, &sealed_key)?;
-            String::from_utf8(key.to_vec()).context("公网证书私钥不是 UTF-8")
-        })
-        .await??;
-        Some((certificate_pem, key))
-    } else {
-        None
-    };
-    let waf_policy = if matches!(
-        kind,
-        Kind::Http | Kind::Https | Kind::Http3 | Kind::Ws | Kind::Wss
-    ) {
-        state.waf_catalog.read().ok().and_then(|catalog| {
-            catalog.route_seclang_with_endpoint(
-                &route.config.provider,
-                &route.runtime_path(),
-                endpoint,
-                route.config.waf_enabled,
-            )
-        })
-    } else {
-        None
-    };
-    let security_rules = state
-        .db
-        .endpoint_ingress_security_rules(
-            &route.owner,
-            &route.config.provider,
-            endpoint,
-            &route.runtime_path(),
-        )
-        .await?;
-    if certificate.is_none() && waf_policy.is_none() && security_rules.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(RouteSecurity {
-        certificate_pem: certificate.as_ref().map(|(cert, _)| cert.clone()),
-        private_key_pem: certificate.map(|(_, key)| key),
-        waf_policy,
-        security_rules,
-    }))
-}
-
 fn public_mapping(route: &PublicRoute) -> Result<Mapping> {
-    let target = WebOrigin::parse(&route.config.target)?.endpoint;
-    let kind = route
-        .config
-        .targets
-        .first()
-        .map(|target| match target.protocol {
-            tunnel_storage::PublicSocketProtocol::Tcp => "tcp",
-            tunnel_storage::PublicSocketProtocol::Udp => "udp",
-        })
-        .unwrap_or("tcp")
-        .to_owned();
+    let target = if route.config.kind == PublicKind::Http {
+        WebOrigin::parse(&route.config.target)?.endpoint
+    } else {
+        route.config.target.clone()
+    };
+    let kind = if route.config.endpoint_protocol == Some(Kind::Udp) {
+        "udp".to_owned()
+    } else {
+        route
+            .config
+            .targets
+            .first()
+            .map(|target| match target.protocol {
+                tunnel_storage::PublicSocketProtocol::Tcp => "tcp",
+                tunnel_storage::PublicSocketProtocol::Udp => "udp",
+            })
+            .unwrap_or("tcp")
+            .to_owned()
+    };
     Ok(Mapping {
         path: route.runtime_path(),
         label: route.config.label.clone(),
@@ -299,7 +271,7 @@ fn public_mapping(route: &PublicRoute) -> Result<Mapping> {
         proxy_protocol: route.config.proxy_protocol,
         relay_protocol: route.config.relay_protocol,
         relay_compression: route.config.relay_compression,
-        applied_revision: Some(route.revision),
+        applied_revision: None,
         target,
         enabled: route.config.enabled,
     })

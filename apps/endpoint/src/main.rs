@@ -32,5 +32,5 @@ async fn main() -> Result<()> {
         });
         return log.finish(Ok(()));
     }
-    log.finish(runtime::run(identity, relay, mqtt).await)
+    log.finish(runtime::run(identity, args.gateway()?, relay, mqtt).await)
 }

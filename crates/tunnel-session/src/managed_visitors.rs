@@ -24,7 +24,7 @@ pub struct VisitorLife {
     route: Route,
     changes: watch::Receiver<LeaseState>,
     /// Endpoint 专用生命周期没有外部 Lease，需自行持有发送端避免通道提前关闭。
-    keepalive: Option<watch::Sender<LeaseState>>,
+    _keepalive: Option<watch::Sender<LeaseState>>,
 }
 
 impl VisitorLease {
@@ -58,7 +58,7 @@ impl VisitorLease {
         Some(VisitorLife {
             route,
             changes: self.state.subscribe(),
-            keepalive: None,
+            _keepalive: None,
         })
     }
 }
@@ -87,7 +87,7 @@ impl VisitorLife {
         Self {
             route,
             changes,
-            keepalive: Some(state),
+            _keepalive: Some(state),
         }
     }
 

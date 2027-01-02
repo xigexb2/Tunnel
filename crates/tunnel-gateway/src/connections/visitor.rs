@@ -121,7 +121,11 @@ pub(super) async fn dispatch(
         hooks,
     } = session;
     match request {
-        Request::P2pVisitManaged { grant, .. } => {
+        Request::P2pVisitManaged {
+            grant,
+            peer: ingress_peer,
+            ..
+        } => {
             let peer = p2p::Peer::authenticated(
                 socket,
                 device,
@@ -136,6 +140,7 @@ pub(super) async fn dispatch(
                 &path,
                 grant,
                 p2p::VisitCapabilities {
+                    ingress_peer,
                     report_traffic: capabilities.p2p_traffic,
                     replay_traffic: capabilities.p2p_traffic_replay,
                     select_path: capabilities.p2p_path_selection,
@@ -146,18 +151,7 @@ pub(super) async fn dispatch(
             .await
         }
         request @ (Request::VisitManaged { .. } | Request::VisitManagedSource { .. }) => {
-            let mut request = VisitRequest::from_wire(request).context("访问者请求格式无效")?;
-            // 只有已登记的 Endpoint 才能转发其本地观察到的公网来源地址。
-            // 普通客户端即使伪造 VisitManagedSource，也必须继续使用认证
-            // 传输层的来源地址，避免绕过服务端安全组和审计归属。
-            let endpoint = state.db.endpoint_is_enabled(&device.id).await?;
-            let source = if endpoint {
-                request.peer.unwrap_or(source)
-            } else {
-                // 普通客户端不能把伪造的 VisitManagedSource 写入活动会话或审计记录。
-                request.peer = None;
-                source
-            };
+            let request = VisitRequest::from_wire(request).context("访问者请求格式无效")?;
             let kind = request.kind;
             let options = VisitOptions {
                 request,

@@ -2,7 +2,6 @@
 
 mod drain;
 mod management;
-
 use super::{
     RunArgs, bootstrap, compatibility,
     ingress::{self, IngressListeners, ManagementListeners},
@@ -22,7 +21,6 @@ use tunnel_management as admin;
 use tunnel_notifications::NotificationWorker;
 use tunnel_session as state;
 use tunnel_storage::GatewayDatabaseGuard;
-
 /// 单个网关代次退出后交给监督器处理的原因
 pub(super) enum Exit {
     Shutdown,
@@ -151,6 +149,7 @@ pub(super) async fn run(
     )?;
     let mut state = state::State::new_with_waf_data_dir(db, issuer.clone(), disk_path.clone());
     state.sessions = sessions;
+    state.visitor_gateway_port = gateway_addr.port();
     state.domain_key_cipher = Some(device_key_cipher.clone());
     relay_tuning.apply(&mut state);
     relay_args::enable_protocols(

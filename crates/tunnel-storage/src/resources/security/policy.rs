@@ -48,7 +48,7 @@ impl AccessPolicySet {
         }
     }
 
-    /// 按父层到子层创建策略链。每层内按调用方给出的顺序执行，父层未命中规则时才继续子层。
+    /// 按父层到子层创建策略链。每组通过后才继续检查后续安全组。
     pub fn from_layers(layers: impl IntoIterator<Item = Vec<AccessPolicy>>) -> Self {
         Self {
             layers: layers.into_iter().collect(),
@@ -58,6 +58,54 @@ impl AccessPolicySet {
     /// 返回策略集合是否为空。
     pub fn is_empty(&self) -> bool {
         self.layers.iter().all(Vec::is_empty)
+    }
+
+    /// 下发编译后的实际顺序和默认动作，保留组边界及规范化后的单地址和网段。
+    pub(super) fn endpoint_rules(
+        &self,
+    ) -> Result<Vec<tunnel_protocol::endpoint_ingress::SecurityRule>> {
+        use tunnel_protocol::endpoint_ingress::{MAX_SECURITY_RULES, SecurityAction, SecurityRule};
+        let action = |value| match value {
+            AccessAction::Allow => SecurityAction::Allow,
+            AccessAction::Deny => SecurityAction::Deny,
+        };
+        let mut output = Vec::new();
+        for (index, policy) in self.layers.iter().flatten().enumerate() {
+            ensure!(policy.delegate.is_none(), "安全组不支持嵌套策略");
+            let group = u16::try_from(index)?;
+            let default_action = action(policy.default);
+            ensure!(
+                output.len().saturating_add(policy.rules.len().max(1)) <= MAX_SECURITY_RULES,
+                "Endpoint 入口安全组规则超过下发上限"
+            );
+            if policy.rules.is_empty() {
+                // 空组仍须执行默认动作。该规则命中与未命中均产生同一结果。
+                output.push(SecurityRule {
+                    group,
+                    default_action,
+                    action: default_action,
+                    cidr: "0.0.0.0/0".into(),
+                    protocol: None,
+                    port_start: None,
+                    port_end: None,
+                });
+                continue;
+            }
+            output.extend(policy.rules.iter().map(|rule| {
+                SecurityRule {
+                    group,
+                    default_action,
+                    action: action(rule.action),
+                    cidr: rule.source.to_string(),
+                    protocol: rule
+                        .protocol
+                        .map(|value| format!("{value:?}").to_ascii_lowercase()),
+                    port_start: rule.ports.map(|ports| ports.start),
+                    port_end: rule.ports.map(|ports| ports.end),
+                }
+            }));
+        }
+        Ok(output)
     }
 
     /// 按安全组顺序执行来源、协议和端口判定。
@@ -70,7 +118,7 @@ impl AccessPolicySet {
         self.inspect_for(ip, protocol, local_port).result()
     }
 
-    /// 依次评估全局、客户端和穿透业务策略，任一显式或默认拒绝立即结束。
+    /// 依次评估全局、客户端、端点和穿透业务策略，任一显式或默认拒绝立即结束。
     /// 放行只表示当前策略通过，必须继续检查后续安全组和层级。
     pub fn inspect_for(
         &self,
@@ -86,6 +134,7 @@ impl AccessPolicySet {
                 decision.scope = match layer {
                     0 => "全局",
                     1 => "客户端",
+                    2 => "端点",
                     _ => "穿透业务",
                 };
                 if decision.action == AccessAction::Deny {

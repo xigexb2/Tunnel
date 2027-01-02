@@ -190,7 +190,8 @@ impl PortPoolProbe {
         let mut result = HashMap::new();
         let mut endpoint_ids = entries
             .iter()
-            .filter_map(|entry| entry.endpoint_id.clone())
+            .flat_map(|entry| entry.endpoint_ids.iter().chain(entry.endpoint_id.iter()))
+            .cloned()
             .collect::<Vec<_>>();
         endpoint_ids.sort_unstable();
         endpoint_ids.dedup();

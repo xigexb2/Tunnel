@@ -7,8 +7,9 @@ use super::{
 use crate::role_permissions::{RolePermissions, can_edit_config};
 use axum::http::Method;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tunnel_gateway::HealthSnapshot;
+use tunnel_protocol::endpoint_port_status::Usage;
 use tunnel_storage::SERVER_PROVIDER;
 
 pub(super) const SOCKET_PATH: &str = "/api/v1/route-ingresses/{id}/paths/{path_id}";
@@ -39,11 +40,33 @@ pub(super) async fn routes(
             state.db.security_bindings(owner),
         )
         .map_err(failure)?;
+        let mut remote = HashMap::new();
+        let ids = routes
+            .iter()
+            .flat_map(|route| route.config.ingress_endpoints.iter())
+            .collect::<HashSet<_>>();
+        for id in ids {
+            remote.insert(id.clone(), state.endpoint_port_status.snapshot(id).await);
+        }
         let rows: Vec<_> = routes
             .into_iter()
             .map(|route| {
-                let listening =
-                    permitted.contains(&route.id) && endpoints.listens_route(&route.config);
+                let config = &route.config;
+                let listening = permitted.contains(&route.id)
+                    && if config.ingress_endpoints.is_empty() {
+                        endpoints.listens_route(config)
+                    } else {
+                        // 每个已选节点均须确认对应传输已监听，含 HTTP/3 同号 UDP。
+                        config.listener_port().is_some_and(|port| {
+                            config.ingress_endpoints.iter().all(|id| {
+                                remote.get(id).is_some_and(|statuses| {
+                                    config.listener_protocols().iter().all(|protocol| {
+                                        statuses.get(&(port, *protocol)) == Some(&Usage::Used)
+                                    })
+                                })
+                            })
+                        })
+                    };
                 let health = endpoints.health(&route);
                 let members = endpoints.member_health(&route);
                 (route, listening, health, members)

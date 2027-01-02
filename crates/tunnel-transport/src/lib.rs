@@ -30,10 +30,12 @@ pub use server_address::server_authority;
 mod dialer;
 pub mod http_stream;
 mod listener;
+mod releasable_socket;
 pub use listener::{
     ListenerProbe, accept_tcp, bind_tcp, bind_tcp_listener, bind_udp, bind_udp_listener,
     reserve_tcp_listener,
 };
+pub use releasable_socket::ReleasableSocket;
 
 /// 只有业务访问入口允许按配置选择 HTTPS 双流
 pub async fn connect_visitor(

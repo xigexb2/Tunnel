@@ -7,7 +7,7 @@ use super::{
     signal::{ControlIdentity, SIGNAL_TIMEOUT, authorize_lease, send},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, sleep_until, timeout};
 use tunnel_pki as pki;
 use tunnel_protocol::{
@@ -15,7 +15,7 @@ use tunnel_protocol::{
     bandwidth::BandwidthLimits,
     p2p::{TRAFFIC_INTERVAL, TRAFFIC_MAX_BYTES},
 };
-use tunnel_session::{ActiveLink, State, history::now_ms};
+use tunnel_session::{ActiveLink, State, Traffic, history::now_ms};
 use tunnel_storage::history::{DirectReportGrant, DirectTransfer};
 use tunnel_transport::{self as wire, Socket};
 use uuid::Uuid;
@@ -28,11 +28,18 @@ pub(super) struct Report<'a> {
     supported: bool,
     path: &'a str,
     /// Endpoint 入口直连的实时累计流量归属，普通客户端直连为空。
-    endpoint: Option<&'a str>,
+    endpoint: Option<EndpointCounters<'a>>,
     bandwidth: BandwidthLimits,
     last: Option<Instant>,
     last_totals: (u64, u64),
     opened: bool,
+}
+
+struct EndpointCounters<'a> {
+    id: &'a str,
+    account: Arc<Traffic>,
+    route: &'a Traffic,
+    attribution: Arc<Traffic>,
 }
 
 enum Recorded {
@@ -66,9 +73,55 @@ impl<'a> Report<'a> {
         }
     }
 
-    pub(super) fn with_endpoint(mut self, endpoint: Option<&'a str>) -> Self {
-        self.endpoint = endpoint;
+    pub(super) async fn with_endpoint(
+        mut self,
+        state: &State,
+        id: &'a str,
+        credential: i64,
+        route: &'a Traffic,
+    ) -> Self {
+        self.endpoint = Some(EndpointCounters {
+            id,
+            account: state.traffic(self.transfer.owner).await,
+            route,
+            attribution: state
+                .history
+                .direct_traffic_at(
+                    self.transfer.owner,
+                    self.transfer.provider,
+                    credential,
+                    self.path,
+                    id,
+                )
+                .await,
+        });
         self
+    }
+
+    async fn current_revision(&self, state: &State) -> Result<i64> {
+        let Some(endpoint) = &self.endpoint else {
+            return state
+                .db
+                .mapping_applied_revision(self.transfer.owner, self.path)
+                .await;
+        };
+        // 公网路由不使用私有映射的生效记录，须按业务编号校验其当前绑定。
+        let id = tunnel_storage::PublicRoute::runtime_id(self.path).context("端点入口路径无效")?;
+        let route = state
+            .db
+            .public_route(self.transfer.owner, id)
+            .await?
+            .filter(|route| {
+                route.config.enabled
+                    && route.config.provider == self.transfer.provider
+                    && route
+                        .config
+                        .ingress_endpoints
+                        .iter()
+                        .any(|id| id == endpoint.id)
+            })
+            .context("端点入口已停用或重新绑定")?;
+        Ok(route.revision)
     }
 
     async fn open(&mut self, state: &State, replay: Option<DirectReportGrant<'_>>) -> Result<()> {
@@ -113,33 +166,23 @@ impl<'a> Report<'a> {
             bytes_up <= TRAFFIC_MAX_BYTES && bytes_down <= TRAFFIC_MAX_BYTES,
             "单条直连流量超出范围"
         );
-        if let Some(endpoint) = self.endpoint {
+        if let Some(endpoint) = &self.endpoint {
             let (last_up, last_down) = self.last_totals;
             ensure!(
                 bytes_up >= last_up && bytes_down >= last_down,
                 "Endpoint 直连累计流量倒退"
             );
-            let up = bytes_up - last_up;
-            let down = bytes_down - last_down;
-            if up != 0 || down != 0 {
-                let traffic = state
-                    .history
-                    .relay_traffic_at(
-                        self.transfer.owner,
-                        self.transfer.provider,
-                        0,
-                        self.path,
-                        Some(endpoint),
-                    )
-                    .await;
-                if let Ok(bytes) = usize::try_from(up) {
-                    traffic.record_bytes(bytes, true, false);
+            let up = usize::try_from(bytes_up - last_up)?;
+            let down = usize::try_from(bytes_down - last_down)?;
+            for traffic in [&*endpoint.account, endpoint.route, &*endpoint.attribution] {
+                if up != 0 {
+                    traffic.record_bytes(up, true, false);
                 }
-                if let Ok(bytes) = usize::try_from(down) {
-                    traffic.record_bytes(bytes, false, false);
+                if down != 0 {
+                    traffic.record_bytes(down, false, false);
                 }
-                self.last_totals = (bytes_up, bytes_down);
             }
+            self.last_totals = (bytes_up, bytes_down);
         }
         if let Some(active) = active {
             active.record_totals(bytes_up, bytes_down);
@@ -259,7 +302,7 @@ pub(super) async fn run(
                 let limits = managed::limits(state, report.transfer.owner, report.path, report.transfer.provider).await;
                 ensure!(limits == report.bandwidth, "XTCP 限速策略已更新，需要重新建立直连");
                 expires_at = timeout(SIGNAL_TIMEOUT, authorize_lease(state, peers, limit)).await??;
-                let revision = timeout(SIGNAL_TIMEOUT, state.db.mapping_applied_revision(report.transfer.owner, report.path)).await??;
+                let revision = timeout(SIGNAL_TIMEOUT, report.current_revision(state)).await??;
                 ensure!(revision == lease.revision(), "XTCP 映射生效版本已变化");
                 let [visitor_lease, provider_lease] = lease.renew(expires_at)?;
                 send(provider, &provider_lease).await?;

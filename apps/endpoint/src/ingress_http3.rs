@@ -1,339 +1,263 @@
-//! Endpoint HTTP/3 入口。HTTP/3 请求在本地完成安全检查，再转成 HTTP/1.1 字节流。
+//! HTTP/3 在端点校验路由和请求边界，按请求复用 HTTP/1 的安全和业务通道。
 
-use anyhow::{Context, Result, ensure};
-use bytes::{Buf, Bytes};
-use h3::server::RequestResolver;
-use quinn::{
-    Endpoint, TransportConfig,
-    crypto::rustls::{HandshakeData, QuicServerConfig},
+use anyhow::{Result, ensure};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use h3::{
+    error::Code,
+    server::{RequestResolver, RequestStream},
+};
+use hyper::{
+    Method, Request, Response, StatusCode, Uri,
+    header::{self, HeaderMap, HeaderValue},
 };
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{
-    io::AsyncWriteExt,
-    sync::{oneshot, watch},
-    task::JoinSet,
-    time::timeout,
-};
-use tunnel_device_identity::ActiveIdentity;
-use tunnel_protocol::{
-    Request,
-    endpoint_ingress::{Kind, Route},
-};
-use tunnel_transport as wire;
+use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
+use tunnel_protocol::http_headers::hooks::HEADER_PREFIX;
 
-use super::{ingress_listener::ListenerHandle, ingress_stream};
-#[path = "ingress_http3_response.rs"]
-mod response;
+use super::{
+    ingress_quic::{Ingress, MAX_STREAMS},
+    ingress_stream::{Check, Payload, forward_http},
+};
 use crate::security;
 
+#[path = "ingress_http3_response.rs"]
+mod response;
+
 type Incoming = RequestResolver<h3_quinn::Connection, Bytes>;
-const MAX_CONNECTIONS: usize = 256;
-const MAX_REQUESTS: usize = 128;
+type Input = RequestStream<h3_quinn::RecvStream, Bytes>;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+const BODY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY: usize = 8 * 1024 * 1024;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+// 长响应继续占用请求名额，收到上游响应头后立即交还请求体暂存名额。
+static REQUESTS: Semaphore = Semaphore::const_new(512);
+static BUFFERS: Semaphore = Semaphore::const_new(32);
 
-pub(super) async fn bind(
-    route: Route,
-    grant: uuid::Uuid,
-    gateway_endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
-) -> Result<ListenerHandle> {
-    let tls = ingress_stream::build_server_config(route.security.as_ref(), b"h3")?;
-    let crypto = QuicServerConfig::with_initial(Arc::new(tls), tunnel_pki::quic_initial_suite())?;
-    let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    let mut transport = TransportConfig::default();
-    transport
-        .max_concurrent_bidi_streams((MAX_REQUESTS as u16).into())
-        .max_concurrent_uni_streams(16_u8.into())
-        .max_idle_timeout(Some(Duration::from_secs(60).try_into()?))
-        .datagram_receive_buffer_size(None);
-    config.transport_config(Arc::new(transport));
-    config.migration(false);
-    let endpoint = Endpoint::server(config, route.listen)
-        .with_context(|| format!("绑定 Endpoint HTTP/3 入口 {}", route.listen))?;
-    let security = security::EndpointSecurity::new(Kind::Http3, route.security.as_ref())?;
-    let (stop, stopped) = oneshot::channel();
-    let id = route.id;
-    let task = tokio::spawn(run(
-        endpoint,
-        route,
-        grant,
-        gateway_endpoint,
-        identity,
-        security,
-        stopped,
-    ));
-    Ok(ListenerHandle::from_parts(id, stop, task))
-}
-
-async fn run(
-    endpoint: Endpoint,
-    route: Route,
-    grant: uuid::Uuid,
-    gateway_endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
-    endpoint_security: security::EndpointSecurity,
-    mut stopped: oneshot::Receiver<()>,
-) {
-    let mut tasks = JoinSet::new();
+pub(super) async fn serve(connection: quinn::Connection, ingress: Arc<Ingress>) -> Result<()> {
+    let peer = connection.remote_address();
+    let listen = ingress.route.listen;
+    let local = SocketAddr::new(connection.local_ip().unwrap_or(listen.ip()), listen.port());
+    let mut builder = h3::server::builder();
+    // 部分客户端只在数据或头帧处理结束标志，避免在响应尾部追加可选的扩展帧。
+    builder.send_grease(false).max_field_section_size(32 * 1024);
+    let mut http = timeout(
+        HEADER_TIMEOUT,
+        builder.build(h3_quinn::Connection::new(connection.clone())),
+    )
+    .await??;
+    let mut requests = JoinSet::new();
     loop {
         tokio::select! {
             biased;
-            _ = &mut stopped => break,
-            Some(result) = tasks.join_next() => if let Err(error) = result {
-                tracing::debug!(%error, "Endpoint HTTP/3 业务任务退出");
+            _ = connection.closed() => break,
+            Some(result) = requests.join_next() => if let Err(error) = result {
+                tracing::warn!(%peer, %local, %error, "Endpoint HTTP/3 请求任务异常");
             },
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
-                let peer = incoming.remote_address();
-                if !endpoint_security.allows(peer, route.listen.port()) || tasks.len() >= MAX_CONNECTIONS {
-                    incoming.refuse();
-                    continue;
-                }
-                if incoming.may_retry() {
-                    let _ = incoming.retry();
-                    continue;
-                }
-                let route = route.clone();
-                let identity = identity.clone();
-                let endpoint_name = gateway_endpoint.clone();
-                let security = endpoint_security.clone();
-                tasks.spawn(async move {
-                    let result = timeout(HANDSHAKE_TIMEOUT, async {
-                        let connection = incoming.await?;
-                        serve_connection(connection, route, grant, endpoint_name, identity, security).await
-                    }).await;
-                    if let Err(error) = result {
-                        tracing::debug!(%error, "Endpoint HTTP/3 连接结束");
+            incoming = http.accept(), if requests.len() < usize::from(MAX_STREAMS) => {
+                let Some(incoming) = incoming? else { break };
+                ensure!(connection.remote_address() == peer, "HTTP/3 来源地址已改变");
+                let Ok(permit) = REQUESTS.try_acquire() else {
+                    connection.close(quinn::VarInt::from_u32(Code::H3_EXCESSIVE_LOAD.value() as u32), b"");
+                    break;
+                };
+                let ingress = ingress.clone();
+                requests.spawn(async move {
+                    let _permit = permit;
+                    if let Err(error) = handle(incoming, peer, local, &ingress).await {
+                        tracing::debug!(%peer, %local, %error, "Endpoint HTTP/3 请求失败");
                     }
                 });
             }
         }
     }
-    endpoint.close(0_u8.into(), b"endpoint stopped");
-    tasks.abort_all();
-    while tasks.join_next().await.is_some() {}
-}
-
-async fn serve_connection(
-    connection: quinn::Connection,
-    route: Route,
-    grant: uuid::Uuid,
-    gateway_endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
-    endpoint_security: security::EndpointSecurity,
-) -> Result<()> {
-    let peer = connection.remote_address();
-    let handshake = connection
-        .handshake_data()
-        .context("HTTP/3 TLS 缺少握手信息")?
-        .downcast::<HandshakeData>()
-        .map_err(|_| anyhow::anyhow!("HTTP/3 TLS 握手信息格式无效"))?;
-    let server_name = handshake
-        .server_name
-        .as_deref()
-        .context("HTTP/3 要求 TLS SNI")?;
-    ensure!(
-        server_name
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case(route.host.trim_end_matches('.')),
-        "HTTP/3 SNI 与入口主机不匹配"
-    );
-    let mut builder = h3::server::builder();
-    builder.max_field_section_size(32 * 1024);
-    let mut http = timeout(
-        HANDSHAKE_TIMEOUT,
-        builder.build(h3_quinn::Connection::new(connection.clone())),
-    )
-    .await??;
-    let mut requests = JoinSet::new();
-    while let Some(resolver) = http.accept().await? {
-        if requests.len() >= MAX_REQUESTS {
-            break;
-        }
-        let route = route.clone();
-        let endpoint = gateway_endpoint.clone();
-        let identity = identity.clone();
-        let security = endpoint_security.clone();
-        requests.spawn(async move {
-            if let Err(error) =
-                handle_request(resolver, peer, route, grant, endpoint, identity, security).await
-            {
-                tracing::debug!(%peer, %error, "Endpoint HTTP/3 请求结束");
-            }
-        });
-    }
-    requests.abort_all();
-    while requests.join_next().await.is_some() {}
+    requests.shutdown().await;
     Ok(())
 }
 
-async fn handle_request(
-    resolver: Incoming,
-    peer: SocketAddr,
-    route: Route,
-    grant: uuid::Uuid,
-    gateway_endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
-    endpoint_security: security::EndpointSecurity,
-) -> Result<()> {
-    let (request, stream) = timeout(HANDSHAKE_TIMEOUT, resolver.resolve_request()).await??;
-    let (mut reply, mut body_stream) = stream.split();
-    let raw = request_bytes(&request, &mut body_stream).await?;
-    let checked = inspect_request(raw, peer, route.listen, &route, &endpoint_security).await?;
-    let response = forward_bytes(checked, peer, route, grant, gateway_endpoint, identity).await?;
-    response::write(&mut reply, &response).await
-}
-
-async fn request_bytes(
-    request: &hyper::Request<()>,
-    body: &mut h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
-) -> Result<Vec<u8>> {
-    let path = request
-        .uri()
-        .path_and_query()
-        .map_or("/", |value| value.as_str());
-    let host = request
-        .headers()
-        .get("host")
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| request.uri().authority().map(|value| value.as_str()))
-        .context("HTTP/3 请求缺少 Host")?;
-    let mut result = format!(
-        "{} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n",
-        request.method()
-    )
-    .into_bytes();
-    for (name, value) in request.headers() {
-        if name.as_str().eq_ignore_ascii_case("host") || name.as_str().starts_with(':') {
-            continue;
-        }
-        if matches!(
-            name.as_str(),
-            "connection" | "upgrade" | "transfer-encoding" | "content-length"
-        ) {
-            continue;
-        }
-        result.extend_from_slice(name.as_str().as_bytes());
-        result.extend_from_slice(b": ");
-        result.extend_from_slice(value.as_bytes());
-        result.extend_from_slice(b"\r\n");
-    }
-    let mut body_bytes = Vec::new();
-    while let Some(mut chunk) = body.recv_data().await? {
-        let length = chunk.remaining();
-        ensure!(
-            body_bytes.len().saturating_add(length) <= MAX_BODY,
-            "HTTP/3 请求体过大"
-        );
-        body_bytes.extend_from_slice(chunk.copy_to_bytes(length).as_ref());
-    }
-    result.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body_bytes.len()).as_bytes());
-    result.extend_from_slice(&body_bytes);
-    Ok(result)
-}
-
-async fn inspect_request(
-    raw: Vec<u8>,
+async fn handle(
+    incoming: Incoming,
     peer: SocketAddr,
     local: SocketAddr,
-    route: &Route,
-    endpoint_security: &security::EndpointSecurity,
-) -> Result<Vec<u8>> {
-    security::validate_http_route(&raw, &route.host, Kind::Http3)?;
-    if !endpoint_security.has_waf() {
-        return Ok(raw);
-    }
-    let (mut writer, mut reader) = tokio::io::duplex(raw.len().saturating_add(1));
-    writer.write_all(&raw).await?;
-    writer.shutdown().await?;
-    endpoint_security
-        .inspect_http(&mut reader, peer, local)
-        .await
-}
-
-async fn forward_bytes(
-    raw: Vec<u8>,
-    peer: SocketAddr,
-    route: Route,
-    grant: uuid::Uuid,
-    gateway_endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
-) -> Result<Vec<u8>> {
-    let (mut client, bridge) = tokio::io::duplex(1024 * 1024);
-    let bridge_task = tokio::spawn(bridge_to_server(
-        bridge,
-        peer,
-        route,
-        grant,
-        gateway_endpoint,
-        identity,
-    ));
-    client.write_all(&raw).await?;
-    client.shutdown().await?;
-    let response = response::read(&mut client).await?;
-    bridge_task.await??;
-    Ok(response)
-}
-
-async fn bridge_to_server(
-    stream: tokio::io::DuplexStream,
-    peer: SocketAddr,
-    route: Route,
-    grant: uuid::Uuid,
-    endpoint: String,
-    identity: watch::Receiver<Arc<ActiveIdentity>>,
+    ingress: &Ingress,
 ) -> Result<()> {
-    let id = identity.borrow().clone();
-    let fallback_endpoint = endpoint.clone();
-    let fallback_route = route.clone();
-    let fallback_id = id.clone();
-    let fallback_request = Request::VisitManagedSource {
-        grant,
-        kind: tunnel_protocol::managed_visitors::Kind::Tcp,
-        peer,
-    };
-    tunnel_client_runtime::endpoint_direct_or_relay(
-        &endpoint,
-        &id,
-        &route.target_path,
-        grant,
-        Box::new(stream),
-        Duration::from_millis(2000),
-        move |stream| {
-            Box::pin(relay(
-                stream,
-                fallback_endpoint,
-                fallback_route,
-                fallback_id,
-                fallback_request,
-            ))
-        },
-    )
-    .await
-}
-
-async fn relay(
-    stream: Box<dyn tunnel_transport::Io>,
-    endpoint: String,
-    route: Route,
-    id: Arc<ActiveIdentity>,
-    request: Request,
-) -> Result<()> {
-    let mut socket = timeout(
-        Duration::from_secs(5),
-        wire::connect_visitor(&endpoint, &route.target_path, &id.tls, false, &request),
-    )
-    .await
-    .context("Endpoint HTTP/3 中继连接超时")??;
-    wire::send(&mut socket, &request).await?;
-    match wire::receive(&mut socket).await? {
-        tunnel_protocol::Response::Ready => {}
-        tunnel_protocol::Response::Error { message } => {
-            anyhow::bail!("Server 拒绝 HTTP/3 入口: {message}")
+    let (request, stream) = timeout(HEADER_TIMEOUT, incoming.resolve_request()).await??;
+    let (mut reply, mut body) = stream.split();
+    let response = match exchange(request, &mut body, peer, local, ingress).await {
+        Ok(response) => response,
+        Err(status) => {
+            body.stop_sending(Code::H3_NO_ERROR);
+            tracing::debug!(%peer, %local, %status, "Endpoint HTTP/3 请求处理失败");
+            Response::builder()
+                .status(status)
+                .body(Payload::Data(Bytes::new()))?
         }
-        _ => anyhow::bail!("Server 未确认 HTTP/3 入口连接"),
+    };
+    if let Err(error) = response::write(&mut reply, response).await {
+        // 响应头可能已发出，绝不能再发送第二个 HTTP 状态行。
+        reply.stop_stream(Code::H3_INTERNAL_ERROR);
+        return Err(error);
     }
-    let (rd, wr) = tokio::io::split(stream);
-    wire::stream_bridge_metered(socket, rd, wr, |_| {}, |_| {}).await
+    Ok(())
+}
+
+async fn exchange(
+    mut request: Request<()>,
+    input: &mut Input,
+    peer: SocketAddr,
+    local: SocketAddr,
+    ingress: &Ingress,
+) -> Result<Response<Payload>, StatusCode> {
+    let length = prepare(&mut request, peer, ingress)?;
+    let engine = ingress.security.engine();
+    let limit = engine.map_or(MAX_BODY, |e| e.limits().max_body_bytes.min(MAX_BODY));
+    let deadline = engine.map_or(BODY_TIMEOUT, |e| e.limits().timeout().min(BODY_TIMEOUT));
+    let slot = BUFFERS
+        .try_acquire()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let body = timeout(deadline, collect(input, length, limit))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
+    request
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    let request = request.map(|()| body);
+    let (request, check) = match engine {
+        Some(engine) => {
+            let (request, check) = Check::collected(engine, request, peer, local)?;
+            (request, Some(check))
+        }
+        None => (request.map(Payload::Data), None),
+    };
+    let (reply, drivers) = forward_http(ingress.target(peer), request).await?;
+    drop(slot);
+    match check {
+        Some(check) => check.response(reply, drivers).await,
+        None => Ok(reply.map(|body| Payload::Streaming {
+            body,
+            _drivers: Some(drivers),
+        })),
+    }
+}
+
+fn prepare(
+    request: &mut Request<()>,
+    peer: SocketAddr,
+    ingress: &Ingress,
+) -> Result<Option<usize>, StatusCode> {
+    let bad = StatusCode::BAD_REQUEST;
+    if request.method() == Method::CONNECT {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let uri = request.uri();
+    if uri.scheme_str() != Some("https") {
+        return Err(bad);
+    }
+    // h3 解码器已经拒绝重复 Host 及 Host 与 :authority 不一致的请求。
+    let authority = uri.authority().ok_or(bad)?.as_str();
+    security::validate_host(authority, &ingress.route.host)
+        .map_err(|_| StatusCode::MISDIRECTED_REQUEST)?;
+    security::validate_route_path(uri.path(), &ingress.route.path)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let host = HeaderValue::from_str(authority).map_err(|_| bad)?;
+    let origin = Uri::from(uri.path_and_query().ok_or(bad)?.clone());
+    let length = request_length(request.headers())?;
+    *request.uri_mut() = origin;
+    let headers = request.headers_mut();
+    // 连接级字段和来源声明不能从外部请求带进业务服务。
+    let untrusted = headers
+        .keys()
+        .filter(|name| {
+            let name = name.as_str();
+            matches!(
+                name,
+                "forwarded"
+                    | "x-real-ip"
+                    | "proxy-authorization"
+                    | "proxy-authenticate"
+                    | "te"
+                    | "trailer"
+            ) || name.starts_with("x-forwarded-")
+                || name.starts_with(HEADER_PREFIX)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in untrusted {
+        headers.remove(name);
+    }
+    headers.insert(header::HOST, host.clone());
+    headers.insert("x-forwarded-host", host);
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    headers.insert(
+        "x-forwarded-for",
+        HeaderValue::from_str(&peer.ip().to_string()).map_err(|_| bad)?,
+    );
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    Ok(length)
+}
+
+fn request_length(headers: &HeaderMap) -> Result<Option<usize>, StatusCode> {
+    let bad = StatusCode::BAD_REQUEST;
+    if headers.len() > 128
+        || headers.get_all(header::AUTHORIZATION).iter().count() > 1
+        || [
+            "connection",
+            "upgrade",
+            "transfer-encoding",
+            "keep-alive",
+            "proxy-connection",
+        ]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+        || headers.get_all(header::TE).iter().any(|value| {
+            !value
+                .as_bytes()
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"trailers")
+        })
+    {
+        return Err(bad);
+    }
+    if headers.contains_key(header::EXPECT) {
+        return Err(StatusCode::EXPECTATION_FAILED);
+    }
+    let mut fields = headers.get_all(header::CONTENT_LENGTH).iter();
+    let Some(length) = fields.next() else {
+        return Ok(None);
+    };
+    if fields.next().is_some() || !length.as_bytes().iter().all(u8::is_ascii_digit) {
+        return Err(bad);
+    }
+    length
+        .to_str()
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map(Some)
+        .ok_or(bad)
+}
+
+async fn collect(
+    input: &mut Input,
+    length: Option<usize>,
+    limit: usize,
+) -> Result<Bytes, StatusCode> {
+    if length.is_some_and(|size| size > limit) {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let bad = StatusCode::BAD_REQUEST;
+    let mut body = BytesMut::new();
+    while let Some(chunk) = input.recv_data().await.map_err(|_| bad)? {
+        let total = body.len().saturating_add(chunk.remaining());
+        if total > limit {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        if length.is_some_and(|size| total > size) {
+            return Err(bad);
+        }
+        body.put(chunk);
+    }
+    if length.is_some_and(|size| body.len() != size)
+        || input.recv_trailers().await.map_err(|_| bad)?.is_some()
+    {
+        return Err(bad);
+    }
+    Ok(body.freeze())
 }

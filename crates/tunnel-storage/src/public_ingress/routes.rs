@@ -301,6 +301,13 @@ pub(crate) fn route_key(config: &PublicRouteConfig) -> Result<String> {
 /// 同域名、同端口及同路径的明文与加密 Web 路由各自拥有独立的匹配键。
 pub(super) fn listener_route_key(config: &PublicRouteConfig, tls: bool) -> Result<String> {
     let port = config.listen_port.context("路由缺少业务监听端口")?;
+    if let Some(protocol) = config.endpoint_protocol {
+        return Ok(pki::fingerprint(&serde_json::to_vec(&(
+            port,
+            protocol,
+            &config.ingress_endpoints,
+        ))?));
+    }
     if config.ingress_endpoint.is_none() {
         if tls {
             return Ok(pki::fingerprint(&serde_json::to_vec(&(

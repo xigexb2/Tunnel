@@ -60,6 +60,9 @@ pub struct PublicRouteConfig {
     /// 公网入口节点编号列表，空值表示由服务端承载入口。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ingress_endpoints: Vec<String>,
+    /// 端点独占监听使用的传输协议。Web 路由继续使用 web_tls 和 web_http3。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_protocol: Option<tunnel_protocol::endpoint_ingress::Kind>,
     /// 兼容内部单节点判断，始终取入口节点列表首项。
     #[serde(default, skip_serializing)]
     pub ingress_endpoint: Option<String>,
@@ -109,6 +112,7 @@ fn root_path() -> String {
     "/".into()
 }
 
+mod endpoint;
 mod headers;
 mod health;
 mod socket;
@@ -247,6 +251,7 @@ impl PublicRouteConfig {
             "仅 HTTP 支持注册钩子注解"
         );
         crate::mappings::provider::validate_public(self)?;
+        self.validate_endpoint()?;
         self.registered_hook_headers.validate()?;
         self.normalize_route_headers()?;
         if let Some(check) = &mut self.health_check {

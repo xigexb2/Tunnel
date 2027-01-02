@@ -16,12 +16,11 @@ mod admin;
 mod body;
 mod certificates;
 mod message;
-mod socket;
 pub use admin::AdminHttp3;
 pub use body::RequestBody;
 pub(super) use certificates::Registry as CertificateRegistry;
 use message::{request_length, send_response};
-use socket::ReleasableSocket;
+use tunnel_transport::ReleasableSocket;
 
 const MAX_CONNECTIONS: usize = 512;
 const MAX_REQUESTS_PER_CONNECTION: u16 = 32;

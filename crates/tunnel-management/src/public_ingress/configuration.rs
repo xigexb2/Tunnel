@@ -104,7 +104,16 @@ async fn confirm(
         Some(route) if route.revision == operation.revision && operation.action != "delete" => {
             if !route.config.enabled {
                 (Phase::PlatformApplied, "gateway_disabled")
+            } else if !route.config.ingress_endpoints.is_empty()
+                && state
+                    .db
+                    .public_socket_ports_permitted(&route.owner, &route.config)
+                    .await?
+            {
+                // 平台接管后由控制连接异步下发。实际就绪以端点的短期监听回执为准。
+                (Phase::PlatformApplied, "endpoint_ingress_configured")
             } else if endpoints.listens_route(&route.config)
+                && route.config.ingress_endpoints.is_empty()
                 && state
                     .db
                     .public_socket_ports_permitted(&route.owner, &route.config)
@@ -155,4 +164,27 @@ pub(super) async fn register_route(
         .register_public_mapping(state, owner, config)
         .await
         .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "映射未通过注册策略"))
+}
+
+pub(super) fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
+    let (before, after) = (&previous.config, &current.config);
+    // 标识、权限或成员改变时撤销存量流。单目标地址和改写头更新允许旧连接排空。
+    !after.enabled
+        || before.host != after.host
+        || before.kind != after.kind
+        || before.path != after.path
+        || before.listen_port != after.listen_port
+        || before.ingress_endpoints != after.ingress_endpoints
+        || before.endpoint_protocol != after.endpoint_protocol
+        || before.web_tls != after.web_tls
+        || before.web_http3 != after.web_http3
+        || before.username != after.username
+        || before.route_user != after.route_user
+        || before.provider != after.provider
+        || before.backends != after.backends
+        || (!after.backends.is_empty() && before.target != after.target)
+        || before.force_https != after.force_https
+        || before.connect_passthrough != after.connect_passthrough
+        || before.proxy_protocol != after.proxy_protocol
+        || previous.password_hash != current.password_hash
 }

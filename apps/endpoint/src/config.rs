@@ -33,6 +33,9 @@ pub struct Args {
     /// 可选的 MQTT 中继配置文件，格式与客户端 mqtt 配置一致。
     #[arg(long = "mqtt-config", env = "TUNNEL_ENDPOINT_MQTT_CONFIG")]
     pub mqtt_config: Option<PathBuf>,
+    /// 显式业务访问网关，缺省使用控制主机与服务端下发的网关端口。
+    #[arg(long, env = "TUNNEL_SERVER_GATEWAY_ENDPOINT")]
+    pub gateway_endpoint: Option<String>,
     /// 显式服务端工作中继入口。未填写时从 server-endpoint 推断。
     #[arg(
         long = "relay-endpoint",
@@ -63,7 +66,46 @@ pub struct Args {
     pub verify: bool,
 }
 
+pub(crate) struct Gateway {
+    host: String,
+    explicit: Option<String>,
+}
+
+impl Gateway {
+    pub(crate) fn resolve(&self, port: u16) -> Result<String> {
+        if let Some(endpoint) = &self.explicit {
+            return Ok(endpoint.clone());
+        }
+        let authority = server_authority(&self.host, port).context("Endpoint 业务网关地址无效")?;
+        Ok(format!("wss://{authority}"))
+    }
+}
+
 impl Args {
+    pub(crate) fn gateway(&self) -> Result<Gateway> {
+        let control = control_endpoint(&self.server_endpoint)?;
+        let (_, address) = control.split_once("://").context("控制入口缺少协议")?;
+        let host = server_authority(address, DEFAULT_CONTROL_PORT)?
+            .host()
+            .to_owned();
+        let explicit = self
+            .gateway_endpoint
+            .as_deref()
+            .map(|value| -> Result<String> {
+                let (scheme, addr) = value.split_once("://").unwrap_or(("wss", value));
+                let (scheme, port) = match scheme {
+                    "wss" | "https" => ("wss", 443),
+                    "ws" | "http" => ("ws", 80),
+                    "tls" | "tcp" => ("wss", 9653),
+                    _ => anyhow::bail!("业务访问网关协议无效"),
+                };
+                let authority = server_authority(addr, port).context("业务访问网关地址无效")?;
+                Ok(format!("{scheme}://{authority}"))
+            })
+            .transpose()?;
+        Ok(Gateway { host, explicit })
+    }
+
     pub async fn identity_config(&self) -> Result<IdentityConfig> {
         let root = tokio::fs::read_to_string(&self.root)
             .await

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 mod downloads;
 mod health;
+mod web_proxy;
 
 fn issuance_domains() -> Value {
     json!({"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,
@@ -150,47 +151,17 @@ pub(super) fn register(document: &mut Value) {
         "post":create_route
     });
     paths["/public-routes/ports"] = json!({
-        "get":Access::Read.operation("listPublicWebPorts","读取当前账号可选的 Web、HTTPS 透传和 TCPMUX 共享端口",&[],None,array("PublicWebPort"))
+        "get":Access::Read.operation("listPublicWebPorts","读取当前账号和所选入口节点可用的监听端口",&[
+            parameter("endpoint_ids","query",false,json!({"type":"string","description":"以逗号分隔的端点编号，省略代表服务端"})),
+            parameter("route_id","query",false,uuid_schema())
+        ],None,array("PublicWebPort"))
     });
     paths["/public-routes/{id}"] = json!({"put":update_route,"delete":delete_route});
 
     let schemas = &mut document["components"]["schemas"];
     health::register(schemas);
-    web_proxy_schemas(schemas);
+    web_proxy::register(schemas);
     public_schemas(schemas);
-}
-
-/// Web 回源运行参数按字段覆盖，省略的字段使用网关默认行为。
-fn web_proxy_schemas(schemas: &mut Value) {
-    let timeout = json!({"type":["integer","null"],"minimum":100,"maximum":86_400_000});
-    let names = json!({
-        "type":"array","maxItems":24,"uniqueItems":true,
-        "items":{"type":"string","minLength":1,"maxLength":64},
-        "description":"HTTP 头名称，忽略大小写。不得重复或指定 Host、连接控制、来源及网关保留头。"
-    });
-    schemas["WebProxyRedirect"] = json!({
-        "type":"object","additionalProperties":false,"required":["from","to"],
-        "description":"按区分大小写的字面前缀替换响应 Location。两项均禁止换行和其他控制字符。",
-        "properties":{
-            "from":{"type":"string","minLength":1,"pattern":r"\S","examples":["https://internal.example.com/"]},
-            "to":{"type":"string","examples":["https://app.example.com/"]}
-        }
-    });
-    schemas["WebProxyOptions"] = json!({
-        "type":"object","additionalProperties":false,
-        "description":"仅适用于 Web 反向代理。连接、读取、发送超时单位为毫秒，省略时沿用网关默认值。",
-        "properties":{
-            "connect_timeout_ms":timeout,"read_timeout_ms":timeout,"send_timeout_ms":timeout,
-            "client_max_body_size":{"type":["integer","null"],"minimum":0,"maximum":u64::MAX,
-                "description":"请求体大小上限，单位为字节，0 表示不限。"},
-            "hide_headers":names,"clear_request_headers":names,
-            "host_mode":{"enum":["original","domain","proxy",null],
-                "description":"original 保留来访 Host，domain 使用不含端口的来访域名，proxy 使用目标主机与非默认端口。显式 Host 改写优先。"},
-            "ssl_name":{"type":["string","null"],"format":"hostname","maxLength":253,
-                "description":"指定回源 TLS 的证书校验名与 SNI，必须为 DNS 名称。"},
-            "redirect":{"anyOf":[reference("WebProxyRedirect"),{"type":"null"}]}
-        }
-    });
 }
 
 fn public_schemas(schemas: &mut Value) {
@@ -287,11 +258,12 @@ fn public_schemas(schemas: &mut Value) {
         json!({
             "label":{"type":"string"},"host":{"type":"string"},"kind":{"enum":["http","https","tcpmux","ws","wss"]},
             "provider":reference("MappingProvider"),"target":target,"enabled":{"type":"boolean"},
-            "waf_enabled":{"anyOf":[{"type":"boolean"},{"type":"null"}],"description":"仅服务端终止的 HTTP 入口使用，包括启用 TLS 的 HTTPS 终止。显式值覆盖客户端 WAF 开关，省略时继承所属客户端开关。新规则库未配置客户端时默认为关闭，只有从 0.0.6 旧策略迁移并启用兼容回退时才继承旧全局开关。HTTPS 透传、TCPMUX、WS/WSS 等不经过 Tunnel 内部 HTTP WAF。"},
+            "waf_enabled":{"anyOf":[{"type":"boolean"},{"type":"null"}],"description":"适用于服务端和端点终止的 HTTP 入口，包括启用 TLS 的 HTTPS 终止。显式值覆盖客户端 WAF 开关，省略时继承所属客户端开关。新规则库未配置客户端时默认为关闭，只有从 0.0.6 旧策略迁移并启用兼容回退时才继承旧全局开关。HTTPS 透传、TCPMUX、WS/WSS 等不经过 Tunnel 内部 HTTP WAF。"},
             "ingress_id":uuid_schema(),
             "port":{"type":"integer","minimum":1,"maximum":65535,"description":"WS/WSS 路径使用所属入口的业务端口。"},
             "listen_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Web 反向代理、HTTPS 透传和 TCPMUX 必须从端口池选择监听端口。可复用同一个 TCP 端口。"},
             "ingress_endpoints":{"type":"array","maxItems":64,"items":{"type":"string","maxLength":36},"description":"公网入口 Endpoint 节点编号列表，留空由服务端承载入口。"},
+            "endpoint_protocol":{"enum":["tcp","tls","udp","quic"],"description":"端点独占监听协议。须指定端点并将 kind 设为 tcpmux，TLS 和 QUIC 需要有效业务证书。"},
             "web_tls":{"type":"boolean","default":false,"description":"启用 HTTPS/WSS，需要有效业务证书"},
             "web_http3":{"type":"boolean","default":false,"description":"HTTPS 路由同时使用同号 UDP 监听 HTTP/3"},
             "web_proxy":{"anyOf":[reference("WebProxyOptions"),{"type":"null"}]},
@@ -312,6 +284,13 @@ fn public_schemas(schemas: &mut Value) {
         "if":{"properties":{"web_proxy":{"type":"object"}},"required":["web_proxy"]},
         "then":{"properties":{"kind":{"const":"http"}}}
     },{
+        "if":{"required":["endpoint_protocol"]},
+        "then":{"required":["ingress_endpoints"],"properties":{"ingress_endpoints":{"minItems":1},"kind":{"const":"tcpmux"}}}
+    },{
+        "if":{"required":["ingress_endpoints"],"properties":{"ingress_endpoints":{"minItems":1}}},
+        "then":{"properties":{"kind":{"enum":["http","tcpmux"]},"backends":{"maxItems":0}},"not":direct,
+            "if":{"properties":{"kind":{"const":"tcpmux"}}},"then":{"required":["endpoint_protocol"]}}
+    },{
         "if":direct,
         "then":{"properties":{
             "relay_protocol":{"type":"null"},"relay_compression":{"type":"null"},
@@ -330,9 +309,9 @@ fn public_schemas(schemas: &mut Value) {
     schemas["PublicRouteConfig"]["else"] =
         json!({"required":["port","targets","ingress_id"],"not":{"required":["listen_port"]}});
     schemas["PublicWebPort"] = object(
-        &["port", "http", "https", "http3", "tcpmux"],
+        &["port", "http", "https", "http3", "tcpmux", "udp"],
         json!({"port":{"type":"integer","minimum":1,"maximum":65535},"http":{"type":"boolean"},
-            "https":{"type":"boolean"},"http3":{"type":"boolean"},"tcpmux":{"type":"boolean"}}),
+            "https":{"type":"boolean"},"http3":{"type":"boolean"},"tcpmux":{"type":"boolean"},"udp":{"type":"boolean"}}),
     );
     schemas["PublicRoute"] = object(
         &["id", "owner", "revision", "config", "requires_password"],

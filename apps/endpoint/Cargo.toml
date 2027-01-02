@@ -8,13 +8,16 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 clap.workspace = true
-httparse = "1.10.1"
 h3 = "=0.0.9"
 h3-quinn = "=0.0.12"
 bytes = "1.12.2"
 quinn.workspace = true
-hyper = { version = "1.13.1", features = ["http1"] }
+hyper = { version = "1.13.1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+http-body-util = "0.1.5"
+tokio-tungstenite.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tunnel-device-identity = { path = "../../crates/tunnel-device-identity" }

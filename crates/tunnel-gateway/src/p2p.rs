@@ -13,7 +13,9 @@ mod signal;
 mod traffic;
 mod udp;
 
-use crate::private_access::{VisitAuthorization, VisitRequest, authorize_visit, grant_deadline};
+use crate::private_access::{
+    EndpointOrigin, VisitAuthorization, VisitRequest, authorize_visit, grant_deadline,
+};
 use anyhow::{Context, Result, ensure};
 pub(super) use peer::Peer;
 use probe::{ProbePairProgress, Probes};
@@ -62,6 +64,8 @@ struct Access<'a> {
 struct Negotiation<'a> {
     metrics: &'a Traffic,
     owner: &'a str,
+    wire_path: &'a str,
+    origin: Option<EndpointOrigin>,
     security_rule: Option<String>,
     report_traffic: bool,
     replay_traffic: bool,
@@ -77,6 +81,7 @@ struct Negotiation<'a> {
 }
 
 pub(super) struct VisitCapabilities {
+    pub(super) ingress_peer: Option<SocketAddr>,
     pub(super) report_traffic: bool,
     pub(super) replay_traffic: bool,
     pub(super) select_path: bool,
@@ -159,7 +164,7 @@ impl P2pIngress {
         let request = VisitRequest {
             kind: tunnel_protocol::managed_visitors::Kind::Xtcp,
             grant,
-            peer: None,
+            peer: capabilities.ingress_peer,
         };
         let guard = state.mapping_gate.read().await;
         let VisitAuthorization {
@@ -184,7 +189,16 @@ impl P2pIngress {
         if let Some(expires) = grant_expiry {
             visitor.expires = visitor.expires.min(expires);
         }
-        if state.route_quota(&owner, path).await.is_some() {
+        let origin = managed_life.endpoint();
+        if origin.is_some()
+            && (mapping.proxy_protocol.is_some()
+                || mapping.target.parse::<SocketAddr>().is_err()
+                || !mapping.target_settings().is_empty())
+        {
+            drop(guard);
+            return reject(&mut visitor.socket, "当前目标需要中继协议支持").await;
+        }
+        if state.route_quota(&owner, &mapping.path).await.is_some() {
             drop(guard);
             return reject(
                 &mut visitor.socket,
@@ -193,18 +207,17 @@ impl P2pIngress {
             .await;
         }
         let (mut access, metrics) = state
-            .watch_visitor_route(&owner, path, &visitor.device.id)
+            .watch_visitor_route(&owner, &mapping.path, &visitor.device.id)
             .await;
         let generation = metrics.p2p_path_generation();
         drop(guard);
         let Some(endpoint) = self.endpoint else {
             return reject(&mut visitor.socket, "未启用 XTCP UDP 探测，使用中继").await;
         };
-        let endpoint_visitor = state.db.endpoint_is_enabled(&visitor.device.id).await?;
-        if (!visitor.managed && !endpoint_visitor) || self.authority.is_none() {
+        if !visitor.managed || self.authority.is_none() {
             return reject(&mut visitor.socket, "当前 XTCP 路径要求托管双向证书").await;
         }
-        if capabilities.prewarm && (self.authority.is_none() || hooks.per_stream_admission()) {
+        if capabilities.prewarm && (origin.is_some() || hooks.per_stream_admission()) {
             return reject(&mut visitor.socket, "当前 XTCP 路由仅接受按连接协商").await;
         }
         let _prewarm_permit = if capabilities.prewarm {
@@ -232,11 +245,16 @@ impl P2pIngress {
         let mut negotiation = Negotiation {
             metrics: &metrics,
             owner: &owner,
+            wire_path: path,
+            origin,
             security_rule,
             report_traffic: capabilities.report_traffic,
             replay_traffic: capabilities.replay_traffic,
             select_path: capabilities.select_path,
-            reuse: capabilities.replay_traffic && visitor.reuse && !hooks.per_stream_admission(),
+            reuse: origin.is_none()
+                && capabilities.replay_traffic
+                && visitor.reuse
+                && !hooks.per_stream_admission(),
             prewarm: capabilities.prewarm,
             committed: false,
             attempt: attempt.map(|id| (&self.attempts, id)),
@@ -258,7 +276,7 @@ impl P2pIngress {
             _ = managed_life.cancelled() => Ok(()),
             result = async {
                 if let Err(error) = hooks.admit_user(
-                    state, &owner, (&mapping).into(), visitor.source.ip(), Some(&visitor.device.id),
+                    state, &owner, (&mapping).into(), origin.map_or(visitor.source, |origin| origin.peer).ip(), Some(&visitor.device.id),
                 ).await {
                     return reject(&mut visitor.socket, &error.to_string()).await;
                 }

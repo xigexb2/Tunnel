@@ -102,12 +102,19 @@ async fn ports(
     headers: HeaderMap,
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
-    let ports: Vec<_> =
-        web_ports::candidates(&state, &native, &endpoints, &account.username, &[], false)
-            .await?
-            .into_iter()
-            .map(|item| item.port)
-            .collect();
+    let ports: Vec<_> = web_ports::candidates(
+        &state,
+        &native,
+        &endpoints,
+        &account.username,
+        &[],
+        None,
+        false,
+    )
+    .await?
+    .into_iter()
+    .map(|item| item.port)
+    .collect();
     Ok(Json(json!({"ws":ports,"wss":ports})))
 }
 

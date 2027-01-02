@@ -116,13 +116,9 @@ pub(super) async fn visit(
         managed_life,
         security_rule,
     } = selected;
-    // Endpoint 自身作为访问端接入时，当前连接一定经过 Server 中继到目标 Client。
-    // 先读取登记状态再写入活动链路，避免普通 Client 伪装成 Endpoint 污染路径统计。
-    let ingress_endpoint = state
-        .db
-        .endpoint_is_enabled(&device.id)
-        .await?
-        .then(|| device.id.clone());
+    let endpoint = managed_life.endpoint();
+    let source = endpoint.map_or(source, |origin| origin.peer);
+    let ingress_endpoint = endpoint.map(|_| device.id.clone());
     let selected_path = &mapping.path;
     let business_addresses = managed_life.business_addresses(request.peer);
     let primary_mapping = primary_watch
@@ -231,22 +227,21 @@ pub(super) async fn visit(
                 path: link_path.clone(),
                 kind: link_kind,
                 transport: Some(provider.protocol),
-                peer: business_addresses.map(|(remote, _)| remote).or(request.peer),
+                peer: Some(source),
                 provider: Some(mapping.provider.clone()),
                 visitor: Some(device.id.clone()),
                 target: Some(mapping.target.clone()),
                 security_rule,
-                public_route: false,
+                public_route: ingress_endpoint.is_some(),
                 endpoint_id: ingress_endpoint.clone(),
                 endpoint_path: ingress_endpoint.as_ref().map(|_| link_path.clone()),
                 can_limit: true,
             });
-            link.as_ref().map(ActiveLink::establish);
-            // 该会话已经通过 Endpoint 的认证控制连接进入 Server，业务字节随后
-            // 由 Server 交给目标 Client。只有具备 Endpoint 登记身份的链路才记录
-            // ServerRelay，直连路径由后续可信协商回执覆盖。
             if let Some(link) = &link {
-                let _ = link.set_endpoint_route(tunnel_session::EndpointRouteMode::ServerRelay);
+                if ingress_endpoint.is_some() {
+                    let _ = link.set_endpoint_route(tunnel_session::EndpointRouteMode::ServerRelay);
+                }
+                link.establish();
             }
             let metrics = FlowMetrics::new(&account, &traffic, &attribution).with_link(link.as_ref());
             if let Some((p2p, attempt, fingerprint)) = fallback {

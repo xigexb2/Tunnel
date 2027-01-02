@@ -25,11 +25,13 @@ pub(super) struct AvailablePort {
     https: bool,
     http3: bool,
     tcpmux: bool,
+    udp: bool,
 }
 
 #[derive(Deserialize)]
 pub(super) struct AvailableQuery {
     endpoint_ids: Option<String>,
+    route_id: Option<uuid::Uuid>,
 }
 
 pub(super) async fn available(
@@ -52,12 +54,23 @@ pub(super) async fn available(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    if endpoint_ids.len() > 64
+        || !state
+            .db
+            .endpoint_nodes_enabled_for_owner(&account.username, &endpoint_ids)
+            .await
+            .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择已启用的端点"));
+    }
+    let except = query.route_id.map(|id| id.to_string());
     let ports = candidates(
         &state,
         &native,
         &endpoints,
         &account.username,
         &endpoint_ids,
+        except.as_deref(),
         true,
     )
     .await?;
@@ -71,14 +84,29 @@ pub(super) async fn candidates(
     endpoints: &PublicEndpoints,
     owner: &str,
     ingress_endpoints: &[String],
+    except_id: Option<&str>,
     check_http3: bool,
 ) -> Result<Vec<AvailablePort>, ApiError> {
     let _guard = state.mapping_gate.read().await;
     let ports = state
         .db
-        .available_web_ports(owner, ingress_endpoints)
+        .available_web_ports(owner, ingress_endpoints, except_id)
         .await
         .map_err(failure)?;
+    // 端点由远程节点独占监听，不查询或探测服务器的同号端口。
+    if !ingress_endpoints.is_empty() {
+        return Ok(ports
+            .into_iter()
+            .map(|(port, tcp, udp)| AvailablePort {
+                port,
+                http: tcp,
+                https: tcp,
+                http3: tcp && udp,
+                tcpmux: tcp,
+                udp,
+            })
+            .collect());
+    }
     let (ip, running) = endpoints.web_port_snapshot().map_or(
         (std::net::IpAddr::from([0, 0, 0, 0]), Default::default()),
         |value| value,
@@ -87,22 +115,12 @@ pub(super) async fn candidates(
     let sockets = ListenerProbe::default();
     let compat = native.compat_port_occupation();
     let _probe = PROBE_GATE.lock().await;
-    for (index, (port, http3)) in ports.into_iter().enumerate() {
+    for (index, (port, _, http3)) in ports.into_iter().enumerate() {
         if index != 0 && index % 128 == 0 {
             tokio::task::yield_now().await;
         }
         let (compat_tcp, compat_udp) = compat.get(&port).copied().unwrap_or_default();
-        if ingress_endpoints.is_empty() && (!native.allows_port(port) || compat_tcp) {
-            continue;
-        }
-        if !ingress_endpoints.is_empty() {
-            available.push(AvailablePort {
-                port,
-                http: true,
-                https: true,
-                http3,
-                tcpmux: true,
-            });
+        if !native.allows_port(port) || compat_tcp {
             continue;
         }
         let address = SocketAddr::new(ip, port);
@@ -126,6 +144,7 @@ pub(super) async fn candidates(
             https: true,
             http3,
             tcpmux: true,
+            udp: false,
         });
     }
     Ok(available)
@@ -184,8 +203,9 @@ pub(super) async fn validate(
             "该端口未向路由的所有目标开放",
         ));
     }
-    if native.compat_port_occupied(port, Kind::Tcp)
-        || (config.web_http3 && native.compat_port_occupied(port, Kind::Udp))
+    if config.ingress_endpoints.is_empty()
+        && (native.compat_port_occupied(port, Kind::Tcp)
+            || (config.web_http3 && native.compat_port_occupied(port, Kind::Udp)))
     {
         return Err(ApiError(StatusCode::CONFLICT, "业务端口已分配"));
     }

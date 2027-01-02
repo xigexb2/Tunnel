@@ -70,7 +70,7 @@ fn decode(payload: &[u8]) -> Result<FlowBatch> {
     ensure!(payload.len() <= MAX_BATCH, "统计日志批次超过大小上限");
     let batch: Batch = serde_json::from_slice(payload).context("解析待确认流量批次")?;
     ensure!(
-        !batch.id.is_nil() && !batch.data.is_empty(),
+        !batch.id.is_nil() && (!batch.data.is_empty() || !batch.attributed.is_empty()),
         "统计批次内容无效"
     );
     Ok(FlowBatch {

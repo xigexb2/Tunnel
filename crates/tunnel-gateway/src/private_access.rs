@@ -5,7 +5,9 @@ use std::net::SocketAddr;
 
 pub(crate) mod security;
 use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors};
-use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, State, VisitorLife};
+use tunnel_session::{
+    ActiveLinkKind, ActiveLinkMetadata, EndpointIngressLeases, State, VisitorLife,
+};
 use tunnel_storage::{Client, Mapping, PublicRoute, SecurityProtocol};
 use uuid::Uuid;
 
@@ -19,8 +21,81 @@ pub(super) struct VisitAuthorization {
     pub(super) mapping: Mapping,
     pub(super) owner: String,
     pub(super) grant_expiry: Option<i64>,
-    pub(super) managed_life: VisitorLife,
+    pub(super) managed_life: VisitLife,
     pub(super) security_rule: Option<String>,
+}
+
+/// 只有在当前端点控制代次上通过专属入口授权后，才信任其观察到的公网来源。
+#[derive(Clone, Copy)]
+pub(super) struct EndpointOrigin {
+    pub(super) generation: Uuid,
+    pub(super) revision: i64,
+    pub(super) peer: SocketAddr,
+    port: u16,
+    protocol: SecurityProtocol,
+}
+
+pub(super) enum VisitLife {
+    Client(VisitorLife),
+    Endpoint {
+        origin: EndpointOrigin,
+        leases: EndpointIngressLeases,
+        device: String,
+        grant: Uuid,
+        wire_path: String,
+        expires_at: i64,
+    },
+}
+
+impl VisitLife {
+    pub(super) fn endpoint(&self) -> Option<EndpointOrigin> {
+        match self {
+            Self::Client(_) => None,
+            Self::Endpoint { origin, .. } => Some(*origin),
+        }
+    }
+
+    pub(super) fn business_addresses(
+        &self,
+        peer: Option<SocketAddr>,
+    ) -> Option<(SocketAddr, SocketAddr)> {
+        match self {
+            Self::Client(life) => life.business_addresses(peer),
+            Self::Endpoint { origin, .. } => {
+                let listen = SocketAddr::from(([0, 0, 0, 0], origin.port));
+                Some((origin.peer, listen))
+            }
+        }
+    }
+
+    pub(super) async fn cancelled(self) {
+        match self {
+            Self::Client(life) => life.cancelled().await,
+            Self::Endpoint {
+                origin,
+                leases,
+                device,
+                grant,
+                wire_path,
+                mut expires_at,
+            } => loop {
+                // 同内容续租只延长有效期。换代、撤销或业务版本变化时中止旧会话。
+                let remaining = expires_at.saturating_sub(tunnel_pki::now()).clamp(0, 3);
+                tokio::time::sleep(std::time::Duration::from_secs(remaining as u64)).await;
+                let Some(route) = leases
+                    .resolve(&device, origin.generation, grant, &wire_path)
+                    .await
+                else {
+                    return;
+                };
+                if route.route_revision != origin.revision || route.expires_at <= tunnel_pki::now()
+                {
+                    return;
+                }
+                expires_at = route.expires_at;
+            },
+        }
+    }
 }
 
 impl VisitRequest {
@@ -78,76 +153,128 @@ pub(super) async fn authorize_visit(
         .lock()
         .await
         .get(&device.id)
-        .filter(|control| control.certificate == certificate)
+        .filter(|control| {
+            !control.managed && !control.commands.is_closed() && control.certificate == certificate
+        })
         .map(|control| control.generation);
     let endpoint_route = match endpoint_generation {
-        Some(generation) => {
-            state
-                .endpoint_ingress
-                .resolve(&device.id, generation, request.grant, path)
-                .await
-        }
+        Some(generation) => state
+            .endpoint_ingress
+            .resolve(&device.id, generation, request.grant, path)
+            .await
+            .map(|route| (generation, route)),
         None => None,
     };
-    let endpoint_visitor = endpoint_route.is_some();
-    let (managed_life, mapping, owner, grant_expiry) = if let Some(route) = endpoint_route {
-        let current = if let Some(route_id) = PublicRoute::runtime_id(path) {
-            state.db.public_route(&route.owner, route_id).await?
+    let (managed_life, mapping, owner, grant_expiry) =
+        if let Some((generation, route)) = endpoint_route {
+            use managed_visitors::Kind::{Tcp, Udp, Xtcp};
+            let Some(peer) = request.peer.filter(|peer| {
+                managed_visitors::valid_listener(*peer) && !peer.ip().is_unspecified()
+            }) else {
+                return Ok(Err(DENIED));
+            };
+            let Some(route_id) = PublicRoute::runtime_id(&route.mapping.path) else {
+                return Ok(Err(DENIED));
+            };
+            if !matches!(request.kind, Tcp | Udp | Xtcp)
+                || !route
+                    .kinds
+                    .iter()
+                    .copied()
+                    .any(|kind| endpoint_transport(kind) == request.transport())
+                || route.target_client != route.mapping.provider
+                || !route.mapping.enabled
+                || !state.db.endpoint_is_enabled(&device.id).await?
+            {
+                return Ok(Err(DENIED));
+            }
+            let Some(current) =
+                state
+                    .db
+                    .public_route(&route.owner, route_id)
+                    .await?
+                    .filter(|current| {
+                        current.config.enabled
+                            && current.revision == route.route_revision
+                            && current.config.provider == route.target_client
+                            && current.config.ingress_endpoints.contains(&device.id)
+                    })
+            else {
+                return Ok(Err(DENIED));
+            };
+            let Some(port) = current.config.listener_port() else {
+                return Ok(Err(DENIED));
+            };
+            use tunnel_protocol::endpoint_ingress::Kind as Ingress;
+            let protocol = match current.config.endpoint_protocol {
+                Some(Ingress::Tcp | Ingress::Tls) => SecurityProtocol::Tcp,
+                Some(Ingress::Udp | Ingress::TlsUdp | Ingress::Quic) => SecurityProtocol::Udp,
+                Some(Ingress::Http | Ingress::Ws) => SecurityProtocol::Http,
+                Some(Ingress::Https | Ingress::Wss | Ingress::Http3) => SecurityProtocol::Https,
+                None if current.config.web_tls => SecurityProtocol::Https,
+                None => current.config.kind.into(),
+            };
+            let origin = EndpointOrigin {
+                generation,
+                revision: route.route_revision,
+                peer,
+                port,
+                protocol,
+            };
+            (
+                VisitLife::Endpoint {
+                    origin,
+                    leases: state.endpoint_ingress.clone(),
+                    device: device.id.clone(),
+                    grant: request.grant,
+                    wire_path: path.to_owned(),
+                    expires_at: route.expires_at,
+                },
+                route.mapping,
+                route.owner,
+                None,
+            )
         } else {
-            None
+            let Some(managed_life) = state
+                .managed_visit(&device.id, certificate, path, request.kind, request.grant)
+                .await
+            else {
+                return Ok(Err(DENIED));
+            };
+            let Some((mapping, owner, grant_expiry)) = state
+                .db
+                .find_mapping(path, &device.id, request.name(), tunnel_pki::now())
+                .await?
+            else {
+                return Ok(Err(DENIED));
+            };
+            (
+                VisitLife::Client(managed_life),
+                mapping,
+                owner,
+                grant_expiry,
+            )
         };
-        if !route
-            .kinds
-            .iter()
-            .copied()
-            .any(|kind| endpoint_transport(kind) == request.transport())
-            || route.target_client != route.mapping.provider
-            || route.route_revision != route.mapping.applied_revision.unwrap_or_default()
-            || !route.mapping.enabled
-            || !current.is_some_and(|current| {
-                current.config.enabled
-                    && current.revision == route.route_revision
-                    && current.config.provider == route.target_client
-                    && current
-                        .config
-                        .ingress_endpoints
-                        .iter()
-                        .any(|id| id == &device.id)
-            })
-        {
-            return Ok(Err(DENIED));
-        }
-        // Endpoint 入口的目标来自公网路由授权表，不能回退到普通账号路由查询。
-        (
-            tunnel_session::VisitorLife::endpoint(path.to_owned(), request.kind, route.expires_at),
-            route.mapping,
-            route.owner,
-            Some(route.expires_at),
-        )
-    } else {
-        let Some(managed_life) = state
-            .managed_visit(&device.id, certificate, path, request.kind, request.grant)
-            .await
-        else {
-            return Ok(Err(DENIED));
-        };
-        let Some((mapping, owner, grant_expiry)) = state
+    let endpoint = managed_life.endpoint();
+    let (source, protocol, local_port) = endpoint
+        .map_or((source, request.protocol(), local_port), |origin| {
+            (origin.peer, origin.protocol, origin.port)
+        });
+    let policy = if endpoint.is_some() {
+        state
             .db
-            .find_mapping(path, &device.id, request.name(), tunnel_pki::now())
+            .route_access_for_endpoint(&owner, &mapping.path, &device.id)
             .await?
-        else {
-            return Ok(Err(DENIED));
-        };
-        (managed_life, mapping, owner, grant_expiry)
+    } else {
+        state.db.route_access(&owner, &mapping.path).await?
     };
-    let policy = state.db.route_access(&owner, path).await?;
     let decision = policy
         .as_ref()
-        .map(|access| access.inspect_for(source.ip(), Some(request.protocol()), Some(local_port)));
+        .map(|access| access.inspect_for(source.ip(), Some(protocol), Some(local_port)));
     let (allowed, rule) = security::record(
         decision.as_ref(),
         source,
-        request.protocol(),
+        protocol,
         local_port,
         &mapping.label,
         &device.label,
@@ -163,7 +290,7 @@ pub(super) async fn authorize_visit(
         state.active_links.record_blocked(
             ActiveLinkMetadata {
                 owner: owner.clone(),
-                path: path.to_owned(),
+                path: mapping.path.clone(),
                 kind,
                 transport: None,
                 peer: Some(source),
@@ -171,9 +298,9 @@ pub(super) async fn authorize_visit(
                 visitor: Some(device.id.clone()),
                 target: Some(mapping.target.clone()),
                 security_rule: None,
-                public_route: false,
-                endpoint_id: endpoint_visitor.then(|| device.id.clone()),
-                endpoint_path: endpoint_visitor.then(|| path.to_owned()),
+                public_route: endpoint.is_some(),
+                endpoint_id: endpoint.map(|_| device.id.clone()),
+                endpoint_path: endpoint.map(|_| mapping.path.clone()),
                 can_limit: true,
             },
             rule.map(|index| format!("index:{index}")),
