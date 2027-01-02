@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { Modal, Switch, TabPane as ATabPane, Tabs as ATabs, message } from 'ant-design-vue'
+import { CheckboxGroup, Modal, Switch, TabPane as ATabPane, Tabs as ATabs, message } from 'ant-design-vue'
 import { api, type Account } from '../api'
 import { formatCount, formatDuration } from '../display/quantities'
 import { getPorts, type PortEntry, type PortGroup, type PortGroupDraft, type PortResources } from './api'
@@ -333,9 +333,11 @@ function scopeLabel(row: PortGroup) {
           <a-select v-model:value="draft.assignee" :options="assignees" show-search option-filter-prop="label" />
         </a-form-item>
         <a-form-item label="入口节点" name="endpoint_ids"
-          extra="不选择时由服务端承载入口。可多选 Endpoint，所选节点会收到同一端口组配置。">
-          <a-select v-model:value="draft.endpoint_ids" mode="multiple" :options="endpointNodes.map(row => ({ value: row.id, label: row.name }))"
-            :disabled="busy" placeholder="服务端入口（不选择 Endpoint）" show-search option-filter-prop="label" />
+          extra="不选择时由服务端承载入口。请勾选一个或多个 Endpoint，所选节点会收到同一端口组配置。">
+          <CheckboxGroup v-model:value="draft.endpoint_ids" class="endpoint-check-list"
+            :options="endpointNodes.map(row => ({ value: row.id, label: row.name }))"
+            :disabled="busy" />
+          <span v-if="!endpointNodes.length" class="endpoint-check-empty">暂无已启用 Endpoint，当前端口组将由服务端承载入口。</span>
         </a-form-item>
         <a-form-item label="状态" name="enabled">
           <Switch v-model:checked="draft.enabled" aria-label="启用端口组" checked-children="启用" un-checked-children="停用" :disabled="busy" />
@@ -374,6 +376,9 @@ function scopeLabel(row: PortGroup) {
 .resource-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .port-search { display: flex; flex-wrap: wrap; gap: 8px; min-inline-size: 0; }
 .port-search > * { flex: 1 1 160px; min-inline-size: 0; }
+.endpoint-check-list { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 8px 0 2px; }
+.endpoint-check-list :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
+.endpoint-check-empty { display: block; color: var(--console-muted); font-size: 12px; line-height: 1.5; }
 @media (max-width: 767px) {
   .port-search { inline-size: 100%; }
 }

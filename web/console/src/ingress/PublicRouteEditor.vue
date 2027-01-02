@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, useId, watch } from 'vue'
-import { Checkbox, Modal, Switch } from 'ant-design-vue'
+import { Checkbox, CheckboxGroup, Modal, Switch } from 'ant-design-vue'
 import type { Client } from '../api'
 import { getEndpoints, type EndpointNode } from '../endpoints/api'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
@@ -44,13 +44,18 @@ const backendTargets = new Map<number, InstanceType<typeof PublicTargetField>>()
 const maxExtraBackends = 7
 const draft = reactive(createRouteDraft(props.domains[0]?.host ?? '', original))
 const endpointNodes = ref<EndpointNode[]>([])
+const endpointError = ref('')
 // 下拉框使用字符串，提交时保留继承、开启、关闭三种状态。
 const wafMode = computed({
   get: () => draft.wafEnabled == null ? 'inherit' : draft.wafEnabled ? 'enabled' : 'disabled',
   set: (value: string) => { draft.wafEnabled = value === 'inherit' ? null : value === 'enabled' },
 })
 if (!original && !props.devices.length) draft.provider = SERVER_PROVIDER
-void getEndpoints().then(result => { endpointNodes.value = result.endpoints.filter(row => row.enabled) }).catch(() => undefined)
+void getEndpoints().then(result => {
+  endpointNodes.value = result.endpoints.filter(row => row.enabled)
+}).catch(reason => {
+  endpointError.value = reason instanceof Error ? reason.message : 'Endpoint 列表加载失败，请刷新后重试'
+})
 let nextBackendId = draft.backends.length
 const importRevision = ref(0)
 const imported = ref('')
@@ -228,6 +233,8 @@ function submit(preview = false) {
     <div v-if="formError" ref="errorSummary" class="route-error" tabindex="-1">
       <a-alert :message="formError" type="error" show-icon />
     </div>
+    <a-alert v-if="endpointError" type="warning" show-icon :message="endpointError"
+      description="Endpoint 选择暂不可用。未选择 Endpoint 时仍会由服务端承载入口，若需要指定端点请先刷新页面。" />
     <a-form :key="importRevision" :id="formId" :model="draft" layout="vertical" class="public-route-form" :disabled="busy" @finish="submit()">
       <div class="form-pair">
         <a-form-item label="路由名称" html-for="public-label" required>
@@ -238,10 +245,10 @@ function submit(preview = false) {
         </a-form-item>
       </div>
       <a-form-item label="公网入口节点" html-for="public-ingress-endpoint"
-        extra="不选择时由服务端承载入口。可多选 Endpoint，端口必须同时存在于所选节点的端口组。">
-        <a-select id="public-ingress-endpoint" v-model:value="draft.ingressEndpoints" mode="multiple"
-          :options="endpointNodes.map(row => ({ value: row.id, label: row.name }))" placeholder="服务端入口（不选择 Endpoint）"
-          show-search option-filter-prop="label" />
+        extra="不选择时由服务端承载入口。请勾选一个或多个 Endpoint，端口必须同时存在于所选节点的端口组。">
+        <CheckboxGroup id="public-ingress-endpoint" v-model:value="draft.ingressEndpoints" class="endpoint-check-list"
+          :options="endpointNodes.map(row => ({ value: row.id, label: row.name }))" />
+        <span v-if="!endpointNodes.length" class="endpoint-check-empty">暂无已启用 Endpoint，当前业务将由服务端承载入口。</span>
       </a-form-item>
       <PublicRouteListenerFields ref="listenerFields" v-model:port="draft.listenPort"
         v-model:tls="draft.webTls" v-model:http3="draft.webHttp3" v-model:redirect="draft.redirectHttps"
@@ -344,6 +351,9 @@ function submit(preview = false) {
 .public-backends-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .public-backends h2 { margin: 0; font-size: 15px; }
 .public-backends-help { margin: 6px 0 0; color: var(--console-muted); }
+.endpoint-check-list { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 8px 0 2px; }
+.endpoint-check-list :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
+.endpoint-check-empty { display: block; color: var(--console-muted); font-size: 12px; line-height: 1.5; }
 .public-backend { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--console-border); }
 .public-backend .ant-form-item { margin-bottom: 0; }
 @media (max-width: 560px) { .form-pair { grid-template-columns: minmax(0, 1fr); gap: 0; } }
