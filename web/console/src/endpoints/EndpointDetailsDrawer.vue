@@ -30,6 +30,7 @@ const dirty = computed(() => JSON.stringify(draft.value) !== initialDraft.value)
 const canReadHistory = computed(() => state.can('page.configurationHistory'))
 // 活动连接接口按映射页面授权，使用与后端 active-links 路由一致的权限判断。
 const canReadActivity = computed(() => state.can('page.mappings') || state.can('page.public'))
+const canBindSecurity = computed(() => state.can('endpoints.manage') || state.can('security.manage'))
 // Endpoint WAF 接口沿用客户端 WAF 的管理员限制，避免普通角色看到必然返回 403 的开关。
 const canManageWaf = computed(() => state.account?.role === 'admin' && state.can('security.manage'))
 
@@ -130,7 +131,7 @@ onMounted(() => { void loadCredentials() })
         </a-spin>
       </a-tab-pane>
       <a-tab-pane key="security" tab="安全组" :disabled="saving">
-        <SecurityBindingEditor :id="endpoint.id" resource="endpoint" :can-bind="canManage" :can-configure="false"
+        <SecurityBindingEditor :id="endpoint.id" resource="endpoint" :can-bind="canBindSecurity" :can-configure="false"
           @saving="securitySaving = $event" @dirty="securityDirty = $event" />
       </a-tab-pane>
       <a-tab-pane key="sessions" tab="活动会话" :disabled="saving">
