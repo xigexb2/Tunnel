@@ -99,19 +99,33 @@ impl Probe {
         }
     }
 
-    pub(super) fn check(
+    pub(super) fn check(&self, entry: PortPoolEntry) -> io::Result<CheckedEntry> {
+        self.check_remote(entry, &HashMap::new())
+    }
+
+    pub(super) fn check_remote(
         &self,
         entry: PortPoolEntry,
         remote: &HashMap<(String, u16, RemoteProtocol), RemoteUsage>,
     ) -> io::Result<CheckedEntry> {
         if entry.endpoint_id.is_some() {
-            let endpoint_id = entry.endpoint_id.as_deref().unwrap_or_default();
+            let endpoint_ids = if entry.endpoint_ids.is_empty() {
+                entry.endpoint_id.as_deref().into_iter().collect::<Vec<_>>()
+            } else {
+                entry.endpoint_ids.iter().map(String::as_str).collect()
+            };
             let tcp_usage = remote_usage(
-                remote.get(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Tcp)),
+                remote,
+                &endpoint_ids,
+                entry.port,
+                RemoteProtocol::Tcp,
                 entry.tcp_allocated,
             );
             let udp_usage = remote_usage(
-                remote.get(&(endpoint_id.to_owned(), entry.port, RemoteProtocol::Udp)),
+                remote,
+                &endpoint_ids,
+                entry.port,
+                RemoteProtocol::Udp,
                 entry.udp_allocated,
             );
             return Ok(CheckedEntry {
@@ -170,21 +184,43 @@ impl Probe {
             if index != 0 && index % 128 == 0 {
                 tokio::task::yield_now().await;
             }
-            checked.push(self.check(entry, remote)?);
+            checked.push(self.check_remote(entry, remote)?);
         }
         Ok(checked)
     }
 }
 
-fn remote_usage(value: Option<&RemoteUsage>, allocated: bool) -> Usage {
-    match value {
-        Some(RemoteUsage::Used) => Usage::Used,
-        Some(RemoteUsage::Occupied) => Usage::Occupied,
-        Some(RemoteUsage::Allocated) => Usage::Allocated,
-        Some(RemoteUsage::Available) if allocated => Usage::Allocated,
-        Some(RemoteUsage::Available) | None if allocated => Usage::Allocated,
-        Some(RemoteUsage::Available) | None => Usage::Available,
+fn remote_usage(
+    remote: &HashMap<(String, u16, RemoteProtocol), RemoteUsage>,
+    endpoint_ids: &[&str],
+    port: u16,
+    protocol: RemoteProtocol,
+    allocated: bool,
+) -> Usage {
+    let mut result = None;
+    for endpoint_id in endpoint_ids {
+        let Some(value) = remote.get(&((*endpoint_id).to_owned(), port, protocol)) else {
+            continue;
+        };
+        let usage = match value {
+            RemoteUsage::Used => Usage::Used,
+            RemoteUsage::Occupied => Usage::Occupied,
+            RemoteUsage::Allocated => Usage::Allocated,
+            RemoteUsage::Available if allocated => Usage::Allocated,
+            RemoteUsage::Available => Usage::Available,
+        };
+        result = Some(match (result, usage) {
+            (Some(Usage::Occupied), _) | (_, Usage::Occupied) => Usage::Occupied,
+            (Some(Usage::Used), _) | (_, Usage::Used) => Usage::Used,
+            (Some(Usage::Allocated), _) | (_, Usage::Allocated) => Usage::Allocated,
+            _ => Usage::Available,
+        });
     }
+    result.unwrap_or(if allocated {
+        Usage::Allocated
+    } else {
+        Usage::Available
+    })
 }
 
 fn summarize(statuses: impl IntoIterator<Item = Usage>) -> Usage {

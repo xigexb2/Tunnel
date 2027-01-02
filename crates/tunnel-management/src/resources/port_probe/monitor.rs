@@ -183,7 +183,7 @@ impl PortPoolProbe {
         samples.retain(|(_, port), _| !ports.contains(port));
     }
 
-    async fn remote_snapshot(
+    pub(in crate::resources) async fn remote_snapshot(
         &self,
         entries: &[PortPoolEntry],
     ) -> HashMap<(String, u16, Protocol), RemoteUsage> {

@@ -142,7 +142,8 @@ pub(super) async fn test_port(
     );
     let _probe = PROBE_GATE.lock().await;
     let probe = Probe::snapshot(&native, &endpoints).await;
-    let checked = probe.check(entry).map_err(failure)?;
+    let remote = monitor.remote_snapshot(std::slice::from_ref(&entry)).await;
+    let checked = probe.check_remote(entry, &remote).map_err(failure)?;
     monitor.remember(std::slice::from_ref(&checked)).await;
     Ok(Json(json!(checked)))
 }

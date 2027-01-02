@@ -127,6 +127,13 @@ pub(super) async fn control(
             },
         )
         .await?;
+    if endpoint {
+        // 新控制代次接管时立即撤销旧端口状态，防止旧连接的延迟报告回写。
+        state
+            .endpoint_port_status
+            .activate(&device.id, generation)
+            .await;
+    }
     let lease = lease::RegisteredControl::new(&state, &device.id, generation);
     let mut audit = state.history.connection(
         owner.clone(),
@@ -396,7 +403,7 @@ async fn handle_peer(
             let mut report = report;
             report.entries.retain(|entry| {
                 resources.iter().any(|resource| {
-                    resource.endpoint_id.as_deref() == Some(endpoint_id)
+                    resource.endpoint_ids.iter().any(|id| id == endpoint_id)
                         && resource.port == entry.port
                         && match entry.protocol {
                             tunnel_protocol::endpoint_port_status::Protocol::Tcp => {
