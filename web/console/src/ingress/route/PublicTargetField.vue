@@ -5,7 +5,7 @@ import type { WebProxy } from '../public-api'
 import { parseWebTarget, websocketOnly } from './web-target'
 
 const props = defineProps<{
-  idPrefix: string; web: boolean; disabled: boolean; path: string; hostRule: boolean; proxy?: WebProxy
+  idPrefix: string; web: boolean; disabled: boolean; path: string; hostRule: boolean; proxy?: WebProxy; endpoint?: boolean
 }>()
 const target = defineModel<string>({ required: true })
 const socket = ref<InstanceType<typeof TargetSocketField>>()
@@ -16,7 +16,11 @@ const useUrl = computed(() => props.web && !chooseAddress.value)
 const touched = ref(false)
 const parsed = computed(() => {
   try {
-    return { target: parseWebTarget(url.value) }
+    const parsed = parseWebTarget(url.value)
+    if (props.endpoint && ((parsed.scheme && parsed.scheme !== 'http') || parsed.path)) {
+      return { error: '端点上游仅支持主机和端口或不含路径的 HTTP 地址' }
+    }
+    return { target: parsed }
   } catch (error) {
     return { error: error instanceof Error ? error.message : '请检查上游地址' }
   }
@@ -45,11 +49,12 @@ defineExpose({ validate, hasIncompleteTarget })
     :validate-status="touched && parsed.error ? 'error' : undefined" :help="touched ? parsed.error : undefined">
     <div class="upstream-url">
       <a-input :id="idPrefix + '-url'" v-model:value="url" :disabled="disabled" autocomplete="off"
-        :spellcheck="false" placeholder="https://app.internal/api/ 或 127.0.0.1:8080" @blur="touched = true" />
+        :spellcheck="false" :placeholder="endpoint ? 'http://app.internal 或 127.0.0.1:8080' : 'https://app.internal/api/ 或 127.0.0.1:8080'" @blur="touched = true" />
       <a-button :disabled="disabled" @click="chooseAddress = true">常用目标</a-button>
     </div>
     <template #extra>
-      <div class="upstream-note" v-if="parsed.target">
+      <span v-if="endpoint">由客户端连接明文 HTTP 服务，保留原始请求路径和查询参数。</span>
+      <div class="upstream-note" v-else-if="parsed.target">
         <span v-if="parsed.target.scheme">上游 {{ parsed.target.scheme.toUpperCase() }} · {{ parsed.target.port }} 端口。</span>
         <span v-if="hostRule">Host 以转发请求头规则为准。</span>
         <span v-else-if="hostMode === 'proxy'">Host 使用 <code>{{ parsed.target.authority }}</code>。</span>

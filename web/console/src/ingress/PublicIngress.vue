@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import HealthStatus from './health/HealthStatus.vue'
 import type { Account, Client } from '../api'
+import { getEndpoints, type EndpointNode } from '../endpoints/api'
 import { healthLabels, healthLabel, healthDetails } from './health/status'
 import { useConsole } from '../store'
 import type { ConfigurationFilters } from '../history/configuration/api'
@@ -12,12 +13,13 @@ import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import PublicRouteEditor from './PublicRouteEditor.vue'
 import RouteConfigExport from './nginx/RouteConfigExport.vue'
 import { websocketOnly } from './route/web-target'
+import { domainCertificate, requiresCertificate, routeChoice } from './route/endpoint-route'
 import ListPagination from '../lists/ListPagination.vue'
 import { matchesKeyword, useListPage } from '../lists/useListPage'
 import { mappingCompressionText, mappingRelayText } from '../operations/mapping-fields'
 import { SERVER_PROVIDER, SERVER_PROVIDER_LABEL } from '../operations/server-provider'
 import {
-  publicRoutePathPrefix, getPublicDomains, getPublicRoutes, publicRouteKinds, removePublicRoute,
+  publicRoutePathPrefix, getPublicDomains, getPublicRoutes, publicRouteKinds, endpointProtocols, removePublicRoute,
   savePublicRoute, type PublicDomain, type PublicHealth, type PublicRouteConfig, type PublicRouteInfo,
 } from './public-api'
 
@@ -26,6 +28,13 @@ const emit = defineEmits<{ history: [filters: ConfigurationFilters]; domains: []
 const consoleState = useConsole()
 const domains = ref<PublicDomain[]>([])
 const routes = ref<PublicRouteInfo[]>([])
+const endpointNodes = ref<EndpointNode[]>([])
+const endpointError = ref('')
+const endpointNames = computed(() => new Map(endpointNodes.value.map(node => [node.id, node.name])))
+function ingressText(config: PublicRouteConfig) {
+  const ids = config.ingress_endpoints
+  return ids?.length ? '端点 · ' + ids.map(id => endpointNames.value.get(id) ?? id).join('、') : '服务端'
+}
 const security = ref<SecurityResources>()
 const loaded = ref(false)
 const busy = ref(false)
@@ -71,12 +80,14 @@ const routeGroups = computed(() => {
   return result
 })
 const groupText = (id: string) => routeGroups.value.get(id)?.join('、') ?? '未绑定'
-const kind = ref<PublicRouteConfig['kind']>()
+const kind = ref<ReturnType<typeof routeChoice>>()
 const status = ref<string>()
-const kindLabels = new Map(publicRouteKinds.map(item => [item.value, item.label]))
+const routeKinds = [...publicRouteKinds, ...endpointProtocols]
+const kindLabels = new Map(routeKinds.map(item => [item.value, item.label]))
 function entryText(config: PublicRouteConfig) {
   if (config.listen_port == null) return '缺少业务端口'
-  if (config.kind !== 'http') return `${config.listen_port}/TCP`
+  const udp = config.endpoint_protocol === 'quic' || config.endpoint_protocol === 'udp'
+  if (config.kind !== 'http') return `${config.listen_port}/${udp ? 'UDP' : 'TCP'}`
   const mode = websocketOnly(config.target) ? (config.web_tls ? 'WSS' : 'WS') : (config.web_tls ? 'HTTPS / WSS' : 'HTTP / WS')
   return `${mode} · ${config.listen_port}${config.web_http3 ? ' · HTTP/3' : ''}`
 }
@@ -87,8 +98,9 @@ function routeStatus(row: PublicRouteInfo) {
 }
 const { page, pageSize, total, visibleRows, setPage } = useListPage(() => routes.value.filter(row => {
   const { config, requires_password } = row.route
-  return (!kind.value || config.kind === kind.value) && (!status.value || routeStatus(row) === status.value)
-    && matchesKeyword(filter.value, config.label, config.host, config.path, config.kind, kindLabels.get(config.kind),
+  const choice = routeChoice(config)
+  return (!kind.value || choice === kind.value) && (!status.value || routeStatus(row) === status.value)
+    && matchesKeyword(filter.value, config.label, config.host, config.path, choice, kindLabels.get(choice), ingressText(config),
       entryText(config), config.target,
       ...(config.backends ?? []).map(backend => backend.target), requires_password ? 'Basic' : undefined,
       config.proxy_protocol ? '转发来源地址' : undefined,
@@ -107,7 +119,11 @@ const memberPage = useListPage(() => healthMembers.value.filter(row => (!memberH
     healthLabel(row.health.status).title, healthDetails(row.health))),
   () => [memberKeyword.value, memberHealth.value, healthRouteId.value])
 async function refresh() {
-  const [updatedDomains, snapshot, resources] = await Promise.all([getPublicDomains(), getPublicRoutes(), getSecurity()])
+  const [updatedDomains, snapshot, resources, nodes] = await Promise.all([
+    getPublicDomains(), getPublicRoutes(), getSecurity(), getEndpoints().catch(() => undefined),
+  ])
+  endpointError.value = nodes ? '' : '端点列表加载失败，请刷新后重试。已有端点仍保留原绑定。'
+  endpointNodes.value = nodes?.endpoints ?? []
   domains.value = updatedDomains
   routes.value = snapshot.routes
   security.value = resources
@@ -141,11 +157,11 @@ function show(kind: NonNullable<typeof editor.value>, row?: PublicRouteInfo) {
 function saveRoute(config: PublicRouteConfig, password?: string) {
   if (!props.canConfigure) return
   void run(async () => {
-    if (config.kind === 'http' && config.web_tls && config.enabled) {
+    if (requiresCertificate(config) && config.enabled) {
       domains.value = await getPublicDomains()
-      const currentDomain = mine.value.find(item => item.host === config.host)
-      if (!currentDomain?.certificate || currentDomain.certificate.expires_at * 1000 <= Date.now()) {
-        throw new Error('HTTPS 和 WSS 需要当前有效的域名证书，请先在「SSL证书」中签发或上传，并在「域名管理」中完成关联。')
+      const certificate = domainCertificate(mine.value, config.host)
+      if (!certificate || certificate.expires_at * 1000 <= Date.now()) {
+        throw new Error('此协议需要有效的域名证书，请先在「SSL证书」中签发或上传，并在「域名管理」中完成关联。')
       }
     }
     await savePublicRoute(config, password, current.value?.route)
@@ -188,13 +204,14 @@ onMounted(() => void run(refresh))
         <h2>业务路由</h2>
         <a-space wrap>
           <a-input v-model:value="filter" aria-label="筛选公网路由" placeholder="搜索名称、域名、端口或目标" allow-clear />
-          <a-select v-model:value="kind" aria-label="按类型筛选业务路由" placeholder="全部类型" :options="publicRouteKinds" allow-clear />
+          <a-select v-model:value="kind" aria-label="按类型筛选业务路由" placeholder="全部类型" :options="routeKinds" allow-clear />
           <a-select v-model:value="status" aria-label="按状态筛选公网路由" placeholder="全部状态" :options="statuses" allow-clear />
           <a-button :loading="busy" @click="run(refresh)">刷新</a-button>
           <a-button v-if="canConfigure" type="primary" :disabled="busy || !canCreateRoute" @click="show('route')">新建路由</a-button>
         </a-space>
       </div>
-      <p class="route-help">Web 反向代理按域名和路径转发 HTTP、HTTPS、WS 和 WSS，可与其他路由共用端口。</p>
+      <p class="route-help">不选择端点时由服务端监听。选择多个端点时，所有端点共用同一套入口协议和端口配置。</p>
+      <a-alert v-if="endpointError" type="warning" show-icon :message="endpointError" />
       <a-alert v-if="loaded && canConfigure && !canCreateRoute" type="info" show-icon message="请先登记业务域名。">
         <template #action><a-button size="small" @click="emit('domains')">域名管理</a-button></template>
       </a-alert>
@@ -206,9 +223,10 @@ onMounted(() => void run(refresh))
           <a-tag v-if="row.route.config.proxy_protocol">转发来源地址</a-tag>
           <div v-if="row.route.config.kind === 'http'" class="health-detail">上游 {{ row.route.config.target }}</div>
         </template></vxe-column>
-        <vxe-column title="类型与监听端口" min-width="190"><template #default="{ row }">
-          {{ kindLabels.get(row.route.config.kind) }}
+        <vxe-column title="入口与监听端口" min-width="190" class-name="wrap-table-cell"><template #default="{ row }">
+          {{ kindLabels.get(routeChoice(row.route.config)) }}
           <div class="health-detail">{{ entryText(row.route.config) }}</div>
+          <div class="health-detail">{{ ingressText(row.route.config) }}</div>
         </template></vxe-column>
         <vxe-column title="连接方式" min-width="165"><template #default="{ row }">
           <span v-if="row.route.config.provider === SERVER_PROVIDER">{{ SERVER_PROVIDER_LABEL }}</span>
@@ -271,7 +289,7 @@ onMounted(() => void run(refresh))
       <ListPagination :page="memberPage.page.value" :page-size="memberPage.pageSize.value" :total="memberPage.total.value" @change="memberPage.setPage" />
     </a-modal>
     <PublicRouteEditor v-if="canConfigure && editor === 'route'" :key="current?.route.id ?? 'new'" :route="current?.route"
-      :domains="mine" :devices="devices" :busy="busy" :error="formError"
+      :domains="mine" :devices="devices" :busy="busy" :error="formError" :endpoint-nodes="endpointNodes" :endpoint-error="endpointError"
       @close="editor = undefined" @save="saveRoute" @domains="emit('domains')" />
     <RouteConfigExport v-if="canConfigure && exported" :config="exported" @close="exported = undefined" />
     <BusinessDrawer v-if="canConfigure && editor === 'group' && current" title="绑定安全组" :width="580" modal

@@ -47,6 +47,7 @@ const results: Record<string, string> = {
   group_mapping_removed: '负载组关联的映射已移除', public_route_removed: '公网路由已移除',
   gateway_port_denied: '网关端口未授权', gateway_reservation_failed: '网关监听预留失败',
   gateway_listening: '网关监听已就绪', gateway_disabled: '网关已停用路由', gateway_removed: '网关已移除路由',
+  endpoint_ingress_configured: '已登记端点入口配置，监听状态以端点回执为准',
   public_listener_unavailable: '公网监听未就绪', gateway_snapshot_unavailable: '网关路由快照不可用',
   snapshot_install: '已下发配置快照', snapshot_installed: '客户端已应用配置快照', snapshot_rejected: '客户端拒绝应用配置快照',
 }

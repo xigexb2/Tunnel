@@ -5,6 +5,13 @@ import type { SecurityBindingSpec } from './api'
 
 export const publicRoutePathPrefix = '/_xigexb/public/'
 export type PublicKind = 'http' | 'https' | 'tcpmux'
+export type EndpointProtocol = 'tcp' | 'tls' | 'udp' | 'quic'
+export const endpointProtocols = [
+  { value: 'tcp', label: 'TCP' },
+  { value: 'tls', label: 'TLS（端点卸载）' },
+  { value: 'udp', label: 'UDP' },
+  { value: 'quic', label: 'QUIC' },
+] satisfies { value: EndpointProtocol; label: string }[]
 export const publicRouteKinds = [
   { value: 'http', label: 'Web 反向代理' },
   { value: 'https', label: 'HTTPS 透传（目标处理 TLS）' },
@@ -63,6 +70,8 @@ export type PublicRouteConfig = {
   listen_port: number
   /** 空值表示服务端入口，填写后使用指定 Endpoint 的端口池。 */
   ingress_endpoints?: string[]
+  /** 仅用于端点承载的独立传输层入口。 */
+  endpoint_protocol?: EndpointProtocol
   web_tls?: boolean
   web_http3?: boolean
   web_proxy?: WebProxy | null
@@ -92,7 +101,7 @@ export type PublicRouteInfo = Omit<MappingRelay, 'relay_protocol' | 'relay_compr
   members?: PublicMember[]
   metrics: { active: number; established: string; failed: string; upload: string; download: string }
 }
-export type PublicRoutePort = { port: number; http: boolean; https: boolean; http3: boolean; tcpmux: boolean }
+export type PublicRoutePort = { port: number; http: boolean; https: boolean; http3: boolean; tcpmux: boolean; udp: boolean }
 export type PublicSnapshot = {
   routes: PublicRouteInfo[]
   listener_mode: 'on_demand'

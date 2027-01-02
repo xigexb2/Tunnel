@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Checkbox } from 'ant-design-vue'
-import { getPublicRoutePorts, type PublicKind, type PublicRoutePort } from '../public-api'
+import { getPublicRoutePorts, type EndpointProtocol, type PublicKind, type PublicRoutePort } from '../public-api'
 
-const props = defineProps<{ busy: boolean; kind: PublicKind; endpointIds?: string[] }>()
+const props = defineProps<{ busy: boolean; kind: PublicKind; endpointIds: string[]; protocol?: EndpointProtocol; routeId?: string }>()
 const port = defineModel<number | undefined>('port')
 const tls = defineModel<boolean>('tls', { required: true })
 const http3 = defineModel<boolean>('http3', { required: true })
@@ -11,20 +11,24 @@ const redirect = defineModel<boolean>('redirect', { required: true })
 const available = ref<PublicRoutePort[]>([])
 const loading = ref(false)
 const error = ref('')
-const lifetime = new AbortController()
+let request: AbortController | undefined
+const endpointIds = computed(() => props.endpointIds.slice().sort().join(','))
 const modes = [{ value: 'plain', label: 'HTTP / WS' }, { value: 'tls', label: 'HTTPS / WSS' }]
 const mode = computed({
   get: () => tls.value ? 'tls' : 'plain',
   set: value => { tls.value = value === 'tls' },
 })
-const protocol = computed(() => props.kind === 'http' && tls.value ? 'https' : props.kind)
+const portKind = computed(() => {
+  if (props.protocol === 'quic' || props.protocol === 'udp') return 'udp'
+  return props.kind === 'http' && tls.value ? 'https' : props.kind
+})
 const ports = computed(() => available.value
-  .filter(row => row[protocol.value])
+  .filter(row => row[portKind.value])
   .map(row => ({ value: row.port, label: String(row.port) })))
 const selectedPort = computed(() => available.value.find(row => row.port === port.value))
 const canHttp3 = computed(() => tls.value && selectedPort.value?.http3 === true)
 const currentUnavailable = computed(() => port.value != null && !loading.value && !error.value
-  && !selectedPort.value?.[protocol.value])
+  && !selectedPort.value?.[portKind.value])
 
 function validate() {
   if (loading.value) throw new Error('正在加载端口资源，请稍后保存')
@@ -40,31 +44,41 @@ watch(port, value => {
   if (props.kind === 'http' && (value == null || available.value.some(row => row.port === value && !row.http3))) http3.value = false
 })
 watch(tls, enabled => { if (!enabled) http3.value = false })
+watch(portKind, kind => {
+  if (selectedPort.value && !selectedPort.value[kind]) port.value = undefined
+})
 
 async function refresh() {
-  if (loading.value || props.busy) return
+  // 每次切换节点立即废弃前一次查询，避免旧响应覆盖新节点的候选端口。
+  request?.abort()
+  request = new AbortController()
+  const { signal } = request
   error.value = ''
   loading.value = true
   try {
-    const ids = (props.endpointIds ?? []).map(id => id.trim()).filter(Boolean)
-    const query = ids.length ? `?endpoint_ids=${encodeURIComponent(ids.join(','))}` : ''
-    const result = await getPublicRoutePorts(lifetime.signal, query)
-    lifetime.signal.throwIfAborted()
-    available.value = result
+    const query = new URLSearchParams()
+    if (endpointIds.value) query.set('endpoint_ids', endpointIds.value)
+    if (props.routeId) query.set('route_id', props.routeId)
+    const result = await getPublicRoutePorts(signal, query.toString() ? '?' + query : '')
+    if (!signal.aborted) available.value = result
   } catch (reason) {
-    if (!lifetime.signal.aborted) error.value = reason instanceof Error ? reason.message : '加载业务监听端口失败'
+    if (!signal.aborted) {
+      available.value = []
+      error.value = reason instanceof Error ? reason.message : '加载业务监听端口失败'
+    }
   } finally {
-    loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 
-watch(() => props.endpointIds, () => {
-  if (port.value != null) port.value = undefined
+watch(endpointIds, () => {
+  available.value = []
+  port.value = undefined
   void refresh()
 })
 
 onMounted(refresh)
-onUnmounted(() => lifetime.abort())
+onUnmounted(() => request?.abort())
 </script>
 
 <template>
@@ -76,7 +90,7 @@ onUnmounted(() => lifetime.abort())
       <a-form-item label="监听端口" html-for="public-listen-port" required
         :validate-status="currentUnavailable ? 'warning' : undefined"
         :help="currentUnavailable ? '所选端口当前不可用，请检查端口资源。' : undefined"
-        extra="可与其他路由共用 TCP 端口，启用时自动监听。">
+        :extra="endpointIds ? '仅列出所有已选端点都可分配的端口。' : '可与其他路由共用 TCP 端口，启用时自动监听。'">
         <div class="port-select">
           <a-select id="public-listen-port" v-model:value="port" :options="ports"
             :loading="loading" :disabled="busy || loading" placeholder="选择端口资源"
@@ -90,7 +104,7 @@ onUnmounted(() => lifetime.abort())
       </a-form-item>
     </div>
     <div v-if="kind === 'http' && tls && port != null" class="web-listener-inputs">
-      <a-form-item>
+      <a-form-item v-if="!endpointIds">
         <Checkbox v-model:checked="redirect" :disabled="busy">将同端口的 HTTP 请求重定向至 HTTPS</Checkbox>
       </a-form-item>
       <a-form-item :extra="canHttp3 ? undefined : '启用 HTTP/3 需要同号 UDP 端口可用。'">
