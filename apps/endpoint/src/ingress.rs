@@ -154,7 +154,7 @@ impl Manager {
 struct ListenerHandle {
     id: uuid::Uuid,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl ListenerHandle {
@@ -203,7 +203,7 @@ impl ListenerHandle {
         Ok(Self {
             id,
             stop: Some(stop),
-            task,
+            task: Some(task),
         })
     }
 
@@ -211,7 +211,22 @@ impl ListenerHandle {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let _ = self.task.await;
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for ListenerHandle {
+    fn drop(&mut self) {
+        // 原子替换过程中任一监听绑定失败时，候选句柄会提前析构。
+        // 必须同时停止监听任务，避免遗留端口、任务和连接预算。
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
