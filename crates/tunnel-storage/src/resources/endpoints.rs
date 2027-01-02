@@ -103,19 +103,6 @@ impl Database {
         })
     }
 
-    /// 判断设备编号是否确实属于 Endpoint 登记表，避免 Endpoint 路由操作普通客户端。
-    pub async fn endpoint_is_registered(&self, device_id: &str) -> Result<bool> {
-        native_read!(self, pool, {
-            Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(
-                &*self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=?"),
-            ))
-            .bind(device_id)
-            .fetch_optional(pool)
-            .await?
-            .is_some())
-        })
-    }
-
     /// 返回 Endpoint 是否已生成并加密保存登记密钥，不返回密钥明文。
     pub async fn endpoint_credentials_available(&self, owner: &str, id: &str) -> Result<bool> {
         native_read!(self, pool, {

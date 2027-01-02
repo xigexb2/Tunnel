@@ -166,18 +166,18 @@ pub(crate) async fn reveal(
         .as_ref()
         .filter(|matched| matched.as_str() == ENDPOINT_KEY_PATH)
         .map_or(KEY_PATH, |_| ENDPOINT_KEY_PATH);
+    role_permissions::authorize(&permissions, &state, &headers, path, &Method::POST).await?;
+    let actor = session_account(&state, &headers).await?;
+    let owner = auth(&state, &headers, Permission::Configure).await?;
     if path == ENDPOINT_KEY_PATH
         && !state
             .db
-            .endpoint_is_registered(&device.to_string())
+            .endpoint_is_owned(&owner.username, &device.to_string())
             .await
             .map_err(failure)?
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
     }
-    role_permissions::authorize(&permissions, &state, &headers, path, &Method::POST).await?;
-    let actor = session_account(&state, &headers).await?;
-    let owner = auth(&state, &headers, Permission::Configure).await?;
     let key = state
         .db
         .reveal_client_key(&cipher, &owner.username, &actor.username, device)
@@ -269,15 +269,6 @@ pub(crate) async fn replace(
         .as_ref()
         .filter(|matched| matched.as_str() == ENDPOINT_KEY_PATH)
         .map_or(KEY_PATH, |_| ENDPOINT_KEY_PATH);
-    if path == ENDPOINT_KEY_PATH
-        && !state
-            .db
-            .endpoint_is_registered(&device.to_string())
-            .await
-            .map_err(failure)?
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
-    }
     role_permissions::authorize(&permissions, &state, &headers, path, &Method::PUT).await?;
     let key = input.client_key;
     if !valid_client_key(&key) {
@@ -287,6 +278,16 @@ pub(crate) async fn replace(
         ));
     }
     let actor = session_account(&state, &headers).await?;
+    let owner = auth(&state, &headers, Permission::Configure).await?;
+    if path == ENDPOINT_KEY_PATH
+        && !state
+            .db
+            .endpoint_is_owned(&owner.username, &device.to_string())
+            .await
+            .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
+    }
     {
         let permit = state
             .login_gate
