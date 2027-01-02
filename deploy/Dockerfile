@@ -77,6 +77,7 @@ RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVE
         cp /opt/libxml2-arm64/lib/libxml2.a /usr/lib/libxml2.a && \
         rm -rf /usr/include/libxml2 && \
         cp -a /opt/libxml2-arm64/include/libxml2 /usr/include/libxml2 && \
+        install -d /usr/lib/pkgconfig && \
         cp /opt/libxml2-arm64/lib/pkgconfig/libxml-2.0.pc /usr/lib/pkgconfig/libxml-2.0.pc && \
         rm -rf "${LIBXML2_SHARED_DIR}" && \
         cp -a /opt/libxml2-arm64-shared "${LIBXML2_SHARED_DIR}"; \

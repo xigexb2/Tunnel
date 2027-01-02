@@ -58,6 +58,7 @@ def static_checks() -> None:
     require("deploy/Dockerfile", "SERVER_ARM64_BUILDER_IMAGE")
     require("deploy/Dockerfile", "rustup target add aarch64-unknown-linux-musl")
     require("deploy/Dockerfile", "aarch64-musl-linker.py")
+    require("deploy/Dockerfile", "install -d /usr/lib/pkgconfig")
     require("deploy/build/aarch64-musl-linker.py", 'os.execvp("zig"')
     require("deploy/Dockerfile.dockerignore", "!deploy/build/aarch64-musl-linker.py")
 
