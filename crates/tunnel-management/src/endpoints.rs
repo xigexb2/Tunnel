@@ -21,6 +21,11 @@ pub(super) fn router() -> Router<Arc<State>> {
     Router::new()
         .route("/api/v1/endpoints", get(list).post(create))
         .route("/api/v1/endpoints/{id}", patch(update).delete(remove))
+        .route(
+            "/api/v1/endpoints/{id}/key",
+            post(crate::account_access::device_keys::reveal)
+                .put(crate::account_access::device_keys::replace),
+        )
         .route("/api/v1/endpoints/{id}/credentials", get(credentials))
         .route("/api/v1/endpoints/{id}/drain", post(drain))
 }

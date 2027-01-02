@@ -92,6 +92,9 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "clients/options" if read => Any(DEVICES),
         "endpoints" | "endpoints/{id}/credentials" if read => Any(&["page.endpoints"]),
         "endpoints" | "endpoints/{id}" | "endpoints/{id}/drain" => Any(&["endpoints.manage"]),
+        "endpoints/{id}/key" if matches!(*method, Method::POST | Method::PUT) => {
+            Any(&["endpoints.manage"])
+        }
         "clients/types" if read => Any(&["clients.create", "page.clients"]),
         "geox" | "geox/update" => Any(&["page.geox"]),
         path if path == "download-proxies" || path.starts_with("download-proxies/") => {

@@ -35,6 +35,7 @@ use crate::{
 pub(crate) const CREATE_PATH: &str = "/api/v1/clients";
 pub(crate) const CLIENT_PATH: &str = "/api/v1/clients/{id}";
 pub(crate) const KEY_PATH: &str = "/api/v1/clients/{id}/key";
+pub(crate) const ENDPOINT_KEY_PATH: &str = "/api/v1/endpoints/{id}/key";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,11 +157,27 @@ pub(crate) async fn reveal(
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
+    matched: Option<axum::extract::MatchedPath>,
     Path(device): Path<Uuid>,
 ) -> Api {
     write_guard(&headers)?;
     let _guard = state.mapping_gate.read().await;
-    role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::POST).await?;
+    let path = matched
+        .as_ref()
+        .map_or(KEY_PATH, |matched| {
+            (matched.as_str() == ENDPOINT_KEY_PATH).then_some(ENDPOINT_KEY_PATH)
+        })
+        .unwrap_or(KEY_PATH);
+    if path == ENDPOINT_KEY_PATH
+        && !state
+            .db
+            .endpoint_is_registered(&device.to_string())
+            .await
+            .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
+    }
+    role_permissions::authorize(&permissions, &state, &headers, path, &Method::POST).await?;
     let actor = session_account(&state, &headers).await?;
     let owner = auth(&state, &headers, Permission::Configure).await?;
     let key = state
@@ -245,11 +262,27 @@ pub(crate) async fn replace(
     Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     Extension(permissions): Extension<RolePermissions>,
     headers: HeaderMap,
+    matched: Option<axum::extract::MatchedPath>,
     Path(device): Path<Uuid>,
     CredentialJson(input): CredentialJson<ReplaceKeyInput>,
 ) -> Api {
     write_guard(&headers)?;
-    role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
+    let path = matched
+        .as_ref()
+        .map_or(KEY_PATH, |matched| {
+            (matched.as_str() == ENDPOINT_KEY_PATH).then_some(ENDPOINT_KEY_PATH)
+        })
+        .unwrap_or(KEY_PATH);
+    if path == ENDPOINT_KEY_PATH
+        && !state
+            .db
+            .endpoint_is_registered(&device.to_string())
+            .await
+            .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
+    }
+    role_permissions::authorize(&permissions, &state, &headers, path, &Method::PUT).await?;
     let key = input.client_key;
     if !valid_client_key(&key) {
         return Err(ApiError(
@@ -284,7 +317,7 @@ pub(crate) async fn replace(
     // 即使管理请求被取消，也必须完成已提交密钥对应的会话撤销。
     tokio::spawn(async move {
         let guard = state.mapping_gate.write().await;
-        role_permissions::authorize(&permissions, &state, &headers, KEY_PATH, &Method::PUT).await?;
+        role_permissions::authorize(&permissions, &state, &headers, path, &Method::PUT).await?;
         let owner = auth(&state, &headers, Permission::Configure).await?;
         let current = session_account(&state, &headers).await?;
         verify_actor_revision(&actor.username, actor.revision, &current)?;

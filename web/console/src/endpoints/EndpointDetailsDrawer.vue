@@ -4,6 +4,7 @@ import { message } from 'ant-design-vue'
 import BusinessDrawer from '../layout/BusinessDrawer.vue'
 import { useConsole } from '../store'
 import { getEndpointCredentials, updateEndpoint, type EndpointCredentialStatus, type EndpointDraft, type EndpointNode } from './api'
+import EndpointKeyPanel from './EndpointKeyPanel.vue'
 
 const SecurityBindingEditor = defineAsyncComponent(() => import('../ingress/SecurityBindingEditor.vue'))
 const EndpointWafControl = defineAsyncComponent(() => import('./EndpointWafControl.vue'))
@@ -113,16 +114,7 @@ onMounted(() => { void loadCredentials() })
         <EndpointWafControl v-if="canManageWaf" :endpoint-id="endpoint.id" :can-manage="canManageWaf" :disabled="saving" @saving="wafSaving = $event" />
       </a-tab-pane>
       <a-tab-pane key="key" tab="Endpoint 密钥" :disabled="saving">
-        <a-spin :spinning="credentialsLoading">
-          <a-alert type="warning" show-icon message="登记密钥只在创建时显示一次" description="服务端以加密形式保存登记密钥，不在详情接口回显明文。请将创建响应中的 registration_key 写入 Endpoint 主机，再使用 root.pem 完成首次领证。" />
-          <a-alert v-if="credentialsError" class="credential-status" type="error" show-icon :message="credentialsError" />
-          <a-descriptions v-if="credentials" class="credential-status" bordered :column="1" size="small">
-            <a-descriptions-item label="登记密钥">{{ credentials.registration_key.available ? '由服务端受控提供' : '部署材料提供，服务端不保存' }}</a-descriptions-item>
-            <a-descriptions-item label="密钥回显">{{ credentials.download_allowed ? '允许按权限下载' : '不可用，避免暴露长期凭据' }}</a-descriptions-item>
-            <a-descriptions-item label="密钥轮换">{{ credentials.rotation_allowed ? '可操作' : '待 Endpoint 身份绑定控制面后启用' }}</a-descriptions-item>
-            <a-descriptions-item label="原因">{{ credentials.reason }}</a-descriptions-item>
-          </a-descriptions>
-        </a-spin>
+        <EndpointKeyPanel :endpoint="endpoint" :editable="canManage" />
       </a-tab-pane>
       <a-tab-pane key="deployment" tab="配置与证书" :disabled="saving">
         <a-spin :spinning="credentialsLoading">
