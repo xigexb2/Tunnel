@@ -93,11 +93,9 @@ impl ActivityQuery {
         {
             return Err(ApiError(StatusCode::BAD_REQUEST, "映射路径过长"));
         }
-        if self
-            .endpoint_id
-            .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > 36 || Uuid::parse_str(value).is_err())
-        {
+        if self.endpoint_id.as_deref().is_some_and(|value| {
+            value.is_empty() || value.len() > 36 || Uuid::parse_str(value).is_err()
+        }) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "Endpoint 编号无效"));
         }
         let route_mode = self
