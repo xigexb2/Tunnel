@@ -68,6 +68,9 @@ impl PublicIngress {
         else {
             return Ok(None);
         };
+        if !route.config.ingress_endpoints.is_empty() {
+            return Ok(None);
+        }
         ensure!(
             self.state
                 .db

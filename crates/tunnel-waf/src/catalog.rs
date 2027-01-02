@@ -202,6 +202,18 @@ impl WafCatalog {
             .map(|rules| rules.text)
     }
 
+    /// 计算包含 Endpoint 入口作用域的业务规则文本。
+    pub fn route_seclang_with_endpoint(
+        &self,
+        provider: &str,
+        mapping: &str,
+        endpoint: &str,
+        override_value: Option<bool>,
+    ) -> Option<String> {
+        self.route_rules_with_endpoint(provider, mapping, Some(endpoint), override_value)
+            .map(|rules| rules.text)
+    }
+
     /// 保留作用域内的规则名称，用于运行时日志追踪。
     pub fn route_rules(
         &self,

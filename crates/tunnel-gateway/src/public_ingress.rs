@@ -190,6 +190,8 @@ impl PublicIngress {
                 .await?;
             let route = routes
                 .into_iter()
+                // 选择了 Endpoint 的公网路由只由 Endpoint 监听，Server 不应继续抢占同一端口。
+                .filter(|route| route.config.ingress_endpoints.is_empty())
                 .filter(|route| kind != PublicKind::Http || peer.matches_web_route(&route.config))
                 .filter(|route| path.starts_with(&route.config.path))
                 .filter(|route| {

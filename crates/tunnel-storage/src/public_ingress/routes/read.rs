@@ -1,7 +1,9 @@
 //! 网关转发、健康检查和管理台通过原生连接查询公网路由。
 
 use super::socket_route_key;
-use crate::{Database, PublicKind, PublicListenerPort, PublicRoute, repository::native_read};
+use crate::{
+    Backend, Database, PublicKind, PublicListenerPort, PublicRoute, repository::native_read,
+};
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, Row, mysql::MySqlRow, postgres::PgRow, sqlite::SqliteRow};
 use std::collections::HashSet;
@@ -174,13 +176,25 @@ impl Database {
 
     /// 查询共享端口的 TCP 业务协议和可选的 HTTP/3 监听。
     pub async fn enabled_web_ports(&self) -> Result<Vec<PublicListenerPort>> {
+        // 选择了 Endpoint 的路由由 Endpoint 自己监听，服务端共享监听不能抢占端口。
+        let endpoint_free = match self.backend {
+            Backend::Sqlite => {
+                "COALESCE(json_array_length(json_extract(r.settings,'$.ingress_endpoints')),0)=0"
+            }
+            Backend::Postgres => {
+                "COALESCE(jsonb_array_length(CAST(r.settings AS jsonb)->'ingress_endpoints'),0)=0"
+            }
+            Backend::Mysql => {
+                "COALESCE(JSON_LENGTH(JSON_EXTRACT(r.settings,'$.ingress_endpoints')),0)=0"
+            }
+        };
         let statement = format!(
             "SELECT p.port, r.kind, COUNT(q.route_id) AS http3
              FROM public_web_ports p JOIN public_routes r ON r.id=p.route_id
              JOIN ingress_port_pool pool ON pool.port=p.port
              JOIN ingress_port_groups g ON g.id=pool.group_id
              LEFT JOIN public_web_ports q ON q.route_id=p.route_id AND q.protocol='udp'
-             WHERE p.protocol='tcp' AND r.enabled=1 AND {}
+             WHERE p.protocol='tcp' AND r.enabled=1 AND {endpoint_free} AND {}
              GROUP BY p.port,r.kind ORDER BY p.port,r.kind",
             self.route_grant_condition()
         );

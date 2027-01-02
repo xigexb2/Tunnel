@@ -37,13 +37,21 @@ impl Dispatcher {
         generation: Uuid,
     ) -> Result<()> {
         let routes = state.db.public_routes(owner).await?;
-        let (mut config, grants) = build_snapshot(state, endpoint, self.grant, routes).await?;
-        let content_digest = config.compute_digest()?;
+        let (mut config, mut grants) =
+            build_snapshot(state, endpoint, self.grant, routes.clone()).await?;
+        // 授权编号不参与内容比较。业务路由变化时轮换 grant，使旧入口访问票据立即失效。
+        let mut signature = config.clone();
+        signature.grant = Uuid::nil();
+        let content_digest = signature.compute_digest()?;
         let now = tunnel_pki::now();
         let changed = self.last_content_digest.as_deref() != Some(content_digest.as_str());
         let renew = now.saturating_add(10) >= self.last_expires_at;
         if !changed && !renew {
             return Ok(());
+        }
+        if changed && self.last_content_digest.is_some() {
+            self.grant = Uuid::new_v4();
+            (config, grants) = build_snapshot(state, endpoint, self.grant, routes).await?;
         }
         let sequence = self.sequence.saturating_add(1).max(1);
         config.seal(sequence, now)?;
@@ -57,6 +65,9 @@ impl Dispatcher {
                 endpoint,
                 generation,
                 config.grant,
+                config.revision.clone(),
+                config.sequence,
+                config.digest.clone(),
                 config.expires_at,
                 grants,
             )
@@ -94,7 +105,20 @@ async fn build_snapshot(
             .with_context(|| format!("公网路由编号不是 UUID: {}", route.id))?;
         let kinds = endpoint_kinds(config);
         ensure!(!kinds.is_empty(), "公网路由未声明 Endpoint 入口协议");
+        let mut applied_kinds = Vec::with_capacity(kinds.len());
         for (offset, kind) in kinds.iter().copied().enumerate() {
+            let security = match route_security(state, &route, endpoint, kind).await {
+                Ok(security) => security,
+                Err(error) => {
+                    tracing::warn!(
+                        route = %route.id,
+                        kind = ?kind,
+                        %error,
+                        "Endpoint 入口缺少可下发的安全材料，已跳过该协议"
+                    );
+                    continue;
+                }
+            };
             let id = if offset == 0 {
                 base_id
             } else {
@@ -112,8 +136,12 @@ async fn build_snapshot(
                 target_client: config.provider.clone(),
                 target_path: target_path.clone(),
                 route_revision: route.revision.to_string(),
-                security: route_security(state, &route, endpoint, kind).await?,
+                security,
             });
+            applied_kinds.push(kind);
+        }
+        if applied_kinds.is_empty() {
+            continue;
         }
         grants.insert(
             target_path.clone(),
@@ -121,7 +149,7 @@ async fn build_snapshot(
                 owner: route.owner.clone(),
                 mapping,
                 expires_at: tunnel_pki::now().saturating_add(i64::from(LEASE_SECONDS)),
-                kinds: kinds.clone(),
+                kinds: applied_kinds,
                 target_client: config.provider.clone(),
                 route_revision: route.revision,
             },
