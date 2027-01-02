@@ -30,6 +30,12 @@ pub(super) fn register(document: &mut Value) {
             json!({"type":"string","maxLength":512}),
         ),
         parameter(
+            "endpoint_id",
+            "query",
+            false,
+            json!({"type":"string","format":"uuid","description":"仅返回指定 Endpoint 承担的活动链路"}),
+        ),
+        parameter(
             "client",
             "query",
             false,
@@ -131,6 +137,9 @@ pub(super) fn register(document: &mut Value) {
             "bytes_down",
             "bandwidth",
             "public_route",
+            "endpoint_id",
+            "endpoint_path",
+            "route_mode",
             "can_limit",
             "closing",
         ],
@@ -142,7 +151,10 @@ pub(super) fn register(document: &mut Value) {
             "last_activity_at_ms":{"type":"integer"},
             "bytes_up":{"type":"integer","minimum":0},"bytes_down":{"type":"integer","minimum":0},
             "bandwidth":reference("ActiveLinkBandwidth"),
-            "public_route":{"type":"boolean"},"can_limit":{"type":"boolean"},"closing":{"type":"boolean"}
+            "public_route":{"type":"boolean"},"endpoint_id":{"type":["string","null"],"format":"uuid"},
+            "endpoint_path":{"type":["string","null"]},
+            "route_mode":{"type":["string","null"],"enum":["endpoint_direct","server_relay",null]},
+            "can_limit":{"type":"boolean"},"closing":{"type":"boolean"}
         }),
     );
 }
