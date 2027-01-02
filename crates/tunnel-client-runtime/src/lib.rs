@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 //! 设备只处理经过网关认证的工作命令和管理端下发的业务配置。
 
+use std::{future::Future, time::Duration};
 use tokio::sync::{mpsc, watch};
+use tunnel_device_identity::ActiveIdentity;
+use uuid::Uuid;
 
 mod control;
 pub(crate) use control::control;
@@ -31,6 +34,48 @@ pub use service::{
 };
 pub use tunnel_transport::{RelayClientTuning, RelayFeatures, RelayTransportTuning};
 use visitor::{VisitRoute, VisitorListener};
+
+/// Endpoint 入口优先尝试经过服务端签发租约的 P2P 直连，协商失败时复用
+/// 已接受的业务流回到 Server 中继。只有 QUIC 握手和租约提交成功才会
+/// 进入直连桥接，避免把失败尝试伪装成 EndpointDirect 活跃会话。
+pub async fn endpoint_direct_or_relay<I, F, Fut>(
+    gateway_endpoint: &str,
+    identity: &ActiveIdentity,
+    path: &str,
+    grant: Uuid,
+    io: I,
+    budget: Duration,
+    fallback: F,
+) -> anyhow::Result<()>
+where
+    I: tunnel_transport::Io + 'static,
+    F: FnOnce(I) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    // HTTP、WSS 等中间层会改变 P2P 信令承载，沿用已认证中继。
+    if gateway_endpoint.starts_with("http")
+        || identity.tls.uses_upstream_proxy()
+        || budget.is_zero()
+    {
+        return fallback(io).await;
+    }
+    match p2p::visit(
+        gateway_endpoint,
+        (identity, &identity.trust),
+        path,
+        grant,
+        None,
+        budget,
+    )
+    .await
+    {
+        Ok(direct) => direct.bridge_io(io, None).await,
+        Err(error) => {
+            tracing::debug!(%error, path, "Endpoint P2P 直连协商失败，回退服务端中继");
+            fallback(io).await
+        }
+    }
+}
 
 /// Endpoint 独立程序使用的托管入口控制器，复用客户端相同的租约和监听实现。
 pub struct EndpointVisitors {
@@ -86,4 +131,5 @@ pub struct DeviceExtensionsChannel {
 pub struct EndpointIngressChannel {
     pub config: mpsc::Sender<tunnel_protocol::endpoint_ingress::Config>,
     pub applied: mpsc::Receiver<tunnel_protocol::endpoint_ingress::Applied>,
+    pub status: mpsc::Receiver<tunnel_protocol::endpoint_port_status::Report>,
 }

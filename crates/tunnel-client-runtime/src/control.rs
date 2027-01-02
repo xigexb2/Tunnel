@@ -125,6 +125,18 @@ pub(crate) async fn control(
                 wire::send(&mut socket, &Request::EndpointIngressApplied { applied }).await?;
                 continue;
             }
+            endpoint_status = async {
+                match ingress.as_mut() {
+                    Some(channel) => channel.status.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let report = endpoint_status
+                    .ok_or_else(|| anyhow::anyhow!("Endpoint 端口状态管理器已停止"))?;
+                report.validate()?;
+                wire::send(&mut socket, &Request::EndpointPortStatus { report }).await?;
+                continue;
+            }
             Some(report) = resources.next(), if report_resources => {
                 wire::send(&mut socket, &Request::DeviceResources { report }).await?;
                 continue;

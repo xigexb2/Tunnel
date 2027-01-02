@@ -34,9 +34,11 @@ pub async fn run(
     let (_applied_sender, applied) = mpsc::channel(16);
     let (ingress_config, ingress_configs) = mpsc::channel(8);
     let (ingress_applied, ingress_acknowledgements) = mpsc::channel(8);
+    let (port_status, port_status_reports) = mpsc::channel(16);
     let ingress_task = tokio::spawn(crate::ingress::run(
         ingress_configs,
         ingress_applied,
+        Some(port_status),
         config.endpoint.clone(),
         identity.subscribe(),
     ));
@@ -54,6 +56,7 @@ pub async fn run(
             ingress: Some(forward::EndpointIngressChannel {
                 config: ingress_config,
                 applied: ingress_acknowledgements,
+                status: port_status_reports,
             }),
         },
         phase,
