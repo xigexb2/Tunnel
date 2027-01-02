@@ -1,7 +1,14 @@
 services:
   endpoint:
     image: xigexb/xigexb-tunnela:latest
-    restart: unless-stopped
+    # Endpoint 会按服务端下发的租约动态监听业务端口，必须直接使用宿主机网络。
+    # 使用桥接网络无法预先发布动态端口，公网请求会到不了 Endpoint。
+    network_mode: host
+    restart: always
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     environment:
       TUNNEL_SERVER_ENDPOINT: ${TUNNEL_SERVER_ENDPOINT:?请设置服务端控制入口}
       TUNNEL_ENDPOINT_KEY: ${TUNNEL_ENDPOINT_KEY:-/app/cert/endpoint.key}
