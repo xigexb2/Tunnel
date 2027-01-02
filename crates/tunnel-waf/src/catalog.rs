@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_RULES: usize = 512;
 const MAX_BINDINGS: usize = 4096;
 const MAX_CLIENTS: usize = 2048;
+const MAX_ENDPOINTS: usize = 256;
 const MAX_RULE_BYTES: usize = 4 * 1024 * 1024;
 /// 规则库在任意作用域组合后都必须能由引擎一次性编译。
 const MAX_TOTAL_RULE_BYTES: usize = 16 * 1024 * 1024;
@@ -67,6 +68,9 @@ pub struct WafCatalog {
     /// 客户端开关。缺省为 false，业务默认继承所属客户端的关闭状态。
     #[serde(default)]
     pub clients: BTreeMap<String, bool>,
+    /// Endpoint 入口层开关。缺省为 false，避免未明确启用时执行 Endpoint 规则。
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, bool>,
     /// 仅用于从 0.0.6 旧全局策略迁移，显式新配置仍按客户端默认关闭。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub legacy_route_fallback: bool,
@@ -82,6 +86,7 @@ impl Default for WafCatalog {
             rules: Vec::new(),
             bindings: Vec::new(),
             clients: BTreeMap::new(),
+            endpoints: BTreeMap::new(),
             legacy_route_fallback: false,
         }
     }
@@ -99,6 +104,10 @@ impl WafCatalog {
         ensure!(
             self.clients.len() <= MAX_CLIENTS,
             "WAF 客户端开关数量超过上限"
+        );
+        ensure!(
+            self.endpoints.len() <= MAX_ENDPOINTS,
+            "WAF Endpoint 开关数量超过上限"
         );
         let mut ids = BTreeSet::new();
         let mut total_rule_bytes = 0usize;
@@ -124,11 +133,16 @@ impl WafCatalog {
         for binding in &self.bindings {
             ensure!(ids.contains(&binding.rule_id), "WAF 规则关联引用不存在");
             validate_scope(&binding.scope)?;
-            if let WafScope::Client(client) = &binding.scope {
-                ensure!(
+            match &binding.scope {
+                WafScope::Client(client) => ensure!(
                     self.clients.contains_key(client),
                     "WAF 客户端作用域引用不存在"
-                );
+                ),
+                WafScope::Endpoint(endpoint) => ensure!(
+                    self.endpoints.contains_key(endpoint),
+                    "WAF Endpoint 作用域引用不存在"
+                ),
+                _ => {}
             }
             ensure!(
                 bindings.insert((binding.rule_id.clone(), binding.scope.clone())),
@@ -137,6 +151,9 @@ impl WafCatalog {
         }
         for client in self.clients.keys() {
             ensure!(valid_id(client), "WAF 客户端标识无效");
+        }
+        for endpoint in self.endpoints.keys() {
+            ensure!(valid_id(endpoint), "WAF Endpoint 标识无效");
         }
         Ok(())
     }
@@ -232,7 +249,9 @@ impl WafCatalog {
             if endpoint.is_empty() {
                 continue;
             }
-            scopes.push(WafScope::Endpoint(endpoint.to_owned()));
+            if self.endpoints.get(endpoint).copied().unwrap_or(false) {
+                scopes.push(WafScope::Endpoint(endpoint.to_owned()));
+            }
         }
         scopes.push(WafScope::Mapping(mapping.to_owned()));
         Some(self.named_rules(scopes))

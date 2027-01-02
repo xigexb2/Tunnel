@@ -54,7 +54,7 @@ async function load() {
     const [saved, clientRows, routeSnapshot, endpointSnapshot] = await Promise.all([
       getWafCatalog(consoleSessionSignal()), getWafClients(consoleSessionSignal()), getWafRouteOptions(consoleSessionSignal()), getWafEndpointOptions(consoleSessionSignal()),
     ])
-    catalog.value = saved
+    catalog.value = { ...saved, endpoints: saved.endpoints ?? {} }
     clients.value = clientRows.clients.filter(client => client.id !== 'server')
     clientsTruncated.value = clientRows.truncated
     routesTruncated.value = routeSnapshot.truncated

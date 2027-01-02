@@ -343,6 +343,8 @@ pub(super) fn required(template: &str, method: &Method) -> Required {
         "waf/catalog" => Any(&["security.manage"]),
         "waf/clients" | "waf/clients/{id}" if read => Any(&["page.security"]),
         "waf/clients" | "waf/clients/{id}" => Any(&["security.manage"]),
+        "waf/endpoints" | "waf/endpoints/{id}" if read => Any(&["page.security", "page.endpoints"]),
+        "waf/endpoints" | "waf/endpoints/{id}" => Any(&["security.manage", "endpoints.manage"]),
         "waf/routes" if read => Any(&["page.security"]),
         "waf/routes" => Any(&["security.manage"]),
         "firewall/knock/verify" => Baseline,

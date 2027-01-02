@@ -17,6 +17,7 @@ export type WafCatalog = {
   rules: WafRule[]
   bindings: WafBinding[]
   clients: Record<string, boolean>
+  endpoints: Record<string, boolean>
   /** 仅旧版策略迁移使用，规则库页面会原样保留。 */
   legacy_route_fallback?: boolean
 }
@@ -41,6 +42,13 @@ export const getWafRoutes = (signal?: AbortSignal) => api<import('../../ingress/
 /** 路由选项有界返回，截断时由管理台显示告警，避免静默丢失关联目标。 */
 export const getWafRouteOptions = (signal?: AbortSignal) => api<{ routes: WafRouteOption[]; truncated: boolean }>('/waf/routes', 'GET', undefined, signal)
 export const getWafEndpointOptions = (signal?: AbortSignal) => api<{ endpoints: WafEndpointOption[] }>('/waf/endpoints', 'GET', undefined, signal)
+export const getEndpointWaf = (id: string, signal?: AbortSignal) =>
+  api<{ enabled: boolean }>(`/waf/endpoints/${encodeURIComponent(id)}`, 'GET', undefined, signal)
+export const updateEndpointWaf = (id: string, enabled: boolean, expectedEnabled: boolean, signal?: AbortSignal) =>
+  api<{ enabled: boolean }>(`/waf/endpoints/${encodeURIComponent(id)}`, 'PUT', {
+    enabled,
+    expected_enabled: expectedEnabled,
+  }, signal)
 
 export function scopeKey(scope: WafScope) {
   return scope.kind === 'global' || scope.kind === 'management' ? scope.kind : `${scope.kind}:${scope.target}`

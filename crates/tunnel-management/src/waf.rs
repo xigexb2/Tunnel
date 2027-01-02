@@ -16,6 +16,7 @@ use tunnel_storage::Account;
 use tunnel_waf::{Limits, WafBinding, WafCatalog, WafMode, WafRule};
 
 mod client;
+mod endpoint;
 
 const WAF_RUNTIME_NAMESPACE: &str = "tunnel_waf";
 const WAF_POLICY_RUNTIME_KEY: &str = "policy";
@@ -47,6 +48,8 @@ struct CatalogInput {
     bindings: Vec<WafBinding>,
     clients: std::collections::BTreeMap<String, bool>,
     #[serde(default)]
+    endpoints: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
     legacy_route_fallback: Option<bool>,
 }
 
@@ -72,6 +75,7 @@ impl From<CatalogInput> for WafCatalog {
             rules: input.rules,
             bindings: input.bindings,
             clients: input.clients,
+            endpoints: input.endpoints,
             legacy_route_fallback: input.legacy_route_fallback.unwrap_or(false),
         }
     }
@@ -97,6 +101,12 @@ pub(super) fn router() -> Router<Arc<State>> {
             "/api/v1/waf/clients/{id}",
             axum::routing::get(client::read)
                 .put(client::update)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/waf/endpoints/{id}",
+            axum::routing::get(endpoint::read)
+                .put(endpoint::update)
                 .layer(DefaultBodyLimit::max(1024)),
         )
         .route("/api/v1/waf/routes", axum::routing::get(read_routes))
@@ -206,12 +216,18 @@ async fn update_catalog(
         catalog.legacy_route_fallback =
             legacy_route_fallback.unwrap_or(current.legacy_route_fallback);
         catalog.clients.clone_from(&current.clients);
+        catalog.endpoints.clone_from(&current.endpoints);
         for binding in &catalog.bindings {
             if let tunnel_waf::WafScope::Client(id) = &binding.scope {
                 catalog
                     .clients
                     .entry(id.clone())
                     .or_insert(catalog.legacy_route_fallback && catalog.enabled);
+            }
+        }
+        for binding in &catalog.bindings {
+            if let tunnel_waf::WafScope::Endpoint(id) = &binding.scope {
+                catalog.endpoints.entry(id.clone()).or_insert(false);
             }
         }
     }
@@ -309,7 +325,7 @@ pub async fn restore_waf_policy(state: &Arc<State>) -> anyhow::Result<()> {
         .db
         .runtime_value(WAF_RUNTIME_NAMESPACE, WAF_POLICY_RUNTIME_KEY)
         .await?;
-    let (catalog, migrate_legacy) = match saved_catalog {
+    let (mut catalog, migrate_legacy) = match saved_catalog {
         Some(encoded) => (
             serde_json::from_slice(&encoded).context("解析 WAF 规则库失败")?,
             saved_policy.is_some(),
@@ -332,6 +348,12 @@ pub async fn restore_waf_policy(state: &Arc<State>) -> anyhow::Result<()> {
             (catalog, true)
         }
     };
+    // 兼容已有 Endpoint 规则关联。旧版本没有独立开关，恢复时保留其原有生效语义。
+    for binding in &catalog.bindings {
+        if let tunnel_waf::WafScope::Endpoint(id) = &binding.scope {
+            catalog.endpoints.entry(id.clone()).or_insert(true);
+        }
+    }
     state.validate_waf_catalog(&catalog).await?;
     if migrate_legacy {
         let encoded = serde_json::to_vec(&catalog).context("编码迁移后的 WAF 规则库失败")?;

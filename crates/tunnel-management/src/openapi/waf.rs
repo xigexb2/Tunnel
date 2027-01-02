@@ -68,6 +68,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "rules",
             "bindings",
             "clients",
+            "endpoints",
         ],
         json!({
             "enabled":{"type":"boolean","default":false,"description":"公网 HTTP 入口的全局规则作用域开关，新规则库默认关闭。"},
@@ -77,6 +78,7 @@ pub(super) fn schemas(schemas: &mut Value) {
             "rules":{"type":"array","maxItems":512,"items":reference("WafRule"),"description":"独立的 SecLang 规则文本。"},
             "bindings":{"type":"array","maxItems":4096,"items":reference("WafBinding"),"description":"将规则绑定到 global、client、endpoint、mapping 或 management 作用域。"},
             "clients":{"type":"object","additionalProperties":{"type":"boolean"},"maxProperties":2048,"description":"客户端开关快照。未列出的客户端默认关闭。保存规则库时保留当前开关，请通过单客户端接口修改。"},
+            "endpoints":{"type":"object","additionalProperties":{"type":"boolean"},"maxProperties":256,"description":"Endpoint 入口层开关快照。未列出的 Endpoint 默认关闭。保存规则库时保留当前开关，请通过单 Endpoint 接口修改。"},
             "legacy_route_fallback":{"type":"boolean","description":"仅用于兼容 0.0.6 旧全局策略。迁移后缺少客户端开关时继承旧全局启用状态，新配置应保持 false。"}
         }),
     );
@@ -116,6 +118,13 @@ pub(super) fn register(document: &mut Value) {
         "put": Access::AdminWrite.operation("setClientWaf", "修改单个客户端 WAF 开关", &[path_uuid("id")],
             Some(object(&["enabled","expected_enabled"], json!({
                 "enabled":{"type":"boolean"},"expected_enabled":{"type":"boolean","description":"上次读取的客户端开关值。"}
+            }))), toggle.clone())
+    });
+    document["paths"]["/waf/endpoints/{id}"] = json!({
+        "get": Access::AdminRead.operation("getEndpointWaf", "读取 Endpoint WAF 开关", &[path_uuid("id")], None, toggle.clone()),
+        "put": Access::AdminWrite.operation("setEndpointWaf", "修改单个 Endpoint WAF 开关", &[path_uuid("id")],
+            Some(object(&["enabled","expected_enabled"], json!({
+                "enabled":{"type":"boolean"},"expected_enabled":{"type":"boolean","description":"上次读取的 Endpoint 开关值。"}
             }))), toggle)
     });
     document["paths"]["/waf/routes"] = json!({

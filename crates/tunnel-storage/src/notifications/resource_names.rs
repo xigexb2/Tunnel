@@ -131,6 +131,8 @@ fn is_endpoint_event(event: &str) -> bool {
             | "endpoint_waf_blocked"
             | "endpoint_security_blocked"
             | "endpoint_direct_fallback"
+            | "endpoint_waf_enabled"
+            | "endpoint_waf_disabled"
     )
 }
 
