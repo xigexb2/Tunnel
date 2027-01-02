@@ -30,13 +30,23 @@ pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
         httparse::Status::Complete(end) => end,
         httparse::Status::Partial => anyhow::bail!("Server HTTP 响应头不完整"),
     };
-    let content_length = parsed.headers.iter().find_map(|field| {
-        field
-            .name
-            .eq_ignore_ascii_case("content-length")
-            .then(|| std::str::from_utf8(field.value).ok()?.parse::<usize>().ok())
-            .flatten()
-    });
+    let mut content_length = None;
+    for field in parsed
+        .headers
+        .iter()
+        .filter(|field| field.name.eq_ignore_ascii_case("content-length"))
+    {
+        let value = std::str::from_utf8(field.value).context("Server Content-Length 不是 UTF-8")?;
+        let value = value
+            .trim()
+            .parse::<usize>()
+            .context("Server Content-Length 无效")?;
+        ensure!(
+            content_length.is_none_or(|previous| previous == value),
+            "Server 响应包含冲突的 Content-Length"
+        );
+        content_length = Some(value);
+    }
     let chunked = parsed.headers.iter().any(|field| {
         field.name.eq_ignore_ascii_case("transfer-encoding")
             && std::str::from_utf8(field.value).ok().is_some_and(|value| {
@@ -45,6 +55,10 @@ pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
                     .any(|item| item.trim().eq_ignore_ascii_case("chunked"))
             })
     });
+    ensure!(
+        !(chunked && content_length.is_some()),
+        "Server 响应同时包含 Transfer-Encoding 和 Content-Length"
+    );
     if chunked {
         loop {
             if let Some(end) = chunked_end(&response[parsed_end..])? {
