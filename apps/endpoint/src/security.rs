@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tunnel_protocol::endpoint_ingress::{Kind, RouteSecurity, SecurityAction, SecurityRule};
 use tunnel_waf::{Decision, Engine, Header, Limits, Request as WafRequest, WafMode};
 
-const MAX_HTTP_HEADERS: usize = 64 * 1024;
+pub(crate) const MAX_HTTP_HEADERS: usize = 64 * 1024;
 const MAX_HTTP_FIELDS: usize = 128;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -80,7 +80,7 @@ impl EndpointSecurity {
         R: AsyncRead + Unpin,
     {
         let waf = self.waf.as_ref().context("Endpoint WAF 未启用")?;
-        let mut bytes = read_http_request(
+        let mut bytes = read_http_prefix(
             reader,
             waf.limits().max_header_bytes,
             waf.limits().max_body_bytes,
@@ -237,7 +237,8 @@ fn protocol_matches(value: &str, kind: Kind) -> bool {
     }
 }
 
-async fn read_http_request<R>(
+/// 有界读取完整 HTTP 头，供没有 WAF 的入口执行 Host 和 Upgrade 路由校验。
+pub(crate) async fn read_http_prefix<R>(
     reader: &mut R,
     max_headers: usize,
     max_body: usize,
@@ -285,7 +286,8 @@ fn parse_request(head: &[u8]) -> Result<(String, String, Vec<Header>, usize, boo
         .context("Endpoint HTTP 请求缺少路径")?
         .to_owned();
     let mut headers = Vec::with_capacity(request.headers.len());
-    let mut body_length = 0_usize;
+    let mut content_length = None;
+    let mut host_seen = false;
     let mut chunked = false;
     for field in request.headers.iter() {
         let value = std::str::from_utf8(field.value).context("Endpoint HTTP 请求头不是 UTF-8")?;
@@ -294,8 +296,16 @@ fn parse_request(head: &[u8]) -> Result<(String, String, Vec<Header>, usize, boo
                 .trim()
                 .parse::<u64>()
                 .context("Endpoint Content-Length 无效")?;
-            body_length =
-                usize::try_from(parsed).context("Endpoint Content-Length 超出平台范围")?;
+            let parsed = usize::try_from(parsed).context("Endpoint Content-Length 超出平台范围")?;
+            ensure!(
+                content_length.is_none_or(|previous| previous == parsed),
+                "Endpoint 请求包含冲突的 Content-Length"
+            );
+            content_length = Some(parsed);
+        }
+        if field.name.eq_ignore_ascii_case("host") {
+            ensure!(!host_seen, "Endpoint HTTP 请求包含重复 Host");
+            host_seen = true;
         }
         if field.name.eq_ignore_ascii_case("transfer-encoding")
             && value
@@ -309,7 +319,13 @@ fn parse_request(head: &[u8]) -> Result<(String, String, Vec<Header>, usize, boo
             value: value.to_owned(),
         });
     }
-    Ok((method, path, headers, body_length, chunked))
+    Ok((
+        method,
+        path,
+        headers,
+        content_length.unwrap_or_default(),
+        chunked,
+    ))
 }
 
 fn header_end(bytes: &[u8]) -> Option<usize> {
