@@ -89,11 +89,20 @@ impl State {
         let endpoint_nodes = self.db.endpoint_nodes().await.ok().unwrap_or_default();
         let endpoint_total = endpoint_nodes.len();
         let endpoint_disabled = endpoint_nodes.iter().filter(|node| !node.enabled).count();
-        // 在线连接必须同时命中登记 ID、启用状态和 Endpoint 角色，避免未登记或停用节点污染统计。
-        let endpoint_online = endpoint_nodes
-            .iter()
-            .filter(|node| node.enabled && endpoint_control_ids.contains(&node.id))
-            .count();
+        // 在线连接必须命中登记 ID、启用状态、Endpoint 角色和最近心跳，
+        // 避免半断控制连接继续污染运行概览。
+        let mut endpoint_online = 0;
+        for node in &endpoint_nodes {
+            if node.enabled
+                && endpoint_control_ids.contains(&node.id)
+                && matches!(
+                    self.device_presence(&node.id).await,
+                    super::DevicePresence::Connected(_)
+                )
+            {
+                endpoint_online += 1;
+            }
+        }
         let endpoint_offline = endpoint_total
             .saturating_sub(endpoint_disabled)
             .saturating_sub(endpoint_online);
