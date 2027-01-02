@@ -10,6 +10,8 @@ deploy/*
 !deploy/client
 deploy/client/*
 !deploy/client/app.yml
+!deploy/build
+!deploy/build/aarch64-musl-linker.py
 !deploy/server
 deploy/server/*
 !deploy/server/app.yml
