@@ -146,7 +146,7 @@ pub(super) async fn dispatch(
             .await
         }
         request @ (Request::VisitManaged { .. } | Request::VisitManagedSource { .. }) => {
-            let request = VisitRequest::from_wire(request).context("访问者请求格式无效")?;
+            let mut request = VisitRequest::from_wire(request).context("访问者请求格式无效")?;
             // 只有已登记的 Endpoint 才能转发其本地观察到的公网来源地址。
             // 普通客户端即使伪造 VisitManagedSource，也必须继续使用认证
             // 传输层的来源地址，避免绕过服务端安全组和审计归属。
