@@ -202,7 +202,16 @@ pub(super) async fn visit(
                             return Ok(None);
                         }
                     };
-                    let attribution = state.history.relay_traffic(&owner, &mapping.provider, provider.identity_generation, selected_path).await;
+                    let attribution = state
+                        .history
+                        .relay_traffic_at(
+                            &owner,
+                            &mapping.provider,
+                            provider.identity_generation,
+                            selected_path,
+                            ingress_endpoint.as_deref(),
+                        )
+                        .await;
                     let ready = if mode == Mode::UdpSession { Response::ReadyDatagrams } else { Response::Ready };
                     wire::send(&mut socket, &ready).await?;
                     Ok::<_, anyhow::Error>(Some((provider, mode, attribution)))

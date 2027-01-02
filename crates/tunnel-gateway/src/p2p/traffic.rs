@@ -27,8 +27,11 @@ pub(super) struct Report<'a> {
     transfer: DirectTransfer<'a>,
     supported: bool,
     path: &'a str,
+    /// Endpoint 入口直连的实时累计流量归属，普通客户端直连为空。
+    endpoint: Option<&'a str>,
     bandwidth: BandwidthLimits,
     last: Option<Instant>,
+    last_totals: (u64, u64),
     opened: bool,
 }
 
@@ -55,10 +58,17 @@ impl<'a> Report<'a> {
             },
             supported,
             path,
+            endpoint: None,
             bandwidth,
             last: None,
+            last_totals: (0, 0),
             opened: false,
         }
+    }
+
+    pub(super) fn with_endpoint(mut self, endpoint: Option<&'a str>) -> Self {
+        self.endpoint = endpoint;
+        self
     }
 
     async fn open(&mut self, state: &State, replay: Option<DirectReportGrant<'_>>) -> Result<()> {
@@ -103,6 +113,34 @@ impl<'a> Report<'a> {
             bytes_up <= TRAFFIC_MAX_BYTES && bytes_down <= TRAFFIC_MAX_BYTES,
             "单条直连流量超出范围"
         );
+        if let Some(endpoint) = self.endpoint {
+            let (last_up, last_down) = self.last_totals;
+            ensure!(
+                bytes_up >= last_up && bytes_down >= last_down,
+                "Endpoint 直连累计流量倒退"
+            );
+            let up = bytes_up - last_up;
+            let down = bytes_down - last_down;
+            if up != 0 || down != 0 {
+                let traffic = state
+                    .history
+                    .relay_traffic_at(
+                        self.transfer.owner,
+                        self.transfer.provider,
+                        0,
+                        self.path,
+                        Some(endpoint),
+                    )
+                    .await;
+                if let Ok(bytes) = usize::try_from(up) {
+                    traffic.record_bytes(bytes, true, false);
+                }
+                if let Ok(bytes) = usize::try_from(down) {
+                    traffic.record_bytes(bytes, false, false);
+                }
+                self.last_totals = (bytes_up, bytes_down);
+            }
+        }
         if let Some(active) = active {
             active.record_totals(bytes_up, bytes_down);
         }

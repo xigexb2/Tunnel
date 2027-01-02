@@ -200,7 +200,8 @@ impl P2pIngress {
         let Some(endpoint) = self.endpoint else {
             return reject(&mut visitor.socket, "未启用 XTCP UDP 探测，使用中继").await;
         };
-        if !visitor.managed || self.authority.is_none() {
+        let endpoint_visitor = state.db.endpoint_is_enabled(&visitor.device.id).await?;
+        if (!visitor.managed && !endpoint_visitor) || self.authority.is_none() {
             return reject(&mut visitor.socket, "当前 XTCP 路径要求托管双向证书").await;
         }
         if capabilities.prewarm && (self.authority.is_none() || hooks.per_stream_admission()) {
