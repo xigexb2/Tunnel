@@ -180,8 +180,8 @@ impl Database {
             ensure!(valid_endpoint_id(endpoint_id), "端点编号无效");
         }
         ensure!(
-            self.endpoint_nodes_exist(&input.endpoint_ids).await?,
-            "入口节点不存在"
+            self.endpoint_nodes_enabled(&input.endpoint_ids).await?,
+            "入口节点不存在或已停用"
         );
         let valid = match input.scope {
             PortScope::Global => input.assignee.is_empty(),

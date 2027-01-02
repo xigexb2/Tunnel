@@ -141,16 +141,20 @@ pub(super) async fn validate(
     config
         .normalize()
         .map_err(super::configuration::write_error)?;
+    let disable_only = previous.is_some_and(|before| config.is_disable_only(before));
     if !state
         .db
-        .endpoint_nodes_exist(&config.ingress_endpoints)
+        .endpoint_nodes_enabled(&config.ingress_endpoints)
         .await
         .map_err(failure)?
     {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "所选 Endpoint 节点不存在或已失效",
-        ));
+        // 仅停用已有路由时保留原入口引用，便于管理员在节点离线或停用后完成收敛。
+        if !disable_only {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "所选 Endpoint 节点不存在或已停用",
+            ));
+        }
     }
     let port = config.listener_port().ok_or(ApiError(
         StatusCode::BAD_REQUEST,
@@ -160,7 +164,7 @@ pub(super) async fn validate(
         return Err(ApiError(StatusCode::BAD_REQUEST, "请选择非服务端专用端口"));
     }
     // 即使证书失效，仍允许停用原有路由。新建的停用路由和编辑操作必须完整校验。
-    if previous.is_some_and(|before| config.is_disable_only(before)) {
+    if disable_only {
         return Ok(());
     }
     if config.requires_certificate() || config.kind.is_socket() {

@@ -242,4 +242,15 @@ impl Database {
         let rows = self.endpoint_nodes().await?;
         Ok(ids.iter().all(|id| rows.iter().any(|row| row.id == *id)))
     }
+
+    /// 校验入口节点均已登记且处于启用状态。
+    pub async fn endpoint_nodes_enabled(&self, ids: &[String]) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        let rows = self.endpoint_nodes().await?;
+        Ok(ids
+            .iter()
+            .all(|id| rows.iter().any(|row| row.id == *id && row.enabled)))
+    }
 }
