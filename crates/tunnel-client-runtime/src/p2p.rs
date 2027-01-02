@@ -15,9 +15,9 @@ mod traffic;
 
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, UdpSocket},
     time::timeout,
 };
@@ -272,15 +272,29 @@ async fn commit(
 
 impl Direct {
     pub(super) async fn bridge(self, tcp: TcpStream, config: Option<&Config>) -> Result<()> {
-        self.bridge_with_report(tcp, config, None).await
+        self.bridge_io(tcp, config).await
     }
 
-    async fn bridge_with_report(
+    /// 将任意双工业务流接入已经提交的 QUIC 直连。
+    ///
+    /// Endpoint 的 TLS 卸载流不是 `TcpStream`，因此直连桥接必须复用
+    /// `AsyncRead + AsyncWrite`，同时保持原生客户端 TCP 调用路径不变。
+    pub(super) async fn bridge_io<I>(self, io: I, config: Option<&Config>) -> Result<()>
+    where
+        I: AsyncRead + AsyncWrite + Unpin + Send,
+    {
+        self.bridge_with_report(io, config, None).await
+    }
+
+    async fn bridge_with_report<I>(
         self,
-        mut tcp: TcpStream,
+        mut tcp: I,
         config: Option<&Config>,
         mut local_report: Option<reporting::Context<'_>>,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        I: AsyncRead + AsyncWrite + Unpin + Send,
+    {
         let Direct {
             access_id,
             endpoint,
