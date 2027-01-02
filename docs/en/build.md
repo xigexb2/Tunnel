@@ -28,22 +28,22 @@ In `build_base_images.py`, `--pull-registry` and `--push-registry` set the read 
 | macOS client, server, and Endpoint | `linux/amd64` | Cross-compile with Clang, LLD, Zig 0.17.1, and the built-in macOS SDK 27.3 |
 | Packaging and archive verification | `linux/amd64` | Dedicated Python and Git environment with networking disabled |
 
-For both architectures, the Windows client and server builders include Windows SDK 10.0.26100.9457, MSVC CRT 14.52.37029, headers, and matching runtime DLLs. Use the built-in toolchain without mounting an external cache. The Windows server builder uses `clang-cl` to compile libxml2 2.15.4 for the target architecture and links it statically.
+For both architectures, the Windows client, server, and Endpoint builders include Windows SDK 10.0.26100.9457, MSVC CRT 14.52.37029, headers, and matching runtime DLLs. Endpoint reuses the client builder. Use the built-in toolchain without mounting an external cache. The Windows server builder uses `clang-cl` to compile libxml2 2.15.4 for the target architecture and links it statically.
 
 The [native build script](../../deploy/release/build_native.py) runs `pnpm install --frozen-lockfile` and `pnpm build` in the console container. Cargo embeds the generated `web/console/dist-embed/console.json` into the server. Rust builds use `--locked`. Each target independently builds the server, client, and Endpoint. Endpoint reuses the client builder image without WAF dependencies. Dependency caches are isolated by image, target, toolchain, and lockfile. Builds from the same commit and image can share console assets. [Rust toolchain](../../rust-toolchain.toml) · [Console dependencies](../../web/console/package.json)
 
 ## macOS SDK and target architectures
 
-Both builders include **macOS SDK 27.3**. When compiling the client or server with the `darwin3-sdk27.3-net1` image series, the host needs no SDK installation or mount. Before using the SDK or distributing images containing it, check the permissions granted by the applicable license. [Apple Xcode support](https://developer.apple.com/support/xcode/)
+The client, server, and Endpoint builders include **macOS SDK 27.3**. Endpoint reuses the client builder. When compiling any of the three roles with the `darwin3-sdk27.3-net1` image series, the host needs no SDK installation or mount. Before using the SDK or distributing images containing it, check the permissions granted by the applicable license. [Apple Xcode support](https://developer.apple.com/support/xcode/)
 
 Set `MACOS_SDK_DIR` only when creating or rebuilding the client builder for a target architecture. Point it to the licensed SDK root from Apple Command Line Tools 27.3. The script supplies the SDK through the `macos-sdk` build context and copies it into `/opt/macos-sdk` in the image. The SDK root must contain `SDKSettings.json`, `usr/lib/libSystem.tbd`, `usr/include/stdlib.h`, and `usr/include/stdio.h`.
 
 In `SDKSettings.json`, `Version` must be `27.3`, `CanonicalName` must be `macosx27.3`, and `SupportedTargets.macosx.Archs` must include both `x86_64` and `arm64`. Both architectures are required even for a single-target build. The build stops if the file is missing or any field fails validation.
 
-| Release architecture | SDK architecture | Rust target | Client builder | Server builder |
-| --- | --- | --- | --- | --- |
-| `amd64` | `x86_64` | `x86_64-apple-darwin` | `client-macos-amd64` | `server-macos-amd64` |
-| `arm64` | `arm64` | `aarch64-apple-darwin` | `client-macos-arm64` | `server-macos-arm64` |
+| Release architecture | SDK architecture | Rust target | Client builder | Server builder | Endpoint builder |
+| --- | --- | --- | --- | --- | --- |
+| `amd64` | `x86_64` | `x86_64-apple-darwin` | `client-macos-amd64` | `server-macos-amd64` | Reuses `client-macos-amd64` |
+| `arm64` | `arm64` | `aarch64-apple-darwin` | `client-macos-arm64` | `server-macos-arm64` | Reuses `client-macos-arm64` |
 
 Each server builder inherits the SDK from the client builder in its row and includes a static libxml2 2.15.4 library for the target architecture. Preparing the server builder requires neither `MACOS_SDK_DIR` nor a separate SDK build context. Never link Linux libraries into binaries for other operating systems.
 

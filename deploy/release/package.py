@@ -129,7 +129,7 @@ def package_native(revision, version, cross_compiled):
     for role, binary in binaries.items():
         entries = [
             (binary.name, binary, 0o755),
-            (f"{role}.yml", ROOT / "deploy" / f"{role}.yml", 0o644),
+            (f"{role}.yml", checks.native_template(ROOT, role), 0o644),
             ("LICENSE", ROOT / "LICENSE", 0o644),
         ]
         package = OUTPUT / checks.native_name(version, operating_system, architecture, role)

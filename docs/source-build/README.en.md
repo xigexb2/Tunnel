@@ -80,11 +80,11 @@ When `server` is selected, the entrypoint runs `pnpm install --frozen-lockfile` 
 | System | Architecture | Rust target | Output directories |
 | --- | --- | --- | --- |
 | Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`, `xigexb-tunnel-linux-amd64-server`, `xigexb-tunnel-linux-amd64-endpoint` |
-| Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`, `xigexb-tunnel-linux-arm64-server` |
-| Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`, `xigexb-tunnel-windows-amd64-server` |
-| Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`, `xigexb-tunnel-windows-arm64-server` |
-| macOS | `amd64` | `x86_64-apple-darwin` | `xigexb-tunnel-macos-amd64-client`, `xigexb-tunnel-macos-amd64-server` |
-| macOS | `arm64` | `aarch64-apple-darwin` | `xigexb-tunnel-macos-arm64-client`, `xigexb-tunnel-macos-arm64-server` |
+| Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`, `xigexb-tunnel-linux-arm64-server`, `xigexb-tunnel-linux-arm64-endpoint` |
+| Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`, `xigexb-tunnel-windows-amd64-server`, `xigexb-tunnel-windows-amd64-endpoint` |
+| Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`, `xigexb-tunnel-windows-arm64-server`, `xigexb-tunnel-windows-arm64-endpoint` |
+| macOS | `amd64` | `x86_64-apple-darwin` | `xigexb-tunnel-macos-amd64-client`, `xigexb-tunnel-macos-amd64-server`, `xigexb-tunnel-macos-amd64-endpoint` |
+| macOS | `arm64` | `aarch64-apple-darwin` | `xigexb-tunnel-macos-arm64-client`, `xigexb-tunnel-macos-arm64-server`, `xigexb-tunnel-macos-arm64-endpoint` |
 
 All directories are created below mounted `/output`. `BUILD-MANIFEST.txt` records the source, ref, targets, and tool versions. `SHA256SUMS` records SHA-256 checksums for the build outputs.
 

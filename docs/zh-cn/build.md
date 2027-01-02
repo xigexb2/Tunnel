@@ -28,22 +28,22 @@
 | macOS 客户端、服务端、Endpoint | `linux/amd64` | 用 Clang、LLD、Zig 0.17.1 和镜像内置的 macOS SDK 27.3 交叉编译 |
 | 打包和归档校验 | `linux/amd64` | 独立的 Python 和 Git 环境，运行时关闭网络 |
 
-两种架构的 Windows 客户端和服务端构建镜像均内置 Windows SDK 10.0.26100.9457、MSVC CRT 14.52.37029、头文件和对应的运行时 DLL。使用镜像内的工具链，无需挂载外部缓存。Windows 服务端使用 `clang-cl` 为目标架构编译 libxml2 2.15.4 并静态链接。
+两种架构的 Windows 客户端、服务端和 Endpoint 构建镜像均内置 Windows SDK 10.0.26100.9457、MSVC CRT 14.52.37029、头文件和对应的运行时 DLL。Endpoint 复用客户端构建镜像。使用镜像内的工具链，无需挂载外部缓存。Windows 服务端使用 `clang-cl` 为目标架构编译 libxml2 2.15.4 并静态链接。
 
 [原生包构建脚本](../../deploy/release/build_native.py)在管理台容器中执行 `pnpm install --frozen-lockfile` 和 `pnpm build`。Cargo 将生成的 `web/console/dist-embed/console.json` 嵌入服务端。Rust 构建使用 `--locked`。每个目标会独立编译服务端、客户端和 Endpoint，Endpoint 与客户端共用无 WAF 构建镜像。按镜像、目标、工具链和锁文件隔离依赖缓存，同一提交及镜像生成的管理台资源可以复用。[Rust 工具链](../../rust-toolchain.toml) · [前端依赖](../../web/console/package.json)
 
 ## macOS SDK 与目标架构
 
-客户端和服务端均使用构建镜像内置的 **macOS SDK 27.3**。使用 `darwin3-sdk27.3-net1` 系列镜像编译两端程序时，宿主机无需安装或挂载 SDK。使用 SDK 或分发含 SDK 的构建镜像前，须根据实际许可核对相应授权范围。[Apple Xcode 支持信息](https://developer.apple.com/support/xcode/)
+客户端、服务端和 Endpoint 均使用构建镜像内置的 **macOS SDK 27.3**。Endpoint 复用客户端构建镜像。使用 `darwin3-sdk27.3-net1` 系列镜像编译三类程序时，宿主机无需安装或挂载 SDK。使用 SDK 或分发含 SDK 的构建镜像前，须根据实际许可核对相应授权范围。[Apple Xcode 支持信息](https://developer.apple.com/support/xcode/)
 
 仅在首次制备对应架构的客户端构建镜像或重建该镜像时，设置 `MACOS_SDK_DIR` 指向合法授权的 Apple Command Line Tools 27.3 中的 SDK 根目录。脚本通过 `macos-sdk` 构建上下文将 SDK 写入镜像的 `/opt/macos-sdk`。根目录须包含 `SDKSettings.json`、`usr/lib/libSystem.tbd`、`usr/include/stdlib.h` 和 `usr/include/stdio.h`。
 
 `SDKSettings.json` 中的 `Version` 须为 `27.3`，`CanonicalName` 须为 `macosx27.3`，`SupportedTargets.macosx.Archs` 须同时包含 `x86_64` 和 `arm64`。即使只构建一个目标，也须通过双架构检查。文件缺失或任一字段不匹配时，构建停止。
 
-| 发布架构 | SDK 目标架构 | Rust 目标 | 客户端构建镜像 | 服务端构建镜像 |
-| --- | --- | --- | --- | --- |
-| `amd64` | `x86_64` | `x86_64-apple-darwin` | `client-macos-amd64` | `server-macos-amd64` |
-| `arm64` | `arm64` | `aarch64-apple-darwin` | `client-macos-arm64` | `server-macos-arm64` |
+| 发布架构 | SDK 目标架构 | Rust 目标 | 客户端构建镜像 | 服务端构建镜像 | Endpoint 构建镜像 |
+| --- | --- | --- | --- | --- | --- |
+| `amd64` | `x86_64` | `x86_64-apple-darwin` | `client-macos-amd64` | `server-macos-amd64` | 复用 `client-macos-amd64` |
+| `arm64` | `arm64` | `aarch64-apple-darwin` | `client-macos-arm64` | `server-macos-arm64` | 复用 `client-macos-arm64` |
 
 服务端构建镜像从同一行的客户端镜像继承 SDK，预置目标架构的 libxml2 2.15.4 静态库。制备服务端镜像时无需再设置 `MACOS_SDK_DIR` 或提供 SDK 构建上下文。禁止将 Linux 库链接到其他系统的程序。
 

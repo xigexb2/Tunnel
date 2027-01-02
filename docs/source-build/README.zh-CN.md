@@ -80,11 +80,11 @@ docker run --rm --cpus 2 -e BUILD_JOBS=2 -e BUILD_ROLES=client -v "$PWD:/src-inp
 | 系统 | 架构 | Rust 目标 | 输出目录 |
 | --- | --- | --- | --- |
 | Linux | `amd64` | `x86_64-unknown-linux-musl` | `xigexb-tunnel-linux-amd64-client`、`xigexb-tunnel-linux-amd64-server`、`xigexb-tunnel-linux-amd64-endpoint` |
-| Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`、`xigexb-tunnel-linux-arm64-server` |
-| Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`、`xigexb-tunnel-windows-amd64-server` |
-| Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`、`xigexb-tunnel-windows-arm64-server` |
-| macOS | `amd64` | `x86_64-apple-darwin` | `xigexb-tunnel-macos-amd64-client`、`xigexb-tunnel-macos-amd64-server` |
-| macOS | `arm64` | `aarch64-apple-darwin` | `xigexb-tunnel-macos-arm64-client`、`xigexb-tunnel-macos-arm64-server` |
+| Linux | `arm64` | `aarch64-unknown-linux-musl` | `xigexb-tunnel-linux-arm64-client`、`xigexb-tunnel-linux-arm64-server`、`xigexb-tunnel-linux-arm64-endpoint` |
+| Windows | `amd64` | `x86_64-pc-windows-msvc` | `xigexb-tunnel-windows-amd64-client`、`xigexb-tunnel-windows-amd64-server`、`xigexb-tunnel-windows-amd64-endpoint` |
+| Windows | `arm64` | `aarch64-pc-windows-msvc` | `xigexb-tunnel-windows-arm64-client`、`xigexb-tunnel-windows-arm64-server`、`xigexb-tunnel-windows-arm64-endpoint` |
+| macOS | `amd64` | `x86_64-apple-darwin` | `xigexb-tunnel-macos-amd64-client`、`xigexb-tunnel-macos-amd64-server`、`xigexb-tunnel-macos-amd64-endpoint` |
+| macOS | `arm64` | `aarch64-apple-darwin` | `xigexb-tunnel-macos-arm64-client`、`xigexb-tunnel-macos-arm64-server`、`xigexb-tunnel-macos-arm64-endpoint` |
 
 所有目录都在挂载的 `/output` 下。`BUILD-MANIFEST.txt` 记录来源、标签、目标和工具链版本。`SHA256SUMS` 记录所有编译结果的 SHA-256 校验和。
 

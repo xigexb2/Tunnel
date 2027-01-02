@@ -56,7 +56,9 @@ def static_checks() -> None:
             require(path, fragment)
 
     require("deploy/release/release_checks.py", "ROLES = (\"server\", \"client\", \"endpoint\")")
+    require("deploy/release/release_checks.py", "def native_template(root: Path, role: str) -> Path:")
     require("deploy/release/package.py", "for role in checks.ROLES")
+    require("deploy/release/package.py", "checks.native_template(ROOT, role)")
     require("deploy/endpoint/docker-compose.yml", "xigexb/xigexb-tunnela:latest")
     require("deploy/endpoint/docker-compose.yml", "TUNNEL_ENDPOINT_KEY")
     require("deploy/endpoint/docker-compose.yml", "TUNNEL_ENDPOINT_ROOT")

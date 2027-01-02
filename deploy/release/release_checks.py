@@ -36,7 +36,7 @@ MANIFEST_TYPES = {
 
 
 def native_roles(system: str) -> tuple[str, ...]:
-    """所有已支持的系统与架构都必须同时交付服务端和客户端"""
+    """所有已支持的系统与架构都必须同时交付服务端、客户端和 Endpoint。"""
     if system not in MACHINES:
         raise ValueError(f"不支持的发布系统 {system}")
     return ROLES
@@ -46,6 +46,13 @@ def native_name(version: str, system: str, arch: str, role: str) -> str:
     """将正式版本、平台和角色转成唯一归档文件名。"""
     extension = "zip" if system == "windows" else "tar.gz"
     return f"xigexb-tunnel-{version}-{system}-{arch}-{role}.{extension}"
+
+
+def native_template(root: Path, role: str) -> Path:
+    """返回原生程序包使用的部署模板，Endpoint 模板位于独立部署目录。"""
+    if role == "endpoint":
+        return root / "deploy" / "endpoint" / "app.yml"
+    return root / "deploy" / f"{role}.yml"
 
 
 def _check_macos_sdk(stream: BinaryIO, header: bytes, name: str) -> None:
@@ -190,7 +197,7 @@ def verify_packages(
             executable = f"{role}.exe" if system == "windows" else role
             entries = {
                 executable: None,
-                f"{role}.yml": root / "deploy" / f"{role}.yml",
+                f"{role}.yml": native_template(root, role),
                 "LICENSE": root / "LICENSE",
             }
             _check_archive(output / name, entries, system, arch)
