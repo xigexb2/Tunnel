@@ -39,20 +39,18 @@ async fn credentials(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
-    auth(&state, &headers, Permission::Read).await?;
-    let exists = state
+    let account = auth(&state, &headers, Permission::Read).await?;
+    if !state
         .db
-        .endpoint_nodes()
+        .endpoint_is_owned(&account.username, &id)
         .await
         .map_err(failure)?
-        .into_iter()
-        .any(|endpoint| endpoint.id == id);
-    if !exists {
+    {
         return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
     }
     let managed = state
         .db
-        .endpoint_credentials_available(&id)
+        .endpoint_credentials_available(&account.username, &id)
         .await
         .map_err(failure)?;
     Ok(Json(json!({
@@ -79,9 +77,9 @@ async fn credentials(
 }
 
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    auth(&state, &headers, Permission::Read).await?;
+    let account = auth(&state, &headers, Permission::Read).await?;
     Ok(Json(
-        json!({ "endpoints": state.db.endpoint_nodes().await.map_err(failure)? }),
+        json!({ "endpoints": state.db.endpoint_nodes_for_owner(&account.username).await.map_err(failure)? }),
     ))
 }
 
@@ -129,9 +127,17 @@ async fn update(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    if !state
+        .db
+        .endpoint_is_owned(&account.username, &id)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
+    }
     let Some(row) = state
         .db
-        .update_endpoint_node(&id, input)
+        .update_endpoint_node(&account.username, &id, input)
         .await
         .map_err(failure)?
     else {
@@ -159,7 +165,12 @@ async fn remove(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    match state.db.delete_endpoint_node(&id).await.map_err(failure)? {
+    match state
+        .db
+        .delete_endpoint_node(&account.username, &id)
+        .await
+        .map_err(failure)?
+    {
         EndpointDeletion::Deleted => {
             state.stop_device(&id).await;
         }
@@ -192,6 +203,14 @@ async fn drain(
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
+    if !state
+        .db
+        .endpoint_is_owned(&account.username, &id)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
+    }
     let Some(row) = state
         .db
         .endpoint_nodes()

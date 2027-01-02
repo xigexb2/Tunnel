@@ -117,12 +117,49 @@ impl Database {
     }
 
     /// 返回 Endpoint 是否已生成并加密保存登记密钥，不返回密钥明文。
-    pub async fn endpoint_credentials_available(&self, id: &str) -> Result<bool> {
+    pub async fn endpoint_credentials_available(&self, owner: &str, id: &str) -> Result<bool> {
         native_read!(self, pool, {
             Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*self.sql(
-                "SELECT 1 FROM ingress_endpoint_nodes n JOIN client_keys k ON k.client_id=n.id WHERE n.id=?",
+                "SELECT 1 FROM ingress_endpoint_nodes n JOIN client_keys k ON k.client_id=n.id JOIN client_owners o ON o.client_id=n.id WHERE n.id=? AND o.owner=?",
             )))
             .bind(id)
+            .bind(owner)
+            .fetch_optional(pool)
+            .await?
+            .is_some())
+        })
+    }
+
+    /// 按账号读取 Endpoint，避免把其他账号的入口节点暴露到管理台。
+    pub async fn endpoint_nodes_for_owner(&self, owner: &str) -> Result<Vec<EndpointNode>> {
+        native_read!(self, pool, {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(&*self.sql(
+                "SELECT n.id,n.name,n.address,n.enabled FROM ingress_endpoint_nodes n JOIN client_owners o ON o.client_id=n.id WHERE o.owner=? ORDER BY n.name,n.id",
+            )))
+            .bind(owner)
+            .fetch_all(pool)
+            .await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok(empty_runtime(
+                        row.try_get_unchecked("id")?,
+                        row.try_get_unchecked("name")?,
+                        row.try_get_unchecked("address")?,
+                        row.try_get::<i64, _>("enabled")? != 0,
+                    ))
+                })
+                .collect()
+        })
+    }
+
+    /// 校验 Endpoint 是否属于指定账号，所有管理写操作都必须使用此边界。
+    pub async fn endpoint_is_owned(&self, owner: &str, id: &str) -> Result<bool> {
+        native_read!(self, pool, {
+            Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*self.sql(
+                "SELECT 1 FROM ingress_endpoint_nodes n JOIN client_owners o ON o.client_id=n.id WHERE n.id=? AND o.owner=?",
+            )))
+            .bind(id)
+            .bind(owner)
             .fetch_optional(pool)
             .await?
             .is_some())
@@ -212,6 +249,7 @@ impl Database {
 
     pub async fn update_endpoint_node(
         &self,
+        owner: &str,
         id: &str,
         mut input: EndpointInput,
     ) -> Result<Option<EndpointNode>> {
@@ -219,12 +257,13 @@ impl Database {
         let mut tx = self.begin_native_write().await?;
         let changed = native_transaction!(&mut tx, connection, {
             sqlx::query(sqlx::AssertSqlSafe(&*self.sql(
-                "UPDATE ingress_endpoint_nodes SET name=?,address=?,enabled=? WHERE id=?",
+                "UPDATE ingress_endpoint_nodes SET name=?,address=?,enabled=? WHERE id=? AND EXISTS (SELECT 1 FROM client_owners o WHERE o.client_id=ingress_endpoint_nodes.id AND o.owner=?)",
             )))
             .bind(&input.name)
             .bind(&input.address)
             .bind(i64::from(input.enabled))
             .bind(id)
+            .bind(owner)
             .execute(connection)
             .await?
             .rows_affected()
@@ -242,13 +281,14 @@ impl Database {
         )))
     }
 
-    pub async fn delete_endpoint_node(&self, id: &str) -> Result<EndpointDeletion> {
+    pub async fn delete_endpoint_node(&self, owner: &str, id: &str) -> Result<EndpointDeletion> {
         let mut tx = self.begin_native_write().await?;
         let result = native_transaction!(&mut tx, connection, {
             let exists = sqlx::query(sqlx::AssertSqlSafe(
-                &*self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=?"),
+                &*self.sql("SELECT 1 FROM ingress_endpoint_nodes n JOIN client_owners o ON o.client_id=n.id WHERE n.id=? AND o.owner=?"),
             ))
             .bind(id)
+            .bind(owner)
             .fetch_optional(&mut *connection)
             .await?
             .is_some();
