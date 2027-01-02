@@ -1,6 +1,8 @@
 ARG CONSOLE_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-console:node26.15.1-pnpm12.31.0-net1@sha256:a04fa7d97d3f5d3081cc70ed997813ed7936e36752146a11ffc96c9a97f44319
 ARG CLIENT_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-client:rust1.101.0-alpine3.25.1-net1@sha256:476cb836e7c87cc6f047e8c0f7de1680f14fae4b90f43231b7c1a32fe354b67f
 ARG SERVER_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server:rust1.101.0-alpine3.25.1-libxml2.2.15.4-net1@sha256:0b33e66a225d478eda7544c7ba8b6d8632320cd1fd0717477039c26abd70b139
+# ARM64 服务端运行镜像在 AMD64 构建平台复用专用 libxml2 交叉工具链。
+ARG SERVER_ARM64_BUILDER_IMAGE=mirrors.sweetsbyte.com/docker/xigexb/xigexb-tunnel-build-server-linux-arm64:rust1.101.0-alpine3.25.1-zig0.17.1-r6-net1-libxml2.2.15.4@sha256:35e6487f55f127e6fea0f799fc794a61752a3ef8f2df7dfe84be99836b8219ba
 ARG LIBXML2_SHARED_DIR=/opt/libxml2-shared
 ARG ALPINE_IMAGE=mirrors.sweetsbyte.com/docker/library/alpine:3.25.1
 ARG BUSYBOX_IMAGE=mirrors.sweetsbyte.com/docker/library/busybox:1.37.0
@@ -21,7 +23,37 @@ RUN pnpm build
 
 # 用完整镜像引用隔离工具链版本。对同一目标的编译和复制加锁，避免并行构建串用产物。
 # 固定在构建平台运行交叉工具链，禁止在单架构构建节点上通过 QEMU 执行编译器。
-FROM --platform=$BUILDPLATFORM ${SERVER_BUILDER_IMAGE} AS server-build
+FROM --platform=$BUILDPLATFORM ${SERVER_ARM64_BUILDER_IMAGE} AS server-arm64-tools
+
+FROM --platform=$BUILDPLATFORM ${SERVER_BUILDER_IMAGE} AS server-toolchain
+ARG TARGETARCH
+COPY deploy/build/aarch64-musl-linker.py /usr/local/bin/aarch64-musl-linker.py
+COPY --from=server-arm64-tools /opt/libxml2-arm64 /opt/libxml2-arm64
+COPY --from=server-arm64-tools /opt/libxml2-arm64-shared /opt/libxml2-arm64-shared
+RUN if [ "$TARGETARCH" = "arm64" ]; then \
+        apk add --no-cache zig python3 && \
+        rustup target add aarch64-unknown-linux-musl && \
+        find /usr/local/rustup/toolchains -path '*/gcc-ld/ld.lld' -type f \
+            -exec ln -sf {} /usr/local/bin/tunnel-ld.lld \; && \
+        install -Dm0755 /usr/local/bin/aarch64-musl-linker.py \
+            /usr/local/bin/aarch64-unknown-linux-musl-cc && \
+        ln -sf /usr/local/bin/aarch64-unknown-linux-musl-cc \
+            /usr/local/bin/aarch64-linux-musl-gcc && \
+        printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' \
+            > /usr/local/bin/aarch64-linux-musl-ar && \
+        chmod 0755 /usr/local/bin/aarch64-linux-musl-ar && \
+        printf '%s\n' 'int main(void) { return 0; }' > /tmp/zig-ubsan.c && \
+        zig cc --target=aarch64-linux-musl -fsanitize=undefined \
+            /tmp/zig-ubsan.c -o /tmp/zig-ubsan && \
+        test -n "$(find /root/.cache/zig -name libubsan_rt.a -print -quit)" && \
+        rm -f /tmp/zig-ubsan.c /tmp/zig-ubsan; \
+    fi
+ENV CC_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    AR_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-linux-musl-ar \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    PKG_CONFIG_ALLOW_CROSS=1
+
+FROM server-toolchain AS server-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG SERVER_BUILDER_IMAGE
@@ -37,6 +69,13 @@ COPY --from=web /build/dist-embed/console.json ./web/console/dist-embed/console.
 RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=tunnel-server-cargo-git-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=tunnel-server-target-${TARGETPLATFORM}-${SERVER_BUILDER_IMAGE},target=/build/target,sharing=locked \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        cp /opt/libxml2-arm64/lib/libxml2.a /usr/lib/libxml2.a && \
+        cp -a /opt/libxml2-arm64/include/libxml2 /usr/include/libxml2 && \
+        cp /opt/libxml2-arm64/lib/pkgconfig/libxml-2.0.pc /usr/lib/pkgconfig/libxml-2.0.pc && \
+        rm -rf "${LIBXML2_SHARED_DIR}" && \
+        cp -a /opt/libxml2-arm64-shared "${LIBXML2_SHARED_DIR}"; \
+    fi && \
     test -s "${LIBXML2_SHARED_DIR}/lib/libxml2.so" && \
     if [ "$TARGETARCH" = "arm64" ]; then \
         rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' && \
@@ -48,7 +87,33 @@ RUN --mount=type=cache,id=tunnel-server-cargo-registry-${TARGETPLATFORM}-${SERVE
     fi
 
 # 客户端使用构建平台运行的交叉工具链，避免 ARM64 目标触发 QEMU。
-FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-build
+FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS client-toolchain
+ARG TARGETARCH
+COPY deploy/build/aarch64-musl-linker.py /usr/local/bin/aarch64-musl-linker.py
+RUN if [ "$TARGETARCH" = "arm64" ]; then \
+        apk add --no-cache zig python3 && \
+        rustup target add aarch64-unknown-linux-musl && \
+        find /usr/local/rustup/toolchains -path '*/gcc-ld/ld.lld' -type f \
+            -exec ln -sf {} /usr/local/bin/tunnel-ld.lld \; && \
+        install -Dm0755 /usr/local/bin/aarch64-musl-linker.py \
+            /usr/local/bin/aarch64-unknown-linux-musl-cc && \
+        ln -sf /usr/local/bin/aarch64-unknown-linux-musl-cc \
+            /usr/local/bin/aarch64-linux-musl-gcc && \
+        printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' \
+            > /usr/local/bin/aarch64-linux-musl-ar && \
+        chmod 0755 /usr/local/bin/aarch64-linux-musl-ar && \
+        printf '%s\n' 'int main(void) { return 0; }' > /tmp/zig-ubsan.c && \
+        zig cc --target=aarch64-linux-musl -fsanitize=undefined \
+            /tmp/zig-ubsan.c -o /tmp/zig-ubsan && \
+        test -n "$(find /root/.cache/zig -name libubsan_rt.a -print -quit)" && \
+        rm -f /tmp/zig-ubsan.c /tmp/zig-ubsan; \
+    fi
+ENV CC_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    AR_aarch64_unknown_linux_musl=/usr/local/bin/aarch64-linux-musl-ar \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/aarch64-unknown-linux-musl-cc \
+    PKG_CONFIG_ALLOW_CROSS=1
+
+FROM client-toolchain AS client-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG CLIENT_BUILDER_IMAGE
@@ -72,7 +137,7 @@ RUN --mount=type=cache,id=tunnel-client-cargo-registry-${TARGETPLATFORM}-${CLIEN
     fi
 
 # Endpoint 与客户端共用无 WAF 的 PQC 工具链，使用相同的真实目标架构交叉构建。
-FROM --platform=$BUILDPLATFORM ${CLIENT_BUILDER_IMAGE} AS endpoint-build
+FROM client-toolchain AS endpoint-build
 ARG TARGETPLATFORM
 ARG TARGETARCH
 ARG CLIENT_BUILDER_IMAGE
