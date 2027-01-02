@@ -12,6 +12,8 @@ use tokio::{
     time::timeout,
 };
 
+const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+
 pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
     let mut response = Vec::with_capacity(16 * 1024);
     let mut chunk = [0_u8; 16 * 1024];
@@ -68,11 +70,11 @@ pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
             let read = timeout(Duration::from_secs(15), client.read(&mut chunk)).await??;
             ensure!(read != 0, "Server 分块响应提前结束");
             response.extend_from_slice(&chunk[..read]);
-            ensure!(response.len() <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
+            ensure!(response.len() <= RESPONSE_LIMIT, "Server HTTP 响应体过大");
         }
     } else if let Some(length) = content_length {
         let total = parsed_end.saturating_add(length);
-        ensure!(total <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
+        ensure!(total <= RESPONSE_LIMIT, "Server HTTP 响应体过大");
         while response.len() < total {
             let read = timeout(Duration::from_secs(15), client.read(&mut chunk)).await??;
             ensure!(read != 0, "Server HTTP 响应体提前结束");
@@ -80,12 +82,12 @@ pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
         }
         response.truncate(total);
     } else {
-        let remaining = (16 * 1024 * 1024)
+        let remaining = RESPONSE_LIMIT
             .checked_sub(response.len())
             .context("Server HTTP 响应头超过响应体预算")?;
         let mut limited = client.take((remaining + 1) as u64);
         timeout(Duration::from_secs(15), limited.read_to_end(&mut response)).await??;
-        ensure!(response.len() <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
+        ensure!(response.len() <= RESPONSE_LIMIT, "Server HTTP 响应体过大");
     }
     Ok(response)
 }
