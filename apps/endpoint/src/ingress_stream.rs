@@ -134,7 +134,7 @@ pub(super) async fn serve_connection(
 
 async fn relay_to_server(
     incoming: Box<dyn AsyncReadWrite>,
-    _peer: std::net::SocketAddr,
+    peer: std::net::SocketAddr,
     route: Route,
     grant: uuid::Uuid,
     endpoint: String,
@@ -142,9 +142,12 @@ async fn relay_to_server(
     _security: security::EndpointSecurity,
 ) -> Result<()> {
     let (rd, wr) = tokio::io::split(incoming);
-    let request = Request::VisitManaged {
+    // Endpoint 已经在本地完成安全组和 WAF 检查，仍需把真实公网来源地址
+    // 传给服务端，让服务端四层安全组、审计和活动会话使用同一来源。
+    let request = Request::VisitManagedSource {
         grant,
         kind: visitor_kind(route.kind),
+        peer,
     };
     let mut socket = timeout(
         Duration::from_secs(5),

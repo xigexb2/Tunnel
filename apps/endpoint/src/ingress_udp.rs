@@ -129,9 +129,12 @@ async fn forward(
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
     let id = identity.borrow().clone();
-    let request = Request::VisitManaged {
+    // 每个 UDP 业务会话固定对应一个来源地址。把来源地址带到服务端，
+    // 使服务端安全组不会错误地使用 Endpoint 控制连接地址判定。
+    let request = Request::VisitManagedSource {
         grant,
         kind: tunnel_protocol::managed_visitors::Kind::Udp,
+        peer,
     };
     let mut socket = timeout(
         DIAL_TIMEOUT,
