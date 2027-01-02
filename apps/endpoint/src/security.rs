@@ -154,6 +154,74 @@ pub(crate) fn is_http_kind(kind: Kind) -> bool {
     matches!(kind, Kind::Http | Kind::Https | Kind::Ws | Kind::Wss)
 }
 
+/// 校验入口要求的 Host 和 WebSocket 握手字段。
+///
+/// Endpoint 不能把任意 Host 或普通 TCP 字节流当作已配置的公网业务，
+/// 因此 HTTP/WSS 在转发前必须完成这一层路由约束。
+pub(crate) fn validate_http_route(bytes: &[u8], expected_host: &str, kind: Kind) -> Result<()> {
+    ensure!(is_http_kind(kind), "当前入口协议不是 HTTP 路由");
+    let end = header_end(bytes).context("Endpoint HTTP 请求头不完整")?;
+    let (_, _, headers, _, _) = parse_request(&bytes[..end])?;
+    let host = headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("host"))
+        .map(|header| header.value.trim())
+        .context("Endpoint HTTP 请求缺少 Host")?;
+    ensure!(
+        host_matches(host, expected_host),
+        "Endpoint HTTP Host 与入口配置不匹配"
+    );
+    if matches!(kind, Kind::Ws | Kind::Wss) {
+        let upgrade = header_value(&headers, "upgrade").unwrap_or_default();
+        let connection = header_value(&headers, "connection").unwrap_or_default();
+        ensure!(
+            upgrade.eq_ignore_ascii_case("websocket"),
+            "Endpoint WebSocket 缺少 Upgrade"
+        );
+        ensure!(
+            connection
+                .split(',')
+                .any(|value| value.trim().eq_ignore_ascii_case("upgrade")),
+            "Endpoint WebSocket 缺少 Connection: upgrade"
+        );
+        ensure!(
+            header_value(&headers, "sec-websocket-key").is_some(),
+            "Endpoint WebSocket 缺少 Sec-WebSocket-Key"
+        );
+        ensure!(
+            header_value(&headers, "sec-websocket-version")
+                .is_some_and(|value| value.trim() == "13"),
+            "Endpoint WebSocket 版本不受支持"
+        );
+    }
+    Ok(())
+}
+
+fn header_value<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case(name))
+        .map(|header| header.value.trim())
+}
+
+fn host_matches(actual: &str, expected: &str) -> bool {
+    let actual = actual.trim_end_matches('.');
+    let expected = expected.trim().trim_end_matches('.');
+    actual.eq_ignore_ascii_case(expected)
+        || actual
+            .strip_prefix('[')
+            .and_then(|value| value.split_once(']'))
+            .is_some_and(|(host, rest)| {
+                expected.eq_ignore_ascii_case(host)
+                    && rest
+                        .strip_prefix(':')
+                        .is_some_and(|port| port.chars().all(|value| value.is_ascii_digit()))
+            })
+        || actual.strip_prefix(expected).is_some_and(|suffix| {
+            suffix.starts_with(':') && suffix[1..].chars().all(|value| value.is_ascii_digit())
+        })
+}
+
 fn protocol_matches(value: &str, kind: Kind) -> bool {
     let value = value.trim().to_ascii_lowercase();
     match kind {
