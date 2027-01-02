@@ -16,6 +16,10 @@ use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
+fn uses_endpoint_ingress(config: &PublicRouteConfig) -> bool {
+    !config.ingress_endpoints.is_empty() || config.ingress_endpoint.is_some()
+}
+
 mod certificate_resources;
 pub(crate) mod configuration;
 mod domains;
@@ -115,10 +119,7 @@ async fn create_route(
         input.config.members().map(|(id, _)| id),
     )
     .await?;
-    let reservation = input
-        .config
-        .ingress_endpoint
-        .is_none()
+    let reservation = (!uses_endpoint_ingress(&input.config))
         .then(|| {
             endpoints
                 .reserve_route(&input.config)
@@ -205,10 +206,7 @@ async fn update_route(
         )
         .await?;
     }
-    let reservation = input
-        .config
-        .ingress_endpoint
-        .is_none()
+    let reservation = (!uses_endpoint_ingress(&input.config))
         .then(|| {
             endpoints
                 .reserve_route(&input.config)
@@ -239,7 +237,8 @@ async fn update_route(
             && (!updated.config.enabled
                 || old.config.kind != updated.config.kind
                 || old.config.listen_port != updated.config.listen_port
-                || old.config.ingress_endpoint != updated.config.ingress_endpoint
+                || uses_endpoint_ingress(&old.config) != uses_endpoint_ingress(&updated.config)
+                || old.config.ingress_endpoints != updated.config.ingress_endpoints
                 || old.config.web_http3 != updated.config.web_http3)
         {
             endpoints.close_unused(&state.db).await
@@ -271,7 +270,8 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
         || before.kind != after.kind
         || before.path != after.path
         || before.listen_port != after.listen_port
-        || before.ingress_endpoint != after.ingress_endpoint
+        || uses_endpoint_ingress(before) != uses_endpoint_ingress(after)
+        || before.ingress_endpoints != after.ingress_endpoints
         || before.web_tls != after.web_tls
         || before.web_http3 != after.web_http3
         || before.username != after.username

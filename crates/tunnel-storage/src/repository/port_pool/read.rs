@@ -20,7 +20,7 @@ const PAGE_SELECT: &str = "SELECT p.port,p.group_id,p.enabled,g.name AS group_na
             WHERE w.protocol='udp' AND w.port=p.port AND r.enabled=1)) AS udp_allocated \
     FROM ingress_port_pool p JOIN ingress_port_groups g ON p.group_id=g.id";
 const FILTER: &str = " WHERE (? = '' OR group_id = ?) \
-    AND (? = '' OR COALESCE(endpoint_id,'') = ?) \
+    AND (? = '' OR COALESCE(endpoint_id,'') = ? OR COALESCE(endpoint_id,'') LIKE ? ESCAPE '!') \
     AND CONCAT('', port) LIKE ? \
     AND (LOWER(CONCAT('', port)) LIKE ? ESCAPE '!' OR LOWER(group_name) LIKE ? ESCAPE '!' \
         OR CASE WHEN group_enabled = 0 THEN '组已停用' WHEN enabled = 0 THEN '已停用' ELSE '已启用' END LIKE ? ESCAPE '!' \
@@ -68,7 +68,10 @@ impl PortPoolFilter<'_> {
         let keyword = self.keyword.to_lowercase();
         (self.group_id.is_empty() || self.group_id == entry.group_id)
             && (self.endpoint_id.is_empty()
-                || self.endpoint_id == entry.endpoint_id.as_deref().unwrap_or_default())
+                || entry
+                    .endpoint_ids
+                    .iter()
+                    .any(|endpoint| endpoint == self.endpoint_id))
             && (self.status.is_empty() || self.status == status)
             && port.contains(self.port)
             && (port.contains(&keyword)
@@ -291,6 +294,14 @@ impl Database {
                 .replace('%', "!%")
                 .replace('_', "!_")
         );
+        let endpoint_pattern = format!(
+            "%\"{}\"%",
+            filter
+                .endpoint_id
+                .replace('!', "!!")
+                .replace('%', "!%")
+                .replace('_', "!_")
+        );
         let kind = if matches!(self.backend, Backend::Mysql) {
             "SIGNED"
         } else {
@@ -307,6 +318,7 @@ impl Database {
                 .bind(filter.group_id)
                 .bind(filter.endpoint_id)
                 .bind(filter.endpoint_id)
+                .bind(&endpoint_pattern)
                 .bind(&port_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)
@@ -330,6 +342,7 @@ impl Database {
                 .bind(filter.group_id)
                 .bind(filter.endpoint_id)
                 .bind(filter.endpoint_id)
+                .bind(&endpoint_pattern)
                 .bind(&port_pattern)
                 .bind(&keyword_pattern)
                 .bind(&keyword_pattern)

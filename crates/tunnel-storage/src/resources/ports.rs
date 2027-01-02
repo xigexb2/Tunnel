@@ -253,8 +253,20 @@ impl Database {
         };
         Ok(self.web_port_access(owner, port).await?.is_some_and(
             |(scope, assignee, enabled, endpoint_id)| {
+                let selected_endpoints = if config.ingress_endpoints.is_empty() {
+                    config.ingress_endpoint.iter().cloned().collect::<Vec<_>>()
+                } else {
+                    config.ingress_endpoints.clone()
+                };
+                let endpoint_matches = if selected_endpoints.is_empty() {
+                    endpoint_id.is_empty()
+                } else {
+                    selected_endpoints
+                        .iter()
+                        .all(|endpoint| endpoint_id.iter().any(|value| value == endpoint))
+                };
                 enabled
-                    && endpoint_id == config.ingress_endpoint
+                    && endpoint_matches
                     && config
                         .members()
                         .all(|(provider, _)| scope.allows(&assignee, owner, provider))

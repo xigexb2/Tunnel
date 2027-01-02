@@ -45,8 +45,14 @@ impl Database {
             .into_iter()
             .filter(|entry| {
                 let used = allocated.get(&entry.view.port).copied().unwrap_or_default();
-                entry.view.endpoint_id.as_deref() == endpoint_id
-                    && entry.allows(owner, provider)
+                (match endpoint_id {
+                    Some(selected) => entry
+                        .view
+                        .endpoint_ids
+                        .iter()
+                        .any(|endpoint| endpoint == selected),
+                    None => entry.view.endpoint_ids.is_empty(),
+                }) && entry.allows(owner, provider)
                     && !(if kind == "tcp" { used.0 } else { used.1 })
             })
             .map(|entry| PortAvailability {

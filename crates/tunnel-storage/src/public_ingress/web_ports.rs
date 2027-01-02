@@ -4,6 +4,7 @@ use super::{PublicKind, PublicRoute, PublicRouteConfig};
 use crate::{
     Backend, Database, PortScope,
     repository::{NativeTransaction, native_read, native_transaction},
+    resources::decode_endpoint_ids,
 };
 use anyhow::{Context, Result, ensure};
 use sqlx::Row;
@@ -141,8 +142,9 @@ impl Database {
                 SELECT 1 FROM native_port_claims n WHERE n.port=p.port AND n.kind='udp'
              ) THEN 0 ELSE 1 END AS http3
              FROM ingress_port_pool p JOIN ingress_port_groups g ON g.id=p.group_id
-             WHERE p.enabled=1 AND g.enabled=1
-                AND COALESCE(g.endpoint_id,'') = COALESCE(?, '')
+            WHERE p.enabled=1 AND g.enabled=1
+                AND ((? IS NULL AND COALESCE(g.endpoint_id,'') = '')
+                     OR (? IS NOT NULL AND (g.endpoint_id=? OR g.endpoint_id LIKE ? ESCAPE '!')))
                 AND (g.scope='global' OR (g.scope='account' AND g.assignee=?)
                 OR EXISTS (SELECT 1 FROM public_web_port_grants w WHERE w.port=p.port AND w.owner=?)
                 OR (g.scope='provider' AND EXISTS (
@@ -153,9 +155,21 @@ impl Database {
                 )
              ORDER BY p.port",
         );
+        let endpoint_pattern = ingress_endpoint.map(|endpoint| {
+            format!(
+                "%\"{}\"%",
+                endpoint
+                    .replace('!', "!!")
+                    .replace('%', "!%")
+                    .replace('_', "!_")
+            )
+        });
         native_read!(self, pool, {
             sqlx::query(sqlx::AssertSqlSafe(&*statement))
                 .bind(ingress_endpoint)
+                .bind(ingress_endpoint)
+                .bind(ingress_endpoint)
+                .bind(endpoint_pattern)
                 .bind(owner)
                 .bind(owner)
                 .bind(owner)
@@ -176,7 +190,7 @@ impl Database {
         &self,
         owner: &str,
         port: u16,
-    ) -> Result<Option<(PortScope, String, bool, Option<String>)>> {
+    ) -> Result<Option<(PortScope, String, bool, Vec<String>)>> {
         let statement = self.sql(WEB_ACCESS);
         native_read!(self, pool, {
             let row = sqlx::query(sqlx::AssertSqlSafe(&*statement))
@@ -190,7 +204,7 @@ impl Database {
                     row.try_get_unchecked("assignee")?,
                     row.try_get::<i64, _>("port_enabled")? != 0
                         && row.try_get::<i64, _>("group_enabled")? != 0,
-                    row.try_get("endpoint_id")?,
+                    decode_endpoint_ids(row.try_get("endpoint_id")?),
                 ))
             })
             .transpose()
@@ -239,13 +253,26 @@ impl Database {
                 .await?;
             let scope = PortScope::parse(&row.try_get_unchecked::<String, _>("scope")?)?;
             let assignee: String = row.try_get_unchecked("assignee")?;
+            let endpoint_ids = decode_endpoint_ids(row.try_get("endpoint_id")?);
+            let selected_endpoints = if config.ingress_endpoints.is_empty() {
+                config.ingress_endpoint.iter().cloned().collect::<Vec<_>>()
+            } else {
+                config.ingress_endpoints.clone()
+            };
+            let endpoint_matches = if selected_endpoints.is_empty() {
+                endpoint_ids.is_empty()
+            } else {
+                selected_endpoints
+                    .iter()
+                    .all(|endpoint| endpoint_ids.iter().any(|value| value == endpoint))
+            };
             (
                 config
                     .members()
                     .all(|(provider, _)| scope.allows(&assignee, owner, provider)),
                 row.try_get::<i64, _>("port_enabled")? != 0
                     && row.try_get::<i64, _>("group_enabled")? != 0,
-                row.try_get::<Option<String>, _>("endpoint_id")? == config.ingress_endpoint,
+                endpoint_matches,
             )
         });
         // 允许停用保留原引用，用于收回端口授权后的配置整理。
@@ -263,7 +290,7 @@ impl Database {
             return Ok(());
         }
         ensure!(enabled, "该业务监听端口已停用");
-        if config.ingress_endpoint.is_none() {
+        if config.ingress_endpoints.is_empty() && config.ingress_endpoint.is_none() {
             self.check_tls_share(tx, port, config, previous.map_or("", |old| &old.id))
                 .await?;
         }
@@ -284,7 +311,7 @@ impl Database {
                 .is_some()
         });
         ensure!(
-            config.ingress_endpoint.is_some() || !in_use,
+            !config.ingress_endpoints.is_empty() || config.ingress_endpoint.is_some() || !in_use,
             PublicRouteConflict("监听端口的 TCP 或 HTTP/3 所需 UDP 已被原生映射占用")
         );
         Ok(())

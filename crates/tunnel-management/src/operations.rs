@@ -140,9 +140,19 @@ async fn diagnostics(
     // 仅返回当前账号公网路由明确引用的入口节点，避免诊断接口泄露其他账号的节点目录。
     let mut routes_by_endpoint: HashMap<String, Vec<Value>> = HashMap::new();
     for route in &public_routes {
-        if let Some(endpoint_id) = route.config.ingress_endpoint.as_deref() {
+        let endpoint_ids = if route.config.ingress_endpoints.is_empty() {
+            route
+                .config
+                .ingress_endpoint
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            route.config.ingress_endpoints.clone()
+        };
+        for endpoint_id in endpoint_ids {
             routes_by_endpoint
-                .entry(endpoint_id.to_owned())
+                .entry(endpoint_id)
                 .or_default()
                 .push(json!({
                     "id": route.id,
