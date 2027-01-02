@@ -17,6 +17,7 @@ mod capabilities;
 pub(super) use capabilities::ControlCapabilities;
 mod device_extensions;
 mod device_logs;
+mod endpoint_ingress;
 mod lease;
 mod liveness;
 mod managed_visitors;
@@ -70,6 +71,7 @@ pub(super) async fn control(
     let (snapshot_tx, mut snapshot_rx) = mpsc::channel(8);
     let (visitor_port_tx, mut visitor_port_rx) = mpsc::channel(8);
     let generation = Uuid::new_v4();
+    let mut endpoint_dispatcher = endpoint.then(endpoint_ingress::Dispatcher::new);
     let synchronize_mappings =
         !endpoint && capabilities.mapping_assignment && capabilities.config_snapshot;
     let mapping_updates = synchronize_mappings.then(|| Arc::new(tokio::sync::Notify::new()));
@@ -147,6 +149,11 @@ pub(super) async fn control(
     let liveness = liveness::Liveness::new(heartbeat_state);
     let session = async {
         wire::send(&mut socket, &Response::Ready).await?;
+        if let Some(dispatcher) = &mut endpoint_dispatcher {
+            dispatcher
+                .dispatch(&state, &mut socket, &owner, &device.id, generation)
+                .await?;
+        }
         if let Some(activity) = &capabilities.mqtt_activity {
             activity.advance(tunnel_session::mqtt_runtime::MqttStage::Connected);
         }
@@ -237,6 +244,11 @@ pub(super) async fn control(
                     ensure!(pki::now() < expires, "控制证书已过期");
                     if let Some(visits) = &mut visits {
                         visits.renew(&state, &mut socket, &liveness, runtime.as_mut()).await?;
+                    }
+                    if let Some(dispatcher) = &mut endpoint_dispatcher {
+                        dispatcher
+                            .dispatch(&state, &mut socket, &owner, &device.id, generation)
+                            .await?;
                     }
                     if let Some(runtime) = &mut runtime {
                         if !capabilities.mqtt {
@@ -378,6 +390,24 @@ async fn handle_peer(
             );
         }
         Request::EndpointPortStatus { report } if endpoint => {
+            // 只接受当前 Endpoint 端口资源中的协议状态，防止合法设备密钥伪造其他端口。
+            let endpoint_id = identity.1;
+            let resources = state.db.port_pool_entries().await?;
+            let mut report = report;
+            report.entries.retain(|entry| {
+                resources.iter().any(|resource| {
+                    resource.endpoint_id.as_deref() == Some(endpoint_id)
+                        && resource.port == entry.port
+                        && match entry.protocol {
+                            tunnel_protocol::endpoint_port_status::Protocol::Tcp => {
+                                resource.tcp_allocated
+                            }
+                            tunnel_protocol::endpoint_port_status::Protocol::Udp => {
+                                resource.udp_allocated
+                            }
+                        }
+                })
+            });
             state
                 .endpoint_port_status
                 .record(identity.1, generation, &report)
