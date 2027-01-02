@@ -107,7 +107,7 @@ onMounted(() => { void loadCredentials() })
           <a-form-item label="节点名称" required><a-input v-model:value="draft.name" maxlength="120" show-count :disabled="!canManage" /></a-form-item>
           <a-form-item label="控制面地址" required><a-input v-model:value="draft.address" maxlength="255" :disabled="!canManage" /></a-form-item>
           <a-form-item label="接入开关" extra="关闭后拒绝新的端口组和公网业务绑定。"><a-switch v-model:checked="draft.enabled" :disabled="!canManage" /></a-form-item>
-          <a-button v-if="canManage" type="primary" :loading="saving" :disabled="!dirty" @click="save">保存管理配置</a-button>
+          <a-button v-if="canManage" type="primary" :loading="saving" :disabled="!dirty" aria-label="保存 Endpoint 管理配置" @click="save">保存</a-button>
         </a-form>
         <EndpointWafControl v-if="canManageWaf" :endpoint-id="endpoint.id" :can-manage="canManageWaf" :disabled="saving" @saving="wafSaving = $event" />
       </a-tab-pane>
