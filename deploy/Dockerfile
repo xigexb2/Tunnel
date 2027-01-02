@@ -142,4 +142,3 @@ FROM runtime AS endpoint
 COPY --from=endpoint-build --chmod=0755 /out/endpoint /app/endpoint
 COPY --chmod=0644 deploy/endpoint/app.yml /app/app.yml
 ENTRYPOINT ["/app/endpoint"]
-CMD ["run"]
