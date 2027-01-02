@@ -273,6 +273,10 @@ impl ActiveLink {
         {
             return false;
         }
+        // 连接已进入关闭流程时禁止追加路径事件，避免历史日志在关闭后被回写。
+        if *self.entry.close.borrow() {
+            return false;
+        }
         let mut route = self
             .entry
             .route_mode
