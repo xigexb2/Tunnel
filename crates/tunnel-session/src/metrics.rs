@@ -9,7 +9,7 @@ pub use relay::{RelayWorkMetrics, RelayWorkPermit, RelayWorkSnapshot};
 pub use work::{ProviderLatency, WORK_WAIT_BUCKETS_MS, WorkMetrics, WorkSample, WorkSnapshot};
 
 use super::State;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 /// 网关级快照，仅保留固定数量的指标，不暴露租户或映射标识
@@ -109,6 +109,24 @@ impl State {
             dropped_audit_events: self.history.audit_dropped.load(Ordering::Relaxed),
             ..RuntimeMetrics::default()
         };
+        let registered_endpoint_ids = endpoint_nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<HashSet<_>>();
+        let mut endpoint_bytes = HashMap::<String, (u64, u64)>::new();
+        for (endpoint, up, down) in self.history.endpoint_traffic_snapshot().await {
+            if !registered_endpoint_ids.contains(endpoint.as_str()) {
+                continue;
+            }
+            let entry = endpoint_bytes.entry(endpoint).or_default();
+            entry.0 = entry.0.saturating_add(up);
+            entry.1 = entry.1.saturating_add(down);
+        }
+        for (up, down) in endpoint_bytes.values() {
+            metrics.endpoint_upload_bytes = metrics.endpoint_upload_bytes.saturating_add(*up);
+            metrics.endpoint_download_bytes = metrics.endpoint_download_bytes.saturating_add(*down);
+        }
+        metrics.endpoint_traffic_available = !endpoint_bytes.is_empty();
         {
             let routes = self.routes.lock().await;
             for by_path in routes.values() {

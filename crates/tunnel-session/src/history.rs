@@ -77,6 +77,26 @@ impl History {
         self.counters.write().await.entry(key).or_default().clone()
     }
 
+    /// 返回当前进程中按 Endpoint 归属的真实数据面累计字节。
+    ///
+    /// 只有已进入转发热路径的计数器才会出现在这里，配置数量和连接数量不会
+    /// 被当作流量。调用方仍需使用当前登记表过滤 Endpoint 编号，避免历史残留
+    /// 或异常输入污染运行概览。
+    pub async fn endpoint_traffic_snapshot(&self) -> Vec<(String, u64, u64)> {
+        let counters = self.counters.read().await;
+        counters
+            .iter()
+            .filter(|(key, _)| !key.endpoint.is_empty())
+            .map(|(key, traffic)| {
+                (
+                    key.endpoint.clone(),
+                    traffic.lifetime_bytes_up.load(Ordering::Relaxed),
+                    traffic.lifetime_bytes_down.load(Ordering::Relaxed),
+                )
+            })
+            .collect()
+    }
+
     pub fn login(&self, username: &str, owner: &str, client: IpAddr, reason: &'static str) {
         // 只保留与账号字段匹配的输入，避免控制字符或任意文本进入审计。
         let subject: String = username
@@ -218,4 +238,25 @@ pub fn now_ms() -> i64 {
         .unwrap_or_default()
         .as_millis()
         .min(i64::MAX as u128) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::History;
+    #[tokio::test]
+    async fn endpoint_traffic_snapshot_ignores_server_counters() {
+        let history = History::default();
+        let endpoint = history
+            .relay_traffic_at("owner", "client", 1, "mapping", Some("endpoint-a"))
+            .await;
+        endpoint.record_bytes(17, true, false);
+        endpoint.record_bytes(23, false, false);
+        let server = history.relay_traffic("owner", "client", 1, "mapping").await;
+        server.record_bytes(100, true, false);
+
+        assert_eq!(
+            history.endpoint_traffic_snapshot().await,
+            vec![("endpoint-a".to_owned(), 17, 23)]
+        );
+    }
 }

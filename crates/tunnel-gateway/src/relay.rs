@@ -128,15 +128,7 @@ impl<'a> FlowMetrics<'a> {
             link.record_with_kind(len, upload, udp);
         }
         for traffic in [self.account, self.route, self.attribution] {
-            let (bytes, datagrams) = if upload {
-                (&traffic.bytes_up, &traffic.datagrams_up)
-            } else {
-                (&traffic.bytes_down, &traffic.datagrams_down)
-            };
-            bytes.fetch_add(len as u64, Ordering::Relaxed);
-            if udp {
-                datagrams.fetch_add(1, Ordering::Relaxed);
-            }
+            traffic.record_bytes(len, upload, udp);
         }
     }
 }
