@@ -38,6 +38,9 @@ let events: EventSource | undefined
 const name = (link: ActiveLink) => labels.value.get(link.path) ?? (link.path || linkKind(link.kind))
 const canManage = (link: ActiveLink) => state.can(isPublicLink(link) ? 'public.manage' : 'mappings.edit')
 const hasOverride = (link: ActiveLink) => Boolean(link.bandwidth?.ingress || link.bandwidth?.egress)
+const routeModeLabel = (mode: ActiveLink['route_mode']) => mode === 'endpoint_direct'
+  ? '客户端直连 Endpoint'
+  : mode === 'server_relay' ? 'Server 中继 Endpoint' : '路径未上报'
 
 /** 首次进入和筛选变化使用普通查询，后续数据由 SSE 推送更新。 */
 async function load(force = false) {
@@ -183,6 +186,7 @@ onBeforeUnmount(() => {
         <template #default="{ row }">
           <div>{{ row.endpoint_id || '服务器入口' }}</div>
           <div class="active-link-meta">{{ row.endpoint_path || (row.endpoint_id ? '未上报入口地址' : '—') }}</div>
+          <div v-if="row.endpoint_id" class="active-link-meta">{{ routeModeLabel(row.route_mode) }}</div>
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" title="持续时间" min-width="112">

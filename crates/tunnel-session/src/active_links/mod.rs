@@ -19,7 +19,7 @@ mod link;
 mod model;
 pub use model::{
     ActiveLinkFilter, ActiveLinkKind, ActiveLinkMetadata, ActiveLinkPage, ActiveLinkSnapshot,
-    ActiveLinkUpdate,
+    ActiveLinkUpdate, EndpointRouteMode,
 };
 
 const CAPACITY: usize = 65_536;
@@ -61,6 +61,7 @@ struct Entry {
     bandwidth: ProviderBandwidth,
     bandwidth_change: watch::Sender<DeviceBandwidthLimits>,
     close: watch::Sender<bool>,
+    route_mode: std::sync::RwLock<Option<EndpointRouteMode>>,
     recorder: Arc<dyn ActivityRecorder>,
 }
 
@@ -100,6 +101,7 @@ impl ActiveLinks {
             bandwidth: ProviderBandwidth::default(),
             bandwidth_change: watch::Sender::new(DeviceBandwidthLimits::default()),
             close: watch::Sender::new(false),
+            route_mode: std::sync::RwLock::new(None),
             recorder,
         });
         registry
@@ -244,6 +246,18 @@ impl ActiveLinks {
         });
         true
     }
+
+    /// 写入经数据面确认的 Endpoint 路径。
+    ///
+    /// 入口登记时不能猜测直连或中继。只有 Endpoint 控制面完成路径协商后，
+    /// 才允许调用方写入该字段，因此旧链路保持为空是安全的默认值。
+    pub fn set_endpoint_route(&self, mode: EndpointRouteMode) {
+        *self
+            .entry
+            .route_mode
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mode);
+    }
 }
 
 pub(super) fn lock(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
@@ -315,6 +329,11 @@ impl Entry {
             public_route: metadata.public_route,
             endpoint_id: metadata.endpoint_id.clone(),
             endpoint_path: metadata.endpoint_path.clone(),
+            route_mode: self
+                .route_mode
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_owned(),
             closing: *self.close.borrow(),
         }
     }

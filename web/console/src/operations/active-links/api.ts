@@ -21,6 +21,7 @@ export type ActiveLink = {
   public_route?: boolean
   endpoint_id?: string | null
   endpoint_path?: string | null
+  route_mode?: 'endpoint_direct' | 'server_relay' | null
 }
 
 export type ActiveLinkFilters = { page: number; page_size: number; keyword?: string; kind?: string; path?: string; client?: string; provider?: string; visitor?: string }

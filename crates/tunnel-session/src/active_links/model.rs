@@ -26,6 +26,17 @@ pub enum ActiveLinkKind {
     Ssh,
 }
 
+/// Endpoint 入口到客户端的实际传输路径。
+///
+/// 该字段只在数据面完成路径协商后写入。未写入时表示服务端尚未收到
+/// 可信的路径回执，管理台必须显示“未上报”，不能根据入口编号猜测路径。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointRouteMode {
+    EndpointDirect,
+    ServerRelay,
+}
+
 /// 建立连接后由已授权的业务入口登记的元数据
 #[derive(Clone)]
 pub struct ActiveLinkMetadata {
@@ -69,6 +80,8 @@ pub struct ActiveLinkSnapshot {
     pub endpoint_id: Option<String>,
     /// Endpoint 上实际承载的监听地址或路径。
     pub endpoint_path: Option<String>,
+    /// Endpoint 到客户端的实际路径，尚未完成协商时为空。
+    pub route_mode: Option<EndpointRouteMode>,
     pub closing: bool,
 }
 
