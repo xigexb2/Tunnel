@@ -23,6 +23,7 @@ mod client_protocols;
 mod compat_online;
 mod control_health;
 mod device_uses;
+mod endpoint_ingress;
 mod endpoint_port_status;
 pub mod frp_proxies;
 pub mod history;
@@ -47,6 +48,7 @@ pub use client_protocols::{ClientProtocol, ClientProtocols};
 pub use compat_online::{CompatOnline, CompatOnlineGuard};
 pub use control_health::{ControlHeartbeat, DevicePresence};
 pub use device_uses::{DeviceDrain, DeviceUse};
+pub use endpoint_ingress::{EndpointIngressLeases, EndpointIngressRoute};
 pub use endpoint_port_status::EndpointPortStatusCache;
 pub use p2p::{P2pFailedAttempt, P2pFailure, P2pMetrics, P2pPath, P2pProbePair, P2pProbeStage};
 pub use route_lifecycle::{RouteUse, VisitorRoute};
@@ -104,6 +106,8 @@ pub struct State {
     pub relay_ticket_timeout: std::time::Duration,
     pub work_metrics: metrics::WorkMetrics,
     pub controls: Mutex<HashMap<String, Control>>,
+    /// 当前认证 Endpoint 代次持有的公网入口授权。
+    pub endpoint_ingress: EndpointIngressLeases,
     /// 已认证 Endpoint 的端口状态租约缓存。
     pub endpoint_port_status: EndpointPortStatusCache,
     pub client_protocols: ClientProtocols,
@@ -159,6 +163,7 @@ impl State {
             relay_ticket_timeout: std::time::Duration::from_secs(8),
             work_metrics: metrics::WorkMetrics::default(),
             controls: Mutex::default(),
+            endpoint_ingress: EndpointIngressLeases::default(),
             endpoint_port_status: EndpointPortStatusCache::default(),
             client_protocols: ClientProtocols::default(),
             compat_online: CompatOnline::new(Arc::clone(&control_health)),

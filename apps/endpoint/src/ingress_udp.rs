@@ -16,7 +16,7 @@ use tunnel_protocol::{
 };
 use tunnel_transport as wire;
 
-use super::security::EndpointSecurity;
+use crate::security::EndpointSecurity;
 
 const MAX_PEERS: usize = 256;
 const QUEUE_DEPTH: usize = 16;
@@ -24,7 +24,9 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SESSION_DURATION: Duration = Duration::from_secs(300);
 
 pub(super) fn is_datagram(kind: Kind) -> bool {
-    matches!(kind, Kind::Udp | Kind::TlsUdp | Kind::Http3 | Kind::Quic)
+    // 仅原生 UDP 使用数据报帧。TLS-UDP、HTTP/3、QUIC 由监听器明确拒绝，
+    // 防止把握手数据误当作业务数据转发。
+    matches!(kind, Kind::Udp)
 }
 
 struct Peer {
@@ -51,18 +53,20 @@ pub(super) async fn serve(
             _ = &mut stopped => {
                 tasks.shutdown().await;
                 return Ok(());
-            }
-            Some(result) = tasks.join_next_with_id() => match result {
-                Ok((id, peer)) => {
-                    if peers.get(&peer).is_some_and(|slot| slot.task == id) {
-                        peers.remove(&peer);
+            },
+            Some(result) = tasks.join_next_with_id() => {
+                match result {
+                    Ok((id, peer)) => {
+                        if peers.get(&peer).is_some_and(|slot| slot.task == id) {
+                            peers.remove(&peer);
+                        }
+                    }
+                    Err(error) => {
+                        peers.retain(|_, slot| slot.task != error.id());
+                        tracing::debug!(%error, "Endpoint UDP 业务会话退出");
                     }
                 }
-                Err(error) => {
-                    peers.retain(|_, slot| slot.task != error.id());
-                    tracing::debug!(%error, "Endpoint UDP 业务会话退出");
-                }
-            }
+            },
             received = listener.recv_from(&mut buffer) => {
                 let (len, peer) = match received {
                     Ok(packet) => packet,
@@ -70,7 +74,7 @@ pub(super) async fn serve(
                     Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
                     Err(error) => return Err(error.into()),
                 };
-                if len > MAX_UDP || !security.allows(peer) {
+                if len > MAX_UDP || !security.allows(peer, route.listen.port()) {
                     continue;
                 }
                 let packet = Frame::Datagram(&buffer[..len]).encode();

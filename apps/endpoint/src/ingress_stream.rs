@@ -141,7 +141,7 @@ async fn relay_to_server(
     identity: Arc<ActiveIdentity>,
     _security: security::EndpointSecurity,
 ) -> Result<()> {
-    let (mut rd, mut wr) = tokio::io::split(incoming);
+    let (rd, wr) = tokio::io::split(incoming);
     let request = Request::VisitManaged {
         grant,
         kind: visitor_kind(route.kind),

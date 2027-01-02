@@ -141,6 +141,16 @@ impl ControlHeartbeat {
 }
 
 impl State {
+    /// 返回设备当前控制连接代次。入口授权必须绑定该代次，避免旧控制连接
+    /// 在重连后继续使用已经撤销的租约。
+    pub async fn control_generation(&self, device: &str) -> Option<Uuid> {
+        self.controls
+            .lock()
+            .await
+            .get(device)
+            .map(|control| control.generation)
+    }
+
     /// 在同一个控制索引临界区检查身份并接管会话，防止旧连接关闭时改写新会话的期限
     pub async fn register_control(
         &self,

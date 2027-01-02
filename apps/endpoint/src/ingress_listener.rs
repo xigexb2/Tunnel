@@ -10,12 +10,13 @@ use tokio::{
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::endpoint_ingress::{Kind, Route};
 
-use super::{ingress_stream, ingress_udp, security};
+use super::{ingress_stream, ingress_udp};
+use crate::security;
 
 const MAX_CONNECTIONS: usize = 4096;
 
 pub(super) struct ListenerHandle {
-    id: uuid::Uuid,
+    pub(super) id: uuid::Uuid,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
@@ -27,6 +28,15 @@ impl ListenerHandle {
         gateway_endpoint: String,
         identity: watch::Receiver<Arc<ActiveIdentity>>,
     ) -> Result<Self> {
+        // 当前 Endpoint 数据面只实现原生 UDP 数据报和 TCP/TLS/HTTP/WS 字节流。
+        // TLS-UDP、HTTP/3、QUIC 需要 DTLS/QUIC/H3 握手与请求语义，不能降级为
+        // 裸 UDP，否则会绕过协议层安全校验并把错误状态报告成已使用。
+        if matches!(route.kind, Kind::TlsUdp | Kind::Http3 | Kind::Quic) {
+            anyhow::bail!(
+                "Endpoint {:?} 入口尚未启用真实协议监听，拒绝降级为裸 UDP",
+                route.kind
+            );
+        }
         if ingress_udp::is_datagram(route.kind) {
             let listener = tokio::net::UdpSocket::bind(route.listen)
                 .await
@@ -79,7 +89,7 @@ impl ListenerHandle {
                     _ = &mut stopped => break,
                     accepted = listener.accept() => {
                         let Ok((stream, peer)) = accepted else { break };
-                        if !endpoint_security.allows(peer) || jobs.len() >= MAX_CONNECTIONS { continue; }
+                        if !endpoint_security.allows(peer, route.listen.port()) || jobs.len() >= MAX_CONNECTIONS { continue; }
                         let route = route.clone(); let tls = tls.clone(); let endpoint = gateway_endpoint.clone(); let id = identity.clone(); let endpoint_security = endpoint_security.clone();
                         jobs.spawn(async move {
                             if let Err(error) = ingress_stream::serve_connection(
@@ -111,7 +121,7 @@ impl ListenerHandle {
         })
     }
 
-    async fn stop(mut self) {
+    pub(super) async fn stop(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }

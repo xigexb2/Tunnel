@@ -195,7 +195,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            cache.snapshot("endpoint-a").await.get(&(9651, Protocol::Tcp)),
+            cache
+                .snapshot("endpoint-a")
+                .await
+                .get(&(9651, Protocol::Tcp)),
             Some(&Usage::Used)
         );
     }

@@ -1394,6 +1394,7 @@ version = "0.0.10"
 dependencies = [
  "anyhow",
  "clap",
+ "httparse",
  "rustls",
  "rustls-pemfile",
  "tokio",
@@ -1406,6 +1407,7 @@ dependencies = [
  "tunnel-pki",
  "tunnel-protocol",
  "tunnel-transport",
+ "tunnel-waf",
  "uuid",
 ]
 
@@ -6558,6 +6560,8 @@ dependencies = [
  "http",
  "rmp-serde",
  "serde",
+ "serde_json",
+ "sha2",
  "uuid",
 ]
 

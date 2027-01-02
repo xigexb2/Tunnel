@@ -23,6 +23,8 @@ struct LeaseState {
 pub struct VisitorLife {
     route: Route,
     changes: watch::Receiver<LeaseState>,
+    /// Endpoint 专用生命周期没有外部 Lease，需自行持有发送端避免通道提前关闭。
+    keepalive: Option<watch::Sender<LeaseState>>,
 }
 
 impl VisitorLease {
@@ -56,11 +58,39 @@ impl VisitorLease {
         Some(VisitorLife {
             route,
             changes: self.state.subscribe(),
+            keepalive: None,
         })
     }
 }
 
 impl VisitorLife {
+    /// 创建 Endpoint 专用的短期访问生命周期。
+    ///
+    /// Endpoint 入口目标来自公网路由表，不存在普通访问端的
+    /// `visitor_access` 行，因此只需要保留租约到期信号和路径信息。
+    pub fn endpoint(path: String, kind: Kind, expires_at: i64) -> Self {
+        let seconds = expires_at.saturating_sub(tunnel_pki::now()).max(1) as u64;
+        let route = Route {
+            path: path.clone(),
+            listen: "0.0.0.0:1"
+                .parse()
+                .expect("Endpoint 访问生命周期使用固定有效占位地址"),
+            kind,
+            gateway_endpoint: String::new(),
+            forward_source: None,
+            xtcp_retry: None,
+        };
+        let (state, changes) = watch::channel(LeaseState {
+            expires: Instant::now() + Duration::from_secs(seconds),
+            routes: Arc::new(HashMap::from([(path, route.clone())])),
+        });
+        Self {
+            route,
+            changes,
+            keepalive: Some(state),
+        }
+    }
+
     /// 接入方报告的业务地址仅供写入目标头，网关访问控制使用自身观测的连接地址。
     pub fn business_addresses(&self, peer: Option<SocketAddr>) -> Option<(SocketAddr, SocketAddr)> {
         peer.filter(|peer| {

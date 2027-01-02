@@ -5,13 +5,16 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use tunnel_device_identity::ActiveIdentity;
 use tunnel_protocol::{
-    endpoint_ingress::{self, Applied, AppliedStatus, Config, Kind, Route},
+    endpoint_ingress::{self, Applied, AppliedStatus, Config, Kind},
     endpoint_port_status::{
         Entry as PortEntry, Protocol as PortProtocol, Report as PortReport, Usage as PortUsage,
     },
 };
+#[path = "ingress_listener.rs"]
 mod ingress_listener;
+#[path = "ingress_stream.rs"]
 mod ingress_stream;
+#[path = "ingress_udp.rs"]
 mod ingress_udp;
 
 pub(crate) async fn run(
@@ -128,7 +131,7 @@ impl Manager {
                     self.lease = Some((
                         lease_deadline(&config),
                         config.grant,
-                        config.revision,
+                        config.revision.clone(),
                         config.sequence,
                         config.digest,
                     ));
@@ -168,15 +171,22 @@ impl Manager {
             {
                 Ok(handle) => handle,
                 Err(error) => {
-                    self.send_status(
-                        &config.revision,
-                        config.lease_seconds,
-                        vec![PortEntry {
-                            usage: PortUsage::Occupied,
-                            ..route_status
-                        }],
-                    )
-                    .await;
+                    // 只有真实 bind 失败才报告 Occupied。协议未支持、证书无效或策略
+                    // 拒绝不能伪装成端口被占用，否则服务端会错误阻塞资源 CRUD。
+                    if matches!(classify(&error), AppliedStatus::Occupied) {
+                        self.send_status(
+                            &config.revision,
+                            config.lease_seconds,
+                            vec![PortEntry {
+                                usage: PortUsage::Occupied,
+                                ..route_status
+                            }],
+                        )
+                        .await;
+                    } else {
+                        self.send_status(&config.revision, config.lease_seconds, Vec::new())
+                            .await;
+                    }
                     return Err(error);
                 }
             };

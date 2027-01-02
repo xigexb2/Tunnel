@@ -295,6 +295,10 @@ pub(super) async fn control(
         .endpoint_port_status
         .clear_generation(&device.id, generation)
         .await;
+    state
+        .endpoint_ingress
+        .clear_generation(&device.id, generation)
+        .await;
     lease.close().await;
     result
 }
@@ -374,6 +378,19 @@ async fn handle_peer(
             if visitor => {}
         Request::EndpointIngressApplied { applied } if endpoint => {
             applied.validate()?;
+            if !state
+                .endpoint_ingress
+                .accepts_applied(identity.1, generation, &applied)
+                .await
+            {
+                tracing::warn!(
+                    endpoint = identity.1,
+                    grant = %applied.grant,
+                    revision = %applied.revision,
+                    "丢弃过期或非当前 Endpoint 入口回执"
+                );
+                return Ok(());
+            }
             let status = match applied.status {
                 tunnel_protocol::endpoint_ingress::AppliedStatus::Applied => "applied",
                 tunnel_protocol::endpoint_ingress::AppliedStatus::Rejected => "rejected",
@@ -397,11 +414,22 @@ async fn handle_peer(
             );
         }
         Request::EndpointPortStatus { report } if endpoint => {
+            if !state
+                .endpoint_ingress
+                .accepts_port_status(identity.1, generation, &report)
+                .await
+            {
+                tracing::warn!(
+                    endpoint = identity.1,
+                    revision = %report.revision,
+                    "丢弃过期或非当前 Endpoint 端口状态"
+                );
+                return Ok(());
+            }
             // 只接受当前 Endpoint 端口资源中的协议状态，防止合法设备密钥伪造其他端口。
             let endpoint_id = identity.1;
             let resources = state.db.port_pool_entries().await?;
-            let mut report = report;
-            report.entries.retain(|entry| {
+            let authorized = |entry: &tunnel_protocol::endpoint_port_status::Entry| {
                 resources.iter().any(|resource| {
                     resource.endpoint_ids.iter().any(|id| id == endpoint_id)
                         && resource.port == entry.port
@@ -414,7 +442,14 @@ async fn handle_peer(
                             }
                         }
                 })
-            });
+            };
+            if report.entries.iter().any(|entry| !authorized(entry)) {
+                tracing::warn!(
+                    endpoint = endpoint_id,
+                    "丢弃包含未授权端口的 Endpoint 状态快照"
+                );
+                return Ok(());
+            }
             state
                 .endpoint_port_status
                 .record(identity.1, generation, &report)

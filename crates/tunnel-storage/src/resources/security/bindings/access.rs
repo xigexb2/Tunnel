@@ -95,9 +95,7 @@ impl Database {
                         AccessAction::Deny => EndpointSecurityAction::Deny,
                     },
                     cidr: rule.cidr,
-                    protocol: rule
-                        .protocol
-                        .map(|protocol| format!("{protocol:?}").to_ascii_lowercase()),
+                    protocol: rule.protocol.map(endpoint_protocol_name),
                     port_start: rule.port_start,
                     port_end: rule.port_end,
                 };
@@ -302,5 +300,13 @@ impl Database {
         let policies = self.endpoint_policies(owner, endpoint_id).await?;
         Ok((!policies.is_empty())
             .then(|| AccessPolicySet::from_layers([Vec::new(), Vec::new(), policies]).as_policy()))
+    }
+}
+
+fn endpoint_protocol_name(protocol: super::super::SecurityProtocol) -> String {
+    match protocol {
+        // Tcpmux 在 Endpoint 入口层使用统一的 TCP 监听器。
+        super::super::SecurityProtocol::Tcpmux => "tcp".to_owned(),
+        value => format!("{value:?}").to_ascii_lowercase(),
     }
 }

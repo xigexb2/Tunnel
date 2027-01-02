@@ -22,6 +22,11 @@ impl RuleSet {
         }
     }
 
+    /// 返回可安全复制到受信任 Endpoint 配置快照的规则文本。
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
     pub(crate) fn append(&mut self, rule: &WafRule) {
         let last = self.sources.last_key_value().map_or(0, |(line, _)| *line)
             + rule.seclang.split('\n').count();

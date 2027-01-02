@@ -329,4 +329,10 @@ impl PublicRoute {
     pub fn runtime_path(&self) -> String {
         format!("{}{}", Self::RUNTIME_PREFIX, self.id)
     }
+
+    /// 从内部运行路径提取公网路由编号，供入口授权二次校验使用。
+    pub fn runtime_id(path: &str) -> Option<&str> {
+        path.strip_prefix(Self::RUNTIME_PREFIX)
+            .filter(|id| !id.is_empty() && !id.contains('/'))
+    }
 }
