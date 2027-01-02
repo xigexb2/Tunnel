@@ -35,6 +35,12 @@ pub(super) async fn control(
     capabilities.validate_profile(&state)?;
     capabilities.validate_endpoint()?;
     let endpoint = capabilities.endpoint;
+    if endpoint {
+        ensure!(
+            state.db.endpoint_is_enabled(&device.id).await?,
+            "Endpoint 设备未登记或已停用"
+        );
+    }
     let owner = state
         .db
         .device_owner(&device.id)

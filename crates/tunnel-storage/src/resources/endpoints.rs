@@ -1,7 +1,8 @@
 //! Endpoint 入口节点登记，保存控制面地址和启用状态，不保存私钥材料。
 
 use crate::{
-    Database,
+    Database, DeviceKeyCipher,
+    device_key::generate_client_key,
     repository::{native_read, native_transaction},
 };
 use anyhow::{Result, ensure};
@@ -31,6 +32,12 @@ pub struct EndpointNode {
     pub active_listeners: u32,
     pub active_connections: u32,
     pub capabilities: Vec<String>,
+}
+
+/// Endpoint 首次登记结果。长期凭据只在创建响应中返回一次。
+pub struct EndpointCreated {
+    pub node: EndpointNode,
+    pub registration_key: String,
 }
 
 /// Endpoint 删除结果，调用方需要在存在引用时保留登记记录。
@@ -80,6 +87,35 @@ fn empty_runtime(id: String, name: String, address: String, enabled: bool) -> En
 }
 
 impl Database {
+    /// 仅允许已登记且启用的 Endpoint 设备进入 Endpoint 控制分支。
+    ///
+    /// Endpoint 控制连接使用设备 UUID 作为登记节点编号。调用方仍须先通过
+    /// 双向 TLS 和设备证书准入，不能仅凭 profile 自声明角色绕过此检查。
+    pub async fn endpoint_is_enabled(&self, device_id: &str) -> Result<bool> {
+        native_read!(self, pool, {
+            Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(
+                &*self.sql("SELECT enabled FROM ingress_endpoint_nodes WHERE id=?"),
+            ))
+            .bind(device_id)
+            .fetch_optional(pool)
+            .await?
+            .is_some_and(|enabled| enabled != 0))
+        })
+    }
+
+    /// 返回 Endpoint 是否已生成并加密保存登记密钥，不返回密钥明文。
+    pub async fn endpoint_credentials_available(&self, id: &str) -> Result<bool> {
+        native_read!(self, pool, {
+            Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*self.sql(
+                "SELECT 1 FROM ingress_endpoint_nodes n JOIN client_keys k ON k.client_id=n.id WHERE n.id=?",
+            )))
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+            .is_some())
+        })
+    }
+
     pub async fn endpoint_nodes(&self) -> Result<Vec<EndpointNode>> {
         native_read!(self, pool, {
             let rows = sqlx::query(sqlx::AssertSqlSafe(&*self.sql(
@@ -100,7 +136,12 @@ impl Database {
         })
     }
 
-    pub async fn create_endpoint_node(&self, mut input: EndpointInput) -> Result<EndpointNode> {
+    pub async fn create_endpoint_node(
+        &self,
+        cipher: &DeviceKeyCipher,
+        owner: &str,
+        mut input: EndpointInput,
+    ) -> Result<EndpointCreated> {
         normalize(&mut input)?;
         let count: i64 = native_read!(self, pool, {
             sqlx::query_scalar(sqlx::AssertSqlSafe(
@@ -111,19 +152,49 @@ impl Database {
         });
         ensure!(count < MAX_NODES as i64, "Endpoint 节点数量已达上限");
         let id = Uuid::new_v4().to_string();
+        let registration_key = generate_client_key()?;
+        let sealed_key = cipher.seal(&id, &registration_key)?;
         let created_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis()
             .min(i64::MAX as u128) as i64;
         let mut tx = self.begin_native_write().await?;
+        self.lock_device_owner(&mut tx, owner).await?;
         native_transaction!(&mut tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(&*self.sql(
+                "INSERT INTO clients(id,label,note,apply_global_security_group) VALUES(?,?,?,?)",
+            )))
+            .bind(&id)
+            .bind(&input.name)
+            .bind("Endpoint 流量入口节点")
+            .bind(1_i64)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(
+                &*self.sql("INSERT INTO client_owners(client_id,owner) VALUES(?,?)"),
+            ))
+            .bind(&id)
+            .bind(owner)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(&*self.sql(
+                "INSERT INTO client_keys(client_id,digest,sealed_key) VALUES(?,?,?)",
+            )))
+            .bind(&id)
+            .bind(crate::pki::fingerprint(registration_key.as_bytes()))
+            .bind(sealed_key)
+            .execute(&mut *connection)
+            .await?;
             sqlx::query(sqlx::AssertSqlSafe(&*self.sql("INSERT INTO ingress_endpoint_nodes(id,name,address,enabled,created_at) VALUES(?,?,?,?,?)")))
                 .bind(&id).bind(&input.name).bind(&input.address).bind(i64::from(input.enabled)).bind(created_at)
                 .execute(connection).await?;
         });
         tx.commit().await?;
-        Ok(empty_runtime(id, input.name, input.address, input.enabled))
+        Ok(EndpointCreated {
+            node: empty_runtime(id, input.name, input.address, input.enabled),
+            registration_key,
+        })
     }
 
     pub async fn update_endpoint_node(
@@ -221,6 +292,26 @@ impl Database {
                 if port_group_used || route_used || security_used {
                     Ok::<EndpointDeletion, sqlx::Error>(EndpointDeletion::InUse)
                 } else {
+                    // Endpoint 与同编号原生设备共用证书签发链，删除登记时一并撤销设备材料。
+                    for statement in [
+                        "DELETE FROM device_rotation_requests WHERE device=?",
+                        "DELETE FROM device_revocations WHERE device=?",
+                        "DELETE FROM device_rotation_policies WHERE device=?",
+                        "DELETE FROM device_runtime_extensions WHERE device=?",
+                        "DELETE FROM device_access_state WHERE device=?",
+                        "DELETE FROM client_certificate_bundles WHERE client_id=?",
+                        "DELETE FROM device_rotation_operations WHERE device=?",
+                        "DELETE FROM device_identities WHERE device=?",
+                        "DELETE FROM certificates WHERE device=?",
+                        "DELETE FROM client_keys WHERE client_id=?",
+                        "DELETE FROM client_owners WHERE client_id=?",
+                        "DELETE FROM clients WHERE id=?",
+                    ] {
+                        sqlx::query(sqlx::AssertSqlSafe(&*self.sql(statement)))
+                            .bind(id)
+                            .execute(&mut *connection)
+                            .await?;
+                    }
                     sqlx::query(sqlx::AssertSqlSafe(
                         &*self.sql("DELETE FROM ingress_endpoint_nodes WHERE id=?"),
                     ))

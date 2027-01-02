@@ -80,7 +80,7 @@ impl Database {
     /// 读取指定账号拥有的全部客户端记录
     pub async fn clients(&self, owner: &str) -> Result<Vec<Client>> {
         let query = format!(
-            "{DEVICES} {} WHERE o.owner=? ORDER BY d.label,d.id LIMIT 500",
+            "{DEVICES} {} WHERE o.owner=? AND NOT EXISTS (SELECT 1 FROM ingress_endpoint_nodes e WHERE e.id=d.id) ORDER BY d.label,d.id LIMIT 500",
             self.client_type_join()
         );
         let statement = self.adapt_sql(&query);
@@ -96,7 +96,7 @@ impl Database {
     /// 为管理员 WAF 规则关联读取所有客户端，避免把普通账号可见范围误当成全局安全配置范围。
     pub async fn clients_for_waf(&self) -> Result<Vec<Client>> {
         let query = format!(
-            "{ALL_DEVICES_FOR_WAF} {} ORDER BY d.label,d.id LIMIT 2049",
+            "{ALL_DEVICES_FOR_WAF} {} WHERE NOT EXISTS (SELECT 1 FROM ingress_endpoint_nodes e WHERE e.id=d.id) ORDER BY d.label,d.id LIMIT 2049",
             self.client_type_join()
         );
         let statement = self.adapt_sql(&query);
@@ -116,7 +116,7 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<Client>> {
         let query = format!(
-            "{DEVICES} {} WHERE o.owner=? AND (d.label>? OR (d.label=? AND d.id>?)) ORDER BY d.label,d.id LIMIT ?",
+            "{DEVICES} {} WHERE o.owner=? AND NOT EXISTS (SELECT 1 FROM ingress_endpoint_nodes e WHERE e.id=d.id) AND (d.label>? OR (d.label=? AND d.id>?)) ORDER BY d.label,d.id LIMIT ?",
             self.client_type_join()
         );
         let statement = self.adapt_sql(&query);

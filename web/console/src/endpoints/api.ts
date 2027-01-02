@@ -12,6 +12,7 @@ export type EndpointNode = {
   capabilities: string[]
 }
 export type EndpointResources = { endpoints: EndpointNode[] }
+export type EndpointCreated = { endpoint: EndpointNode; registration_key: string }
 export type EndpointDraft = { name: string; address: string; enabled: boolean }
 export type EndpointCredentialStatus = {
   endpoint_id: string
@@ -24,7 +25,7 @@ export type EndpointCredentialStatus = {
 }
 export const getEndpoints = (signal?: AbortSignal) => api<EndpointResources>('/endpoints', 'GET', undefined, signal)
 export const getEndpointCredentials = (id: string, signal?: AbortSignal) => api<EndpointCredentialStatus>(`/endpoints/${encodeURIComponent(id)}/credentials`, 'GET', undefined, signal)
-export const createEndpoint = (input: EndpointDraft) => api<EndpointNode>('/endpoints', 'POST', input)
+export const createEndpoint = (input: EndpointDraft) => api<EndpointCreated>('/endpoints', 'POST', input)
 export const updateEndpoint = (id: string, input: EndpointDraft) => api<EndpointNode>(`/endpoints/${encodeURIComponent(id)}`, 'PATCH', input)
 export const deleteEndpoint = (id: string) => api(`/endpoints/${encodeURIComponent(id)}`, 'DELETE')
 export const drainEndpoint = (id: string) => api(`/endpoints/${encodeURIComponent(id)}/drain`, 'POST')

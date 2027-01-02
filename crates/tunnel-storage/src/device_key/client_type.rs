@@ -7,7 +7,7 @@
 use crate::{
     Backend, Database, DeviceKeyCipher,
     accounts::access::admitted_device,
-    repository::{NativeTransaction, native_read},
+    repository::{NativeTransaction, native_read, native_transaction},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,16 @@ impl Database {
         tx: &mut NativeTransaction,
         device: &str,
     ) -> Result<()> {
+        let endpoint = native_transaction!(tx, connection, {
+            sqlx::query(sqlx::AssertSqlSafe(
+                self.sql("SELECT 1 FROM ingress_endpoint_nodes WHERE id=?"),
+            ))
+            .bind(device)
+            .fetch_optional(&mut *connection)
+            .await?
+            .is_some()
+        });
+        ensure!(!endpoint, "Endpoint 不能作为穿透业务提供端");
         ensure!(
             self.client_type_in(tx, device).await? == ClientType::Native,
             "请选择原生客户端作为映射提供端"

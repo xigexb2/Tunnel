@@ -2,7 +2,7 @@
 
 use crate::{Api, ApiError, ClientIp, accounts::auth, failure, write_guard};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, State as AppState},
     http::{HeaderMap, StatusCode},
     routing::{get, patch, post},
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tunnel_authorization::Permission;
 use tunnel_session::State;
 use tunnel_storage::{
-    EndpointDeletion, EndpointInput,
+    DeviceKeyCipher, EndpointDeletion, EndpointInput,
     configuration_history::{Operation, Phase, ResourceKind},
 };
 use uuid::Uuid;
@@ -45,12 +45,17 @@ async fn credentials(
     if !exists {
         return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
     }
+    let managed = state
+        .db
+        .endpoint_credentials_available(&id)
+        .await
+        .map_err(failure)?;
     Ok(Json(json!({
         "endpoint_id": id,
         "registration_key": {
-            "available": false,
-            "source": "deployment",
-            "managed": false
+            "available": managed,
+            "source": if managed { "server_encrypted" } else { "deployment" },
+            "managed": managed
         },
         "certificate": {
             "available": false,
@@ -64,7 +69,7 @@ async fn credentials(
         },
         "download_allowed": false,
         "rotation_allowed": false,
-        "reason": "Endpoint 登记表尚未绑定设备身份，服务端不保存或导出 Endpoint 私钥、证书和 root.pem"
+        "reason": if managed { "登记密钥已由服务端加密保存，创建响应仅返回一次明文；证书和 root.pem 仍只在 Endpoint 本地保存" } else { "Endpoint 登记表缺少设备密钥，请删除后重新注册" }
     })))
 }
 
@@ -77,26 +82,37 @@ async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api 
 
 async fn create(
     AppState(state): AppState<Arc<State>>,
+    Extension(cipher): Extension<Arc<DeviceKeyCipher>>,
     headers: HeaderMap,
     axum::Extension(ClientIp(client_ip)): axum::Extension<ClientIp>,
     Json(input): Json<EndpointInput>,
 ) -> Api {
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
-    let row = state
+    let created = state
         .db
-        .create_endpoint_node(input)
+        .create_endpoint_node(&cipher, &account.username, input)
         .await
         .map_err(failure)?;
-    record_endpoint_configuration(&state, &account.username, &row.id, "create", "saved").await;
+    record_endpoint_configuration(
+        &state,
+        &account.username,
+        &created.node.id,
+        "create",
+        "saved",
+    )
+    .await;
     state.history.operation_with_source(
         &account.username,
-        &row.id,
+        &created.node.id,
         "endpoint_created",
         "saved",
         Some(client_ip),
     );
-    Ok(Json(json!(row)))
+    Ok(Json(json!({
+        "endpoint": created.node,
+        "registration_key": created.registration_key
+    })))
 }
 
 async fn update(
@@ -116,6 +132,9 @@ async fn update(
     else {
         return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
     };
+    if !row.enabled {
+        state.stop_device(&id).await;
+    }
     record_endpoint_configuration(&state, &account.username, &id, "update", "saved").await;
     state.history.operation_with_source(
         &account.username,
@@ -136,7 +155,9 @@ async fn remove(
     write_guard(&headers)?;
     let account = auth(&state, &headers, Permission::Configure).await?;
     match state.db.delete_endpoint_node(&id).await.map_err(failure)? {
-        EndpointDeletion::Deleted => {}
+        EndpointDeletion::Deleted => {
+            state.stop_device(&id).await;
+        }
         EndpointDeletion::NotFound => {
             return Err(ApiError(StatusCode::NOT_FOUND, "Endpoint 节点不存在"));
         }

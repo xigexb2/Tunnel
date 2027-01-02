@@ -101,7 +101,7 @@ onMounted(() => { void loadCredentials() })
           <a-descriptions-item label="活动连接">{{ endpoint.active_connections }}</a-descriptions-item>
           <a-descriptions-item label="能力">{{ endpoint.capabilities?.join('、') || '等待 Endpoint 完成认证和能力上报' }}</a-descriptions-item>
         </a-descriptions>
-        <a-alert class="runtime-note" type="info" show-icon message="运行态以已认证 Endpoint 控制会话为准" description="当前服务端尚未接通 Endpoint 注册身份与控制会话的强绑定，未登记或未上报的数据不会伪装成在线。" />
+          <a-alert class="runtime-note" type="info" show-icon message="运行态以已认证 Endpoint 控制会话为准" description="Endpoint 控制会话必须同时通过设备证书和登记编号校验，未登记或未上报的数据不会伪装成在线。" />
       </a-tab-pane>
       <a-tab-pane key="access" tab="管理" :disabled="saving">
         <a-form :model="draft" layout="vertical" @finish="save">
@@ -114,7 +114,7 @@ onMounted(() => { void loadCredentials() })
       </a-tab-pane>
       <a-tab-pane key="key" tab="Endpoint 密钥" :disabled="saving">
         <a-spin :spinning="credentialsLoading">
-          <a-alert type="warning" show-icon message="密钥由 Endpoint 部署材料持有" description="服务端当前只保存 Endpoint 登记和控制面地址，不回显、上传或生成可下载的私钥。请在 Endpoint 主机上使用 endpoint-key 和 root.pem 完成首次领证。" />
+          <a-alert type="warning" show-icon message="登记密钥只在创建时显示一次" description="服务端以加密形式保存登记密钥，不在详情接口回显明文。请将创建响应中的 registration_key 写入 Endpoint 主机，再使用 root.pem 完成首次领证。" />
           <a-alert v-if="credentialsError" class="credential-status" type="error" show-icon :message="credentialsError" />
           <a-descriptions v-if="credentials" class="credential-status" bordered :column="1" size="small">
             <a-descriptions-item label="登记密钥">{{ credentials.registration_key.available ? '由服务端受控提供' : '部署材料提供，服务端不保存' }}</a-descriptions-item>
@@ -140,7 +140,7 @@ onMounted(() => { void loadCredentials() })
         <a-empty v-else description="当前账号没有查看活动会话的权限" />
       </a-tab-pane>
       <a-tab-pane key="certificate" tab="证书轮换" :disabled="saving">
-        <a-alert type="warning" show-icon message="证书轮换暂不可操作" description="Endpoint 登记编号尚未与设备证书身份绑定。绑定完成前，管理台不会提供轮换或吊销按钮，避免误操作其他客户端证书。" />
+          <a-alert type="warning" show-icon message="证书由 Endpoint 本地轮换" description="Endpoint 登记编号已与设备证书接入身份绑定。证书轮换仍由 Endpoint 使用登记密钥和 root.pem 发起，管理台不回显私钥或证书内容。" />
       </a-tab-pane>
       <a-tab-pane key="logs" tab="Endpoint 日志" :disabled="saving">
         <a-alert type="info" show-icon message="日志由 Endpoint 本地采集" description="Endpoint 日志不会在服务端伪造。控制会话接通设备日志上报后，日志查询入口会在此显示。" />

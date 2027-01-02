@@ -77,9 +77,9 @@ pub use public_ingress::{
 };
 pub use public_ingress::{WebProxyError, WebProxyOptions, WebProxyRedirect};
 pub use resources::{
-    AccessAction, AccessDecision, AccessPolicy, AccessPolicySet, BindingChange, EndpointDeletion,
-    EndpointInput, EndpointNode, GlobalSecurityPolicy, PortAvailability, PortGroup,
-    PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope, SecurityBindingSpec,
+    AccessAction, AccessDecision, AccessPolicy, AccessPolicySet, BindingChange, EndpointCreated,
+    EndpointDeletion, EndpointInput, EndpointNode, GlobalSecurityPolicy, PortAvailability,
+    PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope, SecurityBindingSpec,
     SecurityChange, SecurityEndpointBinding, SecurityGroup, SecurityGroupImpact,
     SecurityGroupInput, SecurityProtocol, SecurityRule,
 };

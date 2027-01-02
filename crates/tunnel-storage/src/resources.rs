@@ -5,7 +5,7 @@ mod endpoints;
 mod ports;
 mod security;
 pub(super) mod source_rule;
-pub use endpoints::{EndpointDeletion, EndpointInput, EndpointNode};
+pub use endpoints::{EndpointCreated, EndpointDeletion, EndpointInput, EndpointNode};
 pub(crate) use ports::decode_endpoint_ids;
 pub use ports::{
     PortAvailability, PortGroup, PortGroupDeletion, PortGroupInput, PortPoolEntry, PortScope,
