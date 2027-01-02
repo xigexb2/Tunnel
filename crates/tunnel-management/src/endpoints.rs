@@ -34,7 +34,7 @@ async fn credentials(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Api {
-    auth(&state, &headers, Permission::Accounts).await?;
+    auth(&state, &headers, Permission::Read).await?;
     let exists = state
         .db
         .endpoint_nodes()
@@ -69,7 +69,7 @@ async fn credentials(
 }
 
 async fn list(AppState(state): AppState<Arc<State>>, headers: HeaderMap) -> Api {
-    auth(&state, &headers, Permission::Accounts).await?;
+    auth(&state, &headers, Permission::Read).await?;
     Ok(Json(
         json!({ "endpoints": state.db.endpoint_nodes().await.map_err(failure)? }),
     ))
@@ -82,7 +82,7 @@ async fn create(
     Json(input): Json<EndpointInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
     let row = state
         .db
         .create_endpoint_node(input)
@@ -107,7 +107,7 @@ async fn update(
     Json(input): Json<EndpointInput>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
     let Some(row) = state
         .db
         .update_endpoint_node(&id, input)
@@ -134,7 +134,7 @@ async fn remove(
     axum::Extension(ClientIp(client_ip)): axum::Extension<ClientIp>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
     match state.db.delete_endpoint_node(&id).await.map_err(failure)? {
         EndpointDeletion::Deleted => {}
         EndpointDeletion::NotFound => {
@@ -165,7 +165,7 @@ async fn drain(
     axum::Extension(ClientIp(client_ip)): axum::Extension<ClientIp>,
 ) -> Api {
     write_guard(&headers)?;
-    let account = auth(&state, &headers, Permission::Accounts).await?;
+    let account = auth(&state, &headers, Permission::Configure).await?;
     let Some(row) = state
         .db
         .endpoint_nodes()
