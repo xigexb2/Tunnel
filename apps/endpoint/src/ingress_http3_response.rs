@@ -80,7 +80,12 @@ pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
         }
         response.truncate(total);
     } else {
-        timeout(Duration::from_secs(15), client.read_to_end(&mut response)).await??;
+        let remaining = (16 * 1024 * 1024)
+            .checked_sub(response.len())
+            .context("Server HTTP 响应头超过响应体预算")?;
+        let mut limited = client.take((remaining + 1) as u64);
+        timeout(Duration::from_secs(15), limited.read_to_end(&mut response)).await??;
+        ensure!(response.len() <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
     }
     Ok(response)
 }
