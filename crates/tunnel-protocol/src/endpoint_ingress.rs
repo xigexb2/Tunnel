@@ -16,7 +16,7 @@ pub const MAX_CERTIFICATE_BYTES: usize = 256 * 1024;
 pub const MAX_WAF_POLICY_BYTES: usize = 128 * 1024;
 pub const MAX_SECURITY_RULES: usize = 128;
 pub const CONFIG_SCHEMA: &str = "endpoint-ingress/v1";
-pub const MAX_LEASE_SECONDS: u64 = 300;
+pub const MAX_LEASE_SECONDS: u64 = 60;
 const CONFIG_FRAME_HEADROOM: usize = 64;
 
 /// Endpoint 本地入口协议。暂未实现的协议必须在 ACK 中明确拒绝。
@@ -292,5 +292,46 @@ impl Applied {
             ensure!(reason.len() <= MAX_TEXT_BYTES, "Endpoint 入口回执原因过长");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        Config {
+            grant: Uuid::new_v4(),
+            revision: "revision-1".into(),
+            lease_seconds: 60,
+            routes: Vec::new(),
+            sequence: 0,
+            issued_at: 0,
+            expires_at: 0,
+            digest: String::new(),
+        }
+    }
+
+    #[test]
+    fn sealed_config_validates_digest_and_lease() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let mut config = config();
+        config.seal(1, now).expect("封存入口配置");
+        config.validate().expect("校验入口配置");
+    }
+
+    #[test]
+    fn tampered_config_digest_is_rejected() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let mut config = config();
+        config.seal(1, now).expect("封存入口配置");
+        config.revision = "tampered".into();
+        assert!(config.validate().is_err());
     }
 }

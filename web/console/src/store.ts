@@ -24,6 +24,30 @@ function emptyStatus(): Status {
   }
 }
 
+/** 兼容服务端尚未返回新统计字段的快照，保证管理台降级渲染而不是整页崩溃。 */
+function normalizeStatus(value: unknown): Status {
+  const input = (value && typeof value === 'object' ? value : {}) as Partial<Status> & {
+    online_devices?: number
+  }
+  const fallback = emptyStatus()
+  const endpoint = input.endpoint && typeof input.endpoint === 'object'
+    ? { ...fallback.endpoint, ...input.endpoint }
+    : fallback.endpoint
+  return {
+    ...fallback,
+    ...input,
+    online: typeof input.online === 'number'
+      ? input.online
+      : typeof input.online_devices === 'number' ? input.online_devices : fallback.online,
+    upload: typeof input.upload === 'string' ? input.upload : fallback.upload,
+    download: typeof input.download === 'string' ? input.download : fallback.download,
+    datagrams_up: typeof input.datagrams_up === 'string' ? input.datagrams_up : fallback.datagrams_up,
+    datagrams_down: typeof input.datagrams_down === 'string' ? input.datagrams_down : fallback.datagrams_down,
+    route_metrics: input.route_metrics && typeof input.route_metrics === 'object' ? input.route_metrics : {},
+    endpoint,
+  }
+}
+
 type AccountProfile = Account & { server_version?: string; two_factor_enabled?: boolean }
 
 type EffectivePermissions = { grants: string[] }
@@ -115,7 +139,7 @@ export const useConsole = defineStore('console', {
         const startedAt = performance.now()
         const statusRequest = permitsPage(grants, statusPages)
           ? api<Status>('/status').then(status => ({
-            status, statusObservedAt: Date.now(), statusRequestMs: Math.round(performance.now() - startedAt),
+            status: normalizeStatus(status), statusObservedAt: Date.now(), statusRequestMs: Math.round(performance.now() - startedAt),
           }))
           : Promise.resolve({ status: emptyStatus(), statusObservedAt: undefined, statusRequestMs: undefined })
         const [observed, devices, mappings, accounts] = await Promise.all([

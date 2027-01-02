@@ -14,6 +14,15 @@ import TrafficTrend from './TrafficTrend.vue'
 
 type Counters = { observed: number; up: bigint; down: bigint }
 type Sample = { observed: number; up: number; down: number }
+
+/** 将管理接口中的累计字节安全转换为 BigInt，避免旧快照或异常响应阻断整个概览页面。 */
+function parseCounter(value: unknown): bigint {
+  if (typeof value === 'bigint') return value
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value)
+  if (typeof value === 'string' && /^\d+$/.test(value)) return BigInt(value)
+  return 0n
+}
+
 const props = defineProps<{
   status: Status; mappings: Mapping[]; devices: Client[]; observedAt?: number; requestMs?: number; refreshing: boolean
 }>()
@@ -36,7 +45,7 @@ watch(() => props.status, status => {
     samples.value = []
     return
   }
-  const current = { observed: performance.now(), up: BigInt(status.upload), down: BigInt(status.download) }
+  const current = { observed: performance.now(), up: parseCounter(status.upload), down: parseCounter(status.download) }
   const baseline = previous
   previous = current
   if (!baseline) return
