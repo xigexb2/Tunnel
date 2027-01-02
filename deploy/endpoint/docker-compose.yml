@@ -11,10 +11,12 @@ services:
       - "no-new-privileges:true"
     environment:
       TUNNEL_SERVER_ENDPOINT: ${TUNNEL_SERVER_ENDPOINT:?请设置服务端控制入口}
-      TUNNEL_ENDPOINT_KEY: ${TUNNEL_ENDPOINT_KEY:-/app/cert/endpoint.key}
+      # 登记密钥必须是原始 64 位小写十六进制值，不能把文件路径当作密钥传入。
+      TUNNEL_ENDPOINT_KEY: ${TUNNEL_ENDPOINT_KEY:?请设置 Endpoint 登记密钥}
       TUNNEL_ENDPOINT_ROOT: ${TUNNEL_ENDPOINT_ROOT:-/app/cert/root.pem}
+      TUNNEL_ENDPOINT_DATA: /app/data
     volumes:
       - ./app.yml:/app/app.yml:ro
       - ./cert:/app/cert:ro
       - ./data:/app/data
-      - ./logs:/app/logs
+      - ./logs:/app/data/logs

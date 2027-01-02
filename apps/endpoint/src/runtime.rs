@@ -20,6 +20,10 @@ pub async fn run(
     tokio::fs::create_dir_all(&config.directory)
         .await
         .context("创建 Endpoint 数据目录")?;
+    let log_directory = config.directory.join("logs");
+    tokio::fs::create_dir_all(&log_directory)
+        .await
+        .context("创建 Endpoint 日志目录")?;
     let active = config
         .ensure_identity()
         .await
@@ -36,7 +40,7 @@ pub async fn run(
         config.endpoint.clone(),
         identity.subscribe(),
     ));
-    let (logs, archive) = forward::DeviceLogCapture::open(config.directory.join("endpoint.log"));
+    let (logs, archive) = forward::DeviceLogCapture::open(log_directory.join("endpoint.log"));
     let profile = tunnel_transport::local_device_profile_with_role(Some(ENDPOINT_ROLE)).await;
     let service = forward::serve_monitored_with_profile(
         config,

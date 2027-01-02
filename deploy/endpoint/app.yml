@@ -1,4 +1,4 @@
 # Endpoint 只需配置服务端控制入口，端口和业务配置由服务端实时下发。
 # server_endpoint: "edge.example.com"
-# endpoint_key: "/app/cert/endpoint.key"
+# endpoint_key 通过 TUNNEL_ENDPOINT_KEY 注入原始 64 位小写十六进制登记密钥，不能填写文件路径。
 # root: "/app/cert/root.pem"
