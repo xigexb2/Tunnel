@@ -16,8 +16,16 @@ use tunnel_gateway::{CloseMapping, HookRoute, PublicEndpoints, ServerHooks};
 use tunnel_session::State;
 use tunnel_storage::{PublicRoute, PublicRouteConfig};
 
+fn endpoint_scope(config: &PublicRouteConfig) -> Vec<String> {
+    if config.ingress_endpoints.is_empty() {
+        config.ingress_endpoint.iter().cloned().collect()
+    } else {
+        config.ingress_endpoints.clone()
+    }
+}
+
 fn uses_endpoint_ingress(config: &PublicRouteConfig) -> bool {
-    !config.ingress_endpoints.is_empty() || config.ingress_endpoint.is_some()
+    !endpoint_scope(config).is_empty()
 }
 
 mod certificate_resources;
@@ -237,8 +245,7 @@ async fn update_route(
             && (!updated.config.enabled
                 || old.config.kind != updated.config.kind
                 || old.config.listen_port != updated.config.listen_port
-                || uses_endpoint_ingress(&old.config) != uses_endpoint_ingress(&updated.config)
-                || old.config.ingress_endpoints != updated.config.ingress_endpoints
+                || endpoint_scope(&old.config) != endpoint_scope(&updated.config)
                 || old.config.web_http3 != updated.config.web_http3)
         {
             endpoints.close_unused(&state.db).await
@@ -270,8 +277,7 @@ fn requires_revocation(previous: &PublicRoute, current: &PublicRoute) -> bool {
         || before.kind != after.kind
         || before.path != after.path
         || before.listen_port != after.listen_port
-        || uses_endpoint_ingress(before) != uses_endpoint_ingress(after)
-        || before.ingress_endpoints != after.ingress_endpoints
+        || endpoint_scope(before) != endpoint_scope(after)
         || before.web_tls != after.web_tls
         || before.web_http3 != after.web_http3
         || before.username != after.username
