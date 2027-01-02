@@ -43,6 +43,10 @@ pub struct SecurityRule {
     pub cidr: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_start: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_end: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -231,6 +235,20 @@ impl Config {
                 }
                 if let Some(value) = &security.waf_policy {
                     ensure!(value.len() <= MAX_WAF_POLICY_BYTES, "Endpoint WAF 策略过大");
+                }
+                for rule in &security.security_rules {
+                    if let Some(start) = rule.port_start {
+                        ensure!(start != 0, "Endpoint 安全组起始端口无效");
+                        ensure!(
+                            rule.port_end.unwrap_or(start) >= start,
+                            "Endpoint 安全组端口范围无效"
+                        );
+                    } else {
+                        ensure!(
+                            rule.port_end.is_none(),
+                            "Endpoint 安全组结束端口缺少起始端口"
+                        );
+                    }
                 }
             }
             if matches!(

@@ -53,13 +53,16 @@ impl EndpointSecurity {
     }
 
     /// 按规则顺序执行入口安全组。没有配置规则时允许所有来源。
-    pub(crate) fn allows(&self, peer: SocketAddr) -> bool {
+    pub(crate) fn allows(&self, peer: SocketAddr, local_port: u16) -> bool {
         let Some(rule) = self.rules.iter().find(|rule| {
             cidr_contains(&rule.cidr, peer.ip())
                 && rule
                     .protocol
                     .as_deref()
                     .is_none_or(|value| protocol_matches(value, self.kind))
+                && rule.port_start.is_none_or(|start| {
+                    (start..=rule.port_end.unwrap_or(start)).contains(&local_port)
+                })
         }) else {
             return self.rules.is_empty();
         };

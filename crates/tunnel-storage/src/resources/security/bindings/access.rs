@@ -3,7 +3,7 @@
 use super::super::AccessAction;
 use super::{AccessPolicy, AccessPolicySet, SecurityGroup};
 use crate::{Database, Mapping, PublicRoute, SERVER_PROVIDER, repository::native_read};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use tunnel_protocol::endpoint_ingress::{
     SecurityAction as EndpointSecurityAction, SecurityRule as EndpointSecurityRule,
 };
@@ -127,6 +127,10 @@ impl Database {
                 port_end: None,
             });
         }
+        ensure!(
+            output.len() <= tunnel_protocol::endpoint_ingress::MAX_SECURITY_RULES,
+            "Endpoint 入口安全组规则超过下发上限"
+        );
         Ok(output)
     }
 
