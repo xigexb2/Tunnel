@@ -18,5 +18,5 @@ services:
     volumes:
       - ./app.yml:/app/app.yml:ro
       - ./cert:/app/cert:ro
+      # 首次部署前将 data 目录设置为 UID 10001 可写，运行日志位于 data/logs。
       - ./data:/app/data
-      - ./logs:/app/data/logs

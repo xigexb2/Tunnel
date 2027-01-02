@@ -16,6 +16,7 @@ use tunnel_storage::{
     Database,
     activity::{ActivityFilter, ActivityLog, ActivityPage},
 };
+use uuid::Uuid;
 
 /// 注册活动日志和安全组活动日志查询路由。
 pub(super) fn router() -> Router<Arc<State>> {
@@ -95,7 +96,7 @@ impl ActivityQuery {
         if self
             .endpoint_id
             .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > 36)
+            .is_some_and(|value| value.is_empty() || value.len() > 36 || Uuid::parse_str(value).is_err())
         {
             return Err(ApiError(StatusCode::BAD_REQUEST, "Endpoint 编号无效"));
         }

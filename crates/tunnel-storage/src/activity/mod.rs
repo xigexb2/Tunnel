@@ -231,6 +231,12 @@ impl Database {
             ("security_group_id", filter.security_group_id.as_deref()),
         ] {
             if let Some(value) = value {
+                if field == "route_mode" && value.is_empty() {
+                    // “未上报”只针对已选择 Endpoint 但尚未完成路径协商的会话，
+                    // 不把服务器入口的空值混入 Endpoint 统计。
+                    conditions.push_str(" AND route_mode='' AND endpoint_id<>''");
+                    continue;
+                }
                 conditions.push_str(" AND ");
                 conditions.push_str(field);
                 conditions.push_str("=?");
