@@ -1,6 +1,6 @@
 //! HTTP/1.1 响应适配到 HTTP/3。
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use hyper::{
     Response,
@@ -37,7 +37,26 @@ pub(super) async fn read(client: &mut DuplexStream) -> Result<Vec<u8>> {
             .then(|| std::str::from_utf8(field.value).ok()?.parse::<usize>().ok())
             .flatten()
     });
-    if let Some(length) = content_length {
+    let chunked = parsed.headers.iter().any(|field| {
+        field.name.eq_ignore_ascii_case("transfer-encoding")
+            && std::str::from_utf8(field.value).ok().is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|item| item.trim().eq_ignore_ascii_case("chunked"))
+            })
+    });
+    if chunked {
+        loop {
+            if let Some(end) = chunked_end(&response[parsed_end..])? {
+                response.truncate(parsed_end + end);
+                break;
+            }
+            let read = timeout(Duration::from_secs(15), client.read(&mut chunk)).await??;
+            ensure!(read != 0, "Server 分块响应提前结束");
+            response.extend_from_slice(&chunk[..read]);
+            ensure!(response.len() <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
+        }
+    } else if let Some(length) = content_length {
         let total = parsed_end.saturating_add(length);
         ensure!(total <= 16 * 1024 * 1024, "Server HTTP 响应体过大");
         while response.len() < total {
@@ -65,10 +84,19 @@ pub(super) async fn write(
     let status = response.code.unwrap_or(502);
     let mut builder = Response::builder().status(status);
     let mut length = None;
+    let mut chunked = false;
     for field in response.headers.iter() {
+        if field.name.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = std::str::from_utf8(field.value).ok().is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|item| item.trim().eq_ignore_ascii_case("chunked"))
+            });
+            continue;
+        }
         if matches!(
             field.name.to_ascii_lowercase().as_str(),
-            "connection" | "transfer-encoding" | "keep-alive"
+            "connection" | "keep-alive"
         ) {
             continue;
         }
@@ -82,13 +110,82 @@ pub(super) async fn write(
             HeaderValue::from_bytes(field.value)?,
         );
     }
-    let body_end = length.map_or(raw.len(), |size| head.saturating_add(size).min(raw.len()));
+    let body = if chunked {
+        decode_chunked(&raw[head..])?
+    } else {
+        let body_end = length.map_or(raw.len(), |size| head.saturating_add(size).min(raw.len()));
+        raw[head..body_end].to_vec()
+    };
     stream.send_response(builder.body(())?).await?;
-    if body_end > head {
-        stream
-            .send_data(Bytes::copy_from_slice(&raw[head..body_end]))
-            .await?;
+    if !body.is_empty() {
+        stream.send_data(Bytes::from(body)).await?;
     }
     stream.finish().await?;
     Ok(())
+}
+
+fn chunked_end(body: &[u8]) -> Result<Option<usize>> {
+    let mut offset = 0;
+    loop {
+        let Some(line_end) = body[offset..].windows(2).position(|pair| pair == b"\r\n") else {
+            return Ok(None);
+        };
+        let line_end = offset + line_end;
+        let size = std::str::from_utf8(&body[offset..line_end])?
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let size = usize::from_str_radix(size, 16).context("分块响应长度无效")?;
+        offset = line_end + 2;
+        let end = offset.saturating_add(size).saturating_add(2);
+        if end > body.len() {
+            return Ok(None);
+        }
+        ensure!(&body[offset + size..end] == b"\r\n", "分块响应缺少结束符");
+        offset = end;
+        if size == 0 {
+            loop {
+                let Some(trailer_end) = body[offset..].windows(2).position(|pair| pair == b"\r\n")
+                else {
+                    return Ok(None);
+                };
+                offset += trailer_end + 2;
+                if trailer_end == 0 {
+                    return Ok(Some(offset));
+                }
+            }
+        }
+    }
+}
+
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>> {
+    let end = chunked_end(body)?.context("分块响应不完整")?;
+    let mut decoded = Vec::new();
+    let mut offset = 0;
+    while offset < end {
+        let line_end = body[offset..]
+            .windows(2)
+            .position(|pair| pair == b"\r\n")
+            .context("分块响应长度缺失")?
+            + offset;
+        let size = std::str::from_utf8(&body[offset..line_end])?
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let size = usize::from_str_radix(size, 16).context("分块响应长度无效")?;
+        offset = line_end + 2;
+        ensure!(
+            decoded.len().saturating_add(size) <= 16 * 1024 * 1024,
+            "Server HTTP 响应体过大"
+        );
+        decoded.extend_from_slice(&body[offset..offset + size]);
+        offset += size + 2;
+        ensure!(&body[offset - 2..offset] == b"\r\n", "分块响应缺少结束符");
+        if size == 0 {
+            break;
+        }
+    }
+    Ok(decoded)
 }

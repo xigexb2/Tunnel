@@ -3,7 +3,10 @@
 use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes};
 use h3::server::RequestResolver;
-use quinn::{Endpoint, TransportConfig, crypto::rustls::QuicServerConfig};
+use quinn::{
+    Endpoint, TransportConfig,
+    crypto::rustls::{HandshakeData, QuicServerConfig},
+};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
@@ -121,6 +124,21 @@ async fn serve_connection(
     endpoint_security: security::EndpointSecurity,
 ) -> Result<()> {
     let peer = connection.remote_address();
+    let handshake = connection
+        .handshake_data()
+        .context("HTTP/3 TLS 缺少握手信息")?
+        .downcast::<HandshakeData>()
+        .map_err(|_| anyhow::anyhow!("HTTP/3 TLS 握手信息格式无效"))?;
+    let server_name = handshake
+        .server_name
+        .as_deref()
+        .context("HTTP/3 要求 TLS SNI")?;
+    ensure!(
+        server_name
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(route.host.trim_end_matches('.')),
+        "HTTP/3 SNI 与入口主机不匹配"
+    );
     let mut builder = h3::server::builder();
     builder.max_field_section_size(32 * 1024);
     let mut http = timeout(
@@ -181,8 +199,11 @@ async fn request_bytes(
         .and_then(|value| value.to_str().ok())
         .or_else(|| request.uri().authority().map(|value| value.as_str()))
         .context("HTTP/3 请求缺少 Host")?;
-    let mut result =
-        format!("{} {path} HTTP/1.1\r\nHost: {host}\r\n", request.method()).into_bytes();
+    let mut result = format!(
+        "{} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n",
+        request.method()
+    )
+    .into_bytes();
     for (name, value) in request.headers() {
         if name.as_str().eq_ignore_ascii_case("host") || name.as_str().starts_with(':') {
             continue;
