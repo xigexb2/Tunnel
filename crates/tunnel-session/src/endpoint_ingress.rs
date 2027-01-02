@@ -5,24 +5,31 @@
 //! 随后使用同一 grant 和路径建立访问通道，网关据此恢复目标客户端。
 
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tunnel_protocol::endpoint_ingress::Applied;
 use tunnel_protocol::endpoint_ingress::Kind as EndpointKind;
 use tunnel_protocol::endpoint_port_status::Report as PortStatusReport;
 use tunnel_storage::Mapping;
 use uuid::Uuid;
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct EndpointIngressRoute {
     pub owner: String,
     pub port: u16,
     pub mapping: Mapping,
-    pub expires_at: i64,
+    /// 单条业务全部监听和安全材料的摘要。换证、WAF 或安全组变化均须中止旧会话。
+    pub ingress_digest: String,
     /// 入口协议类型，和端点下发的路由绑定，防止跨协议复用授权。
     pub kinds: Vec<EndpointKind>,
     /// 入口绑定的客户端与路由代次，用于访问时再次确认目标未被替换。
     pub target_client: String,
     pub route_revision: i64,
+}
+
+/// 通道仅由当前控制代次持有。删除路由时丢弃发送端，立即唤醒全部存量会话。
+struct ActiveRoute {
+    route: EndpointIngressRoute,
+    expires: watch::Sender<i64>,
 }
 
 struct Lease {
@@ -32,7 +39,7 @@ struct Lease {
     sequence: u64,
     digest: String,
     expires_at: i64,
-    routes: HashMap<String, EndpointIngressRoute>,
+    routes: HashMap<String, ActiveRoute>,
     last_status: Option<(
         tunnel_protocol::endpoint_ingress::AppliedStatus,
         Option<String>,
@@ -58,12 +65,30 @@ impl EndpointIngressLeases {
         routes: impl IntoIterator<Item = (String, EndpointIngressRoute)>,
     ) {
         let mut leases = self.leases.lock().await;
-        let last_status = leases
-            .get_mut(endpoint)
-            .filter(|old| {
-                old.generation == generation && old.grant == grant && old.revision == revision
-            })
+        let now = tunnel_pki::now();
+        let mut previous = leases
+            .remove(endpoint)
+            .filter(|old| old.generation == generation && old.expires_at > now && expires_at > now);
+        let last_status = previous
+            .as_mut()
+            .filter(|old| old.grant == grant && old.revision == revision)
             .and_then(|old| old.last_status.take());
+        let routes = routes
+            .into_iter()
+            .map(|(path, route)| {
+                // 只有同控制代次且业务内容完全一致时，才能给已建立的连接续期。
+                // 每次变更或删除都关闭旧通道，随后恢复原配置也无法复活旧会话。
+                let prior = previous.as_mut().and_then(|old| old.routes.remove(&path));
+                let expires = match prior {
+                    Some(active) if active.route == route => {
+                        active.expires.send_replace(expires_at);
+                        active.expires
+                    }
+                    _ => watch::channel(expires_at).0,
+                };
+                (path, ActiveRoute { route, expires })
+            })
+            .collect();
         leases.insert(
             endpoint.to_owned(),
             Lease {
@@ -73,7 +98,7 @@ impl EndpointIngressLeases {
                 sequence,
                 digest,
                 expires_at,
-                routes: routes.into_iter().collect(),
+                routes,
                 last_status,
             },
         );
@@ -131,7 +156,8 @@ impl EndpointIngressLeases {
                 Protocol::Udp => "udp",
             };
             matches!(entry.usage, Usage::Used | Usage::Occupied)
-                && lease.routes.values().any(|route| {
+                && lease.routes.values().any(|active| {
+                    let route = &active.route;
                     route.port == entry.port
                         && route.kinds.iter().any(|kind| {
                             tunnel_protocol::endpoint_ingress::listener_transport(*kind)
@@ -141,20 +167,22 @@ impl EndpointIngressLeases {
         })
     }
 
+    /// 在同一把锁内验证新连接的最新授权并订阅单条业务，避免校验与订阅之间漏掉撤销。
     pub async fn resolve(
         &self,
         endpoint: &str,
         generation: Uuid,
         grant: Uuid,
         path: &str,
-    ) -> Option<EndpointIngressRoute> {
+    ) -> Option<(EndpointIngressRoute, watch::Receiver<i64>)> {
         let leases = self.leases.lock().await;
         let lease = leases.get(endpoint).filter(|lease| {
             lease.generation == generation
                 && lease.grant == grant
                 && lease.expires_at > tunnel_pki::now()
         })?;
-        lease.routes.get(path).cloned()
+        let active = lease.routes.get(path)?;
+        Some((active.route.clone(), active.expires.subscribe()))
     }
 
     pub async fn clear_generation(&self, endpoint: &str, generation: Uuid) {

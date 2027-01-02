@@ -5,9 +5,7 @@ use std::net::SocketAddr;
 
 pub(crate) mod security;
 use tunnel_protocol::{Kind, PrivateKind, Request, managed_visitors};
-use tunnel_session::{
-    ActiveLinkKind, ActiveLinkMetadata, EndpointIngressLeases, State, VisitorLife,
-};
+use tunnel_session::{ActiveLinkKind, ActiveLinkMetadata, State, VisitorLife};
 use tunnel_storage::{Client, Mapping, PublicRoute, SecurityProtocol};
 use uuid::Uuid;
 
@@ -39,11 +37,7 @@ pub(super) enum VisitLife {
     Client(VisitorLife),
     Endpoint {
         origin: EndpointOrigin,
-        leases: EndpointIngressLeases,
-        device: String,
-        grant: Uuid,
-        wire_path: String,
-        expires_at: i64,
+        expires: tokio::sync::watch::Receiver<i64>,
     },
 }
 
@@ -71,28 +65,18 @@ impl VisitLife {
     pub(super) async fn cancelled(self) {
         match self {
             Self::Client(life) => life.cancelled().await,
-            Self::Endpoint {
-                origin,
-                leases,
-                device,
-                grant,
-                wire_path,
-                mut expires_at,
-            } => loop {
-                // 同内容续租只延长有效期。换代、撤销或业务版本变化时中止旧会话。
-                let remaining = expires_at.saturating_sub(tunnel_pki::now()).clamp(0, 3);
-                tokio::time::sleep(std::time::Duration::from_secs(remaining as u64)).await;
-                let Some(route) = leases
-                    .resolve(&device, origin.generation, grant, &wire_path)
-                    .await
-                else {
-                    return;
-                };
-                if route.route_revision != origin.revision || route.expires_at <= tunnel_pki::now()
-                {
-                    return;
+            Self::Endpoint { mut expires, .. } => loop {
+                // 仅当前业务可续期。控制换代或策略撤销会关闭通道，无需逐连接轮询路由表。
+                let deadline = *expires.borrow_and_update();
+                tokio::select! {
+                    biased;
+                    changed = expires.changed() => {
+                        if changed.is_err() { return; }
+                    }
+                    _ = grant_deadline(Some(deadline)) => {
+                        if *expires.borrow() <= tunnel_pki::now() { return; }
+                    }
                 }
-                expires_at = route.expires_at;
             },
         }
     }
@@ -162,11 +146,11 @@ pub(super) async fn authorize_visit(
             .endpoint_ingress
             .resolve(&device.id, generation, request.grant, path)
             .await
-            .map(|route| (generation, route)),
+            .map(|(route, expires)| (generation, route, expires)),
         None => None,
     };
     let (managed_life, mapping, owner, grant_expiry) =
-        if let Some((generation, route)) = endpoint_route {
+        if let Some((generation, route, expires)) = endpoint_route {
             use managed_visitors::Kind::{Tcp, Udp, Xtcp};
             let Some(peer) = request.peer.filter(|peer| {
                 managed_visitors::valid_listener(*peer) && !peer.ip().is_unspecified()
@@ -222,14 +206,7 @@ pub(super) async fn authorize_visit(
                 protocol,
             };
             (
-                VisitLife::Endpoint {
-                    origin,
-                    leases: state.endpoint_ingress.clone(),
-                    device: device.id.clone(),
-                    grant: request.grant,
-                    wire_path: path.to_owned(),
-                    expires_at: route.expires_at,
-                },
+                VisitLife::Endpoint { origin, expires },
                 route.mapping,
                 route.owner,
                 None,

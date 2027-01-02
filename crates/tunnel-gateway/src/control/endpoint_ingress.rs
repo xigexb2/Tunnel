@@ -144,6 +144,7 @@ async fn build_snapshot(
         let kinds = endpoint_kinds(config);
         ensure!(!kinds.is_empty(), "公网路由未声明 Endpoint 入口协议");
         let mut applied_kinds = Vec::with_capacity(kinds.len());
+        let first_listener = output.len();
         for (offset, kind) in kinds.iter().copied().enumerate() {
             let security = match route_security(state, &route, endpoint, kind).await {
                 Ok(security) => security,
@@ -187,7 +188,8 @@ async fn build_snapshot(
                 owner: route.owner.clone(),
                 port,
                 mapping,
-                expires_at: tunnel_pki::now().saturating_add(i64::from(LEASE_SECONDS)),
+                // 同一业务可能同时包含 HTTPS 和 HTTP/3，任一监听的策略变化都撤销旧会话。
+                ingress_digest: snapshot_revision(endpoint, &output[first_listener..])?,
                 kinds: applied_kinds,
                 target_client: config.provider.clone(),
                 route_revision: route.revision,
