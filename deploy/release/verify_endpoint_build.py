@@ -100,7 +100,7 @@ def dry_run_checks() -> None:
         if "qemu" in output.lower():
             raise RuntimeError(f"{system}/{arch} 构建预览出现 QEMU")
 
-    compose = preview(["deploy/release/package.py", "compose", "--dry-run"])
+    compose = preview(["deploy/release/package.py", "--dry-run", "compose"])
     if "deploy/release/package.py compose" not in compose:
         raise RuntimeError("Compose 打包预览未生成")
 
