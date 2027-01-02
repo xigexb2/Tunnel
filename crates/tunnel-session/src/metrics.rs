@@ -9,6 +9,7 @@ pub use relay::{RelayWorkMetrics, RelayWorkPermit, RelayWorkSnapshot};
 pub use work::{ProviderLatency, WORK_WAIT_BUCKETS_MS, WorkMetrics, WorkSample, WorkSnapshot};
 
 use super::State;
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 /// 网关级快照，仅保留固定数量的指标，不暴露租户或映射标识
@@ -56,7 +57,7 @@ impl State {
     /// 短暂借用各运行态索引，分别记录抓取时的快照
     pub async fn runtime_metrics(&self) -> RuntimeMetrics {
         let compatible = self.compat_online.snapshot();
-        let (online_devices, online_providers, endpoint_online) = {
+        let (online_devices, online_providers, endpoint_control_ids) = {
             let controls = self.controls.lock().await;
             let providers = controls
                 .values()
@@ -71,29 +72,28 @@ impl State {
                 .iter()
                 .filter(|id| !controls.contains_key(*id))
                 .count();
-            let endpoint_online = controls
-                .values()
-                .filter(|control| {
+            // 只记录声明 Endpoint 角色的控制连接身份，后续还要与登记表逐一匹配。
+            // 不能仅按 profile 计数，否则任意自声明连接都会污染运行概览。
+            let endpoint_control_ids = controls
+                .iter()
+                .filter_map(|(device, control)| {
                     control
                         .profile
                         .as_deref()
                         .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint)
+                        .then(|| device.clone())
                 })
-                .count();
-            (controls.len() + additional, providers, endpoint_online)
+                .collect::<HashSet<_>>();
+            (controls.len() + additional, providers, endpoint_control_ids)
         };
-        let (endpoint_total, endpoint_disabled) = self
-            .db
-            .endpoint_nodes()
-            .await
-            .ok()
-            .map(|nodes| {
-                let disabled = nodes.iter().filter(|node| !node.enabled).count();
-                (nodes.len(), disabled)
-            })
-            .unwrap_or_default();
-        // 在线连接只能计入已登记且启用的 Endpoint，避免未登记或停用节点污染运行态统计。
-        let endpoint_online = endpoint_online.min(endpoint_total.saturating_sub(endpoint_disabled));
+        let endpoint_nodes = self.db.endpoint_nodes().await.ok().unwrap_or_default();
+        let endpoint_total = endpoint_nodes.len();
+        let endpoint_disabled = endpoint_nodes.iter().filter(|node| !node.enabled).count();
+        // 在线连接必须同时命中登记 ID、启用状态和 Endpoint 角色，避免未登记或停用节点污染统计。
+        let endpoint_online = endpoint_nodes
+            .iter()
+            .filter(|node| node.enabled && endpoint_control_ids.contains(&node.id))
+            .count();
         let endpoint_offline = endpoint_total
             .saturating_sub(endpoint_disabled)
             .saturating_sub(endpoint_online);
