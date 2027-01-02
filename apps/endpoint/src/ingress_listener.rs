@@ -8,7 +8,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use tunnel_device_identity::ActiveIdentity;
-use tunnel_protocol::endpoint_ingress::{self, Kind, Route};
+use tunnel_protocol::endpoint_ingress::{Kind, Route};
 
 use super::{ingress_stream, ingress_udp, security};
 

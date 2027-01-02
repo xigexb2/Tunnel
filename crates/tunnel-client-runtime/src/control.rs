@@ -55,7 +55,16 @@ pub(crate) async fn control(
     let mut visitors = bridge
         .is_none()
         .then(|| managed_visitors::ManagedVisitors::new(config, observed_identity));
-    let mut ingress = extensions.ingress.take();
+    let (mut ingress_config, mut ingress_applied, mut ingress_status) = extensions
+        .ingress
+        .take()
+        .map_or((None, None, None), |channel| {
+            (
+                Some(channel.config),
+                Some(channel.applied),
+                Some(channel.status),
+            )
+        });
     let mut rotation: Option<std::pin::Pin<Box<_>>> = None;
     let mut retry_at = Instant::now();
     let mut snapshots = snapshot::LocalSnapshots::default();
@@ -115,8 +124,8 @@ pub(crate) async fn control(
                 continue;
             }
             ingress_applied = async {
-                match ingress.as_mut() {
-                    Some(channel) => channel.applied.recv().await,
+                match ingress_applied.as_mut() {
+                    Some(channel) => channel.recv().await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -126,8 +135,8 @@ pub(crate) async fn control(
                 continue;
             }
             endpoint_status = async {
-                match ingress.as_mut() {
-                    Some(channel) => channel.status.recv().await,
+                match ingress_status.as_mut() {
+                    Some(channel) => channel.recv().await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -222,8 +231,8 @@ pub(crate) async fn control(
             }
             Response::EndpointIngressConfig { config } => {
                 config.validate()?;
-                if let Some(channel) = ingress.as_mut() {
-                    if channel.config.send(config.clone()).await.is_err() {
+                if let Some(channel) = ingress_config.as_mut() {
+                    if channel.send(config.clone()).await.is_err() {
                         let applied = tunnel_protocol::endpoint_ingress::Applied {
                             grant: config.grant,
                             revision: config.revision,
