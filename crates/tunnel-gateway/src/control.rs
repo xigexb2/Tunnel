@@ -177,7 +177,7 @@ pub(super) async fn control(
             tokio::select! {
                 peer = liveness.read(&mut socket) => {
                     let Some(request) = peer? else { break; };
-                    handle_peer(&state, &mut socket, request, capabilities.config_snapshot, visits.is_some(), capabilities.endpoint, runtime.as_mut()).await?;
+                    handle_peer(&state, &mut socket, request, capabilities.config_snapshot, visits.is_some(), capabilities.endpoint, runtime.as_mut(), (&owner, &device.id, source)).await?;
                 }
                 exchange = snapshot_rx.recv(), if capabilities.config_snapshot => {
                     let Some(exchange) = exchange else {
@@ -336,6 +336,7 @@ async fn handle_peer(
     visitor: bool,
     endpoint: bool,
     runtime: Option<&mut device_extensions::RuntimeControl<'_>>,
+    identity: (&str, &str, SocketAddr),
 ) -> Result<()> {
     match request {
         Request::ConfigSnapshot { .. } if snapshots => {}
@@ -343,6 +344,21 @@ async fn handle_peer(
             if visitor => {}
         Request::EndpointIngressApplied { applied } if endpoint => {
             applied.validate()?;
+            let status = match applied.status {
+                tunnel_protocol::endpoint_ingress::AppliedStatus::Applied => "applied",
+                tunnel_protocol::endpoint_ingress::AppliedStatus::Rejected => "rejected",
+                tunnel_protocol::endpoint_ingress::AppliedStatus::Unsupported => "unsupported",
+                tunnel_protocol::endpoint_ingress::AppliedStatus::Occupied => "occupied",
+            };
+            let reason = applied.reason.as_deref().unwrap_or("none");
+            let reason = format!("status={status} reason={reason}");
+            state.history.operation_with_source(
+                identity.0,
+                identity.1,
+                "endpoint_ingress.apply",
+                &reason,
+                Some(identity.2.ip()),
+            );
             tracing::info!(
                 grant = %applied.grant,
                 revision = %applied.revision,
@@ -386,7 +402,7 @@ async fn heartbeat(
             }
             incoming = liveness.read(socket) => {
                 let Some(request) = incoming? else { return Ok(Admission::PeerClosed); };
-                handle_peer(subject.state, socket, request, snapshots, visitor, endpoint, runtime.as_deref_mut()).await?;
+                handle_peer(subject.state, socket, request, snapshots, visitor, endpoint, runtime.as_deref_mut(), (subject.owner, &subject.device.id, subject.source)).await?;
             }
         }
     }
