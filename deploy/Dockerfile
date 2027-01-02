@@ -31,8 +31,12 @@ COPY deploy/build/aarch64-musl-linker.py /usr/local/bin/aarch64-musl-linker.py
 COPY --from=server-arm64-tools /opt/libxml2-arm64 /opt/libxml2-arm64
 COPY --from=server-arm64-tools /opt/libxml2-arm64-shared /opt/libxml2-arm64-shared
 RUN if [ "$TARGETARCH" = "arm64" ]; then \
-        apk add --no-cache zig python3 && \
-        rustup target add aarch64-unknown-linux-musl && \
+        if ! command -v zig >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then \
+            apk add --no-cache zig python3; \
+        fi && \
+        if ! rustup target list --installed | grep -Fx 'aarch64-unknown-linux-musl' >/dev/null; then \
+            rustup target add aarch64-unknown-linux-musl; \
+        fi && \
         find /usr/local/rustup/toolchains -path '*/gcc-ld/ld.lld' -type f \
             -exec ln -sf {} /usr/local/bin/tunnel-ld.lld \; && \
         install -Dm0755 /usr/local/bin/aarch64-musl-linker.py \
