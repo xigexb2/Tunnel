@@ -328,6 +328,9 @@ async fn status(
 ) -> Api {
     let account = auth(&state, &headers, Permission::Read).await?;
     let devices = state.db.clients(&account.username).await.map_err(failure)?;
+    // Endpoint 登记表是全局资源，在线统计必须先取得其受控身份集合。
+    // 仅凭控制连接自声明的 Endpoint profile 不能把未登记设备算作在线。
+    let endpoint_nodes = state.db.endpoint_nodes().await.map_err(failure)?;
     let compatible = state.compat_online.snapshot();
     let controls = state.controls.lock().await;
     let online = devices
@@ -338,24 +341,27 @@ async fn status(
         .iter()
         .filter_map(|device| controls.get(&device.id)?.work_latency.latest())
         .min_by_key(|sample| sample.age());
-    let endpoint_connections = controls
-        .values()
-        .filter(|control| {
-            control
-                .profile
-                .as_deref()
-                .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint)
+    // 当前注册表 ID 尚未由服务端下发给 Endpoint 设备之外的控制连接映射。
+    // 因此只有控制连接 key 与登记 ID 精确相同且节点已启用时才计为在线，
+    // 避免任意自声明 profile 污染运行概览。
+    let endpoint_online = endpoint_nodes
+        .iter()
+        .filter(|node| {
+            node.enabled
+                && controls.get(&node.id).is_some_and(|control| {
+                    control
+                        .profile
+                        .as_deref()
+                        .is_some_and(tunnel_protocol::device_profile::DeviceProfile::is_endpoint)
+                })
         })
         .count();
     drop(controls);
     let traffic = state.traffic(&account.username).await;
     // Endpoint 注册表是全局入口资源，在线状态只依据已认证的 Endpoint 控制连接。
     // 当前 Endpoint 数据面尚未接入独立计量，因此明确返回不可用和零值，避免把服务端中继流量重复归入 Endpoint。
-    let endpoint_nodes = state.db.endpoint_nodes().await.map_err(failure)?;
     let endpoint_total = endpoint_nodes.len();
     let endpoint_disabled = endpoint_nodes.iter().filter(|node| !node.enabled).count();
-    let endpoint_online =
-        endpoint_connections.min(endpoint_total.saturating_sub(endpoint_disabled));
     let endpoint_offline = endpoint_total
         .saturating_sub(endpoint_disabled)
         .saturating_sub(endpoint_online);
