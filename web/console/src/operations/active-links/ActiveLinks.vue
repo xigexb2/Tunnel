@@ -22,6 +22,8 @@ const size = ref(10)
 const draftKeyword = ref('')
 const keyword = ref('')
 const kind = ref<string>()
+const selectedPath = ref(props.path)
+const routeMode = ref<'endpoint_direct' | 'server_relay'>()
 const loading = ref(false)
 const error = ref('')
 const details = ref<ActiveLink>()
@@ -29,6 +31,7 @@ const detailsView = ref<InstanceType<typeof ActiveLinkDetails>>()
 const operation = ref<{ link: ActiveLink; mode: 'limit' | 'close' }>()
 const rates = ref(new Map<string, LinkSpeed>())
 const labels = computed(() => new Map(props.mappings.map(mapping => [mapping.path, mapping.label])))
+const mappingOptions = computed(() => props.mappings.map(mapping => ({ value: mapping.path, label: mapping.label || mapping.path })))
 const canManageLinks = computed(() => state.can('mappings.edit') || state.can('public.manage'))
 const lifetime = new AbortController()
 let samples = new Map<string, LinkSample>()
@@ -52,7 +55,8 @@ async function load(force = false) {
   if (force || !list.value.length) loading.value = true
   try {
     const result = await listActiveLinks({ page: page.value, page_size: size.value, keyword: keyword.value, kind: kind.value,
-      path: props.path, endpoint_id: props.endpoint, client: props.client, provider: props.provider, visitor: props.visitor }, signal)
+      path: selectedPath.value, endpoint_id: props.endpoint, route_mode: routeMode.value,
+      client: props.client, provider: props.provider, visitor: props.visitor }, signal)
     if (signal.aborted) return
     const last = Math.max(1, Math.ceil(result.total / size.value))
     if (page.value > last) {
@@ -85,8 +89,9 @@ function queryString() {
   const query = new URLSearchParams({ page: String(page.value), page_size: String(size.value) })
   if (keyword.value) query.set('keyword', keyword.value)
   if (kind.value) query.set('kind', kind.value)
-  if (props.path) query.set('path', props.path)
+  if (selectedPath.value) query.set('path', selectedPath.value)
   if (props.endpoint) query.set('endpoint_id', props.endpoint)
+  if (routeMode.value) query.set('route_mode', routeMode.value)
   if (props.client) query.set('client', props.client)
   if (props.provider) query.set('provider', props.provider)
   if (props.visitor) query.set('visitor', props.visitor)
@@ -129,12 +134,13 @@ function operationUpdated(link?: ActiveLink) {
   void detailsView.value?.refresh(true)
 }
 
-watch([keyword, kind], () => {
+watch([keyword, kind, routeMode, selectedPath], () => {
   page.value = 1
   samples.clear()
   void load(true)
   connectEvents()
 })
+watch(() => props.path, value => { selectedPath.value = value })
 watch(() => operation.value && canManage(operation.value.link), allowed => {
   if (!allowed) operation.value = undefined
 })
@@ -155,7 +161,11 @@ onBeforeUnmount(() => {
     <div class="tools active-link-tools">
       <a-input-search v-model:value="draftKeyword" aria-label="搜索活动链路" placeholder="搜索路径、地址或链路 ID"
         allow-clear :maxlength="256" @search="search" />
+      <a-select v-if="!props.path" v-model:value="selectedPath" aria-label="按穿透业务筛选链路" placeholder="全部穿透业务"
+        :options="mappingOptions" allow-clear show-search option-filter-prop="label" />
       <a-select v-model:value="kind" aria-label="按协议筛选链路" placeholder="全部协议" :options="linkKinds" allow-clear />
+      <a-select v-model:value="routeMode" aria-label="按 Endpoint 路径筛选链路" placeholder="全部 Endpoint 路径"
+        :options="[{ value: 'endpoint_direct', label: '客户端直连 Endpoint' }, { value: 'server_relay', label: 'Server 中继 Endpoint' }]" allow-clear />
       <a-button :loading="loading" @click="load(true)">刷新</a-button>
       <a-tag color="green">实时更新</a-tag>
       <span v-if="total || list.length" class="link-sampled">更新于 <RecordTime :seconds="time / 1000" /></span>
@@ -180,7 +190,8 @@ onBeforeUnmount(() => {
       <vxe-column v-if="!compact" title="来源 / 提供端" min-width="150" class-name="wrap-table-cell">
         <template #default="{ row }">
           <div>{{ row.peer || '—' }}</div>
-          <div class="active-link-meta">{{ row.provider ? deviceLabel(row.provider) : '—' }}</div>
+          <div class="active-link-meta">提供端：{{ row.provider ? deviceLabel(row.provider) : '—' }}</div>
+          <div class="active-link-meta">访问端：{{ row.visitor ? deviceLabel(row.visitor) : '—' }}</div>
         </template>
       </vxe-column>
       <vxe-column v-if="!compact" title="入口端点" min-width="130" class-name="wrap-table-cell">
